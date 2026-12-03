@@ -5750,6 +5750,15 @@ export function createTsgoProgram(
     // file on every watch generation instead of serving light stubs
     // (issue #11).
     const hostContentByFile = new Map<string, { text: string; scriptKind: number; fromHost?: boolean }>();
+    // An overlay an earlier generation pushed and this collect found unchanged
+    // gets no hostContentByFile entry (planOverlayPush returns no wire entry),
+    // yet it is still the file's text in Go — and the text stock's program
+    // holds, since stock keeps the SourceFile its host produced at creation.
+    // A later host or disk read instead serves an extra-extension file's raw
+    // source (the .vue SFC, not its virtual TS), or the empty file an
+    // in-progress save leaves, which drops the file to the RemoteSourceFile
+    // fallback that Volar's fillSourceFileText cannot write to (issue #88).
+    const syncedOverlayTextOf = (hostFileName: string): string | undefined => _syncedOverlayContentByFile.get(hostFileName);
 
     // Collect host file content for tsgo overlays — makes the fork host the
     // single source of truth. Uses getSourceFile when present (vue-tsc / Volar
@@ -6222,9 +6231,9 @@ export function createTsgoProgram(
         }
 
         if (!hasSnapshot) {
-            const disk = ls?.readFile?.(hostFileName);
-            if (typeof disk === "string" && disk.length) {
-                const sf = createSourceFile(hostFileName, disk, hostSourceFileOptions(options.target ?? 99), /*setParentNodes*/ true, inferScriptKind(hostFileName));
+            const text = syncedOverlayTextOf(hostFileName) ?? ls?.readFile?.(hostFileName);
+            if (typeof text === "string" && text.length) {
+                const sf = createSourceFile(hostFileName, text, hostSourceFileOptions(options.target ?? 99), /*setParentNodes*/ true, inferScriptKind(hostFileName));
                 return attachHostSourceFileMetadata(sf, hostFileName);
             }
         }
@@ -6341,7 +6350,7 @@ export function createTsgoProgram(
                 hostText = snap.getText(0, snap.getLength());
             }
             else {
-                const cachedText = hostContentByFile.get(hostFileName)?.text;
+                const cachedText = hostContentByFile.get(hostFileName)?.text ?? syncedOverlayTextOf(hostFileName);
                 if (cachedText !== undefined) {
                     hostText = cachedText;
                 }
@@ -6454,7 +6463,7 @@ export function createTsgoProgram(
         const hostFileName = resolveHostFileName(fileName, host);
         if (diagnosticSfCache.has(hostFileName)) return diagnosticSfCache.get(hostFileName);
         const hostContent = hostContentByFile.get(fileName) ?? hostContentByFile.get(hostFileName);
-        const text = hostContent?.text ?? host?.readFile?.(fileName) ?? "";
+        const text = hostContent?.text ?? syncedOverlayTextOf(hostFileName) ?? host?.readFile?.(fileName) ?? "";
         const scriptKind = hostContent?.scriptKind ?? inferScriptKind(hostFileName);
         const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
