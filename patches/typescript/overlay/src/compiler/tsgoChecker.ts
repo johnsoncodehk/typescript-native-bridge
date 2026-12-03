@@ -6443,8 +6443,8 @@ export function createTsgoProgram(
         return sf;
     };
 
-    // Writable skeleton SourceFiles for diagnostics — Volar vue-tsc mutates
-    // diagnostic.file.text during span remapping; tsgo RemoteSourceFile.text is read-only.
+    // Diagnostic span remapping only needs text and metadata, so avoid
+    // decoding a remote AST for each diagnostic file.
     const diagnosticSfCache = new Map<string, any>();
     const getDiagnosticSourceFile = (fileName: string): any => {
         // Normalize identity to the same key as host/full/light so a diagnostic

@@ -2142,7 +2142,7 @@ index 92b2922877..fd418337e6 100644
          return this.view.getInt32(this._byteIndex + NODE_OFFSET_POS, true);
      }
 diff --git a/_packages/native-preview/src/api/node/node.ts b/_packages/native-preview/src/api/node/node.ts
-index edea7d5ca4..95b1cb9b47 100644
+index edea7d5ca4..cb0494b145 100644
 --- a/_packages/native-preview/src/api/node/node.ts
 +++ b/_packages/native-preview/src/api/node/node.ts
 @@ -233,7 +233,7 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
@@ -2154,6 +2154,18 @@ index edea7d5ca4..95b1cb9b47 100644
      }
  
      get text(): string {
+@@ -243,6 +243,11 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
+         return text;
+     }
+ 
++    // Classic-API consumers restore source text over generated prefixes.
++    set text(value: string) {
++        this._cachedText = value;
++    }
++
+     // ═══ Line/character position mapping ═══
+ 
+     getLineStarts(): readonly number[] {
 diff --git a/_packages/native-preview/src/api/proto.ts b/_packages/native-preview/src/api/proto.ts
 index 1aba5087e5..72b3317083 100644
 --- a/_packages/native-preview/src/api/proto.ts
