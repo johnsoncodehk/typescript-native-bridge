@@ -399,7 +399,7 @@ index 9f8b144fa5..4baa9e6e2e 100644
  					continue outer
  				}
 diff --git a/internal/ls/completions.go b/internal/ls/completions.go
-index 5e62661fce..befd2b9b0d 100644
+index 5e62661fce..db17ace405 100644
 --- a/internal/ls/completions.go
 +++ b/internal/ls/completions.go
 @@ -26,6 +26,7 @@ import (
@@ -529,7 +529,7 @@ index 5e62661fce..befd2b9b0d 100644
  		if isShadowed, _ := uniques[autoImport.Fix.Name]; !isShadowed {
  			uniques[autoImport.Fix.Name] = false
 -			sortedEntries = append(sortedEntries, &CompletionItem{CompletionItem: entry})
-+			entry.ModuleFileName = autoImport.Export.ModuleFileName
++			entry.ModuleFileName = l.stockModuleFileName(autoImport.Export)
 +			entry.KindModifiersText = autoImport.Export.ScriptElementKindModifiersText
 +			sortedEntries = append(sortedEntries, entry)
  		}
