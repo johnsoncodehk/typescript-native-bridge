@@ -180,7 +180,7 @@ const groups = [
 			'triage-importclause-nil-symbol', // ~0s (issue #71)
 			'triage-empty-tuple-basetypes', // ~2s (issue #73)
 			'triage-empty-file-position', // ~2s (issue #72)
-			'triage-case-sensitive-volume', // ~15s flip phase + APFS image phase on macOS (issue #84)
+			'triage-case-sensitive-volume', // ~15s (issue #84)
 			'triage-deep-relation-cache', // ~3s (issue #77)
 			'triage-extra-extension-dts', // ~5s (issue #63)
 			'triage-gtd-declmap-allowedits', // ~1.5s (synthesized fixture + two tsserver sessions)

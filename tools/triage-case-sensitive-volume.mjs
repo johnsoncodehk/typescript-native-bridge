@@ -13,29 +13,25 @@
  * ScriptInfo, and the open file fell into an inferred project ("No
  * tsconfig"). The bridge session now takes the host's answer.
  *
- * Phase "flip" (every platform): a child process inverts
- * ts.sys.useCaseSensitiveFileNames before the bridge session exists — the
- * one input the host's decision comes from — so the host's rule and the
- * node executable's probe disagree, as on the reporter's machine (on macOS
- * the flip is the reporter's direction: a case-sensitive host over a
- * case-insensitive executable volume). Stock under the same flip is the
- * oracle: both open files belong to the configured project, the program
- * finds each by its ScriptInfo path, and no ScriptInfo appears under a
- * spelling nobody opened. The bridge's rule (read back from Go's
- * initialize) must equal the host's.
- *
- * Phase "apfs" (macOS only — needs hdiutil): the reporter's layout for
- * real. A case-sensitive APFS sparse image is attached under /Volumes
- * (no privileges needed), the built package and a lowercase-named project
- * are copied onto it, and a child process opens the project through the
- * mixed-case mount path. Preconditions are asserted, not assumed: the
- * child's sys must answer case-sensitive and node's own path must exist
- * under swapped case (the executable sits on a case-insensitive volume).
+ * A child process inverts ts.sys.useCaseSensitiveFileNames before the
+ * bridge session exists — the one input the host's decision comes from — so
+ * the host's rule and the node executable's probe disagree, as on the
+ * reporter's machine. On a case-sensitive system (Linux) the flip is the
+ * reverse of the report (case-insensitive host, case-sensitive executable
+ * volume); on a case-insensitive one (Windows, macOS) it is the report's
+ * direction. Either way the bridge's rule (read back from Go's initialize)
+ * must equal the host's, and stock under the same flip is the oracle: both
+ * open files belong to the configured project, the program finds each by its
+ * ScriptInfo path, and no ScriptInfo appears under a spelling nobody opened.
+ * The mixed-folding layout itself (a case-insensitive mount prefix over a
+ * case-sensitive volume) needs macOS: `--apfs` builds it on a case-sensitive
+ * APFS image for the nightly macOS smoke job (not the PR matrix, which has
+ * no macOS runner).
  *
  * Stock side: STOCK_TYPESCRIPT_PATH, else derived from STOCK_TSSERVER_PATH
  * (CI), else /tmp/stock-ts-p3/package/lib/typescript.js.
  *
- * Usage: node tools/triage-case-sensitive-volume.mjs
+ * Usage: node tools/triage-case-sensitive-volume.mjs [--apfs]
  */
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -147,11 +143,12 @@ function writeProject(dir, srcDir, files) {
 	fs.writeFileSync(path.join(dir, other), 'export function helper(): number { return 1; }\n');
 }
 
-// ── Phase flip ───────────────────────────────────────────────────────────────
 const stockTsPath = process.env.STOCK_TYPESCRIPT_PATH
 	?? (process.env.STOCK_TSSERVER_PATH ? path.join(path.dirname(process.env.STOCK_TSSERVER_PATH), 'typescript.js') : undefined)
 	?? '/tmp/stock-ts-p3/package/lib/typescript.js';
-{
+if (process.argv[2] === '--apfs') {
+	apfsPhase();
+} else {
 	// Mixed case on every level so a fold is visible whichever way the
 	// flip goes.
 	const files = ['Src/Main.ts', 'Src/Other.ts'];
@@ -160,6 +157,7 @@ const stockTsPath = process.env.STOCK_TYPESCRIPT_PATH
 		const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `TnbCase84-${engine}-`)));
 		writeProject(dir, 'Src', files);
 		const r = runProbe(`flip/${engine}`, tsPath, dir, 'flip', files);
+		fs.rmSync(dir, { recursive: true, force: true });
 		if (!r) continue;
 		results[engine] = r;
 		checkMembership(`flip/${engine}`, r, dir, files);
@@ -172,11 +170,18 @@ const stockTsPath = process.env.STOCK_TYPESCRIPT_PATH
 		check(results.tnb.hostCaseSensitive === results.stock.hostCaseSensitive,
 			`flip: engines ran under different host rules (tnb ${results.tnb.hostCaseSensitive}, stock ${results.stock.hostCaseSensitive})`);
 	}
-	console.log(`flip: host case rule ${results.tnb?.hostCaseSensitive}, bridge ${results.tnb?.bridgeCaseSensitive}`);
+	console.log(`host case rule (flipped) ${results.tnb?.hostCaseSensitive}, bridge ${results.tnb?.bridgeCaseSensitive}`);
 }
 
-// ── Phase apfs (macOS) ───────────────────────────────────────────────────────
-if (process.platform === 'darwin') {
+// --apfs (macOS smoke job only, not the PR matrix): the reporter's layout for
+// real. A case-sensitive APFS sparse image is attached under /Volumes (no
+// privileges needed), the built package and a lowercase-named project are
+// copied onto it, and a child opens the project through the mixed-case mount
+// path. The preconditions are asserted, not assumed: the child's sys must
+// answer case-sensitive and node's own path must exist under swapped case
+// (the executable sits on the case-insensitive system volume).
+function apfsPhase() {
+	if (process.platform !== 'darwin') throw new Error('--apfs needs macOS (hdiutil, APFS)');
 	const swapCase = s => s.replace(/[a-zA-Z]/g, c => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
 	const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-case84-'));
 	const image = path.join(work, 'volume.sparseimage');
@@ -190,8 +195,8 @@ if (process.platform === 'darwin') {
 	const mount = /\t(\/Volumes\/[^\t\n]+)\s*$/m.exec(attached)?.[1].trim();
 	if (!mount) throw new Error(`hdiutil attach printed no /Volumes mount point:\n${attached}`);
 	try {
-		// The package must live on the volume: both probes key on where the
-		// code is, and node resolves a symlink to its target.
+		// The package must live on the volume: the host's probe keys on where
+		// the bundle is, and node resolves a symlink to its target.
 		const pkg = path.join(mount, 'pkg');
 		for (const part of ['lib', 'native', 'vendor', 'package.json']) {
 			fs.cpSync(fs.realpathSync(path.join(repoRoot, part)), path.join(pkg, part), { recursive: true, dereference: true });
@@ -214,8 +219,6 @@ if (process.platform === 'darwin') {
 		hdiutil('detach', '-force', mount);
 		fs.rmSync(work, { recursive: true, force: true });
 	}
-} else {
-	console.log(`apfs: not run on ${process.platform} (needs hdiutil)`);
 }
 
 if (failures.length) {
@@ -223,5 +226,5 @@ if (failures.length) {
 	for (const f of failures) console.error(`  ${f}`);
 	process.exit(1);
 }
-console.log('ok case-sensitive-volume: #84 one case rule — the host\'s — on both engines; open files stay in their configured project');
+console.log(`ok case-sensitive-volume${process.argv[2] === '--apfs' ? ' --apfs' : ''}: #84 the bridge takes the host's case rule; open files stay in their configured project`);
 process.exit(0);

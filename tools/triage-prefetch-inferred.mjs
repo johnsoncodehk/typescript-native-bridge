@@ -20,6 +20,8 @@ import { createRequire } from 'node:module';
 
 const require2 = createRequire(import.meta.url);
 const repoRoot = path.resolve(import.meta.dirname, '..');
+// newSession takes the host's case rule, the one the loader passes (issue #84).
+const hostCaseSensitive = require2(path.join(repoRoot, 'lib', 'typescript.js')).sys.useCaseSensitiveFileNames;
 const addon = require2(process.argv[2] ?? path.join(repoRoot, 'native', 'bridge.node'));
 addon.setLibPath(path.join(repoRoot, 'lib'));
 
@@ -35,7 +37,7 @@ for (const proj of ['a', 'b']) {
 // Orphan: outside every tsconfig — lands in the inferred project when opened.
 fs.writeFileSync(path.join(dir, 'orphan.ts'), 'export const orphan = 1;\n');
 
-const h = addon.newSession(dir);
+const h = addon.newSession(dir, hostCaseSensitive);
 if (!h) { console.error('newSession failed'); process.exit(1); }
 const H = BigInt(h);
 const call = (method, params) => {
