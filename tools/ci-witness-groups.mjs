@@ -49,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 98;
+const TOTAL = 99;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -80,6 +80,7 @@ const PLATFORM_SMOKE = [
 	'triage-external-edits', // disk stamps (mtime granularity, inode reuse) per file system
 	'triage-bridge-thread-race', // native module under worker_threads + teardown unload (dyld, not ld.so)
 	'triage-napi-fuzz', // payload marshalling on arm64
+	'triage-case-sensitive-volume', // host vs executable case rule on a case-insensitive system; + case-sensitive APFS image under /Volumes (issue #84)
 ];
 
 const groups = [
@@ -197,6 +198,7 @@ const groups = [
 			'triage-importclause-nil-symbol', // ~0s (issue #71)
 			'triage-empty-tuple-basetypes', // ~2s (issue #73)
 			'triage-empty-file-position', // ~2s (issue #72)
+			'triage-case-sensitive-volume', // ~15s (issue #84)
 			'triage-deep-relation-cache', // ~3s (issue #77)
 			'triage-extra-extension-dts', // ~5s (issue #63)
 			'triage-gtd-declmap-allowedits', // ~1.5s (synthesized fixture + two tsserver sessions)

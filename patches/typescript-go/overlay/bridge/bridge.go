@@ -62,6 +62,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
 	"github.com/microsoft/typescript-go/internal/project"
 	"github.com/microsoft/typescript-go/internal/vfs/osvfs"
+	"github.com/microsoft/typescript-go/internal/vfs/wrapvfs"
 )
 
 var (
@@ -216,13 +217,29 @@ func BridgeSetLibPath(dir *C.char) *C.char {
 // BridgeNewSession creates a project session + api session rooted at cwd.
 // Returns the session handle.
 //
+// useCaseSensitiveFileNames is the JS host's decision (stock sys.ts: does
+// the typescript bundle's own __filename exist under swapped case), and the
+// session's file system answers with it instead of osvfs's probe. Both
+// probes ask "is the volume this code lives on case-sensitive?", but
+// in-process osvfs probes os.Executable() — node or the editor's Electron
+// helper, not the package — so a package on a case-sensitive volume under
+// a case-insensitive system volume (macOS /Volumes/<case-sensitive APFS>)
+// got two answers: the host kept /Volumes/X paths while tsgo folded them to
+// /volumes/x, and tsserver filed the folded spelling as a second file
+// (issue #84). Pristine tsgo probes its own binary in the package, which is
+// the question stock asks; one answer, made by the host, restores that.
+// Ledger(bridge-host-case-sensitivity) — README behavior table row.
+//
 //export BridgeNewSession
-func BridgeNewSession(cwd *C.char) C.int64_t {
+func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
 	startOrphanWatchdog()
 
 	cwdStr := C.GoString(cwd)
 
-	fs := bundled.WrapFS(osvfs.FS())
+	caseSensitive := useCaseSensitiveFileNames != 0
+	fs := bundled.WrapFS(wrapvfs.Wrap(osvfs.FS(), wrapvfs.Replacements{
+		UseCaseSensitiveFileNames: func() bool { return caseSensitive },
+	}))
 
 	parseCache := project.NewParseCache(project.RefCountCacheOptions{})
 	parseCache.SetPin(pinnedParseCacheKey)

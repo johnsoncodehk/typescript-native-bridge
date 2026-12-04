@@ -8,8 +8,9 @@
 #define _GNU_SOURCE
 
 // Marshalling contract (deliberately tiny — see the design discussion):
-//   - Shapes: strings in, string-or-Buffer-or-bool-or-null out, int64 session
-//     handle. Nothing else ever crosses the boundary.
+//   - Shapes: strings in (plus newSession's case-rule bool),
+//     string-or-Buffer-or-bool-or-null out, int64 session handle. Nothing
+//     else ever crosses the boundary.
 //   - Inputs: method names are converted once and cached per env for the
 //     env's lifetime (lever 4); params strings convert into a per-env
 //     grow-once scratch buffer (the call is synchronous and Go copies before
@@ -72,7 +73,7 @@ struct BridgeText { char* data; long long kind; };
 struct BridgeBinary { void* data; long long len; unsigned long long handle; long long kind; };
 extern char* BridgeVersion(void);
 extern char* BridgeSetLibPath(char* dir);
-extern long long BridgeNewSession(char* cwd);
+extern long long BridgeNewSession(char* cwd, int useCaseSensitiveFileNames);
 extern struct BridgeText BridgeCall(int64_t session, char* method, char* paramsJson);
 extern struct BridgeBinary BridgeCallBinary(int64_t session, char* method, char* paramsJson);
 extern void BridgeReleaseBinary(unsigned long long handle);
@@ -306,15 +307,21 @@ static void unregister_session(struct ShimInstance* i, int64_t session) {
 	}
 }
 
-// newSession(cwd: string): number (session handle)
+// newSession(cwd: string, useCaseSensitiveFileNames: boolean): number
+// (session handle). The case rule is the host's (bridge.go BridgeNewSession).
 static napi_value fn_new_session(napi_env env, napi_callback_info info) {
-	napi_value argv[1];
-	size_t argc = 1;
+	napi_value argv[2];
+	size_t argc = 2;
 	napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+	bool caseSensitive;
+	if (argc < 2 || napi_get_value_bool(env, argv[1], &caseSensitive) != napi_ok) {
+		napi_throw_type_error(env, NULL, "tnb bridge: newSession(cwd, useCaseSensitiveFileNames) needs a boolean case rule");
+		return NULL;
+	}
 	bool ok;
 	char* cwd = arg_string(env, argv[0], &ok);
 	if (!ok) return NULL;
-	long long handle = BridgeNewSession(cwd);
+	long long handle = BridgeNewSession(cwd, caseSensitive ? 1 : 0);
 	free(cwd);
 	register_session(env, instance(env), handle);
 	napi_value out = NULL;
