@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"hash/fnv"
 	"slices"
 	"strings"
 	"sync"
@@ -2011,22 +2010,11 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	if err != nil {
 		return nil, err
 	}
-	files, missingDirectories := proj.LookupLocations()
-	h := fnv.New64a()
-	for _, f := range files {
-		h.Write([]byte(f))
-		h.Write([]byte{0})
+	locations := proj.LookupLocations()
+	if locations.Key == params.Known {
+		return &LookupLocationsResponse{Key: locations.Key}, nil
 	}
-	h.Write([]byte{1})
-	for _, d := range missingDirectories {
-		h.Write([]byte(d))
-		h.Write([]byte{0})
-	}
-	key := fmt.Sprintf("%d:%d:%x", len(files), len(missingDirectories), h.Sum64())
-	if key == params.Known {
-		return &LookupLocationsResponse{Key: key}, nil
-	}
-	return &LookupLocationsResponse{Key: key, Files: files, MissingDirectories: missingDirectories}, nil
+	return &LookupLocationsResponse{Key: locations.Key, Files: locations.Files, MissingDirectories: locations.MissingDirectories}, nil
 }
 
 // handleGetFileIncludeReasons returns the stock-shaped include reasons for
