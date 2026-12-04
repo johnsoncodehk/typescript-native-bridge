@@ -6582,7 +6582,7 @@ export function createTsgoProgram(
             if (sf !== undefined && fullSfByName.get(name) === sf) dropFullSf(name);
             // The snapshot's store must not keep alive what eviction frees.
             const store = hostSfStore();
-            if (sf !== undefined && store?.get(name) === sf) store.delete(name);
+            if (sf !== undefined && store && store.get(name) === sf) store.delete(name);
         }
         scanSfRecords.clear();
     };
