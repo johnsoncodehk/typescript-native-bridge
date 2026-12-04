@@ -858,8 +858,9 @@ function steadySyncParams(configFilePath: string, options: any, useSourceOfProje
     };
 }
 
-/** Last landed steady params + the project they yielded, per config. */
-const _lastSyncByConfig = new Map<string, { steady: SteadySyncParams; project: any }>();
+/** Last landed steady params + the project they yielded, per config, and the
+ * config's content epoch at that send (see syncSnapshot's skip). */
+const _lastSyncByConfig = new Map<string, { steady: SteadySyncParams; project: any; epoch: number | undefined }>();
 
 function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean {
     const names = (x: readonly string[] | undefined, y: readonly string[] | undefined): boolean =>
@@ -1344,13 +1345,18 @@ function traceOverlaySync(openFilesWithContent: readonly any[]): void {
  * program's cached handles ("symbol handle N not found in snapshot
  * registry", sim-nav #5986 class), and watch-lint reissues identical
  * params ~1000× (issue #11 perf). `snapshot` is undefined when skipped.
+ * The skip also needs the config's content epoch unchanged since its last
+ * send: the tsgo session and the overlay mirror are shared by every config,
+ * so another config's send can carry a file this program holds (a shared
+ * source's unsaved text) and leave this config's recorded project a
+ * superseded generation that no later delta of its own would replace.
  * The overlay mirror commits here, right after Go accepted the content.
  */
 function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: SyncDelta): { project: any; snapshot: any } {
 	const content = delta.openFilesWithContent ?? [];
 	const prev = _lastSyncByConfig.get(configFilePath);
 	if (content.length === 0 && !delta.fileChanges && !delta.closeFiles?.length && !delta.closeProjects?.length
-		&& !delta.prefetchDiagnostics && prev && sameSteadySyncParams(prev.steady, steady)) {
+		&& !delta.prefetchDiagnostics && prev && prev.epoch === projectEpoch(configFilePath) && sameSteadySyncParams(prev.steady, steady)) {
 		return { project: prev.project, snapshot: undefined };
 	}
 	traceOverlaySync(content);
@@ -1368,7 +1374,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	// invariant, not a state to carry on from.
 	const project = snapshot.getProject(configFilePath);
 	if (!project) throw new Error(`tsgoChecker: project not found for ${configFilePath}`);
-	_lastSyncByConfig.set(configFilePath, { steady, project });
+	_lastSyncByConfig.set(configFilePath, { steady, project, epoch: projectEpoch(configFilePath) });
 	return { project, snapshot };
 }
 
