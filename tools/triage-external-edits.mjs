@@ -6,14 +6,19 @@
  * repros from the issue, each run against the TNB fork and stock
  * typescript@6.0.3, asserting phase-by-phase stock-identical results:
  *   - estree:   typescript-eslint classic `project:` path — watch program
- *               lints a.ts; external rewrite + unsaved-buffer code must both
- *               change the linted file's diagnostics like stock.
+ *               lints a.ts; an unsaved buffer over an unchanged disk file
+ *               (issue #87: no disk stamp moves, only the watch host's own
+ *               Changed event), an external rewrite and an unsaved buffer
+ *               over a rewrite must each change the linted file's
+ *               diagnostics like stock, in the lint that sends the text.
  *   - tsserver: external rewrite of a.ts + the client's buffer re-sync
  *               (re-open, updateOpen changedFiles, reload — issue #74) must
  *               clear the dependent b.ts diagnostic and classify a.ts at its
  *               new offsets.
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
- *               must surface the new file's error, output text stock-equal.
+ *               must surface the new file's error, file delete must surface
+ *               the importer's TS2307 (Go keeps serving its frozen read of a
+ *               deleted file unless told), output text stock-equal.
  *   - stablecache: external rewrite of a node_modules .d.ts under a
  *               constant-version host must re-materialize the host AST on the
  *               JS side (stock does; the bridge's disk stamp must evict its
@@ -21,7 +26,9 @@
  *   - createprogram: repeated plain ts.createProgram with no watcher at all —
  *               stock re-reads disk on every program; each rewrite (fresh
  *               file, aged file rewritten to the same size, back-to-back
- *               rewrite) must move the diagnostics like stock.
+ *               rewrite) must move the diagnostics like stock, and so must
+ *               deleting an imported file (TS2307 — the disk stamp is the
+ *               only signal such a program has) and recreating it.
  *   - latefile: a rewritten file new to the config (imported, not a root)
  *               behind a host serving unsaved text for it must check the
  *               host text, then disk again under a plain host, like stock.
@@ -30,7 +37,7 @@
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
  * code delivers external changes to the program; the bridge must carry them
- * to tsgo (fileChanges.changed / overlay push). Stock-gated by construction
+ * to tsgo (fileChanges / overlay push). Stock-gated by construction
  * (every phase asserts TNB === stock).
  */
 import { execFileSync, execSync, spawn } from 'node:child_process';
@@ -87,6 +94,10 @@ fs.writeFileSync(target, 'export const a: number = 1;\\n');
 fs.writeFileSync(path.join(dir, 'entry.ts'), 'import { a } from "./a";\\nexport const b: number = a;\\n');
 fs.writeFileSync(path.join(dir, 'tsconfig.json'),
 	JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, include: ['*.ts'] }));
+// Aged, so the cold program's disk stamps are ordered: a stamp re-sent as
+// unordered would carry the unsaved-buffer stage below without the host event.
+const aged = new Date(Date.now() - 60_000);
+for (const f of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, f), aged, aged);
 
 const opts = { filePath: target, project: ['./tsconfig.json'], tsconfigRootDir: dir };
 const diags = (code) => {
@@ -96,6 +107,9 @@ const diags = (code) => {
 };
 
 console.log('cold:', diags(fs.readFileSync(target, 'utf8')));
+// Issue #87: disk untouched, only the linted text differs.
+console.log('buffer over unchanged disk:', diags('export const a: number = "unsaved";\\n'));
+console.log('disk text again:', diags(fs.readFileSync(target, 'utf8')));
 fs.writeFileSync(target, 'export const a: number = "not a number";\\n'); // external edit
 console.log('after disk edit:', diags(fs.readFileSync(target, 'utf8')));
 fs.writeFileSync(target, 'export const a: number = 1;\\n');
@@ -108,7 +122,7 @@ function estreePhases(out) {
 		if (!m) return undefined;
 		return m[1].split(',').map(s => s.trim()).filter(Boolean).map(Number).sort((a, b) => a - b);
 	};
-	return { cold: grab('cold'), edited: grab('after disk edit'), unsaved: grab('unsaved buffer') };
+	return { cold: grab('cold'), buffer: grab('buffer over unchanged disk'), diskAgain: grab('disk text again'), edited: grab('after disk edit'), unsaved: grab('unsaved buffer') };
 }
 
 function ensureEstree() {
@@ -140,13 +154,13 @@ function runEstree() {
 	}
 	const tnb = estreePhases(outTnb), stock = estreePhases(outStock);
 	const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-	if (!(stock.cold?.length === 0 && eq(stock.edited, [2322]) && eq(stock.unsaved, [2322]))) {
+	if (!(stock.cold?.length === 0 && eq(stock.buffer, [2322]) && stock.diskAgain?.length === 0 && eq(stock.edited, [2322]) && eq(stock.unsaved, [2322]))) {
 		return fail('estree', `stock control diverged from issue table: ${JSON.stringify(stock)}\n${outStock}`);
 	}
 	if (!eq(tnb, stock)) {
 		return fail('estree', `phase mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 	}
-	console.log(`[estree] ok (cold=[], after edit=[2322], unsaved=[2322], stock-identical)`);
+	console.log(`[estree] ok (cold=[], buffer over unchanged disk=[2322], disk again=[], after edit=[2322], unsaved=[2322], stock-identical)`);
 	return true;
 }
 
@@ -276,6 +290,10 @@ function tscWatchOnce(tscPath) {
 					fs.writeFileSync(path.join(dir, 'added.ts'), 'export const extra: string = 42;\n');
 				}
 				else if (blockCount === 3) {
+					// file delete: entry.ts must lose its import (TS2307)
+					fs.rmSync(path.join(dir, 'a.ts'));
+				}
+				else if (blockCount === 4) {
 					clearTimeout(deadline);
 					proc.kill('SIGKILL');
 					resolve({ out });
@@ -298,7 +316,7 @@ async function runTscwatchCase() {
 	const a = norm(outTnb.out), b = norm(outStock.out);
 	const count = (s) => [...s.matchAll(/Found (\d+) errors?\./g)].map(m => +m[1]);
 	const tnbCounts = count(a), stockCounts = count(b);
-	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1])) {
+	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1, 2])) {
 		return fail('tscwatch', `stock control diverged from issue table: ${JSON.stringify(stockCounts)}\n${b}`);
 	}
 	if (JSON.stringify(tnbCounts) !== JSON.stringify(stockCounts)) {
@@ -308,7 +326,7 @@ async function runTscwatchCase() {
 	if (JSON.stringify(diagLines(a)) !== JSON.stringify(diagLines(b))) {
 		return fail('tscwatch', `diagnostic lines mismatch vs stock:\n--- tnb ---\n${a}\n--- stock ---\n${b}`);
 	}
-	console.log('[tscwatch] ok (error counts 1→0→1, diagnostic lines stock-identical)');
+	console.log('[tscwatch] ok (error counts 1→0→1→2, diagnostic lines stock-identical)');
 	return true;
 }
 
@@ -404,7 +422,9 @@ function runStablecacheCase() {
 // than once per process with a plain CompilerHost; stock re-reads disk every
 // time. Stages: a file written just before the first build (its first stamp
 // can't be ordered against Go's read), an aged file rewritten to the SAME
-// size (only mtime moves), and a back-to-back rewrite.
+// size (only mtime moves), a back-to-back rewrite, then an imported file
+// deleted (stock: TS2307 from its importer — Go must forget its frozen read)
+// and recreated (seen again).
 
 const CREATEPROGRAM_DRIVER = `
 import { createRequire } from 'node:module';
@@ -435,6 +455,10 @@ console.log('stage aged-same-size:', JSON.stringify(build()));
 fs.writeFileSync(a, "export const a = 'y';\\n");
 fs.writeFileSync(fresh, 'export const f: number = 1;\\n');
 console.log('stage back-to-back:', JSON.stringify(build()));
+fs.unlinkSync(a);
+console.log('stage deleted:', JSON.stringify(build()));
+fs.writeFileSync(a, "export const a = 'y';\\n");
+console.log('stage recreated:', JSON.stringify(build()));
 `;
 
 function runCreateprogramCase() {
@@ -445,14 +469,14 @@ function runCreateprogramCase() {
 	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
 	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
 	const tnb = parse(outTnb), stock = parse(outStock);
-	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]' };
+	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]', deleted: '[2307]', recreated: '[2322]' };
 	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
 		return fail('createprogram', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
 	}
 	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
 		return fail('createprogram', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 	}
-	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites reach tsgo across plain createProgram calls, stock-identical)');
+	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites, a deletion and a recreate reach tsgo across plain createProgram calls, stock-identical)');
 	return true;
 }
 

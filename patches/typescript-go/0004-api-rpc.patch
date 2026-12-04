@@ -2112,7 +2112,7 @@ index 7e29c44b6f..713e0fd9d2 100644
 +	if proj == nil {
 +		return nil, fmt.Errorf("%w: project not found", ErrClientError)
 +	}
-+	langSvc := ls.NewLanguageService(proj.ID(), program, &completionsPrefsHost{
++	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{
 +		Host:  sd.snapshot,
 +		prefs: mergeCompletionsPreferences(sd.snapshot.GetPreferences(""), params.Preferences),
 +	}, "")
@@ -2133,7 +2133,7 @@ index 7e29c44b6f..713e0fd9d2 100644
 +		if sourceFile == nil {
 +			return nil, nil
 +		}
-+		langSvc = ls.NewLanguageService(prepProj.ID(), program, &completionsPrefsHost{
++		langSvc = ls.NewLanguageService(prepProj.ID(), program, &requestPrefsHost{
 +			Host:  prepared,
 +			prefs: mergeCompletionsPreferences(prepared.GetPreferences(""), params.Preferences),
 +		}, "")
@@ -2182,7 +2182,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  			entry.LabelDetails = &CompletionEntryLabelDetailsResponse{
  				Detail:      item.LabelDetails.Detail,
  				Description: item.LabelDetails.Description,
-@@ -3237,12 +3940,69 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -3237,12 +3940,70 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if item.Symbol != nil {
  			entry.Symbol = sd.newSymbolResponse(item.Symbol, params.Project)
  		}
@@ -2206,13 +2206,14 @@ index 7e29c44b6f..713e0fd9d2 100644
 +				// not the smaller package-json provider.
 +				if providerDeps != nil &&
 +					item.Data.AutoImport != nil &&
-+					providerDeps.Has(packageNameFromSpecifier(item.Data.AutoImport.ModuleSpecifier)) &&
-+					program.GetSourceFile(item.ModuleFileName) == nil {
++					providerDeps.Has(declaringPackageName(item.AutoImportModule)) &&
++					program.GetSourceFileByPath(item.AutoImportModule.DeclaringPath) == nil {
 +					entry.IsPackageJsonImport = ptrTrue()
 +				}
 +				entry.Data = &CompletionEntryDataResponse{
-+					ExportName: item.Data.Name,
-+					FileName:   item.ModuleFileName,
++					ExportName:        item.Data.Name,
++					FileName:          item.AutoImportModule.FileName,
++					AmbientModuleName: item.AutoImportModule.AmbientName,
 +				}
 +				if item.Data.AutoImport != nil {
 +					entry.Data.ModuleSpecifier = item.Data.AutoImport.ModuleSpecifier

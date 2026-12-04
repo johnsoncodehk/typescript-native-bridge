@@ -8,6 +8,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -22,6 +23,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/ls/lsutil"
 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
 	"github.com/microsoft/typescript-go/internal/module"
+	"github.com/microsoft/typescript-go/internal/modulespecifiers"
 	"github.com/microsoft/typescript-go/internal/tspath"
 	"github.com/microsoft/typescript-go/internal/vfs"
 )
@@ -330,14 +332,15 @@ func lspRangeToSpan(sourceFile *ast.SourceFile, r lsproto.Range) (uint32, uint32
 	return start, end - start
 }
 
-// completionsPrefsHost wraps the snapshot host with per-request completion
-// preferences forwarded from the editor (issue #12).
-type completionsPrefsHost struct {
+// requestPrefsHost wraps the snapshot host with per-request preferences the
+// tsserver session forwards (issue #12); the bridge's project session is never
+// re-configured, so its own preferences are the LSP defaults.
+type requestPrefsHost struct {
 	ls.Host
 	prefs lsutil.UserPreferences
 }
 
-func (h *completionsPrefsHost) GetPreferences(string) lsutil.UserPreferences {
+func (h *requestPrefsHost) GetPreferences(string) lsutil.UserPreferences {
 	return h.prefs
 }
 
@@ -393,9 +396,9 @@ func decodeCompletionsPreferences(r *arenaReq, off int) *CompletionsPreferences 
 // ── Completion candidate filter + ordering (stock parity) ─────────────────
 
 // filterAutoImportItemsByPackageJsonVisibility mirrors stock's auto-import
-// candidate rule (getPackageJsonsVisibleToFile): a bare-module candidate is
-// offered only when its package appears in a package.json visible from the
-// importing file — any of dependencies/devDependencies/optionalDependencies/
+// candidate rule (getPackageJsonsVisibleToFile): a candidate declared in a
+// package is offered only when the package appears in a package.json visible
+// from the importing file — any of dependencies/devDependencies/optionalDependencies/
 // peerDependencies, @types names canonicalized to the base package. tsgo's
 // view additionally unions program-resolved packages (ResolvedPackageNames),
 // which stock does not offer (verified against stock tsserver: a package
@@ -458,38 +461,38 @@ func filterAutoImportItemsByPackageJsonVisibility(items []*ls.CompletionItem, fi
 	}
 	out := make([]*ls.CompletionItem, 0, len(items))
 	for _, item := range items {
-		if item.Data != nil && item.Data.Source != "" && item.Data.AutoImport != nil {
-			if name := packageNameFromSpecifier(item.Data.AutoImport.ModuleSpecifier); name != "" && !allowed.Has(name) {
-				continue
-			}
+		if item.Data != nil && item.Data.Source != "" && item.Data.AutoImport != nil && !packageJsonAllowsImporting(allowed, item.AutoImportModule) {
+			continue
 		}
 		out = append(out, item)
 	}
 	return out, providerDeps
 }
 
-// packageNameFromSpecifier extracts the package name from a bare module
-// specifier; "" for relative specifiers (not package candidates).
-func packageNameFromSpecifier(spec string) string {
-	if spec == "" || spec[0] == '.' {
-		return ""
+// packageJsonAllowsImporting is stock's createPackageJsonImportFilter verdict
+// (getSourceFileInfo, allowsImportingAmbientModule), which judges the file the
+// candidate is declared in, not the specifier it is imported by: a file
+// outside node_modules is always importable (a project ambient module, a
+// `paths` alias), a package's file when its package is listed, and an ambient
+// module a package declares also when its own name is listed.
+func packageJsonAllowsImporting(allowed *collections.Set[string], m ls.AutoImportModule) bool {
+	pkg := declaringPackageName(m)
+	if pkg == "" {
+		return true
 	}
-	rest := spec
-	if spec[0] == '@' {
-		slash := strings.IndexByte(spec, '/')
-		if slash < 0 {
-			return spec
-		}
-		rest = spec[slash+1:]
-		if i := strings.IndexByte(rest, '/'); i >= 0 {
-			rest = rest[:i]
-		}
-		return spec[:slash] + "/" + rest
+	if allowed.Has(pkg) {
+		return true
 	}
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		rest = rest[:i]
-	}
-	return rest
+	ambientPackage, _ := module.ParsePackageName(m.AmbientName)
+	return ambientPackage != "" && allowed.Has(module.GetPackageNameFromTypesPackageName(ambientPackage))
+}
+
+// declaringPackageName is the package (@types names canonicalized to the base
+// package) whose node_modules directory holds the candidate's declaring file;
+// "" for a file outside node_modules. Read off the path; stock derives it
+// through the module specifier it would generate for the file.
+func declaringPackageName(m ls.AutoImportModule) string {
+	return module.GetPackageNameFromTypesPackageName(modulespecifiers.GetPackageNameFromDirectory(string(m.DeclaringPath)))
 }
 
 func autoImportModuleSpecifier(item *ls.CompletionItem) string {
@@ -769,18 +772,25 @@ func (s *Session) handleGetRenameInfo(ctx context.Context, params *RenameInfoPar
 	if sourceFile == nil {
 		return nil, nil
 	}
-	langSvc, err := s.setupLanguageService(sd, program, params.Project, "")
-	if err != nil {
-		return nil, err
+	proj := sd.snapshot.ProjectCollection.GetProjectByPath(parseProjectHandle(params.Project))
+	if proj == nil {
+		return nil, fmt.Errorf("%w: project not found", ErrClientError)
 	}
+	// The rename guards (wouldRenameInOtherNodeModules) read
+	// useAliasesForRenames from the language service's preferences. Stock reads
+	// providePrefixAndSuffixTextForRename unset as off — the import specifier is
+	// then followed to its declaration — while the project session holds the
+	// LSP default (on).
+	prefs := sd.snapshot.GetPreferences("")
+	prefs.UseAliasesForRename = core.BoolToTristate(params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename)
+	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: sd.snapshot, prefs: prefs}, "")
 	positionMap := sourceFile.GetPositionMap()
 	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
 	allowImportPath := true
 	if params.AllowRenameOfImportPath != nil {
 		allowImportPath = *params.AllowRenameOfImportPath
 	}
-	providePrefixSuffix := params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename
-	payload := langSvc.GetRenameInfoForAPI(ctx, sourceFile, internalPos, allowImportPath, providePrefixSuffix)
+	payload := langSvc.GetRenameInfoForAPI(ctx, sourceFile, internalPos, allowImportPath)
 	if payload == nil {
 		return nil, nil
 	}

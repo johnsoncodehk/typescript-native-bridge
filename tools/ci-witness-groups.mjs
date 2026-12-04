@@ -4,6 +4,7 @@
 //   node tools/ci-witness-groups.mjs matrix   # compact JSON {"include":[...]} for the prepare job
 //   node tools/ci-witness-groups.mjs <index>  # space-separated witness names of one group
 //   node tools/ci-witness-groups.mjs all      # human-readable table (default)
+//   node tools/ci-witness-groups.mjs smoke    # space-separated names for nightly's macos-smoke job
 //
 // Group 0 carries the sweep flag: sweep-ls-throws must regenerate
 // /tmp/tnb-sweep-fixtures on the same runner before triage-quickinfo-emptyparity
@@ -48,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 95;
+const TOTAL = 101;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -65,6 +66,21 @@ const LOCAL_ONLY = [
 const OWNED_ELSEWHERE = [
 	'triage-electron-abi',
 	'triage-sim-nav-shard',
+];
+
+// Nightly macos-smoke: the matrix runs on Linux only, so these re-run on a
+// darwin-arm64 bridge because their subject depends on the platform. Each
+// stays in its matrix group too; `smoke` fails if a name is not wired there.
+// The job has no volar checkout: tsserver-harness witnesses cannot join.
+const PLATFORM_SMOKE = [
+	'triage-cli-only-flags', // tsc on tiny fixtures, diagnostics byte-equal to stock
+	'triage-project-reference-redirect', // LS host on a case-insensitive host; tsc -p/-b program files vs stock
+	'triage-builder-keyform', // BuilderState keys vs resolvedPath: case folding on a case-insensitive host
+	'triage-external-dts-flags', // node_modules flags of files under a /var -> /private/var realpath
+	'triage-external-edits', // disk stamps (mtime granularity, inode reuse) per file system
+	'triage-bridge-thread-race', // native module under worker_threads + teardown unload (dyld, not ld.so)
+	'triage-napi-fuzz', // payload marshalling on arm64
+	'triage-case-sensitive-volume', // host vs executable case rule on a case-insensitive system; + case-sensitive APFS image under /Volumes (issue #84)
 ];
 
 const groups = [
@@ -100,6 +116,7 @@ const groups = [
 			'triage-f2r6-xvue', // ~62s
 			'triage-generation-retention', // ~4s (stock calibration + 100 tnb rounds)
 			'triage-napi-fuzz', // <1s
+			'triage-light-stub-closed-project', // ~15s (two tsserver sessions, each waits out the 5s scan eviction)
 		],
 	},
 	{
@@ -117,6 +134,7 @@ const groups = [
 			'triage-exit-codes',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',
+			'triage-f2hl-export-star',
 			'triage-geterr-5823',
 			'triage-defineprops-refs',
 			'triage-program-info',
@@ -145,9 +163,11 @@ const groups = [
 			'triage-prefetch-inferred',
 			'check-readme-ledger',
 			'triage-overlay-delta-sync',
+			'triage-shared-file-other-project',
 			'triage-completion-details-array',
 			'triage-local-autoimport-details',
 			'triage-packagejson-autoimport-details',
+			'triage-augmentation-autoimport-details',
 			'triage-alias-self-loop',
 			'triage-alias-nil',
 			'triage-empty-literal',
@@ -180,11 +200,13 @@ const groups = [
 			'triage-importclause-nil-symbol', // ~0s (issue #71)
 			'triage-empty-tuple-basetypes', // ~2s (issue #73)
 			'triage-empty-file-position', // ~2s (issue #72)
+			'triage-case-sensitive-volume', // ~15s (issue #84)
 			'triage-deep-relation-cache', // ~3s (issue #77)
 			'triage-extra-extension-dts', // ~5s (issue #63)
 			'triage-gtd-declmap-allowedits', // ~1.5s (synthesized fixture + two tsserver sessions)
 			'triage-external-dts-flags', // ~3s (issue #82)
-			'triage-project-reference-redirect', // ~3s (issue #78)
+			'triage-project-reference-redirect', // ~3s (issues #78, #86)
+			'triage-vue-watch-overlay-text', // ~3s (issue #88)
 		],
 	},
 	{
@@ -215,6 +237,13 @@ if (arg === 'matrix') {
 			witnesses: g.witnesses.join(' '),
 		})),
 	}));
+} else if (arg === 'smoke') {
+	const unwired = PLATFORM_SMOKE.filter(w => !flat.includes(w));
+	if (unwired.length) {
+		console.error(`smoke witnesses not in a matrix group: ${unwired.join(', ')}`);
+		process.exit(1);
+	}
+	process.stdout.write(PLATFORM_SMOKE.join(' ') + '\n');
 } else if (arg !== undefined && arg !== 'all') {
 	const index = Number(arg);
 	if (!Number.isInteger(index) || !groups[index]) {

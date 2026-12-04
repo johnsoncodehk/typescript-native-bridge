@@ -9,13 +9,12 @@ permissions:
   contents: read
 
 env:
-  VOLAR_BRANCH: master
   VOLAR_SHA: fc9b2d67cfb569d267d81061b643ee55d4b4c38e # vuejs/language-tools@master
   BASELINE: test/baselines/nav-results-8c26673-t1.json
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -36,7 +35,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - name: Fetch submodules
         if: steps.sub-cache.outputs.cache-hit != 'true'
@@ -54,7 +53,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - uses: actions/setup-node@v7
         with:
@@ -87,7 +86,7 @@ jobs:
       - name: Build lib (patched TypeScript fork)
         run: npm run build:lib
 
-      - name: Build bridge (cgo dylib)
+      - name: Build bridge (cgo, linux-x64)
         run: npm run build:bridge
 
       # This job is the only place the volar cache is populated: shard jobs
@@ -104,13 +103,14 @@ jobs:
           path: |
             ${{ runner.temp }}/volar
             ${{ runner.temp }}/volar-stock
-          key: volar-${{ env.VOLAR_SHA }}-nightly-v3
+          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-nightly-v3
 
       - name: Clone volar
         if: steps.volar-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 50 --branch "$VOLAR_BRANCH" https://github.com/vuejs/language-tools.git "$RUNNER_TEMP/volar"
-          git -C "$RUNNER_TEMP/volar" checkout "$VOLAR_SHA"
+          git init -q "$RUNNER_TEMP/volar"
+          git -C "$RUNNER_TEMP/volar" fetch -q --depth 1 https://github.com/vuejs/language-tools.git "$VOLAR_SHA"
+          git -C "$RUNNER_TEMP/volar" checkout -q FETCH_HEAD
 
       - name: Install + build volar
         if: steps.volar-cache.outputs.cache-hit != 'true'
@@ -139,7 +139,7 @@ jobs:
           retention-days: 1
 
   pristine-attribution:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -160,7 +160,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - name: Fetch submodules
         if: steps.sub-cache.outputs.cache-hit != 'true'
@@ -177,7 +177,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - uses: actions/setup-node@v7
         with:
@@ -202,7 +202,7 @@ jobs:
 
   sim-nav-shard:
     needs: build
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       # One shard's failure must not cancel the others.
@@ -231,7 +231,7 @@ jobs:
           path: |
             ${{ runner.temp }}/volar
             ${{ runner.temp }}/volar-stock
-          key: volar-${{ env.VOLAR_SHA }}-nightly-v3
+          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-nightly-v3
           fail-on-cache-miss: true
 
       - name: Run sim-nav shard
@@ -287,7 +287,7 @@ jobs:
 
   merge:
     needs: sim-nav-shard
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -319,6 +319,71 @@ jobs:
           path: /tmp/tnb-sim-nav-merged.json
           retention-days: 30
 
+  # The only macOS job left in CI (PRs never wait on a macOS runner): the
+  # darwin-arm64 bridge built and executed, then the witnesses whose subject
+  # depends on the platform (`node tools/ci-witness-groups.mjs smoke` — case
+  # folding, /private realpaths, disk stamps, native threads). lib/ and
+  # vendor/ are platform-independent and come from the Linux build.
+  macos-smoke:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Checkout typescript-go submodule
+        run: git submodule update --init --depth 1 typescript-go
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26" # typescript-go/go.mod
+          cache-dependency-path: typescript-go/go.sum
+
+      - name: Download built outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: built-outputs
+          path: .
+
+      # After the download: replaces the Linux native/bridge.node.
+      - name: Build bridge (cgo, darwin-arm64)
+        run: npm run build:bridge
+
+      - name: Load bridge
+        run: node tools/check-bridge-load.mjs
+
+      - name: Pack stock typescript
+        run: |
+          mkdir "$RUNNER_TEMP/stock"
+          cd "$RUNNER_TEMP/stock"
+          npm pack typescript@6.0.3 --silent
+          tar -xzf typescript-6.0.3.tgz
+
+      - name: Platform witnesses
+        env:
+          STOCK_TSSERVER_PATH: ${{ runner.temp }}/stock/package/lib/tsserver.js
+        run: |
+          witnesses=$(node tools/ci-witness-groups.mjs smoke)
+          tools/ci-run-witnesses.sh smoke $witnesses
+
+      - name: Upload witness log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: witness-log-macos-smoke
+          path: /tmp/tnb-smoke.log
+          retention-days: 30
+
+      - name: Cleanup harness processes
+        if: always()
+        run: node tools/kill-leaked-harness.mjs || true
+
   build-win32:
     runs-on: ubuntu-latest
     steps:
@@ -340,7 +405,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - name: Fetch submodules
         if: steps.sub-cache.outputs.cache-hit != 'true'
@@ -358,7 +423,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - uses: actions/setup-node@v7
         with:

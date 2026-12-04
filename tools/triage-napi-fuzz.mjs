@@ -15,6 +15,8 @@ const require2 = createRequire(import.meta.url);
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const bridgePath = path.join(repoRoot, 'native', 'bridge.node');
 
+// newSession takes the host's case rule, the one the loader passes (issue #84).
+const hostCaseSensitive = require2(path.join(repoRoot, 'lib', 'typescript.js')).sys.useCaseSensitiveFileNames;
 const addon = require2(bridgePath);
 addon.setLibPath(path.join(repoRoot, 'lib'));
 const cwd = repoRoot;
@@ -34,7 +36,7 @@ const cases = [
 ];
 
 let failures = 0;
-const handle = addon.newSession(cwd);
+const handle = addon.newSession(cwd, hostCaseSensitive);
 if (!handle) { console.error('newSession failed'); process.exit(1); }
 
 for (const [name, payload] of cases) {

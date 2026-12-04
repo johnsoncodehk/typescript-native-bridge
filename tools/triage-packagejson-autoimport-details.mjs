@@ -1,9 +1,23 @@
 #!/usr/bin/env node
 /**
- * Witness: package-json auto-imports keep stock provenance through details.
- * The provider entry (`ufo`) carries the flag on entry AND data; a subpath
- * already in the host program (`ufo/host`) does not. Details round-trips data
- * alone, so the data flag is what selects the resolver's program.
+ * Witness: auto-import candidates follow stock's package.json rules, and every
+ * candidate offered resolves through completionEntryDetails. Each phase is a
+ * project, a preference set and the candidates stock 6.0.3 offers there
+ * (measured against stock tsserver), with their isPackageJsonImport flag:
+ *   provider  the provider entry (`ufo`) carries the flag on entry AND data; a
+ *             subpath already in the host program (`ufo/host`) does not.
+ *             Details round-trips data alone, so the data flag is what selects
+ *             the resolver's program.
+ *   off       includePackageJsonAutoImports "off": the host has no provider, so
+ *             stock offers only the in-program subpath; a flagged entry would
+ *             send details to the absent provider (TypeError on getTypeChecker).
+ *   declared  candidates declared outside node_modules are importable whatever
+ *             package.json lists: an ambient `declare module "ambi"` in a
+ *             project file (data.ambientModuleName) and a `paths` alias. The
+ *             package.json filter judges the declaring file, not the specifier.
+ *   deep-module  pinned known divergence (engine): a non-entrypoint module of a
+ *             listed package that is in the program; stock offers it, tsgo's
+ *             registry indexes entrypoints only (`stock` lists stock's answer).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,87 +27,120 @@ import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tsserverPath = path.join(repoRoot, 'lib', 'tsserver.js');
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-packagejson-autoimport-'));
-const pkg = path.join(root, 'node_modules/ufo');
-const main = path.join(root, 'main.ts');
-const host = path.join(root, 'host.ts');
-const content = 'joinURL;\n';
-const preferences = { includePackageJsonAutoImports: 'on' };
 
-fs.mkdirSync(path.join(pkg, 'dist'), { recursive: true });
-fs.writeFileSync(main, content);
-fs.writeFileSync(host, 'import { parsePath } from "ufo/host";\nparsePath;\n');
-fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { ufo: '*' } }));
-fs.writeFileSync(path.join(root, 'tsconfig.json'), JSON.stringify({
-	compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext' },
-	include: ['*.ts'],
-}));
-fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
-	name: 'ufo',
-	exports: {
-		'.': { types: './dist/index.d.ts', import: './dist/index.mjs' },
-		'./host': { types: './dist/host.d.ts', import: './dist/host.mjs' },
+const ufo = {
+	'package.json': JSON.stringify({ dependencies: { ufo: '*' } }),
+	'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext' }, include: ['*.ts'] }),
+	'host.ts': 'import { parsePath } from "ufo/host";\nparsePath;\n',
+	'node_modules/ufo/package.json': JSON.stringify({
+		name: 'ufo',
+		exports: {
+			'.': { types: './dist/index.d.ts', import: './dist/index.mjs' },
+			'./host': { types: './dist/host.d.ts', import: './dist/host.mjs' },
+		},
+	}),
+	'node_modules/ufo/dist/index.d.ts': 'export declare function joinURL(...paths: string[]): string;\n',
+	'node_modules/ufo/dist/index.mjs': 'export function joinURL() {}\n',
+	'node_modules/ufo/dist/host.d.ts': 'export declare function parsePath(path: string): string;\nexport declare function joinURL(path: string): string;\n',
+	'node_modules/ufo/dist/host.mjs': 'export function parsePath() {}\nexport function joinURL() {}\n',
+	'main.ts': 'joinURL;\n',
+};
+
+const phases = [
+	{ name: 'provider', files: ufo, preferences: { includePackageJsonAutoImports: 'on' }, query: 'joinURL', expected: [['ufo', true], ['ufo/host', false]] },
+	{ name: 'off', files: ufo, preferences: { includePackageJsonAutoImports: 'off' }, query: 'joinURL', expected: [['ufo/host', false]] },
+	{
+		name: 'declared',
+		files: {
+			'package.json': JSON.stringify({ dependencies: { ufo: '*' } }),
+			'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'esnext', moduleResolution: 'bundler', paths: { '@lib/*': ['./lib/*'] } }, include: ['*.ts', 'lib/*.ts'] }),
+			'ambient.d.ts': 'declare module "ambi" {\n  export function sharedName(): void;\n}\n',
+			'lib/thing.ts': 'export function sharedName() {}\n',
+			'main.ts': 'sharedName;\n',
+		},
+		preferences: {},
+		query: 'sharedName',
+		expected: [['@lib/thing', false], ['ambi', false]],
 	},
-}));
-fs.writeFileSync(path.join(pkg, 'dist/index.d.ts'), 'export declare function joinURL(...paths: string[]): string;\n');
-fs.writeFileSync(path.join(pkg, 'dist/index.mjs'), 'export function joinURL() {}\n');
-fs.writeFileSync(path.join(pkg, 'dist/host.d.ts'), 'export declare function parsePath(path: string): string;\nexport declare function joinURL(path: string): string;\n');
-fs.writeFileSync(path.join(pkg, 'dist/host.mjs'), 'export function parsePath() {}\nexport function joinURL() {}\n');
+	{
+		// Known divergence, engine behaviour: stock offers every program file
+		// of a listed package, so a module only reached through the package's
+		// own imports yields `deep/dist/sub`; tsgo's auto-import registry
+		// indexes package entrypoints (directories only for deep-imported
+		// packages), and pristine tsgo 7.0.2's LSP offers nothing here either.
+		name: 'deep-module',
+		files: {
+			'package.json': JSON.stringify({ dependencies: { deep: '*' } }),
+			'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext' }, include: ['*.ts'] }),
+			'host.ts': 'import { entry } from "deep";\nentry;\n',
+			'node_modules/deep/package.json': JSON.stringify({ name: 'deep', types: './dist/index.d.ts' }),
+			'node_modules/deep/dist/index.d.ts': 'import { deepValue } from "./sub.js";\nexport declare const entry: typeof deepValue;\n',
+			'node_modules/deep/dist/sub.d.ts': 'export declare const deepValue: number;\n',
+			'main.ts': 'deepValue;\n',
+		},
+		preferences: {},
+		query: 'deepValue',
+		expected: [],
+		stock: [['deep/dist/sub', false]],
+	},
+];
 
-try {
-	const result = await withTsserver({
-		tsserverPath,
-		args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'],
-		env: tnbHarnessEnv(),
-	}, async ({ send }) => {
-		await send('configure', { preferences });
-		await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file: main, fileContent: content, projectRootPath: root }] });
-		const completion = await send('completionInfo', {
-			file: main,
-			line: 1,
-			offset: 8,
-			includeExternalModuleExports: true,
-		});
-		const bySource = new Map((completion.body?.entries ?? [])
-			.filter(item => item.name === 'joinURL')
-			.map(item => [item.source, item]));
-		const expected = new Map([
-			['ufo', true],
-			['ufo/host', false],
-		]);
-		if (bySource.size !== expected.size || ![...expected.keys()].every(source => bySource.has(source))) {
-			throw new Error(`expected joinURL from ${[...expected.keys()].join(' + ')}, got ${[...bySource.keys()].join(' + ')}`);
+const runPhase = async ({ name, files, preferences, query, expected }) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), `tnb-packagejson-autoimport-${name}-`));
+	try {
+		for (const [file, text] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+			fs.writeFileSync(path.join(root, file), text);
 		}
+		const main = path.join(root, 'main.ts');
+		const offset = query.length + 1;
+		return await withTsserver({
+			tsserverPath,
+			args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'],
+			env: tnbHarnessEnv(),
+		}, async ({ send }) => {
+			await send('configure', { preferences: { includeCompletionsForModuleExports: true, ...preferences } });
+			await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file: main, fileContent: files['main.ts'], projectRootPath: root }] });
+			const completion = await send('completionInfo', { file: main, line: 1, offset, includeExternalModuleExports: true });
+			const bySource = new Map((completion.body?.entries ?? [])
+				.filter(item => item.name === query && item.source)
+				.map(item => [item.source, item]));
+			const got = [...bySource.keys()].sort();
+			const want = expected.map(([source]) => source).sort();
+			if (got.join() !== want.join()) throw new Error(`${name}: expected ${query} from [${want.join(', ')}], got [${got.join(', ')}]`);
 
-		const results = [];
-		for (const [source, expectedFlag] of expected) {
-			const item = bySource.get(source);
-			if (Boolean(item.isPackageJsonImport) !== expectedFlag || Boolean(item.data?.isPackageJsonImport) !== expectedFlag) {
-				throw new Error(`${source}: flags=[${Boolean(item.isPackageJsonImport)}, ${Boolean(item.data?.isPackageJsonImport)}], want [${expectedFlag}, ${expectedFlag}]`);
+			const results = [];
+			for (const [source, expectedFlag] of expected) {
+				const item = bySource.get(source);
+				if (Boolean(item.isPackageJsonImport) !== expectedFlag || Boolean(item.data?.isPackageJsonImport) !== expectedFlag) {
+					throw new Error(`${name} ${source}: flags=[${Boolean(item.isPackageJsonImport)}, ${Boolean(item.data?.isPackageJsonImport)}], want [${expectedFlag}, ${expectedFlag}]`);
+				}
+				if (expectedFlag && !item.data?.tnbCompletionData) throw new Error(`${name} ${source}: lost native completion resolve data`);
+
+				const details = await send('completionEntryDetails', {
+					file: main,
+					line: 1,
+					offset,
+					entryNames: [{ name: item.name, source: item.source, data: item.data }],
+				});
+				if (!details.success) throw new Error(`${name} ${source}: ${details.message || 'completionEntryDetails failed'}`);
+				const edit = details.body?.[0]?.codeActions?.flatMap(action => action.changes ?? [])
+					.filter(change => change.fileName === main)
+					.flatMap(change => change.textChanges ?? [])
+					.find(change => change.newText.includes(`from "${source}"`));
+				if (!edit) throw new Error(`${name} ${source}: completionEntryDetails returned no import edit`);
+				results.push({ source, edit: edit.newText.trim() });
 			}
-			if (expectedFlag && !item.data?.tnbCompletionData) throw new Error(`${source}: lost native completion resolve data`);
+			return results;
+		});
+	}
+	finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+};
 
-			const details = await send('completionEntryDetails', {
-				file: main,
-				line: 1,
-				offset: 8,
-				includeExternalModuleExports: true,
-				entryNames: [{ name: item.name, source: item.source, data: item.data }],
-				preferences,
-			});
-			if (!details.success) throw new Error(details.message || `${source}: completionEntryDetails failed`);
-			const edit = details.body?.[0]?.codeActions?.flatMap(action => action.changes ?? [])
-				.filter(change => change.fileName === main)
-				.flatMap(change => change.textChanges ?? [])
-				.find(change => change.newText.includes(`from "${source}"`));
-			if (!edit) throw new Error(`${source}: completionEntryDetails returned no import edit`);
-			results.push({ source, edit: edit.newText });
-		}
-		return results;
-	});
-	console.log(`ok package-json auto-import completion details: ${JSON.stringify(result)}`);
-}
-finally {
-	fs.rmSync(root, { recursive: true, force: true });
+for (const phase of phases) {
+	const pinned = phase.stock ? ` (known divergence: stock offers ${JSON.stringify(phase.stock.map(([source]) => source))})` : '';
+	console.log(`ok package-json auto-import ${phase.name}: ${JSON.stringify(await runPhase(phase))}${pinned}`);
 }
 process.exit(0);

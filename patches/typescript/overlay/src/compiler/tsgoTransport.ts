@@ -123,8 +123,8 @@ export class BridgeClient {
     private handleBigInt: bigint;
     private arena: ArenaClient | undefined;
 
-    constructor(cwd: string, private readonly fns: any) {
-        this.handle = this.fns.BridgeNewSession(cwd);
+    constructor(cwd: string, useCaseSensitiveFileNames: boolean, private readonly fns: any) {
+        this.handle = this.fns.BridgeNewSession(cwd, useCaseSensitiveFileNames);
         this.handleBigInt = BigInt(this.handle);
     }
 
@@ -801,6 +801,8 @@ class ArenaClient {
             if (fileName !== undefined) data.fileName = fileName;
             const moduleSpecifier = str(v.getUint32(off + 68, true));
             if (moduleSpecifier !== undefined) data.moduleSpecifier = moduleSpecifier;
+            const ambientModuleName = str(v.getUint32(off + 92, true));
+            if (ambientModuleName !== undefined) data.ambientModuleName = ambientModuleName;
             if (flags & 128) {
                 const fixOff = v.getUint32(off + 88, true);
                 const fixFlags = v.getUint32(fixOff + 32, true);

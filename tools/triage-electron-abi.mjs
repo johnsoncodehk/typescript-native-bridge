@@ -48,9 +48,11 @@ if (!process.env.ELECTRON_RUN_AS_NODE) {
 
 // ── Electron side ──
 const require2 = createRequire(import.meta.url);
+// newSession takes the host's case rule, the one the loader passes (issue #84).
+const hostCaseSensitive = require2(path.join(repoRoot, 'lib', 'typescript.js')).sys.useCaseSensitiveFileNames;
 const addon = require2(path.join(repoRoot, 'native', 'bridge.node'));
 addon.setLibPath(path.join(repoRoot, 'lib'));
-const session = addon.newSession(repoRoot);
+const session = addon.newSession(repoRoot, hostCaseSensitive);
 const handle = BigInt(session);
 
 let failed = 0;
