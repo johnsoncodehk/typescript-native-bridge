@@ -257,8 +257,12 @@ jobs:
         # (truncation budget, no source comments; same file);
         # TestSignatureHelpAndTypeQuickInfoStockDisplay: signature help's and the
         # quickinfo type path's parts too (zz_signaturehelp_display_test.go).
+        # TestLookupLocationsKeepSpelling: on a case-insensitive file system
+        # the lookup locations are the names looked up, not folded paths
+        # (zz_lookup_spelling_test.go; the bridge watches directories named
+        # from them).
         run: |
-          go test -count=1 -run '^TestWholeProgramPass' ./internal/project/
+          go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling)' ./internal/project/
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
         working-directory: typescript-go
 

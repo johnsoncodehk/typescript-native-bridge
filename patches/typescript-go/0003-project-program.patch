@@ -808,7 +808,7 @@ index e38812bc45..ed707447fb 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/internal/project/projectcollectionbuilder.go b/internal/project/projectcollectionbuilder.go
-index 3355b68878..33da221f53 100644
+index 3355b68..2623b5b 100644
 --- a/internal/project/projectcollectionbuilder.go
 +++ b/internal/project/projectcollectionbuilder.go
 @@ -4,6 +4,7 @@ import (
@@ -956,7 +956,7 @@ index 3355b68878..33da221f53 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1137,11 +1209,19 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1137,11 +1209,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				project.host = newCompilerHost(project.currentDirectory, project, b, logger.Fork("CompilerHost"))
  				result := project.CreateProgram()
  				project.Program = result.Program
@@ -974,6 +974,7 @@ index 3355b68878..33da221f53 100644
 +					// A clone keeps the old program's resolutions, so the directories
 +					// they found missing are still what an install must dirty.
 +					project.host.sourceFS.missingDirectories = oldHost.sourceFS.missingDirectories
++					project.host.sourceFS.spellings = oldHost.sourceFS.spellings
  				}
  				if result.UpdateKind == ProgramUpdateKindNewFiles {
  					filesChanged = true
@@ -1139,7 +1140,7 @@ index 61af433d3c..77240f6725 100644
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanDiskCache {
 diff --git a/internal/project/snapshotfs.go b/internal/project/snapshotfs.go
-index 0a9f391fa2..e57659b886 100644
+index 0a9f391..2a3fd83 100644
 --- a/internal/project/snapshotfs.go
 +++ b/internal/project/snapshotfs.go
 @@ -619,17 +619,20 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.Path, files *co
@@ -1167,6 +1168,44 @@ index 0a9f391fa2..e57659b886 100644
  			}
  		}
  	}
+@@ -657,6 +660,7 @@ type sourceFS struct {
+ 	toPath             func(fileName string) tspath.Path
+ 	missingDirectories *collections.SyncSet[tspath.Path]
+ 	seenFiles          *collections.SyncSet[tspath.Path]
++	spellings          *collections.SyncMap[tspath.Path, string]
+ 	source             FileSource
+ }
+ 
+@@ -669,6 +673,7 @@ func newSourceFS(tracking bool, source FileSource, toPath func(fileName string)
+ 	if tracking {
+ 		fs.seenFiles = &collections.SyncSet[tspath.Path]{}
+ 		fs.missingDirectories = &collections.SyncSet[tspath.Path]{}
++		fs.spellings = &collections.SyncMap[tspath.Path, string]{}
+ 	}
+ 	return fs
+ }
+@@ -683,7 +688,9 @@ func (fs *sourceFS) Track(fileName string) {
+ 	if !fs.tracking {
+ 		return
+ 	}
+-	fs.seenFiles.Add(fs.toPath(fileName))
++	path := fs.toPath(fileName)
++	fs.seenFiles.Add(path)
++	fs.trackSpelling(path, fileName)
+ }
+ 
+ func (fs *sourceFS) SeenFile(path tspath.Path) bool {
+@@ -727,7 +734,9 @@ func (fs *sourceFS) GetFileByPath(fileName string, path tspath.Path) FileHandle
+ func (fs *sourceFS) DirectoryExists(path string) bool {
+ 	exists := fs.source.FS().DirectoryExists(path)
+ 	if !exists && fs.tracking {
+-		fs.missingDirectories.Add(fs.toPath(path))
++		p := fs.toPath(path)
++		fs.missingDirectories.Add(p)
++		fs.trackSpelling(p, path)
+ 	}
+ 	return exists
+ }
 diff --git a/internal/tsoptions/tsconfigparsing.go b/internal/tsoptions/tsconfigparsing.go
 index 4f85782753..07524b6290 100644
 --- a/internal/tsoptions/tsconfigparsing.go

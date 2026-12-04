@@ -22,7 +22,9 @@ import (
 // markFilesChanged keys on: a changed or deleted path dirties the project
 // when SeenFile holds it, a created one also when a missing directory is its
 // ancestor. A bridge host that has no LSP file watching (createWatchProgram,
-// tsserver) watches them so the events that dirty the project reach Go.
+// tsserver) watches them so the events that dirty the project reach Go. Each
+// is the name it was looked up under (sourceFS.spelling), not its path: the
+// host's watchers are named from it, as stock's are from a failed lookup.
 type LookupLocations struct {
 	Key                string
 	Files              []string
@@ -68,12 +70,12 @@ func (p *Project) LookupLocations() *LookupLocations {
 	var files, missingDirectories []string
 	seen.Range(func(path tspath.Path) bool {
 		if p.Program == nil || p.Program.GetSourceFileByPath(path) == nil {
-			files = append(files, string(path))
+			files = append(files, p.host.sourceFS.spelling(path))
 		}
 		return true
 	})
 	missing.Range(func(path tspath.Path) bool {
-		missingDirectories = append(missingDirectories, string(path))
+		missingDirectories = append(missingDirectories, p.host.sourceFS.spelling(path))
 		return true
 	})
 	slices.Sort(files)
