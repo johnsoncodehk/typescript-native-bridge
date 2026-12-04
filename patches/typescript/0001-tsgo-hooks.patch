@@ -338,7 +338,7 @@ index 04ca4db0fd..e1ed32c9eb 100644
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..123aa62ee4 100644
+index 4bcedabb7e..ad6f1419b0 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -63,6 +63,7 @@ import {
@@ -349,15 +349,16 @@ index 4bcedabb7e..123aa62ee4 100644
      ProgramUpdateLevel,
      ProjectReference,
      ResolutionCache,
-@@ -82,6 +83,7 @@ import {
+@@ -82,6 +83,8 @@ import {
      StringLiteralLike,
      sys,
      System,
 +    tnbNoteExternalFileChange,
++    tnbSessionHoldsText,
      toPath,
      toPath as ts_toPath,
      updateErrorForNoInputFiles,
-@@ -448,6 +450,16 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -448,6 +451,23 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      let reportFileChangeDetectedOnCreateProgram = false; // True if synchronizeProgram should report "File change detected..." when a new program is created
  
      const sourceFilesCache = new Map<string, HostFileInfo>(); // Cache that stores the source file and version info
@@ -371,10 +372,17 @@ index 4bcedabb7e..123aa62ee4 100644
 +    // external rewrite. Registration mirrors stock: same watchFilePath shape,
 +    // skipped when the file already has a watcher.
 +    const tnbSourceFileWatchers = new Map<Path, FileWatcher>();
++    // Nor do its files enter sourceFilesCache, so getSourceVersion had no
++    // version to answer and isProgramUptoDate failed for every file: each
++    // getProgram() with nothing changed built a new program
++    // (typescript-estree calls it for every linted file). The versions the
++    // program was built with are kept here; a change event marks the file
++    // (stock: nextSourceFileVersion sets version false).
++    let tnbProgramFiles: Map<Path, { fileName: string; version: string; changed?: true; }> | undefined;
      let missingFilePathsRequestedForRelease: Path[] | undefined; // These paths are held temporarily so that we can remove the entry from source file cache if the file is not tracked by missing files
      let hasChangedCompilerOptions = false; // True if the compiler options have changed between compilations
  
-@@ -516,6 +528,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -516,6 +536,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      compilerHost.getCurrentProgram = getCurrentProgram;
      compilerHost.writeLog = writeLog;
      compilerHost.getParsedCommandLine = getParsedCommandLine;
@@ -384,7 +392,7 @@ index 4bcedabb7e..123aa62ee4 100644
  
      // Cache for the module resolution
      const resolutionCache = createResolutionCache(
-@@ -562,6 +577,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -562,6 +585,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      function close() {
          clearInvalidateResolutionsOfFailedLookupLocations();
          resolutionCache.clear();
@@ -392,7 +400,7 @@ index 4bcedabb7e..123aa62ee4 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +722,24 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +730,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -402,7 +410,10 @@ index 4bcedabb7e..123aa62ee4 100644
 +        // front (stock watches each file getSourceFile returns) and release
 +        // the ones that left the program (stock's onReleaseOldSourceFile).
 +        const tnbFileNames = (builderProgram.getProgram() as Program & { getSourceFileNames?: () => readonly string[]; }).getSourceFileNames?.();
++        tnbProgramFiles = undefined;
 +        if (tnbFileNames) {
++            tnbProgramFiles = new Map();
++            for (const { resolvedPath, fileName, version } of builderProgram.getProgram().getSourceFiles()) tnbProgramFiles.set(resolvedPath, { fileName, version });
 +            const live = new Set<Path>();
 +            for (const fileName of tnbFileNames) {
 +                live.add(toPath(fileName));
@@ -417,7 +428,35 @@ index 4bcedabb7e..123aa62ee4 100644
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -1053,6 +1087,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +843,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     }
+ 
+     function nextSourceFileVersion(path: Path) {
++        const tnbFile = tnbProgramFiles?.get(path);
++        if (tnbFile) tnbFile.changed = true;
+         const hostSourceFile = sourceFilesCache.get(path);
+         if (hostSourceFile !== undefined) {
+             if (isFileMissingOnHost(hostSourceFile)) {
+@@ -811,6 +858,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     }
+ 
+     function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
++        if (tnbProgramFiles) {
++            // The thin program's version is Go's content hash, not the host
++            // text hash stock compares: a marked file is unchanged when its
++            // text is still the one Go holds.
++            const file = tnbProgramFiles.get(path);
++            if (file?.changed) {
++                const text = readFileWithCache(file.fileName);
++                if (text === undefined || !tnbSessionHoldsText(file.fileName, text)) return undefined;
++                file.changed = undefined;
++            }
++            return file?.version;
++        }
+         const hostSourceFile = sourceFilesCache.get(path);
+         if (!hostSourceFile) return undefined;
+         if (hostSourceFile.version) return hostSourceFile.version;
+@@ -1053,6 +1112,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -431,7 +470,7 @@ index 4bcedabb7e..123aa62ee4 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1061,6 +1102,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1061,6 +1127,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
              resolutionCache.invalidateResolutionOfFile(path);
          }
          nextSourceFileVersion(path);
@@ -445,6 +484,22 @@ index 4bcedabb7e..123aa62ee4 100644
  
          // Update the program
          scheduleProgramUpdate();
+@@ -1123,6 +1196,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+                     cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
+                 }
+                 nextSourceFileVersion(fileOrDirectoryPath);
++                // Stock's failed-lookup watchers re-resolve the imports a new
++                // or removed file affects. Resolution runs in Go, which knows
++                // the paths it probed: the event goes there, and since the
++                // bridge cannot tell which files it affects, every file of the
++                // program counts as changed.
++                if (tnbProgramFiles) {
++                    tnbNoteExternalFileChange(fileOrDirectory);
++                    tnbProgramFiles.clear();
++                }
+ 
+                 if (
+                     isIgnoredFileFromWildCardWatching({
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
 index aa578c7ed0..9e4f9a43fb 100644
 --- a/src/server/editorServices.ts
