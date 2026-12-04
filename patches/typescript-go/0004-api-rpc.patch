@@ -221,7 +221,7 @@ index 0917c385d6..9bb267e0b1 100644
 +	MethodIsTupleType                                       Method = "isTupleType"
 +	MethodIsDeclarationVisible                              Method = "isDeclarationVisible"
 +	MethodTryGetThisTypeAt                                  Method = "tryGetThisTypeAt"
-+	MethodIsValidPropertyAccessForCompletions               Method = "isValidPropertyAccessForCompletions"
++	MethodAreValidPropertyAccessesForCompletions            Method = "areValidPropertyAccessesForCompletions"
 +	MethodGetTypeArgumentConstraint                         Method = "getTypeArgumentConstraint"
 +	MethodGetExportsAndPropertiesOfModule                   Method = "getExportsAndPropertiesOfModule"
 +	MethodGetJsxIntrinsicTagNamesAt                         Method = "getJsxIntrinsicTagNamesAt"
@@ -229,7 +229,7 @@ index 0917c385d6..9bb267e0b1 100644
 +	MethodGetAccessibleSymbolChain                          Method = "getAccessibleSymbolChain"
 +	MethodGetContextualTypeForArgumentAtIndex               Method = "getContextualTypeForArgumentAtIndex"
 +	MethodGetContextualTypeForJsxAttribute                  Method = "getContextualTypeForJsxAttribute"
-+	MethodIsValidPropertyAccess                             Method = "isValidPropertyAccess"
++	MethodAreValidPropertyAccesses                          Method = "areValidPropertyAccesses"
 +	MethodGetCandidateSignaturesForStringLiteralCompletions Method = "getCandidateSignaturesForStringLiteralCompletions"
 +	MethodGetSymbolsOfParameterPropertyDeclaration          Method = "getSymbolsOfParameterPropertyDeclaration"
 +	MethodGetAwaitedType                                    Method = "getAwaitedType"
@@ -644,7 +644,7 @@ index 0917c385d6..9bb267e0b1 100644
 +	MethodIsTupleType:                                       unmarshallerFor[CheckerTypeParams],
 +	MethodIsDeclarationVisible:                              unmarshallerFor[CheckerNodeParams],
 +	MethodTryGetThisTypeAt:                                  unmarshallerFor[TryGetThisTypeAtParams],
-+	MethodIsValidPropertyAccessForCompletions:               unmarshallerFor[IsValidPropertyAccessForCompletionsParams],
++	MethodAreValidPropertyAccessesForCompletions:            unmarshallerFor[AreValidPropertyAccessesForCompletionsParams],
 +	MethodGetTypeArgumentConstraint:                         unmarshallerFor[CheckerNodeParams],
 +	MethodGetExportsAndPropertiesOfModule:                   unmarshallerFor[CheckerSymbolParams],
 +	MethodGetJsxIntrinsicTagNamesAt:                         unmarshallerFor[CheckerNodeParams],
@@ -652,7 +652,7 @@ index 0917c385d6..9bb267e0b1 100644
 +	MethodGetAccessibleSymbolChain:                          unmarshallerFor[GetAccessibleSymbolChainParams],
 +	MethodGetContextualTypeForArgumentAtIndex:               unmarshallerFor[GetContextualTypeForArgumentAtIndexParams],
 +	MethodGetContextualTypeForJsxAttribute:                  unmarshallerFor[CheckerNodeParams],
-+	MethodIsValidPropertyAccess:                             unmarshallerFor[IsValidPropertyAccessParams],
++	MethodAreValidPropertyAccesses:                          unmarshallerFor[AreValidPropertyAccessesParams],
 +	MethodGetCandidateSignaturesForStringLiteralCompletions: unmarshallerFor[GetCandidateSignaturesForStringLiteralCompletionsParams],
 +	MethodGetSymbolsOfParameterPropertyDeclaration:          unmarshallerFor[GetSymbolsOfParameterPropertyDeclarationParams],
 +	MethodGetAwaitedType:                                    unmarshallerFor[CheckerTypeParams],
@@ -1348,8 +1348,8 @@ index 7e29c44b6f..b1217678a0 100644
 +		return s.handleIsDeclarationVisible(ctx, parsed.(*CheckerNodeParams))
 +	case string(MethodTryGetThisTypeAt):
 +		return s.handleTryGetThisTypeAt(ctx, parsed.(*TryGetThisTypeAtParams))
-+	case string(MethodIsValidPropertyAccessForCompletions):
-+		return s.handleIsValidPropertyAccessForCompletions(ctx, parsed.(*IsValidPropertyAccessForCompletionsParams))
++	case string(MethodAreValidPropertyAccessesForCompletions):
++		return s.handleAreValidPropertyAccessesForCompletions(ctx, parsed.(*AreValidPropertyAccessesForCompletionsParams))
 +	case string(MethodGetTypeArgumentConstraint):
 +		return s.handleGetTypeArgumentConstraint(ctx, parsed.(*CheckerNodeParams))
 +	case string(MethodGetExportsAndPropertiesOfModule):
@@ -1364,8 +1364,8 @@ index 7e29c44b6f..b1217678a0 100644
 +		return s.handleGetContextualTypeForArgumentAtIndex(ctx, parsed.(*GetContextualTypeForArgumentAtIndexParams))
 +	case string(MethodGetContextualTypeForJsxAttribute):
 +		return s.handleGetContextualTypeForJsxAttribute(ctx, parsed.(*CheckerNodeParams))
-+	case string(MethodIsValidPropertyAccess):
-+		return s.handleIsValidPropertyAccess(ctx, parsed.(*IsValidPropertyAccessParams))
++	case string(MethodAreValidPropertyAccesses):
++		return s.handleAreValidPropertyAccesses(ctx, parsed.(*AreValidPropertyAccessesParams))
 +	case string(MethodGetCandidateSignaturesForStringLiteralCompletions):
 +		return s.handleGetCandidateSignaturesForStringLiteralCompletions(ctx, parsed.(*GetCandidateSignaturesForStringLiteralCompletionsParams))
 +	case string(MethodGetSymbolsOfParameterPropertyDeclaration):
