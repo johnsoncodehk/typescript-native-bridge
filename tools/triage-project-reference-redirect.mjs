@@ -15,6 +15,13 @@
  * one with it (tsserver's shape: sources), and one with it under an explicit
  * disableSourceOfProjectReferenceRedirect (declarations).
  *
+ * Issue #86: the referenced source may carry a host-registered extra
+ * extension. The `.foo` cell builds both projects with a solution builder set
+ * up the way runTsc (vue-tsc's driver) sets up tsc, and the app must read the
+ * `greet.foo.d.ts` the lib build wrote. TNB named that output `greet.foo`
+ * (tsgo's ChangeExtension keeps an extension it does not know), redirected
+ * the source to itself and reported TS6305.
+ *
  * Stock side: STOCK_TYPESCRIPT_PATH, else derived from STOCK_TSSERVER_PATH
  * (CI), else /tmp/stock-ts-p3/package/lib/typescript.js.
  * Exit: 0 = PASS, 1 = FAIL.
@@ -76,6 +83,54 @@ if (process.argv[2] === '--child') {
 	process.exit(0);
 }
 
+// Child: tsc -b the way runTsc (@volar/typescript, vue-tsc's driver) runs it.
+// Its extension edits are applied to typescript.js — the extension joins the
+// TS extension tables, changeExtension names its outputs `name.ext.d.ts` —
+// and its language plugin's module resolution is stood in for by a resolver
+// that answers the literal host file once stock's lookup misses.
+if (process.argv[2] === '--solution-builder') {
+	const [, , , tsArg, dir, ext] = process.argv;
+	const { Module } = await import('node:module');
+	// Compiled in place of the module, so take the path require() would load
+	// it from: the bundle finds its package (package.json, vendor/, native/)
+	// relative to its own real location, as the sibling cells' require does.
+	const tsPath = fs.realpathSync(tsArg);
+	let text = fs.readFileSync(tsPath, 'utf8');
+	const edit = (search, replace) => {
+		const next = text.replace(search, replace);
+		if (next === text) throw new Error(`runTsc edit no longer applies: ${search}`);
+		text = next;
+	};
+	for (const table of ['supportedTSExtensions', 'supportedJSExtensions', 'allSupportedExtensions']) {
+		edit(new RegExp(`${table} = .*(?=;)`), s => `${s}.map((group, i) => i === 0 ? group.splice(0, 0, "${ext}") && group : group)`);
+	}
+	edit(/function changeExtension\(/, s => `function changeExtension(path, newExtension) {
+	return path.endsWith("${ext}") ? path + newExtension : _changeExtension(path, newExtension);
+}
+${s.replace('changeExtension', '_changeExtension')}`);
+	const m = new Module(tsPath);
+	m.filename = tsPath;
+	m.paths = Module._nodeModulePaths(path.dirname(tsPath));
+	m._compile(text, tsPath);
+	const ts = m.exports;
+	const diagnostics = [];
+	const host = ts.createSolutionBuilderHost(ts.sys, undefined, d => diagnostics.push(ts.flattenDiagnosticMessageText(d.messageText, '\n')), () => {});
+	host.resolveModuleNameLiterals = (literals, containingFile, _redirect, options) => literals.map(({ text: name }) => {
+		const result = ts.resolveModuleName(name, containingFile, options, ts.sys);
+		const literal = path.resolve(path.dirname(containingFile), name);
+		return !result.resolvedModule && name.endsWith(ext) && ts.sys.fileExists(literal)
+			? { resolvedModule: { resolvedFileName: literal, extension: ts.Extension.Ts, isExternalLibraryImport: false } }
+			: result;
+	});
+	const files = [];
+	host.afterProgramEmitAndDiagnostics = program => files.push(...program.getSourceFiles().map(f => f.fileName));
+	ts.createSolutionBuilder(host, [path.join(dir, 'app', 'tsconfig.json')], {}).build();
+	console.log(JSON.stringify(diagnostics.length ? diagnostics : relFiles(dir, files)));
+	process.exit(0);
+}
+
+const extraExtension = '.foo';
+const extraExtensionCell = `solution builder (${extraExtension} source)`;
 // cell → files of stock's app program (the fixture's contract with stock).
 const cells = {
 	'tsc -p': ['app/src/main.ts', 'dist/lib/greet.d.ts'],
@@ -85,26 +140,28 @@ const cells = {
 	'ls-plain': ['app/src/main.ts', 'dist/lib/greet.d.ts'],
 	'ls-redirect': ['app/src/main.ts', 'lib/src/greet.ts'],
 	'ls-redirect-disabled': ['app/src/main.ts', 'dist/lib/greet.d.ts'],
+	[extraExtensionCell]: ['app/src/main.ts', 'dist/lib/greet.foo.d.ts', 'lib/src/greet.foo'],
 };
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-project-reference-redirect-')));
 function fixture(cell, side) {
 	const dir = path.join(root, `${cell.replace(/\W+/g, '-')}-${side}`);
+	const [source, specifier] = cell === extraExtensionCell ? [`greet${extraExtension}`, `greet${extraExtension}`] : ['greet.ts', 'greet'];
 	const compilerOptions = name => ({
 		composite: true, emitDeclarationOnly: true, outDir: `../dist/${name}`, tsBuildInfoFile: `../dist/${name}.tsbuildinfo`, rootDir: 'src',
 		module: 'ESNext', moduleResolution: 'Bundler', target: 'ES2022', strict: true, types: [],
 	});
 	const files = {
 		'lib/tsconfig.json': { compilerOptions: compilerOptions('lib'), include: ['src'] },
-		'lib/src/greet.ts': 'export function greet(name: string): string {\n\treturn `Hello, ${name}`;\n}\n',
+		[`lib/src/${source}`]: 'export function greet(name: string): string {\n\treturn `Hello, ${name}`;\n}\n',
 		'app/tsconfig.json': {
 			compilerOptions: { ...compilerOptions('app'), ...cell === 'ls-redirect-disabled' ? { disableSourceOfProjectReferenceRedirect: true } : {} },
 			include: ['src'],
 			references: [{ path: '../lib' }],
 		},
-		'app/src/main.ts': "import { greet } from '../../lib/src/greet';\n\nexport const message: string = greet('world');\n",
+		'app/src/main.ts': `import { greet } from '../../lib/src/${specifier}';\n\nexport const message: string = greet('world');\n`,
 		// tsc -b emits it; every other cell reads the already-built upstream.
-		...cell === 'tsc -b' ? {} : { 'dist/lib/greet.d.ts': 'export declare function greet(name: string): string;\n' },
+		...cell === 'tsc -b' || cell === extraExtensionCell ? {} : { 'dist/lib/greet.d.ts': 'export declare function greet(name: string): string;\n' },
 	};
 	for (const [rel, content] of Object.entries(files)) {
 		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -120,6 +177,8 @@ function run(tsPath, cell, side) {
 		? spawnSync(process.execPath, [tsc, '-p', path.join(dir, 'app', 'tsconfig.json'), '--listFilesOnly'], { encoding: 'utf8', env })
 		: cell === 'tsc -b'
 		? spawnSync(process.execPath, [tsc, '-b', path.join(dir, 'app', 'tsconfig.json'), '--listFiles'], { encoding: 'utf8', env })
+		: cell === extraExtensionCell
+		? spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--solution-builder', tsPath, dir, extraExtension], { encoding: 'utf8', env })
 		: spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir, cell], { encoding: 'utf8', env });
 	if (r.status !== 0) return `exit ${r.status ?? r.signal}: ${(r.stdout + r.stderr).slice(-500)}`;
 	if (cell.startsWith('tsc')) return JSON.stringify(relFiles(dir, r.stdout.split('\n').map(l => l.trim())));

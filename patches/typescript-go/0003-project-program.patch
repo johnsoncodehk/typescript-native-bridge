@@ -395,12 +395,24 @@ index 52400dc2b9..29afc19574 100644
  	}
  }
 diff --git a/internal/outputpaths/outputpaths.go b/internal/outputpaths/outputpaths.go
-index 09d977e6f5..f1aae2d1ec 100644
+index 09d977e6f5..688d8125b4 100644
 --- a/internal/outputpaths/outputpaths.go
 +++ b/internal/outputpaths/outputpaths.go
-@@ -102,7 +102,7 @@ func GetOutputDeclarationFileNameWorker(inputFileName string, options *core.Comp
+@@ -89,7 +89,7 @@ func GetOutputJSFileName(inputFileName string, options *core.CompilerOptions, ho
+ }
+ 
+ func GetOutputJSFileNameWorker(inputFileName string, options *core.CompilerOptions, host OutputPathsHost) string {
+-	return tspath.ChangeExtension(
++	return changeToOutputExtension(
+ 		getOutputPathWithoutChangingExtension(inputFileName, options.OutDir, host),
+ 		GetOutputExtension(inputFileName, options.Jsx),
+ 	)
+@@ -100,9 +100,9 @@ func GetOutputDeclarationFileNameWorker(inputFileName string, options *core.Comp
+ 	if len(dir) == 0 {
+ 		dir = options.OutDir
  	}
- 	return tspath.ChangeExtension(
+-	return tspath.ChangeExtension(
++	return changeToOutputExtension(
  		getOutputPathWithoutChangingExtension(inputFileName, dir, host),
 -		tspath.GetDeclarationEmitExtensionForPath(inputFileName),
 +		declarationEmitExtensionForPath(inputFileName),
