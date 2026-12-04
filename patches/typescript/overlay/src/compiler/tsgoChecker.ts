@@ -843,7 +843,7 @@ type SteadySyncParams = {
 };
 /** The one-shot half: consumed by the send that carries it. */
 /** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
-type DiskFileChanges = { changed?: string[]; deleted?: string[] };
+type DiskFileChanges = { changed?: string[]; created?: string[]; deleted?: string[] };
 type SyncDelta = {
     openFilesWithContent?: any[];
     fileChanges?: DiskFileChanges;
@@ -1148,6 +1148,17 @@ export function tnbNoteExternalFileChange(fileName: string): void {
 }
 
 /**
+ * Paths a watch event reported under a directory Go's program build found
+ * missing, for the next updateSnapshot's fileChanges.created. Go's
+ * markFilesChanged dirties a project for a created path under one of its
+ * missing directories, but for a changed one only when the build probed that
+ * very path — and a resolver that found `node_modules` missing never probed
+ * the package files `npm install` then writes there.
+ * Process-global: it mirrors the shared tsgo session's disk view.
+ */
+const _pendingCreatedPaths: Set<string> = tnbBridgeProcessState().pendingCreatedPaths ??= new Set();
+
+/**
  * Drain the external-change signals. Both updateSnapshot sites call it: the
  * createTsgoProgram collect, and pushHostOverlayToTsgo for a reused thin
  * program — tsserver's steady state (issue #74: __tnbIsProgramUptoDate keeps
@@ -1155,8 +1166,10 @@ export function tnbNoteExternalFileChange(fileName: string): void {
  * host==disk rewrite would otherwise never reach Go). The disk half of the
  * rule is diskFileChanges.
  */
-function drainExternalFileChanges(): { drained: Set<string>; fileChanges: DiskFileChanges | undefined; } | undefined {
-    if (_pendingExternalChangePaths.size === 0) return undefined;
+function drainExternalFileChanges(): { drained: Set<string> | undefined; fileChanges: DiskFileChanges | undefined; } | undefined {
+    if (_pendingExternalChangePaths.size === 0 && _pendingCreatedPaths.size === 0) return undefined;
+    const created = _pendingCreatedPaths.size > 0 ? [..._pendingCreatedPaths] : undefined;
+    _pendingCreatedPaths.clear();
     const drained = new Set(_pendingExternalChangePaths);
     _pendingExternalChangePaths.clear();
     for (const f of drained) {
@@ -1167,7 +1180,11 @@ function drainExternalFileChanges(): { drained: Set<string>; fileChanges: DiskFi
         // the next materialization re-reads host/disk like Go does.
         if (isStableHostSfPath(f)) _hostSfStableGlobal.delete(f);
     }
-    return { drained, fileChanges: diskFileChanges(drained) };
+    const fileChanges = diskFileChanges(drained);
+    return {
+        drained: drained.size > 0 ? drained : undefined,
+        fileChanges: created ? { ...fileChanges, created } : fileChanges,
+    };
 }
 
 /**
@@ -1244,6 +1261,109 @@ export function tnbSessionHoldsText(configFilePath: string, fileName: string, te
         if (st && diskStamp(st) === stamp) return readDiskText(f) === text;
     }
     return _projectCache.get(configFilePath)?.program.getSourceFile(toTsgoFileName(f))?.text === text;
+}
+
+/** What a host gives the lookup watch of its thin programs (createTnbLookupWatch). @internal */
+export interface TnbLookupWatchHost {
+    /** The resolution cache's rootDirForResolution: stock watches the lookups under it from the root down. */
+    rootDirForResolution: string;
+    getCurrentDirectory(): string;
+    toPath(fileName: string): Path;
+    realpath?(path: string): string;
+    preferNonRecursiveWatch: boolean | undefined;
+    watchDirectoryOfFailedLookupLocation(directory: string, cb: ts.DirectoryWatcherCallback, flags: ts.WatchDirectoryFlags): ts.FileWatcher;
+    /** A lookup event went to Go: the host's program is out of date. */
+    onLookupChange(fileOrDirectory: string, fileOrDirectoryPath: Path): void;
+}
+
+/** A host's lookup watch (createTnbLookupWatch). @internal */
+export interface TnbLookupWatch {
+    /** Re-read the config's lookup locations from its current Go program and move the watchers to them. */
+    update(configFilePath: string): void;
+    close(): void;
+}
+
+/**
+ * Directory watchers on the lookups of Go's build of a program that failed —
+ * a looked-up path not on disk, a directory the build found missing. Stock's
+ * resolution cache watches each resolution's failed lookups; resolution runs
+ * in Go, so a thin program gives its host none, and a missing import created
+ * later, or a package installed during watch, never reached Go (TS2307
+ * stayed). The directories are chosen by stock's own rule
+ * (getDirectoryToWatchFailedLookupLocation; a symlinked package watched where
+ * it is linked, as setDirectoryWatcher does), config wildcard directories
+ * included as in stock: a package written into a node_modules the wildcard
+ * watch covers lands before that watch has a watcher in the new directory. A
+ * looked-up path that exists (a package.json read, a symlinked file's other
+ * name) gets no watcher of its own, as a failed lookup would, but an event on
+ * it reaches Go like any lookup. An event goes to Go only for a path that
+ * dirties the project there (markFilesChanged: a looked-up path is `changed`,
+ * one under a missing directory `created`), so other files written in a
+ * watched directory cost nothing.
+ *
+ * @internal
+ */
+export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
+    const rootDir = ts.getRootDirectoryOfResolutionCache(host.rootDirForResolution, host.getCurrentDirectory);
+    const rootPath = host.toPath(rootDir);
+    const rootPathComponents = ts.getPathComponents(rootPath);
+    const isRootWatchable = ts.canWatchDirectoryOrFile(rootPathComponents);
+    const watchers = new Map<string, ts.FileWatcher>();
+    let files = new Set<Path>();
+    let missingDirectories = new Set<Path>();
+    const isUnderMissingDirectory = (path: Path): boolean => {
+        for (let p = path; ; p = ts.getDirectoryPath(p)) {
+            if (missingDirectories.has(p)) return true;
+            if (ts.getDirectoryPath(p) === p) return false;
+        }
+    };
+    const onEvent = (fileOrDirectory: string) => {
+        const path = host.toPath(fileOrDirectory);
+        if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
+        else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
+        else return;
+        host.onLookupChange(fileOrDirectory, path);
+    };
+    return {
+        update(configFilePath) {
+            const locations = _projectCache.get(configFilePath)!.program.getLookupLocations();
+            files = new Set(locations.files.map((f: string) => host.toPath(wireFileNameToHost(f))));
+            missingDirectories = new Set(locations.missingDirectories.map((d: string) => host.toPath(wireFileNameToHost(d))));
+            const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
+            const symlinked = new Map<Path, boolean>();
+            for (const location of [...files, ...missingDirectories]) {
+                if (files.has(location) && nodeFs().existsSync(location)) continue;
+                const toWatch = ts.getDirectoryToWatchFailedLookupLocation(location, location, rootDir, rootPath, rootPathComponents, isRootWatchable, host.getCurrentDirectory, host.preferNonRecursiveWatch);
+                if (!toWatch) continue;
+                let { dir, dirPath } = toWatch;
+                const { nonRecursive, packageDir, packageDirPath } = toWatch;
+                if (packageDir && packageDirPath && host.realpath) {
+                    let isSymlink = symlinked.get(packageDirPath);
+                    if (isSymlink === undefined) {
+                        const real = host.realpath(packageDir);
+                        symlinked.set(packageDirPath, isSymlink = real !== packageDir && host.toPath(real) !== packageDirPath);
+                    }
+                    if (isSymlink) {
+                        dir = packageDir;
+                        dirPath = packageDirPath;
+                    }
+                }
+                wanted.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
+            }
+            watchers.forEach((watcher, key) => {
+                if (wanted.has(key)) return;
+                watcher.close();
+                watchers.delete(key);
+            });
+            wanted.forEach(({ dir, nonRecursive }, key) => {
+                if (!watchers.has(key)) watchers.set(key, host.watchDirectoryOfFailedLookupLocation(dir, onEvent, nonRecursive ? ts.WatchDirectoryFlags.None : ts.WatchDirectoryFlags.Recursive));
+            });
+        },
+        close() {
+            watchers.forEach(watcher => watcher.close());
+            watchers.clear();
+        },
+    };
 }
 
 function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): string[] {

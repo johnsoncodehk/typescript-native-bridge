@@ -1994,6 +1994,23 @@ func (s *Session) handleGetMissingFilePaths(ctx context.Context, params *GetProg
 	return program.MissingFilePaths(), nil
 }
 
+// handleGetLookupLocations returns what the project's program build probed
+// without the program holding it, and the directories it found missing
+// (Project.LookupLocations): a host with no LSP file watching watches them so
+// a created import target or an installed package reaches Go.
+func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetProgramInfoParams) (*LookupLocationsResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	proj, err := sd.getProject(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	files, missingDirectories := proj.LookupLocations()
+	return &LookupLocationsResponse{Files: files, MissingDirectories: missingDirectories}, nil
+}
+
 // handleGetFileIncludeReasons returns the stock-shaped include reasons for
 // every program file (tsc --explainFiles, FAR non-module references,
 // module-specifier reuse). Payload DTOs come from

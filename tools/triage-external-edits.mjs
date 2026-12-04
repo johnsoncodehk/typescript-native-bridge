@@ -38,8 +38,10 @@
  *               (typescript-estree fires one for every file it lints first),
  *               and after a touch that moves only the mtime (a no-op save),
  *               keeps the program like stock; a file created under the
- *               config's directory that an import was missing, and a content
- *               edit, still rebuild.
+ *               config's directory that an import was missing, a content
+ *               edit, a missing import created outside the config's
+ *               directory and a package installed into a missing
+ *               node_modules (stock's failed-lookup watchers) still rebuild.
  *   - hosttext: a CompilerHost serving its own text for an on-disk file,
  *               nothing on disk moving — pins the accepted boundary
  *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
@@ -572,15 +574,21 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const ts = createRequire(import.meta.url)(process.argv[2]);
-const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-reuse-')));
-fs.mkdirSync(path.join(dir, 'src'));
+// Deep enough that stock watches the lookups next to it (canWatchDirectoryOrFile).
+const dir = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-reuse-'))), 'w', 'app');
+fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
 const a = path.join(dir, 'src', 'a.ts'), data = path.join(dir, 'src', 'data.json');
 fs.writeFileSync(a, 'export const a: number = 1;\\n');
 fs.writeFileSync(path.join(dir, 'src', 'main.ts'), "import { a } from './a';\\nimport data from './data.json';\\nexport const n: number = a + data.x;\\n");
+// A missing import outside the config's directory, and a missing package.
+const outside = path.join(dir, '..', 'lib');
+fs.mkdirSync(outside);
+fs.writeFileSync(path.join(dir, 'src', 'out.ts'), "import { o } from '../../lib/o';\\nexport const m: number = o;\\n");
+fs.writeFileSync(path.join(dir, 'src', 'use.ts'), "import { p } from 'pkg';\\nexport const q: number = p;\\n");
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, module: 'esnext', moduleResolution: 'bundler', resolveJsonModule: true, types: [] }, include: ['src'] }));
 // Aged past the bridge's disk-stamp ordering window, as a linted checkout is.
 const aged = new Date(Date.now() - 60_000);
-for (const f of [a, path.join(dir, 'src', 'main.ts'), path.join(dir, 'tsconfig.json')]) fs.utimesSync(f, aged, aged);
+for (const f of [a, path.join(dir, 'src', 'main.ts'), path.join(dir, 'src', 'out.ts'), path.join(dir, 'src', 'use.ts'), path.join(dir, 'tsconfig.json')]) fs.utimesSync(f, aged, aged);
 const fileWatchers = new Map(), dirWatchers = [];
 let pending;
 const sys = { ...ts.sys,
@@ -606,12 +614,25 @@ const touched = new Date();
 fs.utimesSync(a, touched, touched);
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, touched);
 stage('touch');
+// What a directory watcher reports for a new entry: each watcher of its
+// directory, or of an ancestor recursively, fires once.
+const created = (p) => { for (const [d, cb, recursive] of dirWatchers) if (p.startsWith(d + path.sep) && (recursive || path.dirname(p) === d)) cb(p); };
 fs.writeFileSync(data, '{ "x": 1 }');
-for (const [d, cb, recursive] of dirWatchers) if (data.startsWith(d + path.sep) && (recursive || path.dirname(data) === d)) cb(data);
+created(data);
 stage('created-import');
 fs.writeFileSync(a, "export const a: number = 'x';\\n");
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, new Date());
 stage('edit');
+fs.writeFileSync(path.join(outside, 'o.ts'), 'export const o = 1;\\n');
+created(path.join(outside, 'o.ts'));
+stage('created-outside-import');
+// npm install during watch: node_modules did not exist.
+const pkg = path.join(dir, 'node_modules', 'pkg');
+fs.mkdirSync(pkg, { recursive: true });
+fs.writeFileSync(path.join(pkg, 'package.json'), '{ "name": "pkg", "types": "index.d.ts" }');
+fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare const p: number;\\n');
+for (const p of [path.dirname(pkg), pkg, path.join(pkg, 'package.json'), path.join(pkg, 'index.d.ts')]) created(p);
+stage('installed-package');
 `;
 
 function runWatchreuseCase() {
@@ -622,14 +643,14 @@ function runWatchreuseCase() {
 	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
 	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
 	const tnb = parse(outTnb), stock = parse(outStock);
-	const expected = { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt"]', edit: '["rebuilt",2322]' };
+	const expected = { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt",2307,2307]', edit: '["rebuilt",2307,2307,2322]', 'created-outside-import': '["rebuilt",2307,2322]', 'installed-package': '["rebuilt",2322]' };
 	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
 		return fail('watchreuse', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
 	}
 	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
 		return fail('watchreuse', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 	}
-	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import and an edit, stock-identical)');
+	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import, an edit, a created import outside the config directory and an installed package, stock-identical)');
 	return true;
 }
 
