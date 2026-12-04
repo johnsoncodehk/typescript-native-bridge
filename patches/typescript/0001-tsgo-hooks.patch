@@ -676,9 +676,27 @@ index 8635d543cd..99cad4cab8 100644
      }
  
 diff --git a/src/server/session.ts b/src/server/session.ts
-index 56331182c0..78ee2a7380 100644
+index 56331182c0..2a978c35cb 100644
 --- a/src/server/session.ts
 +++ b/src/server/session.ts
+@@ -2139,7 +2139,7 @@ export class Session<TMessage = string> implements EventSender {
+         else {
+             const scriptInfo = getScriptInfoEnsuringProjectsUptoDate ?
+                 this.projectService.getScriptInfoEnsuringProjectsUptoDate(args.file) :
+-                this.projectService.getScriptInfo(args.file);
++                this.projectService.getScriptInfoOfProgramFile(toNormalizedPath(args.file));
+             if (!scriptInfo) {
+                 if (ignoreNoProjectError) return emptyArray;
+                 this.projectService.logErrorForScriptInfoNotFound(args.file);
+@@ -2308,7 +2308,7 @@ export class Session<TMessage = string> implements EventSender {
+     }
+ 
+     private getPositionInFile(args: protocol.Location & { position?: number; }, file: NormalizedPath): number {
+-        const scriptInfo = this.projectService.getScriptInfoForNormalizedPath(file)!;
++        const scriptInfo = this.projectService.getScriptInfoOfProgramFile(file)!;
+         return this.getPosition(args, scriptInfo);
+     }
+ 
 @@ -3324,7 +3324,7 @@ export class Session<TMessage = string> implements EventSender {
  
      private getScriptInfoFromProjectService(file: string) {
