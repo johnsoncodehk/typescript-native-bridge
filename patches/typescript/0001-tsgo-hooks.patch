@@ -186,7 +186,7 @@ index 625a64e266..c3e7504f11 100644
          }
  
 diff --git a/src/compiler/checker.ts b/src/compiler/checker.ts
-index 0567712f11..f5ed206acf 100644
+index 0567712f11..78e8a1bcd4 100644
 --- a/src/compiler/checker.ts
 +++ b/src/compiler/checker.ts
 @@ -1166,8 +1166,16 @@ const enum ReferenceHint {
@@ -208,6 +208,21 @@ index 0567712f11..f5ed206acf 100644
  let nextMergeId = 1;
  let nextFlowId = 1;
  
+@@ -1793,6 +1801,14 @@ export function createTypeChecker(host: TypeCheckerHost): TypeChecker {
+             const node = getParseTreeNode(nodeIn, isPropertyAccessExpression);
+             return !!node && isValidPropertyAccessForCompletions(node, type, property);
+         },
++        filterValidPropertyAccesses: (nodeIn, symbols) => {
++            const node = getParseTreeNode(nodeIn, isPropertyAccessOrQualifiedNameOrImportTypeNode);
++            return node ? filter(symbols, symbol => isValidPropertyAccess(node, escapeLeadingUnderscores(symbol.name))) : [];
++        },
++        filterValidPropertyAccessesForCompletions: (nodeIn, type, properties) => {
++            const node = getParseTreeNode(nodeIn, isPropertyAccessExpression);
++            return node ? filter(properties, property => isValidPropertyAccessForCompletions(node, type, property)) : [];
++        },
+         getSignatureFromDeclaration: declarationIn => {
+             const declaration = getParseTreeNode(declarationIn, isFunctionLike);
+             return declaration ? getSignatureFromDeclaration(declaration) : undefined;
 diff --git a/src/compiler/moduleSpecifiers.ts b/src/compiler/moduleSpecifiers.ts
 index 8860677e6c..bd7d001556 100644
 --- a/src/compiler/moduleSpecifiers.ts
@@ -337,6 +352,30 @@ index 04ca4db0fd..e1ed32c9eb 100644
      ) {
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
+diff --git a/src/compiler/types.ts b/src/compiler/types.ts
+index 4d8d22afb5..f8f886a241 100644
+--- a/src/compiler/types.ts
++++ b/src/compiler/types.ts
+@@ -5260,6 +5260,19 @@ export interface TypeChecker {
+      * @internal
+      */
+     isValidPropertyAccessForCompletions(node: PropertyAccessExpression | ImportTypeNode | QualifiedName, type: Type, property: Symbol): boolean;
++    /**
++     * The members of `symbols` whose names `isValidPropertyAccess` accepts at `node`, in order.
++     * One call for a whole member list: under the tsgo bridge each checker call is a round trip.
++     *
++     * @internal
++     */
++    filterValidPropertyAccesses(node: PropertyAccessExpression | QualifiedName | ImportTypeNode, symbols: readonly Symbol[]): Symbol[];
++    /**
++     * The members of `properties` that `isValidPropertyAccessForCompletions` accepts, in order.
++     *
++     * @internal
++     */
++    filterValidPropertyAccessesForCompletions(node: PropertyAccessExpression | ImportTypeNode | QualifiedName, type: Type, properties: readonly Symbol[]): Symbol[];
+     /** Follow all aliases to get the original symbol. */
+     getAliasedSymbol(symbol: Symbol): Symbol;
+     /** Follow a *single* alias to get the immediately aliased symbol. */
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
 index 4bcedabb7e..b566022ffb 100644
 --- a/src/compiler/watchPublic.ts
@@ -830,7 +869,7 @@ index 6034c9dfc3..0c9a6178db 100644
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
 diff --git a/src/services/completions.ts b/src/services/completions.ts
-index 28d29136da..7c09c91d2e 100644
+index 28d29136da..a895d7a907 100644
 --- a/src/services/completions.ts
 +++ b/src/services/completions.ts
 @@ -175,6 +175,7 @@ import {
@@ -1062,7 +1101,50 @@ index 28d29136da..7c09c91d2e 100644
      const seenPropertySymbols = new Set<SymbolId>();
      const isTypeOnlyLocation = isTypeOnlyCompletion();
      const getModuleSpecifierResolutionHost = memoizeOne((isFromPackageJson: boolean) => {
-@@ -4028,13 +4103,29 @@ function getCompletionData(
+@@ -3727,7 +3802,8 @@ function getCompletionData(
+                     // Extract module or enum members
+                     const exportedSymbols = typeChecker.getExportsOfModule(symbol);
+                     Debug.assertEachIsDefined(exportedSymbols, "getExportsOfModule() should all be defined");
+-                    const isValidValueAccess = (symbol: Symbol) => typeChecker.isValidPropertyAccess(isImportType ? node as ImportTypeNode : (node.parent as PropertyAccessExpression), symbol.name);
++                    let validValueAccesses: Set<Symbol> | undefined;
++                    const isValidValueAccess = (symbol: Symbol) => (validValueAccesses ??= new Set(typeChecker.filterValidPropertyAccesses(isImportType ? node as ImportTypeNode : (node.parent as PropertyAccessExpression), exportedSymbols))).has(symbol);
+                     const isValidTypeAccess = (symbol: Symbol) => symbolCanBeReferencedAtTypeLocation(symbol, typeChecker);
+                     const isValidAccess: (symbol: Symbol) => boolean = isNamespaceName
+                         // At `namespace N.M/**/`, if this is the only declaration of `M`, don't include `M` as a completion.
+@@ -3812,10 +3888,8 @@ function getCompletionData(
+ 
+         const propertyAccess = node.kind === SyntaxKind.ImportType ? node as ImportTypeNode : node.parent as PropertyAccessExpression | QualifiedName;
+         if (inCheckedFile) {
+-            for (const symbol of type.getApparentProperties()) {
+-                if (typeChecker.isValidPropertyAccessForCompletions(propertyAccess, type, symbol)) {
+-                    addPropertySymbol(symbol, /*insertAwait*/ false, insertQuestionDot);
+-                }
++            for (const symbol of typeChecker.filterValidPropertyAccessesForCompletions(propertyAccess, type, type.getApparentProperties())) {
++                addPropertySymbol(symbol, /*insertAwait*/ false, insertQuestionDot);
+             }
+         }
+         else {
+@@ -3824,16 +3898,14 @@ function getCompletionData(
+             // each individual type has. This is because we're going to add all identifiers
+             // anyways. So we might as well elevate the members that were at least part
+             // of the individual types to a higher status since we know what they are.
+-            symbols.push(...filter(getPropertiesForCompletion(type, typeChecker), s => typeChecker.isValidPropertyAccessForCompletions(propertyAccess, type, s)));
++            symbols.push(...typeChecker.filterValidPropertyAccessesForCompletions(propertyAccess, type, getPropertiesForCompletion(type, typeChecker)));
+         }
+ 
+         if (insertAwait && preferences.includeCompletionsWithInsertText) {
+             const promiseType = typeChecker.getPromisedTypeOfPromise(type);
+             if (promiseType) {
+-                for (const symbol of promiseType.getApparentProperties()) {
+-                    if (typeChecker.isValidPropertyAccessForCompletions(propertyAccess, promiseType, symbol)) {
+-                        addPropertySymbol(symbol, /*insertAwait*/ true, insertQuestionDot);
+-                    }
++                for (const symbol of typeChecker.filterValidPropertyAccessesForCompletions(propertyAccess, promiseType, promiseType.getApparentProperties())) {
++                    addPropertySymbol(symbol, /*insertAwait*/ true, insertQuestionDot);
+                 }
+             }
+         }
+@@ -4028,13 +4100,29 @@ function getCompletionData(
  
          symbols = concatenate(symbols, typeChecker.getSymbolsInScope(scopeNode, symbolMeanings));
          Debug.assertEachIsDefined(symbols, "getSymbolsInScope() should all be defined");
@@ -1093,7 +1175,7 @@ index 28d29136da..7c09c91d2e 100644
              }
              if (typeOnlyAliasNeedsPromotion && !(symbol.flags & SymbolFlags.Value)) {
                  const typeOnlyAliasDeclaration = symbol.declarations && find(symbol.declarations, isTypeOnlyImportDeclaration);
-@@ -4161,11 +4252,74 @@ function getCompletionData(
+@@ -4161,11 +4249,74 @@ function getCompletionData(
          const exportInfo = getExportInfoMap(sourceFile, host, program, preferences, cancellationToken);
          const packageJsonAutoImportProvider = host.getPackageJsonAutoImportProvider?.();
          const packageJsonFilter = detailsEntryId ? undefined : createPackageJsonImportFilter(sourceFile, preferences, host);
@@ -1169,7 +1251,7 @@ index 28d29136da..7c09c91d2e 100644
              position,
              preferences,
              !!importStatementCompletion,
-@@ -4232,6 +4386,7 @@ function getCompletionData(
+@@ -4232,6 +4383,7 @@ function getCompletionData(
                              isDefaultExport,
                              moduleSymbol: exportInfo.moduleSymbol,
                              isFromPackageJson: exportInfo.isFromPackageJson,
@@ -1177,7 +1259,7 @@ index 28d29136da..7c09c91d2e 100644
                          });
                      },
                  );
-@@ -4240,20 +4395,7 @@ function getCompletionData(
+@@ -4240,20 +4392,7 @@ function getCompletionData(
                  flags |= context.resolvedAny() ? CompletionInfoFlags.ResolvedModuleSpecifiers : 0;
                  flags |= context.resolvedBeyondLimit() ? CompletionInfoFlags.ResolvedModuleSpecifiersBeyondLimit : 0;
              },
@@ -1199,7 +1281,7 @@ index 28d29136da..7c09c91d2e 100644
      }
  
      function pushAutoImportSymbol(symbol: Symbol, origin: SymbolOriginInfoResolvedExport | SymbolOriginInfoExport) {
-@@ -4262,6 +4404,12 @@ function getCompletionData(
+@@ -4262,6 +4401,12 @@ function getCompletionData(
              // If an auto-importable symbol is available as a global, don't add the auto import
              return;
          }
@@ -1212,7 +1294,7 @@ index 28d29136da..7c09c91d2e 100644
          symbolToOriginInfoMap[symbols.length] = origin;
          symbolToSortTextMap[symbolId] = importStatementCompletion ? SortText.LocationPriority : SortText.AutoImportSuggestions;
          symbols.push(symbol);
-@@ -5383,7 +5531,7 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5383,7 +5528,7 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      const containingProgram = data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program;
      const checker = containingProgram.getTypeChecker();
      const moduleSymbol = data.ambientModuleName ? checker.tryFindAmbientModule(data.ambientModuleName) :
@@ -1221,7 +1303,7 @@ index 28d29136da..7c09c91d2e 100644
          undefined;
  
      if (!moduleSymbol) return undefined;
-@@ -5396,6 +5544,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5396,6 +5541,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      return { symbol, origin: completionEntryDataToSymbolOriginInfo(data, name, moduleSymbol) };
  }
  
@@ -1238,7 +1320,7 @@ index 28d29136da..7c09c91d2e 100644
  interface CompletionEntryDisplayNameForSymbol {
      readonly name: string;
      readonly needsConvertPropertyAccess: boolean;
-@@ -6089,6 +6247,23 @@ function isDeprecated(symbol: Symbol, checker: TypeChecker) {
+@@ -6089,6 +6244,23 @@ function isDeprecated(symbol: Symbol, checker: TypeChecker) {
      return !!length(declarations) && every(declarations, isDeprecatedDeclaration);
  }
  

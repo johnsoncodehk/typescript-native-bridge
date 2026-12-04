@@ -1093,37 +1093,38 @@ func (s *Session) handleTryGetThisTypeAt(ctx context.Context, params *TryGetThis
 	return setup.newTypeResponse(t), nil
 }
 
-// handleIsValidPropertyAccessForCompletions reports whether a property symbol
-// is accessible from a property-access location (completion filtering).
-func (s *Session) handleIsValidPropertyAccessForCompletions(ctx context.Context, params *IsValidPropertyAccessForCompletionsParams) (bool, error) {
+// handleAreValidPropertyAccessesForCompletions reports, per property symbol,
+// whether it is accessible from a property-access location (completion
+// filtering). A whole member list is one request.
+func (s *Session) handleAreValidPropertyAccessesForCompletions(ctx context.Context, params *AreValidPropertyAccessesForCompletionsParams) ([]bool, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer setup.done()
 
+	valid := make([]bool, len(params.Symbols))
 	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if node == nil {
-		return false, nil
+		return valid, nil
 	}
 
 	t, err := setup.resolveTypeHandle(params.Type)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return false, err
+	for i, id := range params.Symbols {
+		symbol, err := setup.resolveSymbolHandle(id)
+		if err != nil {
+			return nil, err
+		}
+		valid[i] = symbol != nil && setup.checker.IsValidPropertyAccessForCompletions(node, t, symbol)
 	}
-	if symbol == nil {
-		return false, nil
-	}
-
-	return setup.checker.IsValidPropertyAccessForCompletions(node, t, symbol), nil
+	return valid, nil
 }
 
 // handleGetTypeArgumentConstraint returns the constraint type for a type-argument TypeNode.
@@ -1317,23 +1318,28 @@ func (s *Session) handleGetContextualTypeForJsxAttribute(ctx context.Context, pa
 	return setup.newTypeResponse(t), nil
 }
 
-// handleIsValidPropertyAccess reports whether a property name is valid on a node.
-func (s *Session) handleIsValidPropertyAccess(ctx context.Context, params *IsValidPropertyAccessParams) (bool, error) {
+// handleAreValidPropertyAccesses reports, per property name, whether it is a
+// valid property access on a node. A whole member list is one request.
+func (s *Session) handleAreValidPropertyAccesses(ctx context.Context, params *AreValidPropertyAccessesParams) ([]bool, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer setup.done()
 
+	valid := make([]bool, len(params.PropertyNames))
 	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if node == nil {
-		return false, nil
+		return valid, nil
 	}
 
-	return setup.checker.IsValidPropertyAccess(node, params.PropertyName), nil
+	for i, name := range params.PropertyNames {
+		valid[i] = setup.checker.IsValidPropertyAccess(node, name)
+	}
+	return valid, nil
 }
 
 // handleGetCandidateSignaturesForStringLiteralCompletions returns candidate

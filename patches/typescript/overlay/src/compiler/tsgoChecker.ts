@@ -9362,6 +9362,23 @@ export function createTsgoChecker(program: any): any {
         return true;
     }
 
+    // The tsgo node a property-access predicate is asked at: undefined when the host node
+    // has no tsgo counterpart of its kind (the callers then keep every member).
+    function tsgoPropertyAccessNode(node: any): any {
+        const sf = node.getSourceFile?.();
+        if (!sf?.fileName) return undefined;
+        let start: number | undefined;
+        let end: number | undefined;
+        try {
+            start = node.getStart(sf);
+            end = node.getEnd(sf);
+        } catch { return undefined; }
+        if (typeof start !== "number") return undefined;
+        ensureProject();
+        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+        return tsgoNode?.kind === node.kind ? tsgoNode : undefined;
+    }
+
     function findTsgoNodeAtPosition(fileName: string, pos: number, expectedKind?: number, expectedEnd?: number): any {
         const cacheKey = expectedKind != null
             ? `${pos}:${expectedEnd ?? -1}:${expectedKind}`
@@ -12444,29 +12461,27 @@ export function createTsgoChecker(program: any): any {
             if (!tsgoNode || tsgoNode.kind !== declaration.kind) return false;
             try { return !!project.checker.isDeclarationVisible(tsgoNode); } catch { return false; }
         },
-        // Completions property filtering (addTypeProperties). Fallbacks keep
-        // the property: dropping it empties the completion list, while the
-        // predicate only exists to hide inaccessible (private/protected)
-        // members — a rare miss is cosmetic, an empty list is broken.
+        // Completions property filtering (addTypeProperties, and the export list of a
+        // namespace). Each list is one round trip: completion details recomputes the whole
+        // member list per request, and a per-member RPC made that 1.7k-3k round trips on a
+        // large module or interface. Fallbacks keep the members: dropping them empties the
+        // completion list, while the predicate only exists to hide inaccessible
+        // (private/protected) members — a rare miss is cosmetic, an empty list is broken.
+        filterValidPropertyAccessesForCompletions(node: any, type: any, properties: readonly any[]): any[] {
+            if (!node || !type) return [];
+            const tsgoNode = tsgoPropertyAccessNode(node);
+            if (!tsgoNode) return [...properties];
+            const rpcSyms = properties.map(resolveRpcSymbol);
+            let valid: boolean[];
+            try {
+                valid = project.checker.areValidPropertyAccessesForCompletions(tsgoNode, type, rpcSyms.filter(Boolean));
+            } catch { return [...properties]; }
+            let i = 0;
+            // A host-only symbol has no tsgo verdict: kept.
+            return properties.filter((_, j) => !rpcSyms[j] || valid[i++]);
+        },
         isValidPropertyAccessForCompletions(node: any, type: any, property: any): boolean {
-            if (!node || !type || !property) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return true;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return true; }
-            if (typeof start !== "number") return true;
-            ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return true;
-            const rpcSym = resolveRpcSymbol(property);
-            if (!rpcSym) return true; // host-only symbol — no tsgo verdict possible
-            try {
-                return !!project.checker.isValidPropertyAccessForCompletions(tsgoNode, type, rpcSym);
-            } catch { return true; }
+            return !!property && adapter.filterValidPropertyAccessesForCompletions(node, type, [property]).length === 1;
         },
         // Type-argument constraint for completions / stringCompletions / codefixes.
         getTypeArgumentConstraint(node: any): any {
@@ -12590,24 +12605,20 @@ export function createTsgoChecker(program: any): any {
             if (t) fixupType(t);
             return t;
         },
-        // Property-access validity (distinct from isValidPropertyAccessForCompletions).
+        // Property-access validity by name (distinct from isValidPropertyAccessForCompletions),
+        // one round trip per list like filterValidPropertyAccessesForCompletions.
+        filterValidPropertyAccesses(node: any, symbols: readonly any[]): any[] {
+            if (!node) return [];
+            const tsgoNode = tsgoPropertyAccessNode(node);
+            if (!tsgoNode) return [...symbols];
+            let valid: boolean[];
+            try {
+                valid = project.checker.areValidPropertyAccesses(tsgoNode, symbols.map(s => s.name));
+            } catch { return [...symbols]; }
+            return symbols.filter((_, i) => valid[i]);
+        },
         isValidPropertyAccess(node: any, propertyName: string): boolean {
-            if (!node || typeof propertyName !== "string") return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return true;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return true; }
-            if (typeof start !== "number") return true;
-            ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return true;
-            try {
-                return !!project.checker.isValidPropertyAccess(tsgoNode, propertyName);
-            } catch { return true; }
+            return typeof propertyName === "string" && adapter.filterValidPropertyAccesses(node, [{ name: propertyName }]).length === 1;
         },
         // String-literal argument completions — candidate signatures.
         getCandidateSignaturesForStringLiteralCompletions(call: any, editingArgument: any): readonly any[] {
@@ -12982,6 +12993,8 @@ const _tnbCheckerCoverage = {
     getConstantValue: "adapter",
     isValidPropertyAccess: "adapter",
     isValidPropertyAccessForCompletions: "adapter",
+    filterValidPropertyAccesses: "adapter",
+    filterValidPropertyAccessesForCompletions: "adapter",
     getAliasedSymbol: "adapter",
     getImmediateAliasedSymbol: "adapter",
     getExportsOfModule: "adapter",

@@ -915,14 +915,14 @@ index 1c8b5d7f0f..e86e49dfc6 100644
 +        return data ? this.objectRegistry.getOrCreateType(data) : undefined;
 +    }
 +
-+    async isValidPropertyAccessForCompletions(node: Node, type: Type, property: Symbol): Promise<boolean> {
-+        return !!(await this.client.apiRequest<boolean>("isValidPropertyAccessForCompletions", {
++    async areValidPropertyAccessesForCompletions(node: Node, type: Type, properties: readonly Symbol[]): Promise<boolean[]> {
++        return await this.client.apiRequest<boolean[]>("areValidPropertyAccessesForCompletions", {
 +            snapshot: this.snapshotId,
 +            project: this.project.id,
 +            location: getNodeId(node),
 +            type: type.id,
-+            symbol: property.id,
-+        }));
++            symbols: properties.map(property => property.id),
++        });
 +    }
 +
 +    async getTypeArgumentConstraint(node: Node): Promise<Type | undefined> {
@@ -1001,13 +1001,13 @@ index 1c8b5d7f0f..e86e49dfc6 100644
 +        return data ? this.objectRegistry.getOrCreateType(data) : undefined;
 +    }
 +
-+    async isValidPropertyAccess(node: Node, propertyName: string): Promise<boolean> {
-+        return !!(await this.client.apiRequest<boolean>("isValidPropertyAccess", {
++    async areValidPropertyAccesses(node: Node, propertyNames: readonly string[]): Promise<boolean[]> {
++        return await this.client.apiRequest<boolean[]>("areValidPropertyAccesses", {
 +            snapshot: this.snapshotId,
 +            project: this.project.id,
 +            location: getNodeId(node),
-+            propertyName,
-+        }));
++            propertyNames,
++        });
 +    }
 +
 +    async getCandidateSignaturesForStringLiteralCompletions(call: Node, editingArgument: Node): Promise<readonly Signature[]> {
@@ -3556,13 +3556,13 @@ index 1a0296ac77..422cb611f7 100644
 +        return data ? this.objectRegistry.getOrCreateType(data) : undefined;
 +    }
 +
-+    isValidPropertyAccessForCompletions(node: Node, type: Type, property: Symbol): boolean {
-+        return !!this.client.apiRequest<boolean>("isValidPropertyAccessForCompletions", {
++    areValidPropertyAccessesForCompletions(node: Node, type: Type, properties: readonly Symbol[]): boolean[] {
++        return this.client.apiRequest<boolean[]>("areValidPropertyAccessesForCompletions", {
 +            snapshot: this.snapshotId,
 +            project: this.project.id,
 +            location: getNodeId(node),
 +            type: type.id,
-+            symbol: property.id,
++            symbols: properties.map(property => property.id),
 +        });
 +    }
 +
@@ -3643,12 +3643,12 @@ index 1a0296ac77..422cb611f7 100644
 +        return data ? this.objectRegistry.getOrCreateType(data) : undefined;
 +    }
 +
-+    isValidPropertyAccess(node: Node, propertyName: string): boolean {
-+        return !!this.client.apiRequest<boolean>("isValidPropertyAccess", {
++    areValidPropertyAccesses(node: Node, propertyNames: readonly string[]): boolean[] {
++        return this.client.apiRequest<boolean[]>("areValidPropertyAccesses", {
 +            snapshot: this.snapshotId,
 +            project: this.project.id,
 +            location: getNodeId(node),
-+            propertyName,
++            propertyNames,
 +        });
 +    }
 +
