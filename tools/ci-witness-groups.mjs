@@ -4,6 +4,7 @@
 //   node tools/ci-witness-groups.mjs matrix   # compact JSON {"include":[...]} for the prepare job
 //   node tools/ci-witness-groups.mjs <index>  # space-separated witness names of one group
 //   node tools/ci-witness-groups.mjs all      # human-readable table (default)
+//   node tools/ci-witness-groups.mjs smoke    # space-separated names for nightly's macos-smoke job
 //
 // Group 0 carries the sweep flag: sweep-ls-throws must regenerate
 // /tmp/tnb-sweep-fixtures on the same runner before triage-quickinfo-emptyparity
@@ -65,6 +66,19 @@ const LOCAL_ONLY = [
 const OWNED_ELSEWHERE = [
 	'triage-electron-abi',
 	'triage-sim-nav-shard',
+];
+
+// Nightly macos-smoke: the matrix runs on Linux only, so these re-run on a
+// darwin-arm64 bridge because their subject depends on the platform. Each
+// stays in its matrix group too; `smoke` fails if a name is not wired there.
+const PLATFORM_SMOKE = [
+	'triage-cli-only-flags', // tsc on tiny fixtures, diagnostics byte-equal to stock
+	'triage-project-reference-redirect', // LS host on a case-insensitive host; tsc -p/-b program files vs stock
+	'triage-builder-keyform', // BuilderState keys vs resolvedPath: case folding on a case-insensitive host
+	'triage-gtd-declmap-allowedits', // /var vs /private/var realpaths and lowercased payload paths
+	'triage-external-edits', // disk stamps (mtime granularity, inode reuse) per file system
+	'triage-bridge-thread-race', // native module under worker_threads + teardown unload (dyld, not ld.so)
+	'triage-napi-fuzz', // payload marshalling on arm64
 ];
 
 const groups = [
@@ -215,6 +229,13 @@ if (arg === 'matrix') {
 			witnesses: g.witnesses.join(' '),
 		})),
 	}));
+} else if (arg === 'smoke') {
+	const unwired = PLATFORM_SMOKE.filter(w => !flat.includes(w));
+	if (unwired.length) {
+		console.error(`smoke witnesses not in a matrix group: ${unwired.join(', ')}`);
+		process.exit(1);
+	}
+	process.stdout.write(PLATFORM_SMOKE.join(' ') + '\n');
 } else if (arg !== undefined && arg !== 'all') {
 	const index = Number(arg);
 	if (!Number.isInteger(index) || !groups[index]) {
