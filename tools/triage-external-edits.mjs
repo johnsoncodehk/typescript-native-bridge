@@ -15,6 +15,11 @@
  *               (re-open, updateOpen changedFiles, reload — issue #74) must
  *               clear the dependent b.ts diagnostic and classify a.ts at its
  *               new offsets.
+ *   - tsslookup: a missing import created later outside the config's
+ *               directory, a package installed into a missing node_modules,
+ *               and an import the client edits in before its file is
+ *               created must reach the next request like stock (stock's
+ *               failed-lookup watchers; the project watches Go's lookups).
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
  *               must surface the new file's error, file delete must surface
  *               the importer's TS2307 (Go keeps serving its frozen read of a
@@ -47,7 +52,7 @@
  *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
  *               stock-identical, a file read through the program one program
  *               late, an unread dependency never.
- * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tscwatch|stablecache|createprogram|latefile|watchreuse|hosttext...]
+ * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tsslookup|tscwatch|stablecache|createprogram|latefile|watchreuse|hosttext...]
  * Exit: 0 = PASS, 1 = FAIL. Network required on first run (stock pack).
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
@@ -265,6 +270,97 @@ function runTsserver() {
 		}
 	}
 	console.log(`[tsserver] ok (${TSSERVER_RESYNC_MODES.join('/')}: before=1, after=0, rewritten-file classifications stock-identical)`);
+	return true;
+}
+
+// ── Repro 2b: tsserver failed lookups ────────────────────────────────────
+// A missing import is created later, or its package is installed into a
+// missing node_modules: stock's resolution cache watches the failed lookups
+// and the next request after the event sees the file; a tsgo-backed project
+// takes the locations from Go's build (createTnbLookupWatch). `edit`: the
+// client edits the import in first, so the watch must follow Go's rebuild of
+// a kept program.
+
+const TSSLOOKUP_DRIVER = `
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { spawn } from 'node:child_process';
+
+const mode = process.argv[3];
+const dir = path.join(${JSON.stringify(path.join(scratchRoot, 'tsslookup'))}, mode);
+fs.rmSync(dir, { recursive: true, force: true });
+const app = path.join(dir, 'app');
+fs.mkdirSync(path.join(app, 'src'), { recursive: true });
+fs.mkdirSync(path.join(dir, 'lib'));
+const main = path.join(app, 'src', 'main.ts');
+const imported = mode === 'pkg' ? "import { o } from 'pkg';\\nexport const n: number = o;\\n" : "import { o } from '../../lib/o';\\nexport const n: number = o;\\n";
+const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : imported;
+fs.writeFileSync(main, initial);
+fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ['src'] }));
+
+const srv = spawn('node', [process.argv[2], '--disableAutomaticTypingAcquisition'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
+let buf = '', seq = 0; const pending = new Map();
+srv.stdout.on('data', (d) => {
+	buf += d;
+	for (;;) {
+		const m = buf.match(/Content-Length: (\\d+)\\r\\n\\r\\n/);
+		if (!m || buf.length < m.index + m[0].length + +m[1]) return;
+		const msg = JSON.parse(buf.slice(m.index + m[0].length, m.index + m[0].length + +m[1]));
+		buf = buf.slice(m.index + m[0].length + +m[1]);
+		if (msg.type === 'response') { pending.get(msg.request_seq)?.(msg); pending.delete(msg.request_seq); }
+	}
+});
+const send = (command, args) => new Promise((res) => {
+	const s = ++seq; pending.set(s, res);
+	srv.stdin.write(JSON.stringify({ seq: s, type: 'request', command, arguments: args }) + '\\n');
+});
+const codes = async () => JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => d.code));
+
+send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }] });
+const seen = [await codes()];
+if (mode === 'edit') {
+	await send('updateOpen', { changedFiles: [{ fileName: main, textChanges: [{ start: { line: 1, offset: 1 }, end: { line: 2, offset: 1 }, newText: imported }] }] });
+	seen.push(await codes());
+}
+if (mode === 'pkg') {
+	const pkg = path.join(app, 'node_modules', 'pkg');
+	fs.mkdirSync(pkg, { recursive: true });
+	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"index.d.ts"}');
+	fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare const o: string;\\n');
+}
+else fs.writeFileSync(path.join(dir, 'lib', 'o.ts'), "export const o = 'x';\\n");
+// Polled: the server learns of the file from its own watchers.
+const last = seen[seen.length - 1];
+let now = last;
+for (let i = 0; i < 40 && now === last; i++) {
+	await new Promise(r => setTimeout(r, 250));
+	now = await codes();
+}
+seen.push(now);
+console.log('stage ' + mode + ': [' + seen.join(',') + ']');
+srv.kill();
+process.exit(0);
+`;
+
+const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit'];
+
+function runTsslookupCase() {
+	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
+	fs.mkdirSync(scratchRoot, { recursive: true });
+	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
+	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]' };
+	for (const mode of TSSLOOKUP_MODES) {
+		const stage = (out) => out.match(/stage [\w-]+: (.*)/)?.[1];
+		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'tsserver.js'), mode], scratchRoot);
+		if (stage(outStock) !== expected[mode]) {
+			return fail('tsslookup', `${mode}: stock control diverged: ${stage(outStock)} (expected ${expected[mode]})\n${outStock}`);
+		}
+		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'tsserver.js'), mode], scratchRoot);
+		if (stage(outTnb) !== stage(outStock)) {
+			return fail('tsslookup', `${mode}: mismatch vs stock:\n  tnb:   ${stage(outTnb)}\n  stock: ${stage(outStock)}\n--- tnb output ---\n${outTnb}`);
+		}
+	}
+	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules, and an import edited in then created reach the next request, stock-identical)');
 	return true;
 }
 
@@ -741,7 +837,7 @@ function fail(name, msg) {
 
 ensureStock();
 const wanted = process.argv.slice(2);
-const CASES = { estree: runEstree, tsserver: runTsserver, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase };
+const CASES = { estree: runEstree, tsserver: runTsserver, tsslookup: runTsslookupCase, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase };
 const names = wanted.length ? wanted : Object.keys(CASES);
 let ok = true;
 for (const name of names) {
