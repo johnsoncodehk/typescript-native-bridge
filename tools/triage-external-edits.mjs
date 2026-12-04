@@ -32,7 +32,14 @@
  *   - latefile: a rewritten file new to the config (imported, not a root)
  *               behind a host serving unsaved text for it must check the
  *               host text, then disk again under a plain host, like stock.
- * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tscwatch|stablecache|createprogram|latefile...]
+ *   - watchreuse: the other direction — what does NOT change must not
+ *               rebuild. A watch program's getProgram() with nothing changed,
+ *               and after a Changed event whose text is the program's own
+ *               (typescript-estree fires one for every file it lints first),
+ *               keeps the program like stock; a file created under the
+ *               config's directory that an import was missing, and a content
+ *               edit, still rebuild.
+ * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tscwatch|stablecache|createprogram|latefile|watchreuse...]
  * Exit: 0 = PASS, 1 = FAIL. Network required on first run (stock pack).
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
@@ -542,6 +549,77 @@ function runLatefileCase() {
 	return true;
 }
 
+// ── Repro 7: a watch program keeps what did not change ──────────────────
+// typescript-estree's classic `project:` path calls watch.getProgram() for
+// every linted file and fires the file's Changed event on its first lint.
+// Stock answers both from isProgramUptoDate (per-file versions, the host text
+// hash of a signalled file) and keeps the program; the thin program's files
+// had no version the watch could answer, so each call built a new program.
+
+const WATCHREUSE_DRIVER = `
+import { createRequire } from 'node:module';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const ts = createRequire(import.meta.url)(process.argv[2]);
+const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-reuse-')));
+fs.mkdirSync(path.join(dir, 'src'));
+const a = path.join(dir, 'src', 'a.ts'), data = path.join(dir, 'src', 'data.json');
+fs.writeFileSync(a, 'export const a: number = 1;\\n');
+fs.writeFileSync(path.join(dir, 'src', 'main.ts'), "import { a } from './a';\\nimport data from './data.json';\\nexport const n: number = a + data.x;\\n");
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, module: 'esnext', moduleResolution: 'bundler', resolveJsonModule: true, types: [] }, include: ['src'] }));
+// Aged past the bridge's disk-stamp ordering window, as a linted checkout is.
+const aged = new Date(Date.now() - 60_000);
+for (const f of [a, path.join(dir, 'src', 'main.ts'), path.join(dir, 'tsconfig.json')]) fs.utimesSync(f, aged, aged);
+const fileWatchers = new Map(), dirWatchers = [];
+let pending;
+const sys = { ...ts.sys,
+	watchFile(f, cb) { fileWatchers.set(path.resolve(f), cb); return { close() {} }; },
+	watchDirectory(d, cb, recursive) { dirWatchers.push([path.resolve(d), cb, recursive]); return { close() {} }; },
+	setTimeout(cb, _ms, ...args) { pending = () => cb(...args); return pending; },
+	clearTimeout() { pending = undefined; },
+};
+let codes = [];
+const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, sys, ts.createEmitAndSemanticDiagnosticsBuilderProgram, d => codes.push(d.code), () => {});
+const watch = ts.createWatchProgram(host);
+const stage = (name) => {
+	const before = watch.getCurrentProgram().getProgram();
+	codes = [];
+	while (pending) { const p = pending; pending = undefined; p(); }
+	const after = watch.getProgram().getProgram();
+	console.log('stage ' + name + ':', JSON.stringify([before === after ? 'kept' : 'rebuilt', ...codes.sort((x, y) => x - y)]));
+};
+stage('idle');
+fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, aged);
+stage('same-text');
+fs.writeFileSync(data, '{ "x": 1 }');
+for (const [d, cb, recursive] of dirWatchers) if (data.startsWith(d + path.sep) && (recursive || path.dirname(data) === d)) cb(data);
+stage('created-import');
+fs.writeFileSync(a, "export const a: number = 'x';\\n");
+fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, new Date());
+stage('edit');
+`;
+
+function runWatchreuseCase() {
+	const driver = path.join(scratchRoot, 'watchreuse-driver.mjs');
+	fs.mkdirSync(scratchRoot, { recursive: true });
+	fs.writeFileSync(driver, WATCHREUSE_DRIVER);
+	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
+	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
+	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
+	const tnb = parse(outTnb), stock = parse(outStock);
+	const expected = { idle: '["kept"]', 'same-text': '["kept"]', 'created-import': '["rebuilt"]', edit: '["rebuilt",2322]' };
+	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
+		return fail('watchreuse', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
+	}
+	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
+		return fail('watchreuse', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
+	}
+	console.log('[watchreuse] ok (getProgram() keeps the program idle and after a same-text Changed event, rebuilds for a created import and an edit, stock-identical)');
+	return true;
+}
+
 // ── driver ───────────────────────────────────────────────────────────────
 
 function fail(name, msg) {
@@ -551,7 +629,7 @@ function fail(name, msg) {
 
 ensureStock();
 const wanted = process.argv.slice(2);
-const CASES = { estree: runEstree, tsserver: runTsserver, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, latefile: runLatefileCase };
+const CASES = { estree: runEstree, tsserver: runTsserver, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase };
 const names = wanted.length ? wanted : Object.keys(CASES);
 let ok = true;
 for (const name of names) {
