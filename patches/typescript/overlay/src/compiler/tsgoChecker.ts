@@ -1213,6 +1213,30 @@ interface DiskStampPass {
     stamped: Set<string>;
 }
 
+function diskStamp(st: import("fs").Stats): string {
+    return `${st.mtimeMs}:${st.size}:${st.ino}`;
+}
+
+/**
+ * Whether Go's session holds `text` for a file, as far as the bridge knows
+ * without reading Go's copy: the synced overlay when one rides the file,
+ * otherwise disk while the file's ordered stamp says disk has not moved since
+ * Go read it (the disk-stamp tradeoff). A watch program asks this for a file
+ * its host signalled changed: stock compares the host text's hash with the
+ * program's version, which for the thin program is Go's content hash, so a
+ * signal carrying the program's own text (typescript-estree fires one for
+ * every file it first lints) would otherwise rebuild the program.
+ */
+export function tnbSessionHoldsText(fileName: string, text: string): boolean {
+    const f = resolveHostFileName(fileName);
+    const overlay = _syncedOverlayContentByFile.get(f);
+    if (overlay !== undefined) return overlay === text;
+    const stamp = _diskStampByFile.get(f);
+    if (stamp === undefined || stamp === UNORDERED_DISK_STAMP) return false;
+    const st = nodeFs().statSync(f, { throwIfNoEntry: false });
+    return !!st && diskStamp(st) === stamp && readDiskText(f) === text;
+}
+
 function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): string[] {
     const fs = require("fs") as typeof import("fs");
     const changed: string[] = [];
@@ -1227,7 +1251,7 @@ function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): str
             if (_diskStampByFile.delete(f)) changed.push(f);
             continue;
         }
-        const stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
+        const stamp = diskStamp(st);
         const prev = _diskStampByFile.get(f);
         if (prev === undefined) {
             _diskStampByFile.set(f, st.mtimeMs < pass.goReadStartMs - DISK_STAMP_UNORDERED_MS ? stamp : UNORDERED_DISK_STAMP);
