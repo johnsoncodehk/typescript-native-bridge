@@ -13,7 +13,9 @@
  *               clear the dependent b.ts diagnostic and classify a.ts at its
  *               new offsets.
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
- *               must surface the new file's error, output text stock-equal.
+ *               must surface the new file's error, file delete must surface
+ *               the importer's TS2307 (Go keeps serving its frozen read of a
+ *               deleted file unless told), output text stock-equal.
  *   - stablecache: external rewrite of a node_modules .d.ts under a
  *               constant-version host must re-materialize the host AST on the
  *               JS side (stock does; the bridge's disk stamp must evict its
@@ -30,7 +32,7 @@
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
  * code delivers external changes to the program; the bridge must carry them
- * to tsgo (fileChanges.changed / overlay push). Stock-gated by construction
+ * to tsgo (fileChanges / overlay push). Stock-gated by construction
  * (every phase asserts TNB === stock).
  */
 import { execFileSync, execSync, spawn } from 'node:child_process';
@@ -276,6 +278,10 @@ function tscWatchOnce(tscPath) {
 					fs.writeFileSync(path.join(dir, 'added.ts'), 'export const extra: string = 42;\n');
 				}
 				else if (blockCount === 3) {
+					// file delete: entry.ts must lose its import (TS2307)
+					fs.rmSync(path.join(dir, 'a.ts'));
+				}
+				else if (blockCount === 4) {
 					clearTimeout(deadline);
 					proc.kill('SIGKILL');
 					resolve({ out });
@@ -298,7 +304,7 @@ async function runTscwatchCase() {
 	const a = norm(outTnb.out), b = norm(outStock.out);
 	const count = (s) => [...s.matchAll(/Found (\d+) errors?\./g)].map(m => +m[1]);
 	const tnbCounts = count(a), stockCounts = count(b);
-	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1])) {
+	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1, 2])) {
 		return fail('tscwatch', `stock control diverged from issue table: ${JSON.stringify(stockCounts)}\n${b}`);
 	}
 	if (JSON.stringify(tnbCounts) !== JSON.stringify(stockCounts)) {
@@ -308,7 +314,7 @@ async function runTscwatchCase() {
 	if (JSON.stringify(diagLines(a)) !== JSON.stringify(diagLines(b))) {
 		return fail('tscwatch', `diagnostic lines mismatch vs stock:\n--- tnb ---\n${a}\n--- stock ---\n${b}`);
 	}
-	console.log('[tscwatch] ok (error counts 1→0→1, diagnostic lines stock-identical)');
+	console.log('[tscwatch] ok (error counts 1→0→1→2, diagnostic lines stock-identical)');
 	return true;
 }
 
