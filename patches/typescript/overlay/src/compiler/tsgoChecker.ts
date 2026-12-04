@@ -5949,7 +5949,11 @@ export function createTsgoProgram(
         // reads by construction — the compare is always false for those,
         // EXCEPT files an external-change signal fired on (issue #49): those
         // bypass this gate (pendingExternalSet below) so the walk re-reads the
-        // host text and the changed/fallback transport below decides.
+        // host text and the changed/fallback transport below decides. A
+        // CompilerHost serving in-memory text for an on-disk file without
+        // getScriptSnapshot is outside this contract — the accepted boundary
+        // in AGENTS.md ("A CompilerHost's own text …"), pinned by
+        // triage-external-edits' hosttext phase.
         const ps = (lsHost as any)?.projectService;
         const contentCanDiverge = (fn: string, resolvedFn: string): boolean => {
             if (isExtraExtensionFileName(fn) || _syncedOverlayContentByFile.has(resolvedFn)) return true;
