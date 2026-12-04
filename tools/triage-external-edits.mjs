@@ -36,6 +36,7 @@
  *               rebuild. A watch program's getProgram() with nothing changed,
  *               and after a Changed event whose text is the program's own
  *               (typescript-estree fires one for every file it lints first),
+ *               and after a touch that moves only the mtime (a no-op save),
  *               keeps the program like stock; a file created under the
  *               config's directory that an import was missing, and a content
  *               edit, still rebuild.
@@ -555,6 +556,9 @@ function runLatefileCase() {
 // Stock answers both from isProgramUptoDate (per-file versions, the host text
 // hash of a signalled file) and keeps the program; the thin program's files
 // had no version the watch could answer, so each call built a new program.
+// A touch (an editor's no-op save) fires Changed with only the mtime moved:
+// past the moved stamp the bridge cannot tell Go's text from disk's, and
+// before Go's own copy decided, the watch rebuilt and re-reported.
 
 const WATCHREUSE_DRIVER = `
 import { createRequire } from 'node:module';
@@ -593,6 +597,10 @@ const stage = (name) => {
 stage('idle');
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, aged);
 stage('same-text');
+const touched = new Date();
+fs.utimesSync(a, touched, touched);
+fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, touched);
+stage('touch');
 fs.writeFileSync(data, '{ "x": 1 }');
 for (const [d, cb, recursive] of dirWatchers) if (data.startsWith(d + path.sep) && (recursive || path.dirname(data) === d)) cb(data);
 stage('created-import');
@@ -609,14 +617,14 @@ function runWatchreuseCase() {
 	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
 	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
 	const tnb = parse(outTnb), stock = parse(outStock);
-	const expected = { idle: '["kept"]', 'same-text': '["kept"]', 'created-import': '["rebuilt"]', edit: '["rebuilt",2322]' };
+	const expected = { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt"]', edit: '["rebuilt",2322]' };
 	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
 		return fail('watchreuse', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
 	}
 	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
 		return fail('watchreuse', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 	}
-	console.log('[watchreuse] ok (getProgram() keeps the program idle and after a same-text Changed event, rebuilds for a created import and an edit, stock-identical)');
+	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import and an edit, stock-identical)');
 	return true;
 }
 
