@@ -32,7 +32,12 @@
  *   - latefile: a rewritten file new to the config (imported, not a root)
  *               behind a host serving unsaved text for it must check the
  *               host text, then disk again under a plain host, like stock.
- * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tscwatch|stablecache|createprogram|latefile...]
+ *   - hosttext: a CompilerHost serving its own text for an on-disk file,
+ *               nothing on disk moving — pins the accepted boundary
+ *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
+ *               stock-identical, a file read through the program one program
+ *               late, an unread dependency never.
+ * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tscwatch|stablecache|createprogram|latefile|hosttext...]
  * Exit: 0 = PASS, 1 = FAIL. Network required on first run (stock pack).
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
@@ -542,6 +547,84 @@ function runLatefileCase() {
 	return true;
 }
 
+// ── Repro 7: a CompilerHost's own text for an on-disk file, no event ─────
+// Pins the accepted boundary (AGENTS.md, "A CompilerHost's text for an
+// on-disk file reaches tsgo through the program's own reads"): a host serves
+// text for a.ts or b.ts that disk does not have, nothing else moves. Stock
+// checks the host's text in every program. TNB: without configFilePath the
+// program is stock's JS program; a host with getScriptSnapshot is compared
+// on every creation — both stock-identical; a file the caller reads through
+// the program (b.ts, materialized by getSourceFile) reaches tsgo one program
+// late; a dependency nobody reads (a.ts) never does. A change to any row is
+// a change to the documented boundary: update AGENTS.md and the README too.
+
+const HOSTTEXT_DRIVER = `
+import { createRequire } from 'node:module';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const ts = createRequire(import.meta.url)(process.argv[2]);
+const kind = process.argv[3];
+const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-ht-')));
+const a = path.join(dir, 'a.ts'), b = path.join(dir, 'b.ts');
+fs.writeFileSync(a, 'export const a: number = 1;\\n');
+fs.writeFileSync(b, "import { a } from './a';\\nexport const n: number = a;\\n");
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, files: ['a.ts', 'b.ts'] }));
+const aged = new Date(Date.now() - 60_000);
+for (const f of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, f), aged, aged);
+const cfg = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+const options = kind === 'noconfig' ? { ...cfg.options, configFilePath: undefined } : cfg.options;
+const target = kind === 'read' ? b : a;
+const bad = target === a ? "export const a: string = 'x';\\n" : "import { a } from './a';\\nexport const n: string = a;\\n";
+let text;
+const build = () => {
+	const host = ts.createCompilerHost(options);
+	const { readFile, getSourceFile } = host;
+	host.readFile = (f) => path.resolve(f) === target && text !== undefined ? text : readFile(f);
+	host.getSourceFile = (f, lang, ...rest) => path.resolve(f) === target && text !== undefined ? ts.createSourceFile(f, text, lang) : getSourceFile(f, lang, ...rest);
+	if (kind === 'snapshot') host.getScriptSnapshot = (f) => { const t = host.readFile(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); };
+	const p = ts.createProgram({ rootNames: [a, b], options, host });
+	const diags = kind === 'read' ? p.getSemanticDiagnostics(p.getSourceFile(b)) : ts.getPreEmitDiagnostics(p);
+	return diags.map(d => path.basename(d.file?.fileName ?? '') + ':' + d.code).sort();
+};
+console.log('stage disk:', JSON.stringify(build()));
+text = bad;
+console.log('stage host-1:', JSON.stringify(build()));
+console.log('stage host-2:', JSON.stringify(build()));
+console.log('stage host-3:', JSON.stringify(build()));
+`;
+
+// Per kind, TNB's stages where the boundary makes them differ from stock.
+const HOSTTEXT_PINNED = {
+	noconfig: null,
+	snapshot: null,
+	read: { disk: '[]', 'host-1': '[]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' },
+	dependency: { disk: '[]', 'host-1': '[]', 'host-2': '[]', 'host-3': '[]' },
+};
+
+function runHosttextCase() {
+	const driver = path.join(scratchRoot, 'hosttext-driver.mjs');
+	fs.mkdirSync(scratchRoot, { recursive: true });
+	fs.writeFileSync(driver, HOSTTEXT_DRIVER);
+	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
+	const expectedStock = { disk: '[]', 'host-1': '["b.ts:2322"]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' };
+	for (const [kind, pinned] of Object.entries(HOSTTEXT_PINNED)) {
+		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), kind], scratchRoot);
+		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), kind], scratchRoot);
+		const tnb = parse(outTnb), stock = parse(outStock);
+		if (JSON.stringify(stock) !== JSON.stringify(expectedStock)) {
+			return fail('hosttext', `${kind}: stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expectedStock)})\n${outStock}`);
+		}
+		const want = pinned ?? stock;
+		if (JSON.stringify(tnb) !== JSON.stringify(want)) {
+			return fail('hosttext', `${kind}: ${pinned ? 'the pinned boundary moved — update the AGENTS.md tradeoff and the README with it' : 'stage mismatch vs stock'}:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(want)}\n--- tnb output ---\n${outTnb}`);
+		}
+	}
+	console.log('[hosttext] ok (host text without configFilePath or behind getScriptSnapshot stock-identical; a file read through the program one program late, an unread dependency never — as pinned)');
+	return true;
+}
+
 // ── driver ───────────────────────────────────────────────────────────────
 
 function fail(name, msg) {
@@ -551,7 +634,7 @@ function fail(name, msg) {
 
 ensureStock();
 const wanted = process.argv.slice(2);
-const CASES = { estree: runEstree, tsserver: runTsserver, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, latefile: runLatefileCase };
+const CASES = { estree: runEstree, tsserver: runTsserver, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, latefile: runLatefileCase, hosttext: runHosttextCase };
 const names = wanted.length ? wanted : Object.keys(CASES);
 let ok = true;
 for (const name of names) {
