@@ -1077,7 +1077,9 @@ const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: num
  * #49). Every signal source — a moved disk stamp (direct createProgram, see
  * _diskStampByFile), a host read diverging from disk at materialization,
  * tsserver ScriptInfo reloadForOpen/reloadWithFileText/editContent,
- * ProjectService.onSourceFileChanged — feeds this set and nothing else;
+ * ProjectService.onSourceFileChanged, a watch program's per-file
+ * onSourceFileChange (issue #87: typescript-estree fires it for the linted
+ * in-memory buffer) — feeds this set and nothing else;
  * drainExternalFileChanges is the single choke that decides the transport:
  * host text diverging from disk rides the normal overlay push, host text
  * equal to CURRENT disk becomes updateSnapshot fileChanges.changed (Go's
@@ -1125,8 +1127,8 @@ function drainExternalFileChanges(): { drained: Set<string>; changed: string[] |
 
 /**
  * Disk stamp per file Go serves from disk, as of the last time Go's view of it
- * was (re)established. A direct createProgram (CompilerHost, watch host) gets
- * no change signal a program could consume — stock simply re-reads disk
+ * was (re)established. A direct createProgram (CompilerHost, watch host) may
+ * get no change signal a program could consume — stock simply re-reads disk
  * there — so every such program creation re-stamps its files, and a moved
  * stamp is an external-change signal like any other: it enters
  * _pendingExternalChangePaths, so the drain still decides overlay vs
@@ -6376,6 +6378,9 @@ export function createTsgoProgram(
             // and self-read text are same-as-disk by construction, so pure
             // disk hosts pay nothing here. Divergence must re-run the walk's
             // overlay compare even when contentCanDiverge skips this file.
+            // This program already synced, so the signal reaches Go at the
+            // NEXT creation's drain; a host that announces its change (a
+            // watch program's onSourceFileChange, #87) reaches this one's.
             if (hostTextFromHostRead && hostText !== readDiskTextForOverlayCompare(hostFileName)) {
                 tnbNoteExternalFileChange(hostFileName);
             }
