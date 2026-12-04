@@ -47,6 +47,16 @@
  *           type's symbol (`interface ImportMeta`, pristine hover.go on 7.0.2
  *           and typescript@next) where stock's display is empty with kind
  *           interface. Display only, as T-ALIAS.
+ *   B-LOCALSYM a bridge residual, not engine behavior: stock's completion
+ *           details of an exported type alias, interface or class asked in
+ *           its own file display the binder's module-local symbol (flags 0
+ *           or ExportValue, no Type/Class meaning) — `type Al2 = any`,
+ *           `interface Gen3` and `class Cls2` without type parameters —
+ *           while stock's own quickinfo on the same name shows the export
+ *           symbol (`type Al2 = { x: number; }`, `Gen3<K, V>`, `Cls2<T>`).
+ *           The bridge shows the quickinfo display in both. Copying stock
+ *           here would show less than stock's quickinfo; pinned until the
+ *           maintainer decides. Display only, as T-ALIAS.
  * A registered key whose sides converged FAILS as stale so the list cannot
  * rot — when pristine tsgo converges with stock, the gate demands removal.
  *
@@ -65,10 +75,11 @@ const REASON = {
 	'T-PARAM': 'T-PARAM: tsgo does not surface @param tags on parameter quickinfo (pristine tsgo reference)',
 	'T-OVERLOAD': 'T-OVERLOAD: tsgo shows no overload count and a merged signature at a failing call (pristine tsgo reference)',
 	'T-IMPORTMETA': 'T-IMPORTMETA: tsgo displays import.meta as interface ImportMeta, stock as empty (pristine tsgo reference)',
+	'B-LOCALSYM': 'B-LOCALSYM: stock details of an exported type in its own file display the module-local symbol (`= any`, no type parameters); stock quickinfo and the bridge show the export symbol',
 };
 // Fields a class may differ in; the rest of the body still compares.
 const DISPLAY_FIELDS = ['displayString', 'displayParts', 'symbolDisplayString'];
-const DISPLAY_ONLY = { [REASON['T-ALIAS']]: DISPLAY_FIELDS, [REASON['T-OVERLOAD']]: DISPLAY_FIELDS, [REASON['T-IMPORTMETA']]: DISPLAY_FIELDS };
+const DISPLAY_ONLY = { [REASON['T-ALIAS']]: DISPLAY_FIELDS, [REASON['T-OVERLOAD']]: DISPLAY_FIELDS, [REASON['T-IMPORTMETA']]: DISPLAY_FIELDS, [REASON['B-LOCALSYM']]: DISPLAY_FIELDS };
 const KNOWN_DIVERGENCES = new Map([
 	// T-ALIAS — alias call display form
 	['quickinfo:a.ts:9:14:true:call usage', REASON['T-ALIAS']],
@@ -161,7 +172,8 @@ fs.writeFileSync(cTs, cSrc);
 // declaration of a symbol), module-local exports named in their own file, and
 // quickinfo of a type with no symbol (no documentation).
 // Gen2 is not exported: stock's details of an exported interface name its
-// module-local symbol, which has no type parameters to print.
+// module-local symbol, which has no type parameters to print (Al2 / Gen3 / Cls2
+// pin that residual, B-LOCALSYM).
 const dTs = path.join(dir, 'd.ts');
 const dSrc = `interface Gen2<K, V> { k: K; v: V }
 export const objLit = { f(x: number) { return x; }, a: 1 };
@@ -175,6 +187,10 @@ let gv: Gen2<number, string>;
 Outer2.v;
 declare const anyv: any;
 anyv.foo;
+export type Al2 = { x: number };
+export interface Gen3<K, V> { k: K; v: V }
+export class Cls2<T> { t!: T }
+let al2: Al2; let g3: Gen3<number, string>; new Cls2<number>();
 `;
 fs.writeFileSync(dTs, dSrc);
 fs.mkdirSync(path.dirname(libDts), { recursive: true });
@@ -221,6 +237,11 @@ const PROBES = [
 		['tup("")', 0, 'des', 'destructured parameter'],
 		['Outer2.v', 0, 'Outer2', 'exported namespace']]
 		.map(([needle, at, entry, note]) => ({ file: dTs, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'] })),
+	...[['Al2', 'exported type alias'], ['Gen3', 'exported generic interface'], ['Cls2', 'exported generic class']]
+		.map(([entry, note]) => ['let al2', 0, entry, note]).map(([needle, at, entry, note]) => ({ file: dTs, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'], known: REASON['B-LOCALSYM'] })),
+	// The same names' quickinfo in the same file: stock shows the export symbol there.
+	...[['al2: Al2', 5, 'exported type alias'], ['g3: Gen3', 4, 'exported generic interface'], ['class Cls2', 6, 'exported generic class']]
+		.map(([needle, at, note]) => ({ file: dTs, needle, at, note, cmds: ['quickinfo', 'quickinfo-full'] })),
 	{ file: dTs, needle: 'useObj = objLit', note: 'method in type', cmds: ['quickinfo', 'quickinfo-full'] },
 	{ file: dTs, needle: 'anyv.foo', at: 5, note: 'type without symbol', cmds: ['quickinfo', 'quickinfo-full'] },
 	{ file: dTs, needle: 'des({ a: 1', at: 4, note: 'destructured parameter', cmds: ['signatureHelp'] },
@@ -290,9 +311,9 @@ function compare(cmd, tnb, stock) {
 
 function withoutFields(resp, fields) {
 	if (!resp?.body) return resp;
-	const body = { ...resp.body };
-	for (const f of fields) delete body[f];
-	return { ...resp, body };
+	// completionEntryDetails answers a list of entry bodies
+	const strip = b => { const o = { ...b }; for (const f of fields) delete o[f]; return o; };
+	return { ...resp, body: Array.isArray(resp.body) ? resp.body.map(strip) : strip(resp.body) };
 }
 
 async function openBoth(send, file, content) {
