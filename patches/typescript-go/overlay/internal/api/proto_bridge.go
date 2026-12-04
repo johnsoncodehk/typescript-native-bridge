@@ -161,9 +161,10 @@ type GetLookupLocationsParams struct {
 	Known    string     `json:"known,omitempty"`
 }
 
-// LookupLocationsResponse is the getLookupLocations payload: canonical paths
-// the program build probed without the program holding them, and directories
-// it found missing, with the key they hash to. Both lists are absent when the
+// LookupLocationsResponse is the getLookupLocations payload: the files the
+// program build probed without the program holding them, and directories it
+// found missing, each as the name it was looked up under (not folded to its
+// path), with the key they hash to. Both lists are absent when the
 // key is the caller's Known one.
 type LookupLocationsResponse struct {
 	Key                string   `json:"key"`
