@@ -1,5 +1,5 @@
 diff --git a/internal/api/proto.go b/internal/api/proto.go
-index 0917c385d6..866f64943f 100644
+index 0917c385d6..b4670c135c 100644
 --- a/internal/api/proto.go
 +++ b/internal/api/proto.go
 @@ -67,37 +67,82 @@ const (
@@ -458,7 +458,7 @@ index 0917c385d6..866f64943f 100644
 +	MethodGetSourceFileNames:                                  unmarshallerFor[GetSourceFileNamesParams],
 +	MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
 +	MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
-+	MethodGetLookupLocations:                                  unmarshallerFor[GetProgramInfoParams],
++	MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
 +	MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 +	MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
 +	MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
@@ -960,7 +960,7 @@ index 0917c385d6..866f64943f 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/internal/api/session.go b/internal/api/session.go
-index 7e29c44b6f..345304d9ec 100644
+index 7e29c44b6f..2ac30e55ad 100644
 --- a/internal/api/session.go
 +++ b/internal/api/session.go
 @@ -3,6 +3,7 @@ package api
@@ -1158,7 +1158,7 @@ index 7e29c44b6f..345304d9ec 100644
 +	case string(MethodGetMissingFilePaths):
 +		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 +	case string(MethodGetLookupLocations):
-+		return s.handleGetLookupLocations(ctx, parsed.(*GetProgramInfoParams))
++		return s.handleGetLookupLocations(ctx, parsed.(*GetLookupLocationsParams))
 +	case string(MethodGetFileIncludeReasons):
 +		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 +	case string(MethodGetProgramResolutionInfo):

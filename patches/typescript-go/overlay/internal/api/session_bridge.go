@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
 	"sync"
@@ -1997,8 +1998,11 @@ func (s *Session) handleGetMissingFilePaths(ctx context.Context, params *GetProg
 // handleGetLookupLocations returns what the project's program build probed
 // without the program holding it, and the directories it found missing
 // (Project.LookupLocations): a host with no LSP file watching watches them so
-// a created import target or an installed package reaches Go.
-func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetProgramInfoParams) (*LookupLocationsResponse, error) {
+// a created import target or an installed package reaches Go. The host asks
+// after every program update, and an edit usually leaves the locations as
+// they were (a cloned program keeps its build's): the key lets the answer
+// skip resending them.
+func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLookupLocationsParams) (*LookupLocationsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2008,7 +2012,21 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetProgr
 		return nil, err
 	}
 	files, missingDirectories := proj.LookupLocations()
-	return &LookupLocationsResponse{Files: files, MissingDirectories: missingDirectories}, nil
+	h := fnv.New64a()
+	for _, f := range files {
+		h.Write([]byte(f))
+		h.Write([]byte{0})
+	}
+	h.Write([]byte{1})
+	for _, d := range missingDirectories {
+		h.Write([]byte(d))
+		h.Write([]byte{0})
+	}
+	key := fmt.Sprintf("%d:%d:%x", len(files), len(missingDirectories), h.Sum64())
+	if key == params.Known {
+		return &LookupLocationsResponse{Key: key}, nil
+	}
+	return &LookupLocationsResponse{Key: key, Files: files, MissingDirectories: missingDirectories}, nil
 }
 
 // handleGetFileIncludeReasons returns the stock-shaped include reasons for
