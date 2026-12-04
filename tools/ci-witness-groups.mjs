@@ -200,7 +200,7 @@ const groups = [
 			'triage-extra-extension-dts', // ~5s (issue #63)
 			'triage-gtd-declmap-allowedits', // ~1.5s (synthesized fixture + two tsserver sessions)
 			'triage-external-dts-flags', // ~3s (issue #82)
-			'triage-project-reference-redirect', // ~3s (issue #78)
+			'triage-project-reference-redirect', // ~3s (issues #78, #86)
 		],
 	},
 	{
