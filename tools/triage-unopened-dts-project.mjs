@@ -15,6 +15,17 @@
  * program holds the file (ProjectService.getScriptInfoOfProgramFile), so
  * project load still creates none.
  *
+ * Once the request reached a project, two more gaps left the file's host
+ * AST and what the request compared against it out of step. A first
+ * implementation request inside the file answered []: the services took the
+ * program's file list (a metadata stub for the not-yet-served file) before
+ * serving the file, and reference search matches the declaration's file by
+ * identity. After a definition into the file (F12), implementation,
+ * highlights and file references inside it lost the declaration: the
+ * definition had memoized that the program held no host AST for the file,
+ * and refined the symbol with its remote declarations, and both memos
+ * outlived the program serving the file to the next request.
+ *
  * Each case is a fresh session in which the .d.ts is never opened. Expected
  * values are stock 6.0.3's (measured with the same sequences). Quick info's
  * displayString is not compared: the bridge prints a function declaration's
@@ -105,6 +116,17 @@ try {
 		const refs = await send('references', thingDecl);
 		check('references', failed(refs) ?? refs.body.refs.map(loc), ['node_modules/lib/dist/index.d.ts:2:25', 'one/main.ts:1:10', 'one/main.ts:3:18']);
 	});
+	for (const [command, args, read, expected] of [
+		['documentHighlights', { ...thingDecl, filesToSearch: [LIB] }, b => b.flatMap(f => f.highlightSpans.map(s => `${rel(f.file)}:${s.start.line}:${s.start.offset}:${s.kind}`)), ['node_modules/lib/dist/index.d.ts:2:25:writtenReference']],
+		['fileReferences', { file: LIB }, b => b.refs.map(loc), ['one/main.ts:1:29']],
+	]) {
+		await session(`after a definition into it, ${command}`, async ({ send, open, check }) => {
+			await open('one/main.ts');
+			await send('definition', { file: path.join(root, 'one/main.ts'), line: 3, offset: 18 });
+			const r = await send(command, args);
+			check(command, failed(r) ?? read(r.body), expected);
+		});
+	}
 
 	// Two projects hold the file: each one's program attaches it, and the
 	// default project is the one stock picks (the first to load).
