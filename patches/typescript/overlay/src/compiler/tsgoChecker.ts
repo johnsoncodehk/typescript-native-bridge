@@ -4606,10 +4606,12 @@ function refineHostNavigationSymbol(symbol: any, getHostSf: (fileName: string) =
 /**
  * Stock's binder always fills ExportSpecifier.symbol. RemoteNode-backed disk
  * declaration files do not have binder fields, but stock FAR reads that field
- * directly while following a re-export. Materialize the already-resolved RPC
- * symbol on the specifier so the stock services walk sees the same contract.
+ * directly while following a re-export. Materialize the specifier's own symbol
+ * so the stock services walk sees the same contract: the checker answers it at
+ * `name`; at `propertyName` it answers the aliased target, so a lookup that
+ * arrives there resolves `name` instead.
  */
-function attachResolvedExportSpecifierSymbol(node: any, symbol: any): any {
+function attachResolvedExportSpecifierSymbol(node: any, symbol: any, resolveName: (name: any) => any): any {
     const parent = node?.parent;
     if (
         symbol && node?.kind === SyntaxKind.Identifier
@@ -4617,7 +4619,7 @@ function attachResolvedExportSpecifierSymbol(node: any, symbol: any): any {
         && (parent.name === node || parent.propertyName === node)
         && parent.symbol === undefined
     ) {
-        parent.symbol = symbol;
+        parent.symbol = parent.name === node ? symbol : resolveName(parent.name);
     }
     return symbol;
 }
@@ -9979,7 +9981,8 @@ export function createTsgoChecker(program: any): any {
             const lookupNode = node;
             const finish = (sym: any) => attachResolvedExportSpecifierSymbol(
                 lookupNode,
-                gateExternalModuleSymbolLookup(lookupNode, sym)
+                gateExternalModuleSymbolLookup(lookupNode, sym),
+                (name: any) => adapter.getSymbolAtLocation(name),
             );
             // Stock checker.getSymbolAtLocation (switch on node.kind): most
             // keywords return undefined; a few resolve via the parent
