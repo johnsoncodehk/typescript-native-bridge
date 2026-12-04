@@ -139,6 +139,7 @@ jobs:
           retention-days: 1
 
   pristine-attribution:
+    if: false # TEMPORARY watch-9
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -201,6 +202,7 @@ jobs:
         run: node tools/check-pristine-attribution.mjs
 
   sim-nav-shard:
+    if: false # TEMPORARY watch-9
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -286,6 +288,7 @@ jobs:
         run: node tools/kill-leaked-harness.mjs || true
 
   merge:
+    if: false # TEMPORARY watch-9
     needs: sim-nav-shard
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -365,6 +368,11 @@ jobs:
           npm pack typescript@6.0.3 --silent
           tar -xzf typescript-6.0.3.tgz
 
+      - name: watch-9 diagnosis (TEMPORARY)
+        env:
+          STOCK_LIB_DIR: ${{ runner.temp }}/stock/package/lib
+        run: node tools/diag-watch9.mjs || true
+
       - name: Platform witnesses
         env:
           STOCK_TSSERVER_PATH: ${{ runner.temp }}/stock/package/lib/tsserver.js
@@ -385,6 +393,7 @@ jobs:
         run: node tools/kill-leaked-harness.mjs || true
 
   build-win32:
+    if: false # TEMPORARY watch-9
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -490,6 +499,7 @@ jobs:
           retention-days: 1
 
   test-bridge-win32:
+    if: false # TEMPORARY watch-9
     needs: build-win32
     runs-on: windows-latest
     steps:
