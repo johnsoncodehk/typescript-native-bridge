@@ -678,6 +678,138 @@ index 5e62661fce..db17ace405 100644
  			}
  		}
  		current = current.Parent
+diff --git a/internal/ls/displaypartswriter.go b/internal/ls/displaypartswriter.go
+index eaced7b9ae..743594af34 100644
+--- a/internal/ls/displaypartswriter.go
++++ b/internal/ls/displaypartswriter.go
+@@ -21,6 +21,9 @@ type displayPartsWriter struct {
+ 	runs         []*lsproto.VSClassifiedTextRun
+ 	vsCapability bool
+ 	lastWritten  string
++	// Ledger(tsgo-ls-stock-display-parts) — README behavior table row.
++	// Non-nil only on the bridge's stock-shaped writer (displaypartswriter_bridge.go).
++	stock *stockParts
+ }
+ 
+ func newDisplayPartsWriter(vsCapability bool) *displayPartsWriter {
+@@ -31,6 +34,10 @@ func (w *displayPartsWriter) addRun(classification lsproto.ClassificationTypeNam
+ 	if text == "" {
+ 		return
+ 	}
++	if w.stock != nil {
++		w.addStockRun(classificationToPartKind(classification), text)
++		return
++	}
+ 	if w.vsCapability {
+ 		w.runs = append(w.runs, &lsproto.VSClassifiedTextRun{
+ 			ClassificationTypeName: string(classification),
+@@ -71,7 +78,11 @@ func (w *displayPartsWriter) Clear() {
+ 	w.runs = nil
+ }
+ 
+-func (w displayPartsWriter) DecreaseIndent() {}
++func (w displayPartsWriter) DecreaseIndent() {
++	if w.stock != nil {
++		w.stock.indent--
++	}
++}
+ 
+ func (w displayPartsWriter) GetColumn() core.UTF16Offset { return 0 }
+ 
+@@ -96,7 +107,11 @@ func (w displayPartsWriter) HasTrailingWhitespace() bool {
+ 	return stringutil.IsWhiteSpaceLike(ch)
+ }
+ 
+-func (w displayPartsWriter) IncreaseIndent() {}
++func (w displayPartsWriter) IncreaseIndent() {
++	if w.stock != nil {
++		w.stock.indent++
++	}
++}
+ 
+ func (w displayPartsWriter) IsAtStartOfLine() bool { return false }
+ 
+@@ -118,10 +133,18 @@ func (w *displayPartsWriter) WriteKeyword(text string) {
+ }
+ 
+ func (w *displayPartsWriter) WriteLine() {
++	if w.stock != nil {
++		w.writeStockLine()
++		return
++	}
+ 	w.addRun(lsproto.ClassificationTypeNameWhiteSpace, " ")
+ }
+ 
+ func (w *displayPartsWriter) WriteLineForce(force bool) {
++	if w.stock != nil {
++		w.writeStockLine()
++		return
++	}
+ 	w.addRun(lsproto.ClassificationTypeNameWhiteSpace, " ")
+ }
+ 
+@@ -155,11 +178,19 @@ func (w *displayPartsWriter) WriteStringLiteral(text string) {
+ }
+ 
+ func (w *displayPartsWriter) WriteSymbol(text string, symbol *ast.Symbol) {
++	if w.stock != nil {
++		w.addStockRun(stockSymbolPartKind(symbol), text)
++		return
++	}
+ 	classification := classificationForSymbol(symbol)
+ 	w.addRun(classification, text)
+ }
+ 
+ func (w *displayPartsWriter) WriteTrailingSemicolon(text string) {
++	if w.stock != nil {
++		w.stock.pendingSemicolon = true
++		return
++	}
+ 	w.addRun(lsproto.ClassificationTypeNamePunctuation, text)
+ }
+ 
+diff --git a/internal/ls/hover.go b/internal/ls/hover.go
+index da4f11883c..b30a875f90 100644
+--- a/internal/ls/hover.go
++++ b/internal/ls/hover.go
+@@ -273,11 +273,18 @@ type symbolDisplayInfo struct {
+ // getQuickInfoAndDeclarationAtLocation builds classified display parts using displayPartsWriter when vsCapability is true.
+ // When vsCapability is false, it still builds the plain text string but skips classification runs.
+ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol, node *ast.Node, vc *checker.VerbosityContext, vsCapability bool, meaning ast.SemanticMeaning) symbolDisplayInfo {
++	return writeQuickInfoAndDeclarationAtLocation(c, symbol, node, vc, newDisplayPartsWriter(vsCapability), meaning)
++}
++
++// Ledger(tsgo-ls-stock-display-parts) — README behavior table row.
++// The writer is the caller's, so the bridge can pass its stock-shaped one;
++// nested prints fork a writer of the same shape.
++func writeQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol, node *ast.Node, vc *checker.VerbosityContext, dpw *displayPartsWriter, meaning ast.SemanticMeaning) symbolDisplayInfo {
++	vsCapability := dpw.vsCapability
+ 	container := getContainerNode(node)
+ 	if vc == nil {
+ 		vc = &checker.VerbosityContext{}
+ 	}
+-	dpw := newDisplayPartsWriter(vsCapability)
+ 
+ 	// Source file for printer context
+ 	var sourceFile *ast.SourceFile
+@@ -307,7 +314,7 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+ 		}
+ 		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
+ 		p.IdToSymbol = idToSymbol
+-		tempDpw := newDisplayPartsWriter(true)
++		tempDpw := dpw.fork()
+ 		p.Write(typeNode, sourceFile, tempDpw, nil)
+ 		dpw.WriteFrom(tempDpw)
+ 	}
+@@ -345,7 +352,7 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+ 		}
+ 		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
+ 		p.IdToSymbol = idToSymbol
+-		tempDpw := newDisplayPartsWriter(true)
++		tempDpw := dpw.fork()
+ 		p.Write(sigNode, sourceFile, tempDpw, nil)
+ 		dpw.WriteFrom(tempDpw)
+ 	}
 diff --git a/internal/ls/inlay_hints.go b/internal/ls/inlay_hints.go
 index a1923826cb..aa562b80d1 100644
 --- a/internal/ls/inlay_hints.go

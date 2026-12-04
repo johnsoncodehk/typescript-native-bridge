@@ -7531,9 +7531,11 @@ export function createTsgoProgram(
                 // classified. (Older payloads without the field fall back to the
                 // flattened displayString as a single text part.)
                 displayParts: r.displayParts ?? (r.displayString === "" ? [] : [{ text: r.displayString, kind: "text" }]),
-                // Stock always reports documentation/tags as arrays (possibly empty).
+                // Stock's symbol display reports documentation as an array and
+                // tags as undefined when there are none; its type path (kind "")
+                // reads both off the type's symbol as arrays.
                 documentation: r.documentation ?? [],
-                tags: r.tags?.map((t: any) => ({ name: t.name, text: t.text })) ?? [],
+                tags: r.tags?.map((t: any) => ({ name: t.name, text: t.text })) ?? (r.kind === "" ? [] : undefined),
                 canIncreaseVerbosityLevel: r.canIncreaseVerbosityLevel,
             };
         },
