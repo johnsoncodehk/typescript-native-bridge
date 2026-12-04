@@ -99,6 +99,10 @@ interface TnbProgramContext {
     /** This project's thin program — checker-side host-SF lookups must use it
      * (not the global _hostProgramRef, which tracks the LAST created project). */
     thinProgram?: any;
+    /** Set by the program's checker: called with the names a peek missed
+     * (__tnbPeekHostSourceFile) once a per-file getSourceFile serves that
+     * file's host AST, so the checker drops what it memoized without it. */
+    onHostSourceFileServed?: (peekedNames: ReadonlySet<string>) => void;
 }
 const _programContextByProgram = new WeakMap<object, TnbProgramContext>();
 
@@ -6712,9 +6716,21 @@ export function createTsgoProgram(
         return result;
     };
 
+    /** Host name -> names a peek asked for while this program held no host
+     * AST for the file (__tnbPeekHostSourceFile). */
+    const peekMissesByName = new Map<string, Set<string>>();
+
     const getOrCreateSourceFile = (fileName: string): any => {
         const sf = getOrCreateSourceFileWorker(fileName);
-        if (sf) fullSfByName.set(hostNameForQuery(resolveHostFileName(fileName, host)), sf);
+        if (sf) {
+            const name = hostNameForQuery(resolveHostFileName(fileName, host));
+            fullSfByName.set(name, sf);
+            const missed = peekMissesByName.get(name);
+            if (missed) {
+                peekMissesByName.delete(name);
+                programCtx.onHostSourceFileServed?.(missed);
+            }
+        }
         return sf;
     };
 
@@ -7182,8 +7198,19 @@ export function createTsgoProgram(
             if (tsserverWalk) _overlaySyncByConfig.get(configFilePath!)?.();
         },
         /** The host SourceFile this program already materialized for the
-         * file's current version, without materializing one (getHostBoundSf). */
-        __tnbPeekHostSourceFile: (fileName: string): any => sfCache.get(sfCacheSlot(fileName).cacheKey),
+         * file's current version, without materializing one (getHostBoundSf).
+         * A miss is remembered until a request's getSourceFile serves the
+         * file (onHostSourceFileServed). */
+        __tnbPeekHostSourceFile: (fileName: string): any => {
+            const { hostFileName, cacheKey } = sfCacheSlot(fileName);
+            const sf = sfCache.get(cacheKey);
+            if (!sf) {
+                let names = peekMissesByName.get(hostFileName);
+                if (!names) peekMissesByName.set(hostFileName, names = new Set());
+                names.add(fileName);
+            }
+            return sf;
+        },
         __tnbInvalidateHostSourceFile: (fileName: string): void => {
             // A content edit pushed via updateSnapshot leaves the JS-side host
             // SourceFile caches stale: sfCache keys on host.getScriptVersion,
@@ -8889,6 +8916,15 @@ export function createTsgoChecker(program: any): any {
         // resolveHostFileName + getScriptVersion + sfCache probe per call
         // burned most of the completion wall. null = confirmed not host-parsed.
         hostBoundSfMemo: new Map<string, any>(),
+        // Declaration files getHostBoundSf found without a host AST (peek
+        // miss) -> the symbols refineNavSymbol refined while it was missing.
+        // A later request that walks the file's host AST makes the program
+        // serve it (onHostSourceFileServed), and the null memo and those
+        // refinements are dropped: kept, the symbol's declarations stayed in
+        // the remote AST while the request walked the host one — F12 into a
+        // package, then implementation inside it answered [] and highlights
+        // there lost the declaration.
+        peekMissSyms: new Map<string, any[]>(),
     });
     let gen = newSnapshotCaches();
     const symCacheFileName = (fileName: string): string => {
@@ -9862,9 +9898,25 @@ export function createTsgoChecker(program: any): any {
     }
 
     // ── Build adapter object ─────────────────────────────────────────
+    /** Peek misses seen by the refineNavSymbol call in progress. */
+    let refineMisses: Set<string> | undefined;
+    if (programCtx) {
+        programCtx.onHostSourceFileServed = peekedNames => {
+            for (const fileName of peekedNames) {
+                const syms = gen.peekMissSyms.get(fileName);
+                if (!syms) continue;
+                gen.peekMissSyms.delete(fileName);
+                gen.hostBoundSfMemo.delete(fileName);
+                for (const sym of syms) gen.refinedSymBySym.delete(sym);
+            }
+        };
+    }
     const getHostBoundSf = (fileName: string): any | undefined => {
         const memo = gen.hostBoundSfMemo.get(fileName);
-        if (memo !== undefined) return memo === null ? undefined : memo;
+        if (memo !== undefined) {
+            if (memo === null && refineMisses && gen.peekMissSyms.has(fileName)) refineMisses.add(fileName);
+            return memo === null ? undefined : memo;
+        }
         // Lib files never take the host-parse path (getOrCreateSourceFile
         // gates preferHostSourceFiles on !isHostLibFile), so probing them
         // here only materializes a tsgo-backed skeleton (readFile +
@@ -9892,6 +9944,10 @@ export function createTsgoChecker(program: any): any {
             const held = programCtx?.thinProgram?.__tnbPeekHostSourceFile(fileName);
             const sf = isHostParsedSourceFile(held) ? held : null;
             gen.hostBoundSfMemo.set(fileName, sf);
+            if (!sf) {
+                if (!gen.peekMissSyms.has(fileName)) gen.peekMissSyms.set(fileName, []);
+                refineMisses?.add(fileName);
+            }
             return sf ?? undefined;
         }
         // Prefer THIS project's thin program: _hostProgramRef is module-global
@@ -9917,6 +9973,20 @@ export function createTsgoChecker(program: any): any {
         if (!sym) return sym;
         const cached = gen.refinedSymBySym.get(sym);
         if (cached !== undefined) return cached;
+        const outer = refineMisses;
+        const misses = refineMisses = new Set<string>();
+        try {
+            return refineNavSymbolUncached(sym);
+        }
+        finally {
+            refineMisses = outer;
+            for (const fileName of misses) {
+                gen.peekMissSyms.get(fileName)?.push(sym);
+                outer?.add(fileName);
+            }
+        }
+    };
+    const refineNavSymbolUncached = (sym: any) => {
         // Completion pulls ~1000 getSymbolsInScope globals per keystroke.
         // When host-bound (.vue) files exist, pure lib/ambient symbols with no
         // exportSymbol/Alias and confirmed-no host-bound decls skip Soft-P′ —
