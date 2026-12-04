@@ -82,7 +82,7 @@ type QuickinfoResponse struct {
 	Documentation             []DisplayPartResponse `json:"documentation,omitempty"`
 	Tags                      []JSDocTagResponse    `json:"tags,omitempty"`
 	CanIncreaseVerbosityLevel *bool                 `json:"canIncreaseVerbosityLevel,omitzero"`
-	NoDocumentation           bool                  `json:"noDocumentation,omitempty"`
+	NoDocumentation           bool                  `json:"noDocumentation,omitzero"`
 }
 
 // DocumentSpanResponse mirrors Strada's DocumentSpan with the span decomposed
