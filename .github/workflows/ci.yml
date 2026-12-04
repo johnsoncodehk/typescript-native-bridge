@@ -27,7 +27,11 @@ jobs:
       # witness matrix — it validates the table (dupes, missing scripts,
       # count) on every run, so a bad edit fails here before six jobs spawn.
       - id: groups
-        run: echo "matrix=$(node tools/ci-witness-groups.mjs matrix)" >> "$GITHUB_OUTPUT"
+        # assigned on its own line: inside `echo "$(...)"` a failing validation
+        # is swallowed, the job passes with an empty matrix and no witness runs
+        run: |
+          matrix=$(node tools/ci-witness-groups.mjs matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
     runs-on: ubuntu-latest
@@ -291,7 +295,7 @@ jobs:
           cd "$RUNNER_TEMP/volar"
           export TSS_LOG="-level verbose -file $RUNNER_TEMP/tsslogs/tss.PID.log"
           mkdir -p "$RUNNER_TEMP/tsslogs"
-          npx vitest run packages/language-server || true
+          npm test || true
           for f in "$RUNNER_TEMP"/tsslogs/*; do echo "=== $f"; grep -n -B3 -A60 -E "Exception|Err [0-9]|\"success\":false" "$f" | head -400; done
           exit 1
 
