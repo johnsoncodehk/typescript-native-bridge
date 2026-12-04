@@ -9453,6 +9453,14 @@ export function createTsgoChecker(program: any): any {
         if (!enclosingDeclaration || typeof enclosingDeclaration.getStart !== "function") return undefined;
         const sf = enclosingDeclaration.getSourceFile?.();
         if (!sf?.fileName) return undefined;
+        // A source file is its mirror. By position it would be refused (the
+        // lookup never maps a non-zero position to the root, and a file
+        // starting with a comment starts past 0) and the descent below would
+        // walk every statement to land on the first token's node.
+        if (enclosingDeclaration.kind === SyntaxKind.SourceFile) {
+            const tsgoSf = getTsgoSourceFile(sf.fileName);
+            return tsgoSf?.kind === SyntaxKind.SourceFile ? tsgoSf : undefined;
+        }
         const start = enclosingDeclaration.getStart(sf);
         const exact = findTsgoNodeAtPosition(sf.fileName, start, enclosingDeclaration.kind, enclosingDeclaration.getEnd(sf));
         if (exact) return exact;
