@@ -74,6 +74,7 @@ if (process.argv[2] === '--child') {
 			readDirectory: ts.sys.readDirectory,
 			directoryExists: ts.sys.directoryExists,
 			getDirectories: ts.sys.getDirectories,
+			useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
 		};
 		if (cell !== 'ls-plain') host.useSourceOfProjectReferenceRedirect = () => true;
 		program = ts.createLanguageService(host).getProgram();

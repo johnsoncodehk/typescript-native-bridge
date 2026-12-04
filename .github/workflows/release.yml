@@ -10,8 +10,11 @@ permissions:
   id-token: write # npm provenance / trusted publishing
 
 jobs:
+  # lib/ and vendor/ are platform-independent: a ubuntu build of the
+  # 6.0.3-bridge.19 tree (ci run 47233014077) is byte-identical to the
+  # published, macOS-built files.
   build-lib:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,7 +70,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: darwin-arm64, runner: macos-latest }
+          - { target: darwin-arm64, runner: macos-latest, load: true }
           # darwin-x64 cross-compiles on the arm64 runner (clang -arch x86_64):
           # GitHub's Intel pool (macos-13 retired 2025; macos-15-intel) is tiny
           # and routinely congested — depending on it makes releases hang on
@@ -122,6 +125,12 @@ jobs:
           TNB_NODE_LIB: ${{ matrix.node_lib != null && '/tmp/node.lib' || '' }}
           CGO_ENABLED: 1
           TNB_STRIP: 1
+
+      # Targets the runner can execute: a Mac binary is never published
+      # without having been loaded once (darwin-x64 is a cross build).
+      - name: Load bridge
+        if: matrix.load
+        run: node tools/check-bridge-load.mjs
 
       - name: Upload bridge binary
         uses: actions/upload-artifact@v7
@@ -200,8 +209,7 @@ jobs:
 
       - name: Load bridge on glibc 2.35
         if: matrix.load
-        run: >
-          node -e "try { const b = require('./native/bridge.node'); const keys = Object.keys(b); console.log('loaded, exports:', keys.join(',')); if (typeof b.newSession !== 'function') { console.error('FAIL: newSession missing'); process.exit(1); } } catch (e) { console.error('FAIL: require threw:', e && e.stack || e); process.exit(1); }"
+        run: node tools/check-bridge-load.mjs
 
       - name: Upload bridge binary
         uses: actions/upload-artifact@v7
