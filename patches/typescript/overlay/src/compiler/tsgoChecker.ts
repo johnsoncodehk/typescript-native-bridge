@@ -1079,15 +1079,6 @@ const _lastAdditionalFilesByConfig = new Map<string, string[]>();
 /** Host context for incremental overlay sync (Volar virtual TS after createProgram). */
 let _overlayHostCtx: { host: any; options: any; configFilePath: string } | undefined;
 let _languageServiceHost: any | undefined;
-/**
- * True once any host-bound SourceFile has been bound via ensureHostSourceFileBound.
- * Host-bound navigation refinement (resolveHostExportDefaultSymbol /
- * remapSymbolDeclarationsToHost) only changes behavior for host-bound symbols, so
- * when no host-bound file exists (e.g. pure-TS lint via tsslint CLI, where tsgo
- * RemoteSourceFiles are never host-bound) the per-call refinement can be skipped
- * entirely — it would just iterate declarations and bail at getHostSf.
- */
-let _hasHostBoundFiles = false;
 
 /** @internal */
 export function tnbSetLanguageServiceHost(host: any): void {
@@ -6164,7 +6155,6 @@ export function createTsgoProgram(
     // overrides); Go adds them as program roots (deduped by containment).
     programCtx.pendingAdditionalFiles = [...names].filter(n => !isBundledLibPath(n));
     _lastExtraFileExtensions = programCtx.pendingExtraFileExtensions;
-    _hasHostBoundFiles = preferHostSourceFiles;
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterHostOverlayCollect ms=${Date.now()-_tp0} overlays=${overlays.length} names=${names.size}`);
     // Mirror Volar proxyCreateProgram: extra extensions require allowArbitraryExtensions
     // for module resolution / auto-import in .vue virtual TS.
@@ -9982,8 +9972,7 @@ export function createTsgoChecker(program: any): any {
         // symbol's declarations live in it (stock's getSymbolScope compares
         // SourceFile identity), so documentHighlights there was empty.
         if (hostFileName.endsWith(".d.ts")
-            && !(_hasHostBoundFiles
-                && isOverlayCandidatePath(hostFileName)
+            && !(isOverlayCandidatePath(hostFileName)
                 && (hostHasScriptSnapshot(hostForOverlaySyncLocal(), hostFileName, hostFileName)
                     || _syncedOverlayContentByFile.has(hostFileName)))) {
             const held = programCtx?.thinProgram?.__tnbPeekHostSourceFile(fileName);
@@ -10033,13 +10022,12 @@ export function createTsgoChecker(program: any): any {
     };
     const refineNavSymbolUncached = (sym: any) => {
         // Completion pulls ~1000 getSymbolsInScope globals per keystroke.
-        // When host-bound (.vue) files exist, pure lib/ambient symbols with no
+        // Pure lib/ambient symbols with no
         // exportSymbol/Alias and confirmed-no host-bound decls skip Soft-P′ —
         // that was getSourceFile×N. Unresolved decls must take the full path so
         // locals keep stock sortText (symbolHasDeclarationInSourceFile ===).
         if (
-            _hasHostBoundFiles
-            && isBridgeWireSymbol(sym)
+            isBridgeWireSymbol(sym)
             && !sym.exportSymbol
             && !((sym.flags ?? 0) & SymbolFlags.Alias)
             && bridgeSymbolConfirmedLibOnlyNoHostRemap(sym, getHostBoundSf)
@@ -10055,16 +10043,6 @@ export function createTsgoChecker(program: any): any {
             );
             gen.refinedSymBySym.set(sym, light);
             return light;
-        }
-        if (!_hasHostBoundFiles) {
-            // Soft-P′ path may lack host-bound remapping, but S′ still applies:
-            // numeric exportSymbol must not reach importTracker.getExportInfo.
-            const refinedNoHost = ensureExportedSymbolModuleParent(
-                ensureClassLikeSymbolDeclarations(ensureSymbolContextualDocCompat(sym)),
-                getHostBoundSf,
-            );
-            gen.refinedSymBySym.set(sym, refinedNoHost);
-            return refinedNoHost;
         }
         const refined = ensureClassLikeSymbolDeclarations(
             ensureSymbolContextualDocCompat(refineHostNavigationSymbol(sym, getHostBoundSf)),
@@ -10388,7 +10366,7 @@ export function createTsgoChecker(program: any): any {
             // returning raw rpc-canonical locals while getRootSymbols() refinesthem
             // to host identity makes search.includes(root) fail (destruct refs /
             // extract free-var).
-            if (_hasHostBoundFiles && sf.__tnbHostBound && !isCrossFileImportExportName(node)) {
+            if (sf.__tnbHostBound && !isCrossFileImportExportName(node)) {
                 const hostSym = getHostBoundSymbolAtLocation(node);
                 if (hostSym) {
                     // Prefer tsgo bridge identity when available so FAR
@@ -10500,7 +10478,7 @@ export function createTsgoChecker(program: any): any {
                         sym = project.checker.getSymbolAtLocation(tsgoNode);
                     }
                 }
-                if (!sym && _hasHostBoundFiles) {
+                if (!sym) {
                     sym = getHostBoundSymbolAtLocation(node);
                 }
                 sym = refineNavSymbol(sym);
