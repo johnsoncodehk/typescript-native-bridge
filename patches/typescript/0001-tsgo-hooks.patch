@@ -186,7 +186,7 @@ index 625a64e266..c3e7504f11 100644
          }
  
 diff --git a/src/compiler/checker.ts b/src/compiler/checker.ts
-index 0567712f11..78e8a1bcd4 100644
+index 0567712f11..a62d6339c1 100644
 --- a/src/compiler/checker.ts
 +++ b/src/compiler/checker.ts
 @@ -1166,8 +1166,16 @@ const enum ReferenceHint {
@@ -214,7 +214,7 @@ index 0567712f11..78e8a1bcd4 100644
          },
 +        filterValidPropertyAccesses: (nodeIn, symbols) => {
 +            const node = getParseTreeNode(nodeIn, isPropertyAccessOrQualifiedNameOrImportTypeNode);
-+            return node ? filter(symbols, symbol => isValidPropertyAccess(node, escapeLeadingUnderscores(symbol.name))) : [];
++            return node ? filter(symbols, symbol => isValidPropertyAccess(node, escapeLeadingUnderscores(symbolName(symbol)))) : [];
 +        },
 +        filterValidPropertyAccessesForCompletions: (nodeIn, type, properties) => {
 +            const node = getParseTreeNode(nodeIn, isPropertyAccessExpression);
@@ -353,7 +353,7 @@ index 04ca4db0fd..e1ed32c9eb 100644
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
 diff --git a/src/compiler/types.ts b/src/compiler/types.ts
-index 4d8d22afb5..f8f886a241 100644
+index 4d8d22afb5..cff37abb30 100644
 --- a/src/compiler/types.ts
 +++ b/src/compiler/types.ts
 @@ -5260,6 +5260,19 @@ export interface TypeChecker {
@@ -366,13 +366,13 @@ index 4d8d22afb5..f8f886a241 100644
 +     *
 +     * @internal
 +     */
-+    filterValidPropertyAccesses(node: PropertyAccessExpression | QualifiedName | ImportTypeNode, symbols: readonly Symbol[]): Symbol[];
++    filterValidPropertyAccesses(node: PropertyAccessExpression | QualifiedName | ImportTypeNode, symbols: readonly Symbol[]): readonly Symbol[];
 +    /**
 +     * The members of `properties` that `isValidPropertyAccessForCompletions` accepts, in order.
 +     *
 +     * @internal
 +     */
-+    filterValidPropertyAccessesForCompletions(node: PropertyAccessExpression | ImportTypeNode | QualifiedName, type: Type, properties: readonly Symbol[]): Symbol[];
++    filterValidPropertyAccessesForCompletions(node: PropertyAccessExpression | ImportTypeNode | QualifiedName, type: Type, properties: readonly Symbol[]): readonly Symbol[];
      /** Follow all aliases to get the original symbol. */
      getAliasedSymbol(symbol: Symbol): Symbol;
      /** Follow a *single* alias to get the immediately aliased symbol. */
