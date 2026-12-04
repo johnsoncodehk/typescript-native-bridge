@@ -35,6 +35,14 @@
  *   T-PARAM tsgo's declarationJSDocTags does not assign the declaring
  *           function's @param tags to the parameter (pristine jsdoc.go);
  *           stock surfaces the tag on parameter quickinfo.
+ * completionEntryDetails probes run stock's symbol display in JS on the
+ * bridge checker; its writeType / writeSignature / writeSymbol print in Go with
+ * each name's symbol and replay the parts onto the services writer. Before,
+ * a signature arrived as one text part (`text:(n: number): Box`), a symbol
+ * chain as one part (`methodName:Greeter.message`) and a namespace member lost
+ * its qualifier (`const x` where stock shows `const Ns.x`). The auto-import
+ * probe also pins the entry's codeActions and source.
+ *
  * A registered key whose sides converged FAILS as stale so the list cannot
  * rot — when pristine tsgo converges with stock, the gate demands removal.
  *
@@ -122,6 +130,7 @@ const libDts = path.join(dir, 'node_modules', 'libq', 'dist', 'index.d.ts');
 const cSrc = `import { fn, cst, Cls, Box, Alias, En, Ns, reFn, nest, Gen, ov } from "libq";
 const a: Box = fn(1); cst; new Cls(); const b: Alias = { a: "" }; En.A; Ns.x; reFn(2); nest(); let g: Gen<number>;
 ov(""); ov(true);
+makeThi;
 `;
 const libSrc = `/** fn doc @param n the n */
 export declare function fn(n: number): Box;
@@ -130,7 +139,7 @@ export declare class Cls { value: number; }
 export interface Box { value: number }
 export type Alias = { a: string };
 export declare enum En { A, B }
-export declare namespace Ns { const x: number; }
+export declare namespace Ns { const x: number; function f(a: Box): Box[]; }
 export { fn as reFn };
 /** nest doc
  * @param o the o
@@ -174,6 +183,14 @@ const PROBES = [
 		.map(([needle, note]) => ({ file: libDts, needle, note: `libq ${note}`, cmds: LIBQ_CMDS, known: note === 're-export' ? REASON['T-ALIAS'] : undefined })),
 	...[[cTs, 'ov("")', 'overload call'], [cTs, 'ov(true)', 'overload failing call'], [libDts, 'ov(a: string', 'libq overload']]
 		.map(([file, needle, note]) => ({ file, needle, note, cmds: LIBQ_CMDS, known: REASON['T-OVERLOAD'] })),
+	// completionEntryDetails of the entry `entry`, asked `at` characters into the needle.
+	...[[cTs, 'fn(1)', 2, 'fn', 'alias function'], [cTs, 'reFn(2)', 4, 'reFn', 'alias re-export'], [cTs, 'nest()', 4, 'nest', 'alias nested literal'],
+		[cTs, 'ov("")', 2, 'ov', 'alias overloads'], [cTs, 'new Cls()', 7, 'Cls', 'alias class'], [cTs, 'cst;', 3, 'cst', 'alias const'],
+		[cTs, 'Ns.x', 3, 'x', 'namespace const'], [cTs, 'Ns.x', 3, 'f', 'namespace function'], [cTs, 'En.A', 3, 'A', 'enum member'],
+		[aTs, '= g.message', 11, 'message', 'accessor'], [aTs, 'useThing(thing)', 8, 'useThing', 'documented function'],
+		[aTs, 'useThing(thing)', 8, 'Greeter', 'class'], [aTs, 'useThing(thing)', 8, 'thing', 'imported const'], [bTs, 'makeThing("x")', 9, 'makeThing', 'local function']]
+		.map(([file, needle, at, entry, note]) => ({ file, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'] })),
+	{ file: cTs, needle: 'makeThi;', at: 7, entry: 'makeThing', auto: true, note: 'details auto-import', cmds: ['completionEntryDetails'] },
 ];
 const CMDS = ['quickinfo', 'references', 'definitionAndBoundSpan'];
 // Second pass (libq file opened) re-asks the display commands only.
@@ -246,6 +263,16 @@ async function openBoth(send, file, content) {
 	await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file, fileContent: content, projectRootPath: dir }] }, CMD_TIMEOUT_MS);
 }
 
+// An auto-import entry's details need the source and data its completion
+// entry carries.
+async function detailsEntry(send, probe, args) {
+	if (!probe.auto) return probe.entry;
+	const info = await send('completionInfo', { ...args, includeExternalModuleExports: true }, CMD_TIMEOUT_MS);
+	const entry = info?.body?.entries?.find(e => e.name === probe.entry && e.source);
+	if (!entry) throw new Error(`no auto-import entry ${probe.entry}`);
+	return { name: entry.name, source: entry.source, data: entry.data };
+}
+
 async function runSide(label, tsserverPath, envExtra, results) {
 	await withTsserver(
 		{ tsserverPath, args: ['--disableAutomaticTypingAcquisition'], env: envExtra, deadlineMs: 10 * 60 * 1000 },
@@ -258,20 +285,22 @@ async function runSide(label, tsserverPath, envExtra, results) {
 			if (pass) await openBoth(send, libDts, libSrc);
 			for (const pref of [true, false]) {
 				console.log(`[${label}] configure displayPartsForJSDoc=${pref}`);
-				await send('configure', { preferences: { displayPartsForJSDoc: pref } }, CMD_TIMEOUT_MS);
+				await send('configure', { preferences: { displayPartsForJSDoc: pref, includeCompletionsForModuleExports: true } }, CMD_TIMEOUT_MS);
 				for (const probe of PROBES) {
 					if (pass && !probe.cmds) continue;
 					const src = sources.get(probe.file);
 					const off = src.indexOf(probe.needle);
 					if (off < 0) throw new Error(`probe missing: ${probe.needle}`);
-					const lc = offsetToLineCol(src, off);
+					const lc = offsetToLineCol(src, off + (probe.at ?? 0));
 					for (const cmd of probe.cmds ?? CMDS) {
-						if (!cmd.startsWith('quickinfo') && (pref === false || pass)) continue; // pref only affects quickinfo
+						if (!cmd.startsWith('quickinfo') && cmd !== 'completionEntryDetails' && (pref === false || pass)) continue; // pref only affects quickinfo and details
 						const key = `${cmd}:${path.basename(probe.file)}:${lc.line}:${lc.offset}:${pref}:${probe.note}${pass}`;
 						if (probe.known) KNOWN_DIVERGENCES.set(key, probe.known);
 						console.log(`[${label}] ${key}`);
 						try {
-							const resp = await send(cmd, { file: probe.file, line: lc.line, offset: lc.offset }, CMD_TIMEOUT_MS);
+							const args = { file: probe.file, line: lc.line, offset: lc.offset };
+							if (cmd === 'completionEntryDetails') args.entryNames = [await detailsEntry(send, probe, args)];
+							const resp = await send(cmd, args, CMD_TIMEOUT_MS);
 							results.set(key, resp);
 						} catch (err) {
 							results.set(key, { error: String(err?.message ?? err) });

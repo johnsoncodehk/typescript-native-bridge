@@ -5,7 +5,9 @@ package checker
 
 import (
 	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/nodebuilder"
+	"github.com/microsoft/typescript-go/internal/printer"
 )
 
 func (c *Checker) TypeParameterToDeclaration(t *Type, enclosingDeclaration *ast.Node, flags nodebuilder.Flags) *ast.Node {
@@ -66,4 +68,93 @@ func (c *Checker) IndexInfoToIndexSignatureDeclaration(keyType, valueType *Type,
 // typeToStringEx gives its own: expansion depth in, CanIncreaseVerbosity out.
 func (b *NodeBuilder) SetVerbosity(vc *VerbosityContext) {
 	b.verbosity = vc
+}
+
+// WriteType, WriteSignature and WriteSymbol are Strada's writer-taking forms of
+// typeToString, signatureToString and symbolToString (the checker's writeType,
+// writeSignature and writeSymbol): the built node is printed into the caller's
+// writer with each identifier's symbol, so a display-part writer classifies the
+// names as stock's symbol display does. The string forms above print without
+// symbols and truncate the returned text; here the writer does its own limiting.
+func (c *Checker) WriteType(t *Type, enclosingDeclaration *ast.Node, flags TypeFormatFlags, vc *VerbosityContext, writer printer.EmitTextWriter) {
+	noTruncation := ((vc == nil || vc.MaxTruncationLength == 0) && c.compilerOptions.NoErrorTruncation == core.TSTrue) || flags&TypeFormatFlagsNoTruncation != 0
+	combinedFlags := toNodeBuilderFlags(flags) | nodebuilder.FlagsIgnoreErrors
+	if noTruncation {
+		combinedFlags |= nodebuilder.FlagsNoTruncation
+	}
+	nodeBuilder, p := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: t != c.unresolvedType})
+	typeNode := nodeBuilder.TypeToTypeNode(t, enclosingDeclaration, combinedFlags, nodebuilder.InternalFlagsNone, nil)
+	p.Write(typeNode, sourceFileOfEnclosing(enclosingDeclaration), writer, nil)
+}
+
+// WriteSignature takes Strada's SignatureKind: only Construct prints a construct
+// signature, whatever the signature's own flags.
+func (c *Checker) WriteSignature(signature *Signature, enclosingDeclaration *ast.Node, flags TypeFormatFlags, kind SignatureKind, vc *VerbosityContext, writer printer.EmitTextWriter) {
+	arrow := flags&TypeFormatFlagsWriteArrowStyleSignature != 0
+	var sigOutput ast.Kind
+	switch {
+	case kind == SignatureKindConstruct && arrow:
+		sigOutput = ast.KindConstructorType
+	case kind == SignatureKindConstruct:
+		sigOutput = ast.KindConstructSignature
+	case arrow:
+		sigOutput = ast.KindFunctionType
+	default:
+		sigOutput = ast.KindCallSignature
+	}
+	nodeBuilder, p := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: true})
+	sig := nodeBuilder.SignatureToSignatureDeclaration(signature, sigOutput, enclosingDeclaration, toNodeBuilderFlags(flags)|nodebuilder.FlagsIgnoreErrors|nodebuilder.FlagsWriteTypeParametersInQualifiedName, nodebuilder.InternalFlagsNone, nil)
+	p.Write(sig, sourceFileOfEnclosing(enclosingDeclaration), getTrailingSemicolonDeferringWriter(writer), nil)
+}
+
+func (c *Checker) WriteSymbol(symbol *ast.Symbol, enclosingDeclaration *ast.Node, meaning ast.SymbolFlags, flags SymbolFormatFlags, writer printer.EmitTextWriter) {
+	nodeFlags := nodebuilder.FlagsIgnoreErrors
+	internalNodeFlags := nodebuilder.InternalFlagsNone
+	if flags&SymbolFormatFlagsUseOnlyExternalAliasing != 0 {
+		nodeFlags |= nodebuilder.FlagsUseOnlyExternalAliasing
+	}
+	if flags&SymbolFormatFlagsWriteTypeParametersOrArguments != 0 {
+		nodeFlags |= nodebuilder.FlagsWriteTypeParametersInQualifiedName
+	}
+	if flags&SymbolFormatFlagsUseAliasDefinedOutsideCurrentScope != 0 {
+		nodeFlags |= nodebuilder.FlagsUseAliasDefinedOutsideCurrentScope
+	}
+	if flags&SymbolFormatFlagsDoNotIncludeSymbolChain != 0 {
+		internalNodeFlags |= nodebuilder.InternalFlagsDoNotIncludeSymbolChain
+	}
+	if flags&SymbolFormatFlagsWriteComputedProps != 0 {
+		internalNodeFlags |= nodebuilder.InternalFlagsWriteComputedProps
+	}
+	options := printer.PrinterOptions{RemoveComments: true}
+	if enclosingDeclaration != nil && enclosingDeclaration.Kind == ast.KindSourceFile {
+		options.NeverAsciiEscape = true
+	}
+	nodeBuilder, p := c.symbolPrintingNodeBuilder(nil, options)
+	var entity *ast.Node
+	if flags&SymbolFormatFlagsAllowAnyNodeKind != 0 {
+		entity = nodeBuilder.SymbolToNode(symbol, meaning, enclosingDeclaration, nodeFlags, internalNodeFlags, nil)
+	} else {
+		entity = nodeBuilder.SymbolToEntityName(symbol, meaning, enclosingDeclaration, nodeFlags, internalNodeFlags, nil)
+	}
+	p.Write(entity, sourceFileOfEnclosing(enclosingDeclaration), writer, nil)
+}
+
+// symbolPrintingNodeBuilder returns a fresh node builder recording the symbol
+// of each identifier it creates, and a printer on its emit context that writes
+// those identifiers through the writer's WriteSymbol.
+func (c *Checker) symbolPrintingNodeBuilder(vc *VerbosityContext, options printer.PrinterOptions) (*NodeBuilder, *printer.Printer) {
+	idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
+	nodeBuilder := c.getNodeBuilderEx(idToSymbol)
+	nodeBuilder.verbosity = vc
+	options.NewLine = core.NewLineKindLF
+	p := printer.NewPrinter(options, printer.PrintHandlers{}, nodeBuilder.EmitContext())
+	p.IdToSymbol = idToSymbol
+	return nodeBuilder, p
+}
+
+func sourceFileOfEnclosing(enclosingDeclaration *ast.Node) *ast.SourceFile {
+	if enclosingDeclaration == nil {
+		return nil
+	}
+	return ast.GetSourceFileOfNode(enclosingDeclaration)
 }
