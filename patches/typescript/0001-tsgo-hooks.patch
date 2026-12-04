@@ -338,7 +338,7 @@ index 04ca4db0fd..e1ed32c9eb 100644
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..ad6f1419b0 100644
+index 4bcedabb7e..68b1a5caa3 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -63,6 +63,7 @@ import {
@@ -444,11 +444,11 @@ index 4bcedabb7e..ad6f1419b0 100644
 +        if (tnbProgramFiles) {
 +            // The thin program's version is Go's content hash, not the host
 +            // text hash stock compares: a marked file is unchanged when its
-+            // text is still the one Go holds.
++            // text is still the one Go holds for this config's program.
 +            const file = tnbProgramFiles.get(path);
 +            if (file?.changed) {
 +                const text = readFileWithCache(file.fileName);
-+                if (text === undefined || !tnbSessionHoldsText(file.fileName, text)) return undefined;
++                if (text === undefined || !tnbSessionHoldsText(compilerOptions!.configFilePath!, file.fileName, text)) return undefined;
 +                file.changed = undefined;
 +            }
 +            return file?.version;
