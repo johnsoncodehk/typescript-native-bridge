@@ -2003,8 +2003,11 @@ func (s *Session) handleGetMissingFilePaths(ctx context.Context, params *GetProg
 // handleGetLookupLocations returns what the project's program build probed
 // without the program holding it, and the directories it found missing
 // (Project.LookupLocations): a host with no LSP file watching watches them so
-// a created import target or an installed package reaches Go.
-func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetProgramInfoParams) (*LookupLocationsResponse, error) {
+// a created import target or an installed package reaches Go. The host asks
+// after every program update, and an edit usually leaves the locations as
+// they were (a cloned program keeps its build's): the key lets the answer
+// skip resending them.
+func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLookupLocationsParams) (*LookupLocationsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2013,8 +2016,11 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetProgr
 	if err != nil {
 		return nil, err
 	}
-	files, missingDirectories := proj.LookupLocations()
-	return &LookupLocationsResponse{Files: files, MissingDirectories: missingDirectories}, nil
+	locations := proj.LookupLocations()
+	if locations.Key == params.Known {
+		return &LookupLocationsResponse{Key: locations.Key}, nil
+	}
+	return &LookupLocationsResponse{Key: locations.Key, Files: locations.Files, MissingDirectories: locations.MissingDirectories}, nil
 }
 
 // handleGetFileIncludeReasons returns the stock-shaped include reasons for

@@ -144,8 +144,7 @@ type BuilderFileGraphEntry struct {
 }
 
 // GetProgramInfoParams are parameters for the program-info methods that need
-// only a snapshot and a project: getMissingFilePaths, getLookupLocations,
-// getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
+// only a snapshot and a project: getMissingFilePaths, getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
 // getUsesUriStyleNodeCoreModules. Response payloads are the wire DTOs built in
 // internal/compiler/programinfo.go.
 type GetProgramInfoParams struct {
@@ -153,10 +152,21 @@ type GetProgramInfoParams struct {
 	Project  ProjectID  `json:"project"`
 }
 
+// GetLookupLocationsParams are parameters for the getLookupLocations method.
+// Known is the Key of the caller's last answer: when the locations still hash
+// to it, the response carries the key alone.
+type GetLookupLocationsParams struct {
+	Snapshot SnapshotID `json:"snapshot"`
+	Project  ProjectID  `json:"project"`
+	Known    string     `json:"known,omitempty"`
+}
+
 // LookupLocationsResponse is the getLookupLocations payload: canonical paths
 // the program build probed without the program holding them, and directories
-// it found missing.
+// it found missing, with the key they hash to. Both lists are absent when the
+// key is the caller's Known one.
 type LookupLocationsResponse struct {
+	Key                string   `json:"key"`
 	Files              []string `json:"files,omitempty"`
 	MissingDirectories []string `json:"missingDirectories,omitempty"`
 }
