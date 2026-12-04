@@ -1129,9 +1129,10 @@ func (l *LanguageService) signatureHelpParameterForParam(param *ast.Symbol, encl
 		Name:         param.Name,
 		DisplayParts: l.parameterDisplayParts(param, enclosing, sourceFile, c),
 		IsRest:       param.CheckFlags&ast.CheckFlagsRestParameter != 0,
-	}
-	if param.CheckFlags&ast.CheckFlagsOptionalParameter != 0 {
-		payload.IsOptional = true
+		// Stock asks checker.isOptionalParameter of the declaration: a
+		// declared `b?` is optional, a tuple element's `b?` (no parameter
+		// declaration) is not.
+		IsOptional: param.ValueDeclaration != nil && c.GetEmitResolver().IsOptionalParameter(param.ValueDeclaration),
 	}
 	if param.ValueDeclaration != nil {
 		if doc := l.getDocumentationFromDeclaration(c, nil, param.ValueDeclaration, nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {

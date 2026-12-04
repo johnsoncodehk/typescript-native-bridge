@@ -154,6 +154,32 @@ func TestSignatureHelpAndTypeQuickInfoStockDisplay(t *testing.T) {
 		}
 	}
 
+	// isOptional is stock's checker.isOptionalParameter of the declaration;
+	// the bridge read the symbol's check flags, false for a declared `b?`.
+	optionalCells := map[string][][]bool{
+		"opt(":    {{false, true, false}},
+		"ov(1, 2": {{false}, {false, true}},
+		"Cls(":    {{false, true}},
+		"local(":  {{false, true}},
+		"tup(":    {{false, false}},
+		"des(":    {{false, true}},
+	}
+	for call, want := range optionalCells {
+		at := strings.Index(shMainText[callsFrom:], call)
+		assert.Assert(t, at >= 0, call)
+		help := languageService.GetSignatureHelpForAPI(ctx, file, callsFrom+at+len(call), "")
+		assert.Assert(t, help != nil, call)
+		got := make([][]bool, 0, len(help.Items))
+		for _, item := range help.Items {
+			optional := make([]bool, 0, len(item.Parameters))
+			for _, param := range item.Parameters {
+				optional = append(optional, param.IsOptional)
+			}
+			got = append(got, optional)
+		}
+		assert.Check(t, cmp.DeepEqual(got, want), call)
+	}
+
 	typeCells := []struct {
 		name, display, parts string
 	}{
