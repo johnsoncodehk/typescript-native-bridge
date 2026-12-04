@@ -80,6 +80,7 @@ const PLATFORM_SMOKE = [
 	'triage-external-edits', // disk stamps (mtime granularity, inode reuse) per file system
 	'triage-bridge-thread-race', // native module under worker_threads + teardown unload (dyld, not ld.so)
 	'triage-napi-fuzz', // payload marshalling on arm64
+	'triage-case-sensitive-volume', // host vs executable case rule on a case-insensitive system; + case-sensitive APFS image under /Volumes (issue #84)
 ];
 
 const groups = [

@@ -24,14 +24,13 @@
  * open files belong to the configured project, the program finds each by its
  * ScriptInfo path, and no ScriptInfo appears under a spelling nobody opened.
  * The mixed-folding layout itself (a case-insensitive mount prefix over a
- * case-sensitive volume) needs macOS: `--apfs` builds it on a case-sensitive
- * APFS image for the nightly macOS smoke job (not the PR matrix, which has
- * no macOS runner).
+ * case-sensitive volume) needs macOS: there a second phase builds it on a
+ * case-sensitive APFS image (nightly macos-smoke; the PR matrix is Linux).
  *
  * Stock side: STOCK_TYPESCRIPT_PATH, else derived from STOCK_TSSERVER_PATH
  * (CI), else /tmp/stock-ts-p3/package/lib/typescript.js.
  *
- * Usage: node tools/triage-case-sensitive-volume.mjs [--apfs]
+ * Usage: node tools/triage-case-sensitive-volume.mjs
  */
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -146,9 +145,7 @@ function writeProject(dir, srcDir, files) {
 const stockTsPath = process.env.STOCK_TYPESCRIPT_PATH
 	?? (process.env.STOCK_TSSERVER_PATH ? path.join(path.dirname(process.env.STOCK_TSSERVER_PATH), 'typescript.js') : undefined)
 	?? '/tmp/stock-ts-p3/package/lib/typescript.js';
-if (process.argv[2] === '--apfs') {
-	apfsPhase();
-} else {
+{
 	// Mixed case on every level so a fold is visible whichever way the
 	// flip goes.
 	const files = ['Src/Main.ts', 'Src/Other.ts'];
@@ -172,16 +169,17 @@ if (process.argv[2] === '--apfs') {
 	}
 	console.log(`host case rule (flipped) ${results.tnb?.hostCaseSensitive}, bridge ${results.tnb?.bridgeCaseSensitive}`);
 }
+// The report's own layout needs macOS; nightly's macos-smoke job runs this
+// witness there (PLATFORM_SMOKE in ci-witness-groups.mjs).
+if (process.platform === 'darwin') apfsPhase();
 
-// --apfs (macOS smoke job only, not the PR matrix): the reporter's layout for
-// real. A case-sensitive APFS sparse image is attached under /Volumes (no
+// macOS: the reporter's layout for real. A case-sensitive APFS sparse image is attached under /Volumes (no
 // privileges needed), the built package and a lowercase-named project are
 // copied onto it, and a child opens the project through the mixed-case mount
 // path. The preconditions are asserted, not assumed: the child's sys must
 // answer case-sensitive and node's own path must exist under swapped case
 // (the executable sits on the case-insensitive system volume).
 function apfsPhase() {
-	if (process.platform !== 'darwin') throw new Error('--apfs needs macOS (hdiutil, APFS)');
 	const swapCase = s => s.replace(/[a-zA-Z]/g, c => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
 	const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-case84-'));
 	const image = path.join(work, 'volume.sparseimage');
@@ -197,9 +195,12 @@ function apfsPhase() {
 	try {
 		// The package must live on the volume: the host's probe keys on where
 		// the bundle is, and node resolves a symlink to its target.
+		// The checkout behind lib/ (ci-run-witnesses.sh symlinks lib/, not
+		// package.json, into its tools copy).
+		const checkout = path.dirname(fs.realpathSync(path.join(repoRoot, 'lib')));
 		const pkg = path.join(mount, 'pkg');
 		for (const part of ['lib', 'native', 'vendor', 'package.json']) {
-			fs.cpSync(fs.realpathSync(path.join(repoRoot, part)), path.join(pkg, part), { recursive: true, dereference: true });
+			fs.cpSync(path.join(checkout, part), path.join(pkg, part), { recursive: true, dereference: true });
 		}
 		// Lowercase below the mount point, as in the report: the folded
 		// spelling of the mount prefix then names the same files.
@@ -226,5 +227,5 @@ if (failures.length) {
 	for (const f of failures) console.error(`  ${f}`);
 	process.exit(1);
 }
-console.log(`ok case-sensitive-volume${process.argv[2] === '--apfs' ? ' --apfs' : ''}: #84 the bridge takes the host's case rule; open files stay in their configured project`);
+console.log(`ok case-sensitive-volume${process.platform === 'darwin' ? ' (+apfs)' : ''}: #84 the bridge takes the host's case rule; open files stay in their configured project`);
 process.exit(0);
