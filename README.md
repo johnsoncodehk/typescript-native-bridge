@@ -153,6 +153,14 @@ Compiler API.
 - **Not supported:** custom `resolveModuleNames` / `resolveModuleNameLiterals` that
   remap an import to a different physical file (the bridge is synchronous JS→Go; tsgo
   cannot call back into JS resolvers).
+- **In-memory `CompilerHost`s implement `getScriptSnapshot`.** A host that hands
+  `createProgram` text a file on disk does not have (unsaved edits, generated
+  content under a real path) must also answer `getScriptSnapshot` for it; that
+  text is then checked in every program, as in stock. A host with only
+  `readFile` / `getSourceFile` is read as a disk host: its text for such a file
+  reaches the checker one program late if you read the file through the
+  program, and never if you don't (a dependency). Programs without a
+  `configFilePath`, language services, tsserver and watch programs are unaffected.
 
 ---
 
