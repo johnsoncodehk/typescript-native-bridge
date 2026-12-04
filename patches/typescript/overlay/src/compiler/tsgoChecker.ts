@@ -453,10 +453,42 @@ const _builderMetaByConfig = new Map<string, { epoch: number | undefined; proj: 
 const _namesByConfig = new Map<string, { epoch: number | undefined; proj: any; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
 /** Latest per-file version/format, merged on every fetch — read by shared stub version getters. */
 const _latestMetaByPath = new Map<string, { version: string; impliedFormat: number | undefined }>();
-/** Shared light-stub SourceFiles, keyed by host file name only — a stub created by one config is served to every config asking for that file, so its metaEnabled/configFilePath stay fixed by the first creator (see getOrCreateLightSourceFile). */
-const _lightSfSharedByFile = new Map<string, any>();
-/** Raw absolute path → shared stub (CPU memo; resolveHostFileName is host-dependent for relative paths). */
-const _lightSfSharedByRawPath = new Map<string, any>();
+/**
+ * Light-stub SourceFiles per config, then file path (canonicalSourceFilePath),
+ * shared across that config's program generations. Each is one content
+ * version's SourceFile: evictChangedLightStubs drops it when a snapshot
+ * reports the file changed. Per config because a stub's AST reads delegate to
+ * its config's live materializer (createSharedLightStub): keyed by path alone,
+ * a stub created by another project kept answering through that project's
+ * host after it closed (tsserver closes a configured project once none of its
+ * files is open), and the next auto-import walk in a live project threw
+ * reading the closed project's script info.
+ */
+const _lightSfByConfig = new Map<string, Map<string, any>>();
+/** Raw absolute path → host file name (CPU memo; resolveHostFileName is host-dependent for relative paths). */
+const _lightSfHostNameByRawPath = new Map<string, string>();
+
+/**
+ * A light stub stands for one content version of its file, like stock's one
+ * SourceFile per version: its text is read once and kept, and Volar's
+ * fillSourceFileText writes the SFC prefix into it once per object (a
+ * WeakSet). Kept past an edit, the stub served the pre-edit text through
+ * every later generation's getSourceFiles / getSourceFileByPath while
+ * getSourceFile served the new one. Go's snapshot change report is the
+ * version event — the same one that drops the transport's stable blob
+ * entries (MiniSourceFileCache.invalidateChangedPaths) — so a changed or
+ * deleted file's stub goes and the next request builds it from current
+ * content. Unchanged files keep theirs (identity across generations, as
+ * stock's oldProgram reuse keeps the SourceFile).
+ */
+function evictChangedLightStubs(changes: any): void {
+    for (const c of Object.values<any>(changes?.changedProjects ?? {})) {
+        for (const stubs of _lightSfByConfig.values()) {
+            for (const p of c?.changedFiles ?? []) stubs.delete(p);
+            for (const p of c?.deletedFiles ?? []) stubs.delete(p);
+        }
+    }
+}
 
 /** Fetch (or return the cached) builder file graph for a config's current tsgo project. */
 function ensureBuilderMetaCurrent(configFilePath: string, proj: any): { proj: any; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> } | undefined {
@@ -551,13 +583,12 @@ function scheduleScanSfEviction(evict: () => void): void {
 }
 
 /**
- * Metadata-only SourceFile stub shared across program generations. Only
- * path-derived constants and primitives are captured — the version/text/line
- * getters read current stores, so the object never pins a generation's
- * closures. metaEnabled (builder meta consumed) and delegatesToLive mirror
- * the creating program's flavor; a stub shared into a differently-flavored
- * program keeps its creator's flags (single-tool processes make this
- * theoretical).
+ * Metadata-only SourceFile stub shared across one config's program
+ * generations while its file's content is unchanged (_lightSfByConfig,
+ * evictChangedLightStubs). Only path-derived constants and primitives are
+ * captured — the version/line getters read current stores, so the object
+ * never pins a generation's closures. metaEnabled (builder meta consumed) and
+ * delegatesToLive mirror the config's program flavor.
  *
  * AST fields (imports/statements/referencedFiles…) are NOT empty the way a
  * naive stub's would be: whole-program enumeration (auto-import scan,
@@ -979,7 +1010,10 @@ function ensureBridgeSession(): void {
             const data = _client.apiRequest("updateSnapshot", wireParams);
             // Changed/deleted files invalidate the cross-snapshot stable
             // caches (see MiniSourceFileCache.getRetained).
-            if (data?.changes) _sourceFileCache.invalidateChangedPaths(data.changes);
+            if (data?.changes) {
+                _sourceFileCache.invalidateChangedPaths(data.changes);
+                evictChangedLightStubs(data.changes);
+            }
             noteProjectEpochs(data);
             const snapshot = new _sync.Snapshot(data, _client, _sourceFileCache, toPath, () => {
                 _sourceFileCache.releaseSnapshot(snapshot.id);
@@ -1400,6 +1434,7 @@ function beginBuildProject(configFilePath: string): { closeParams: any; staleSna
     if (!prev) return { closeParams: undefined, staleSnapshots: undefined };
     _projectCache.delete(prev.configFilePath);
     _lastSyncByConfig.delete(prev.configFilePath);
+    _lightSfByConfig.delete(prev.configFilePath);
     // The overlays are being closed in tsgo — forget the synced-content memo
     // so a later re-push of identical content is not skipped.
     for (const f of prev.openedFiles) forgetSyncedOverlay(f);
@@ -6590,11 +6625,13 @@ export function createTsgoProgram(
         // case-folded input would give the light stub a different
         // fileName+path than the full/host SF for the same logical file,
         // silently drifting the BuilderState fileInfos key (Axis C).
-        const hostFileName = hostNameForQuery(resolveHostFileNameMemoized(fileName, host));
-        // Cross-config sharing is first-creator-fixed: the Map is keyed by file
-        // name alone, so a stub's metaEnabled/configFilePath were captured from
-        // whichever config created it, not the one asking now.
-        let sf = _lightSfSharedByFile.get(hostFileName);
+        return lightStubForHostFile(hostNameForQuery(resolveHostFileNameMemoized(fileName, host)));
+    };
+    const configStubs = _lightSfByConfig.get(configFilePath) ?? new Map<string, any>();
+    _lightSfByConfig.set(configFilePath, configStubs);
+    const lightStubForHostFile = (hostFileName: string): any => {
+        const key = canonicalSourceFilePath(hostFileName);
+        let sf = configStubs.get(key);
         if (!sf) {
             // Metadata-only SourceFile stub: no host.readFile, no computeLineStarts,
             // no AST. BuilderProgram state creation only needs these fields to key
@@ -6603,22 +6640,23 @@ export function createTsgoProgram(
             // default libs are not opened as ScriptInfo — exclude them here.
             sf = createSharedLightStub(hostFileName, configFilePath, builderMetaEnabled, options.target ?? 99, tsserverWalk);
             ensureFileModuleMeta(sf);
-            _lightSfSharedByFile.set(hostFileName, sf);
+            configStubs.set(key, sf);
         }
         return sf;
     };
-    // Raw-path → shared-stub memo: skips repeated resolveHostFileName
+    // Raw-path → host-name memo: skips repeated resolveHostFileName
     // normalization (path.normalize/resolve) on the builder's hot path. Only
     // absolute paths are memoized — resolveHostFileName is host-dependent for
-    // relative ones.
+    // relative ones. It memoizes the name, not the stub: a stub lives only as
+    // long as its file's content version (evictChangedLightStubs).
     const getLightSourceFileByRawPath = (pathStr: string): any => {
         if (pathStr.charCodeAt(0) !== 47 /* '/' */) return getOrCreateLightSourceFile(pathStr);
-        let sf = _lightSfSharedByRawPath.get(pathStr);
-        if (!sf) {
-            sf = getOrCreateLightSourceFile(pathStr);
-            _lightSfSharedByRawPath.set(pathStr, sf);
+        let hostFileName = _lightSfHostNameByRawPath.get(pathStr);
+        if (hostFileName === undefined) {
+            hostFileName = hostNameForQuery(resolveHostFileNameMemoized(pathStr, host));
+            _lightSfHostNameByRawPath.set(pathStr, hostFileName);
         }
-        return sf;
+        return lightStubForHostFile(hostFileName);
     };
 
     // Live materializer for light-stub AST delegation (createSharedLightStub):

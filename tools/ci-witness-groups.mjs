@@ -116,6 +116,7 @@ const groups = [
 			'triage-f2r6-xvue', // ~62s
 			'triage-generation-retention', // ~4s (stock calibration + 100 tnb rounds)
 			'triage-napi-fuzz', // <1s
+			'triage-light-stub-closed-project', // ~15s (two tsserver sessions, each waits out the 5s scan eviction)
 		],
 	},
 	{
