@@ -10,8 +10,11 @@ permissions:
   id-token: write # npm provenance / trusted publishing
 
 jobs:
+  # lib/ and vendor/ are platform-independent: a ubuntu build of the
+  # 6.0.3-bridge.19 tree (ci run 47233014077) is byte-identical to the
+  # published, macOS-built files.
   build-lib:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:

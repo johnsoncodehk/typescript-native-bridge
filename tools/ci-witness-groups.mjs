@@ -71,11 +71,12 @@ const OWNED_ELSEWHERE = [
 // Nightly macos-smoke: the matrix runs on Linux only, so these re-run on a
 // darwin-arm64 bridge because their subject depends on the platform. Each
 // stays in its matrix group too; `smoke` fails if a name is not wired there.
+// The job has no volar checkout: tsserver-harness witnesses cannot join.
 const PLATFORM_SMOKE = [
 	'triage-cli-only-flags', // tsc on tiny fixtures, diagnostics byte-equal to stock
 	'triage-project-reference-redirect', // LS host on a case-insensitive host; tsc -p/-b program files vs stock
 	'triage-builder-keyform', // BuilderState keys vs resolvedPath: case folding on a case-insensitive host
-	'triage-gtd-declmap-allowedits', // /var vs /private/var realpaths and lowercased payload paths
+	'triage-external-dts-flags', // node_modules flags of files under a /var -> /private/var realpath
 	'triage-external-edits', // disk stamps (mtime granularity, inode reuse) per file system
 	'triage-bridge-thread-race', // native module under worker_threads + teardown unload (dyld, not ld.so)
 	'triage-napi-fuzz', // payload marshalling on arm64
