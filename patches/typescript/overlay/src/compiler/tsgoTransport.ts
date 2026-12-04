@@ -123,8 +123,8 @@ export class BridgeClient {
     private handleBigInt: bigint;
     private arena: ArenaClient | undefined;
 
-    constructor(cwd: string, private readonly fns: any) {
-        this.handle = this.fns.BridgeNewSession(cwd);
+    constructor(cwd: string, useCaseSensitiveFileNames: boolean, private readonly fns: any) {
+        this.handle = this.fns.BridgeNewSession(cwd, useCaseSensitiveFileNames);
         this.handleBigInt = BigInt(this.handle);
     }
 

@@ -926,9 +926,12 @@ function tnbProgramInfo(configFilePath: string, proj: any): TnbProgramInfo {
 }
 
 /**
- * Initialize the shared bridge session once per process. Sets _tsgoUseCaseSensitive
- * from bridge initialize() — the authoritative source, because tsgo keys fileInfos
- * with this rule. Must run before any SourceFile path is canonicalized.
+ * Initialize the shared bridge session once per process. The session's case
+ * rule is the host's — stock sys.ts's probe of the bundle's own __filename —
+ * handed to Go at creation (Go's own probe reads the node executable, which
+ * can sit on a differently-cased volume: issue #84). _tsgoUseCaseSensitive is
+ * read back from bridge initialize(), because tsgo keys fileInfos with the
+ * rule it holds. Must run before any SourceFile path is canonicalized.
  */
 function ensureBridgeSession(): void {
     const proc = tnbBridgeProcessState();
@@ -938,7 +941,7 @@ function ensureBridgeSession(): void {
     }
     loadBridgeDeps();
     const cwd = process.cwd();
-    _client = new BridgeClient(cwd, _bridgeFns);
+    _client = new BridgeClient(cwd, ts.sys.useCaseSensitiveFileNames, _bridgeFns);
     const init = _client.apiRequest("initialize", null) || {};
     if (!_tnbDebugAnnounced) {
         _tnbDebugAnnounced = true;
@@ -1300,9 +1303,10 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 // Overlay-path cache: only files missing on disk are fed to tsgo as overlays
 // (typically Volar virtual documents).
 const _overlayDiskExistsCache = new Map<string, boolean>();
-// Set once by ensureBridgeSession() from bridge initialize() — the authoritative
-// source, because tsgo keys fileInfos with this rule. ensureBridgeSession() runs
-// at createTsgoProgram entry, before any SourceFile path is canonicalized.
+// Set once by ensureBridgeSession() from bridge initialize() — the rule tsgo
+// keys fileInfos with, which is the host's sys.useCaseSensitiveFileNames handed
+// to the session at creation. ensureBridgeSession() runs at createTsgoProgram
+// entry, before any SourceFile path is canonicalized.
 let _tsgoUseCaseSensitive = true;
 // tsgo engine version from bridge initialize(). .tsbuildinfo files are emitted
 // by tsgo and stamped with this version (not ts.version), so buildinfo

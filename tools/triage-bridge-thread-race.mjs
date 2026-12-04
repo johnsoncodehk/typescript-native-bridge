@@ -31,6 +31,11 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 // idempotent across threads, and the only channel workers can receive
 // (issue #37).
 const libDir = path.join(repoRoot, "lib");
+// newSession takes the host's case rule, the one the loader passes (issue #84);
+// the main thread reads it and hands it to the workers.
+const hostCaseSensitive = isMainThread
+	? require(path.join(repoRoot, "lib", "typescript.js")).sys.useCaseSensitiveFileNames
+	: workerData.hostCaseSensitive;
 
 const WORKERS = 6;
 const ITERS = 5000;
@@ -42,7 +47,7 @@ if (isMainThread) {
 	const results = await Promise.all(
 		Array.from({ length: WORKERS }, () =>
 			new Promise((resolve, reject) => {
-				const w = new Worker(fileURLToPath(import.meta.url), { workerData: { bridgePath, mode: "race" } });
+				const w = new Worker(fileURLToPath(import.meta.url), { workerData: { bridgePath, hostCaseSensitive, mode: "race" } });
 				w.on("message", resolve);
 				w.on("error", reject);
 				w.on("exit", (code) => code !== 0 && reject(new Error(`worker exit ${code}`)));
@@ -60,9 +65,9 @@ if (isMainThread) {
 	// caller decoding a stale arena buffer).
 	const addon = require(bridgePath);
 	addon.setLibPath(libDir);
-	const foreignSession = addon.newSession(process.cwd());
+	const foreignSession = addon.newSession(process.cwd(), hostCaseSensitive);
 	const misuse = await new Promise((resolve, reject) => {
-		const w = new Worker(fileURLToPath(import.meta.url), { workerData: { bridgePath, mode: "misuse", foreignSession } });
+		const w = new Worker(fileURLToPath(import.meta.url), { workerData: { bridgePath, hostCaseSensitive, mode: "misuse", foreignSession } });
 		w.on("message", resolve);
 		w.on("error", reject);
 		w.on("exit", (code) => code !== 0 && reject(new Error(`misuse worker exit ${code}`)));
@@ -81,7 +86,7 @@ if (isMainThread) {
 	// stale arena (finalize_instance's BridgeDisposeSession sweep).
 	const abandoned = await new Promise((resolve, reject) => {
 		let info = null;
-		const w = new Worker(fileURLToPath(import.meta.url), { workerData: { bridgePath, mode: "abandon" } });
+		const w = new Worker(fileURLToPath(import.meta.url), { workerData: { bridgePath, hostCaseSensitive, mode: "abandon" } });
 		w.on("message", (m) => { info = m; });
 		w.on("error", reject);
 		w.on("exit", (code) => {
@@ -129,13 +134,13 @@ if (isMainThread) {
 	addon.setLibPath(libDir);
 	// Deliberately NOT disposed: env teardown (finalize) must dispose the
 	// session and release its arena ref.
-	const session = addon.newSession(process.cwd());
+	const session = addon.newSession(process.cwd(), hostCaseSensitive);
 	addon.setArena(session, Buffer.alloc(4 * 1024 * 1024));
 	parentPort.postMessage({ session });
 } else {
 	const addon = require(workerData.bridgePath);
 	addon.setLibPath(libDir);
-	const session = addon.newSession(process.cwd());
+	const session = addon.newSession(process.cwd(), hostCaseSensitive);
 	const tag = `nosuchmethod_t${threadId}`;
 	let corrupt = 0;
 	let sample = "";
