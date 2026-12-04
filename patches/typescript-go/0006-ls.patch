@@ -421,9 +421,9 @@ index 5e62661fce..db17ace405 100644
 +	// KindModifiersText is stock's ordered kindModifiers display (ambient
 +	// re-export aliases read "declare,export"); "" means none.
 +	KindModifiersText string
-+	// ModuleFileName is the declaring module of an auto-import candidate
-+	// (stock CompletionEntryData.fileName); empty for non-auto-import items.
-+	ModuleFileName string
++	// AutoImportModule is the module of an auto-import candidate as stock
++	// sees it (completions_bridge.go); zero for non-auto-import items.
++	AutoImportModule AutoImportModule
  }
  
  type CompletionList struct {
@@ -529,7 +529,7 @@ index 5e62661fce..db17ace405 100644
  		if isShadowed, _ := uniques[autoImport.Fix.Name]; !isShadowed {
  			uniques[autoImport.Fix.Name] = false
 -			sortedEntries = append(sortedEntries, &CompletionItem{CompletionItem: entry})
-+			entry.ModuleFileName = l.stockModuleFileName(autoImport.Export)
++			entry.AutoImportModule = l.autoImportModule(autoImport.Export)
 +			entry.KindModifiersText = autoImport.Export.ScriptElementKindModifiersText
 +			sortedEntries = append(sortedEntries, entry)
  		}
