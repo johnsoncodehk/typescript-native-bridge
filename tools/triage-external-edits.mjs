@@ -26,7 +26,9 @@
  *   - createprogram: repeated plain ts.createProgram with no watcher at all —
  *               stock re-reads disk on every program; each rewrite (fresh
  *               file, aged file rewritten to the same size, back-to-back
- *               rewrite) must move the diagnostics like stock.
+ *               rewrite) must move the diagnostics like stock, and so must
+ *               deleting an imported file (TS2307 — the disk stamp is the
+ *               only signal such a program has) and recreating it.
  *   - latefile: a rewritten file new to the config (imported, not a root)
  *               behind a host serving unsaved text for it must check the
  *               host text, then disk again under a plain host, like stock.
@@ -420,7 +422,9 @@ function runStablecacheCase() {
 // than once per process with a plain CompilerHost; stock re-reads disk every
 // time. Stages: a file written just before the first build (its first stamp
 // can't be ordered against Go's read), an aged file rewritten to the SAME
-// size (only mtime moves), and a back-to-back rewrite.
+// size (only mtime moves), a back-to-back rewrite, then an imported file
+// deleted (stock: TS2307 from its importer — Go must forget its frozen read)
+// and recreated (seen again).
 
 const CREATEPROGRAM_DRIVER = `
 import { createRequire } from 'node:module';
@@ -451,6 +455,10 @@ console.log('stage aged-same-size:', JSON.stringify(build()));
 fs.writeFileSync(a, "export const a = 'y';\\n");
 fs.writeFileSync(fresh, 'export const f: number = 1;\\n');
 console.log('stage back-to-back:', JSON.stringify(build()));
+fs.unlinkSync(a);
+console.log('stage deleted:', JSON.stringify(build()));
+fs.writeFileSync(a, "export const a = 'y';\\n");
+console.log('stage recreated:', JSON.stringify(build()));
 `;
 
 function runCreateprogramCase() {
@@ -461,14 +469,14 @@ function runCreateprogramCase() {
 	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
 	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
 	const tnb = parse(outTnb), stock = parse(outStock);
-	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]' };
+	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]', deleted: '[2307]', recreated: '[2322]' };
 	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
 		return fail('createprogram', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
 	}
 	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
 		return fail('createprogram', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 	}
-	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites reach tsgo across plain createProgram calls, stock-identical)');
+	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites, a deletion and a recreate reach tsgo across plain createProgram calls, stock-identical)');
 	return true;
 }
 

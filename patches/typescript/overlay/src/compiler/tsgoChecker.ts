@@ -1135,15 +1135,11 @@ function drainExternalFileChanges(): { drained: Set<string>; fileChanges: DiskFi
  * the deletion stays invisible (stock re-reads and reports TS2307). Files with
  * a synced overlay are excluded: the overlay supersedes disk in Go's reads,
  * and whether the host still serves the file is planOverlayPush's call.
- * A signal is also what invalidates the file's _overlayDiskExistsCache entry;
- * existence is read fresh here and not re-cached, so a path signaled gone
- * stays unprobed until something asks again (a recreate is then seen).
  */
 function diskFileChanges(files: Iterable<string>): DiskFileChanges | undefined {
     let changed: string[] | undefined;
     let deleted: string[] | undefined;
     for (const f of files) {
-        _overlayDiskExistsCache.delete(f);
         if (_syncedOverlayContentByFile.has(f)) continue;
         if (nodeFs().existsSync(f)) (changed ??= []).push(f);
         else (deleted ??= []).push(f);
