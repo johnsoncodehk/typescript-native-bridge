@@ -28,6 +28,11 @@
  * Each generation pins App.vue's served SourceFile text, and generation 1 the
  * diagnostic file's text, to the virtual TS (Volar's fillSourceFileText
  * replaces the SFC-length prefix, so the suffix and length are compared).
+ * Then App.vue's entry in program.getSourceFiles() — a light stub shared
+ * across generations — is read before and after an App.vue edit, from
+ * generations where only main.ts changed: it must carry the current virtual
+ * TS, not the text it first read (a stub kept past its file's edit served
+ * the pre-edit text to every later generation).
  *
  * Needs VOLAR_ROOT (vue-tsc's @volar/typescript and @vue/language-core).
  * Usage: node tools/triage-vue-watch-overlay-text.mjs
@@ -64,6 +69,7 @@ const n: number = a.length + b.length
 </script>
 <template><div>{{ n }}</div></template>
 `);
+fs.copyFileSync(appVue, path.join(dir, 'App.vue.orig'));
 write('Other.vue', '<script setup lang="ts">\nconst o = 1\n</script>\n<template><div>{{ o }}</div></template>\n');
 write('main.ts', "import App from './App.vue'\nimport Other from './Other.vue'\nexport { App, Other }\n");
 
@@ -74,10 +80,12 @@ let served = [];
 let truncateAppOnNextRead = false;
 const createProgram = proxyCreateProgram(ts, options => {
 	expected = { sfcLength: fs.readFileSync(appVue, 'utf8').length, text: options.host.getSourceFile(appVue, ts.ScriptTarget.Latest).text };
-	const program = ts.createProgram(options);
+	const program = expected.program = ts.createProgram(options);
 	const getSourceFile = program.getSourceFile;
 	program.getSourceFile = function (fileName, ...rest) {
-		if (fileName !== appVue) return getSourceFile.call(this, fileName, ...rest);
+		// A generation also reads its old program's files; only the current
+		// program's answers are pinned.
+		if (fileName !== appVue || expected.program !== program) return getSourceFile.call(this, fileName, ...rest);
 		if (truncateAppOnNextRead) {
 			truncateAppOnNextRead = false;
 			fs.writeFileSync(appVue, '');
@@ -120,7 +128,7 @@ function edit(name, text) {
 	assert.ok(cb, `${name} must be watched`);
 	cb(file, ts.FileWatcherEventKind.Changed, mtime);
 }
-function generation(label, edits, { truncateApp = false } = {}) {
+function generation(label, edits, { truncateApp = false, checksApp = true } = {}) {
 	for (const [name, text] of edits) edit(name, text);
 	served = [];
 	diagnostics = [];
@@ -129,6 +137,7 @@ function generation(label, edits, { truncateApp = false } = {}) {
 	const run = scheduled;
 	scheduled = undefined;
 	run();
+	if (!checksApp) return;
 	assert.ok(served.length > 0, `${label}: App.vue must be checked`);
 	for (const sf of served) assertVirtualText(`${label}: App.vue SourceFile`, sf.text);
 }
@@ -137,8 +146,15 @@ function assertVirtualText(what, text) {
 	assert.equal(text.slice(expected.sfcLength), expected.text.slice(expected.sfcLength), `${what} carries the virtual TS past the SFC prefix`);
 }
 
+function assertProgramFilesText(label) {
+	const app = watch.getCurrentProgram().getProgram().getSourceFiles().find(sf => sf.fileName === appVue);
+	assert.ok(app, `${label}: App.vue is a program file`);
+	assertVirtualText(`${label}: App.vue in getSourceFiles()`, app.text);
+}
+
+let watch;
 try {
-	ts.createWatchProgram(host);
+	watch = ts.createWatchProgram(host);
 
 	generation('dependency changed', [['a.ts', 'export const a: number = 1;\n']]);
 	const appDiagnostics = diagnostics.filter(d => d.file?.fileName === appVue);
@@ -155,7 +171,22 @@ try {
 		['b.ts', 'export const b: number = 2;\n'],
 	], { truncateApp: true });
 
-	console.log('PASS: App.vue keeps the virtual TS tsgo checked across watch generations (issue #88)');
+	// Gen 3 left App.vue truncated on disk behind the host's cached SourceFile.
+	generation('App.vue restored', [['App.vue', fs.readFileSync(path.join(dir, 'App.vue.orig'), 'utf8')]], { checksApp: false });
+	generation('main.ts changed', [['main.ts', "import App from './App.vue'\nimport Other from './Other.vue'\nexport { App, Other }\nexport const k = 1\n"]], { checksApp: false });
+	assertProgramFilesText('main.ts changed');
+	generation('App.vue edited', [['App.vue', `<script setup lang="ts">
+import { a } from './a'
+import { b } from './b'
+const n: number = a + b
+const longer: string = 'the virtual TS grows with this line'
+</script>
+<template><div>{{ n }} {{ longer }}</div></template>
+`]]);
+	generation('main.ts changed after the App.vue edit', [['main.ts', "import App from './App.vue'\nimport Other from './Other.vue'\nexport { App, Other }\nexport const k = 2\n"]], { checksApp: false });
+	assertProgramFilesText('main.ts changed after the App.vue edit');
+
+	console.log('PASS: App.vue keeps the virtual TS tsgo checked across watch generations (issue #88), getSourceFiles() included');
 } finally {
 	fs.rmSync(dir, { recursive: true, force: true });
 }
