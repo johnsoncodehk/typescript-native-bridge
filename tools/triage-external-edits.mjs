@@ -6,8 +6,11 @@
  * repros from the issue, each run against the TNB fork and stock
  * typescript@6.0.3, asserting phase-by-phase stock-identical results:
  *   - estree:   typescript-eslint classic `project:` path — watch program
- *               lints a.ts; external rewrite + unsaved-buffer code must both
- *               change the linted file's diagnostics like stock.
+ *               lints a.ts; an unsaved buffer over an unchanged disk file
+ *               (issue #87: no disk stamp moves, only the watch host's own
+ *               Changed event), an external rewrite and an unsaved buffer
+ *               over a rewrite must each change the linted file's
+ *               diagnostics like stock, in the lint that sends the text.
  *   - tsserver: external rewrite of a.ts + the client's buffer re-sync
  *               (re-open, updateOpen changedFiles, reload — issue #74) must
  *               clear the dependent b.ts diagnostic and classify a.ts at its
@@ -87,6 +90,10 @@ fs.writeFileSync(target, 'export const a: number = 1;\\n');
 fs.writeFileSync(path.join(dir, 'entry.ts'), 'import { a } from "./a";\\nexport const b: number = a;\\n');
 fs.writeFileSync(path.join(dir, 'tsconfig.json'),
 	JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, include: ['*.ts'] }));
+// Aged, so the cold program's disk stamps are ordered: a stamp re-sent as
+// unordered would carry the unsaved-buffer stage below without the host event.
+const aged = new Date(Date.now() - 60_000);
+for (const f of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, f), aged, aged);
 
 const opts = { filePath: target, project: ['./tsconfig.json'], tsconfigRootDir: dir };
 const diags = (code) => {
@@ -96,6 +103,9 @@ const diags = (code) => {
 };
 
 console.log('cold:', diags(fs.readFileSync(target, 'utf8')));
+// Issue #87: disk untouched, only the linted text differs.
+console.log('buffer over unchanged disk:', diags('export const a: number = "unsaved";\\n'));
+console.log('disk text again:', diags(fs.readFileSync(target, 'utf8')));
 fs.writeFileSync(target, 'export const a: number = "not a number";\\n'); // external edit
 console.log('after disk edit:', diags(fs.readFileSync(target, 'utf8')));
 fs.writeFileSync(target, 'export const a: number = 1;\\n');
@@ -108,7 +118,7 @@ function estreePhases(out) {
 		if (!m) return undefined;
 		return m[1].split(',').map(s => s.trim()).filter(Boolean).map(Number).sort((a, b) => a - b);
 	};
-	return { cold: grab('cold'), edited: grab('after disk edit'), unsaved: grab('unsaved buffer') };
+	return { cold: grab('cold'), buffer: grab('buffer over unchanged disk'), diskAgain: grab('disk text again'), edited: grab('after disk edit'), unsaved: grab('unsaved buffer') };
 }
 
 function ensureEstree() {
@@ -140,13 +150,13 @@ function runEstree() {
 	}
 	const tnb = estreePhases(outTnb), stock = estreePhases(outStock);
 	const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-	if (!(stock.cold?.length === 0 && eq(stock.edited, [2322]) && eq(stock.unsaved, [2322]))) {
+	if (!(stock.cold?.length === 0 && eq(stock.buffer, [2322]) && stock.diskAgain?.length === 0 && eq(stock.edited, [2322]) && eq(stock.unsaved, [2322]))) {
 		return fail('estree', `stock control diverged from issue table: ${JSON.stringify(stock)}\n${outStock}`);
 	}
 	if (!eq(tnb, stock)) {
 		return fail('estree', `phase mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 	}
-	console.log(`[estree] ok (cold=[], after edit=[2322], unsaved=[2322], stock-identical)`);
+	console.log(`[estree] ok (cold=[], buffer over unchanged disk=[2322], disk again=[], after edit=[2322], unsaved=[2322], stock-identical)`);
 	return true;
 }
 
