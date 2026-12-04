@@ -769,7 +769,7 @@ index eaced7b9ae..743594af34 100644
  }
  
 diff --git a/internal/ls/hover.go b/internal/ls/hover.go
-index da4f11883c..fa7dd40b1c 100644
+index da4f11883c..8409f91c70 100644
 --- a/internal/ls/hover.go
 +++ b/internal/ls/hover.go
 @@ -273,11 +273,18 @@ type symbolDisplayInfo struct {
@@ -792,9 +792,24 @@ index da4f11883c..fa7dd40b1c 100644
  
  	// Source file for printer context
  	var sourceFile *ast.SourceFile
-@@ -307,7 +314,10 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+@@ -299,15 +306,24 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+ 		emitContext := printer.NewEmitContext()
+ 		idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
+ 		nb := checker.NewNodeBuilderEx(c, emitContext, idToSymbol)
++		if dpw.stock != nil {
++			// The bridge's quickinfo is what tsgo's hover shows, and the hover
++			// prints through typeToStringEx / signatureToStringEx: built with its
++			// verbosity context (truncation budget, expansion), comments stripped.
++			nb.SetVerbosity(vc)
++		}
+ 		combinedFlags := nodebuilder.Flags(flags&checker.TypeFormatFlagsNodeBuilderFlagsMask) | classifiedNodeBuilderFlags
+ 		typeNode := nb.TypeToTypeNode(t, enclosing, combinedFlags, nodebuilder.InternalFlagsNone, nil)
+ 		if typeNode == nil {
+ 			dpw.Write(c.TypeToStringEx(t, enclosing, flags, vc))
+ 			return
  		}
- 		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
+-		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
++		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF, RemoveComments: dpw.stock != nil}, printer.PrintHandlers{}, emitContext)
  		p.IdToSymbol = idToSymbol
 -		tempDpw := newDisplayPartsWriter(true)
 +		tempDpw := dpw.fork()
@@ -804,9 +819,21 @@ index da4f11883c..fa7dd40b1c 100644
  		p.Write(typeNode, sourceFile, tempDpw, nil)
  		dpw.WriteFrom(tempDpw)
  	}
-@@ -345,7 +355,10 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+@@ -337,15 +353,21 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+ 		emitContext := printer.NewEmitContext()
+ 		idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
+ 		nb := checker.NewNodeBuilderEx(c, emitContext, idToSymbol)
++		if dpw.stock != nil {
++			nb.SetVerbosity(vc)
++		}
+ 		combinedFlags := nodebuilder.Flags(flags&checker.TypeFormatFlagsNodeBuilderFlagsMask) | classifiedNodeBuilderFlags
+ 		sigNode := nb.SignatureToSignatureDeclaration(sig, sigOutput, enclosing, combinedFlags, nodebuilder.InternalFlagsNone, nil)
+ 		if sigNode == nil {
+ 			dpw.Write(c.SignatureToStringEx(sig, enclosing, flags, vc))
+ 			return
  		}
- 		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
+-		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
++		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF, RemoveComments: dpw.stock != nil}, printer.PrintHandlers{}, emitContext)
  		p.IdToSymbol = idToSymbol
 -		tempDpw := newDisplayPartsWriter(true)
 +		tempDpw := dpw.fork()
