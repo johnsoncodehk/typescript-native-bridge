@@ -19,8 +19,9 @@ import (
 // printed through Visual Studio's classified writer, whose return type carried no
 // symbols (`text:Box`, a predicate as one `text:x is Box` part), named a function
 // call target `methodName`, and kinded a tuple element's parameter name
-// `localName`; the type path sent no parts at all (the JS side's one text part)
-// and printed object types on one line.
+// `localName`, and left the call's parameter list out of a type-argument item's
+// suffix; the type path sent no parts at all (the JS side's one text part) and
+// printed object types on one line.
 const (
 	shMainFile = "/home/src/s/main.ts"
 	shLibFile  = "/home/src/s/node_modules/libd/dist/index.d.ts"
@@ -75,6 +76,7 @@ type Tup = [first: string, second?: number, obj: { a: number; b: { c: string } }
 fn(1); aliasFn(1); gen({ a: 1 }); opt(""); ov(""); ov(1, 2, 3); new Cls(1); new Cls(1).method("value"); nest(); local(); new Loc().m();
 anyv.foo; import.meta; NsF.f(1); isBox(1); getSym(); tup(""); getE(); des();
 autoOnl;
+gen<{ a: 1 }>({ a: 1 });
 `
 
 type sigItem struct {
@@ -127,6 +129,7 @@ func TestSignatureHelpAndTypeQuickInfoStockDisplay(t *testing.T) {
 		{call: "isBox(", items: []sigItem{{pre: "aliasName:isBox | punctuation:(", suf: "punctuation:) | punctuation:: | space:  | text:x | space:  | keyword:is | space:  | aliasName:Box", params: []string{"parameterName:x | punctuation:: | space:  | keyword:unknown"}}}},
 		{call: "getSym(", items: []sigItem{{pre: "aliasName:getSym | punctuation:(", suf: "punctuation:) | punctuation:: | space:  | keyword:unique | space:  | keyword:symbol", params: []string{}}}},
 		{call: "tup(", items: []sigItem{{pre: "aliasName:tup | punctuation:(", suf: "punctuation:) | punctuation:: | space:  | keyword:void", params: []string{"parameterName:a | punctuation:: | space:  | keyword:string", "parameterName:b | punctuation:? | punctuation:: | space:  | keyword:number | space:  | punctuation:| | space:  | keyword:undefined"}}}},
+		{call: "gen<", items: []sigItem{{pre: "aliasName:gen | punctuation:<", suf: "punctuation:> | punctuation:( | parameterName:x | punctuation:: | space:  | punctuation:{ | space:  | propertyName:a | punctuation:: | space:  | stringLiteral:1 | punctuation:; | space:  | punctuation:} | punctuation:, | space:  | punctuation:... | parameterName:rest | punctuation:: | space:  | keyword:string | punctuation:[ | punctuation:] | punctuation:) | punctuation:: | space:  | punctuation:{ | space:  | propertyName:a | punctuation:: | space:  | stringLiteral:1 | punctuation:; | space:  | punctuation:} | punctuation:[ | punctuation:]", params: []string{"typeParameterName:T | space:  | keyword:extends | space:  | keyword:object"}}}},
 		{call: "getE(", items: []sigItem{{pre: "aliasName:getE | punctuation:(", suf: "punctuation:) | punctuation:: | space:  | enumName:E", params: []string{}}}},
 	}
 	for _, cell := range sigCells {
