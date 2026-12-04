@@ -14,7 +14,7 @@ env:
 
 jobs:
   prepare:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.groups.outputs.matrix }}
@@ -30,7 +30,7 @@ jobs:
         run: echo "matrix=$(node tools/ci-witness-groups.mjs matrix)" >> "$GITHUB_OUTPUT"
 
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -43,6 +43,9 @@ jobs:
         # the typescript-go gitlink, so two SHAs key all three checkouts.
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
+      # runner.os in the key: .git/modules carries the creating git's config
+      # (a macOS clone sets core.ignorecase/precomposeunicode) and the paths
+      # are relative, so nothing else keeps another OS's entry out.
       - name: Restore submodules (cache)
         id: sub-cache
         uses: actions/cache/restore@v6
@@ -51,7 +54,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - name: Fetch submodules
         if: steps.sub-cache.outputs.cache-hit != 'true'
@@ -68,7 +71,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - uses: actions/setup-node@v7
         with:
@@ -101,7 +104,7 @@ jobs:
       - name: Build lib (patched TypeScript fork)
         run: npm run build:lib
 
-      - name: Build bridge (cgo dylib)
+      - name: Build bridge (cgo, linux-x64)
         run: npm run build:bridge
 
       - name: Gates
@@ -133,7 +136,7 @@ jobs:
           path: |
             ${{ runner.temp }}/volar
             ${{ runner.temp }}/volar-stock
-          key: volar-${{ env.VOLAR_SHA }}-v5
+          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-v5
 
       - name: Clone volar
         if: steps.volar-cache.outputs.cache-hit != 'true'
@@ -178,7 +181,7 @@ jobs:
         run: node tools/kill-leaked-harness.mjs || true
 
   vet:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -199,7 +202,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - name: Fetch submodules
         if: steps.sub-cache.outputs.cache-hit != 'true'
@@ -216,7 +219,7 @@ jobs:
             typescript
             typescript-go
             .git/modules
-          key: submodules-v1-${{ steps.sub-sha.outputs.sha }}
+          key: submodules-v1-${{ runner.os }}-${{ steps.sub-sha.outputs.sha }}
 
       - uses: actions/setup-node@v7
         with:
@@ -239,7 +242,7 @@ jobs:
 
   volar-test:
     needs: build
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -267,7 +270,7 @@ jobs:
           path: |
             ${{ runner.temp }}/volar
             ${{ runner.temp }}/volar-stock
-          key: volar-${{ env.VOLAR_SHA }}-v5
+          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-v5
           fail-on-cache-miss: true
 
       # Runs on every CI run: the cached node_modules links
@@ -294,7 +297,7 @@ jobs:
 
   witnesses:
     needs: [prepare, build]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       # One group's failure must not cancel the others — every commit keeps
@@ -323,7 +326,7 @@ jobs:
           path: |
             ${{ runner.temp }}/volar
             ${{ runner.temp }}/volar-stock
-          key: volar-${{ env.VOLAR_SHA }}-v5
+          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-v5
           fail-on-cache-miss: true
 
       - name: sweep-ls-throws
@@ -346,49 +349,9 @@ jobs:
           VOLAR_ROOT: ${{ runner.temp }}/volar
           STOCK_TSSERVER_PATH: ${{ runner.temp }}/volar-stock/package/lib/tsserver.js
           WITNESSES: ${{ matrix.witnesses }}
-        run: |
-          # Isolated tools copy: the harness lock lives at
-          # <toolsDir>/../.tnb-harness.lock, and this group's witnesses run
-          # sequentially under one lock. vendor/ lib/ native/ are symlinked
-          # into the copy for tools that boot the bridge in-process (they
-          # resolve the repo from import.meta.dirname/..); README.md +
-          # patches/ too — the ledger gate reads them for the patch<->README
-          # reconciliation; bin/ too — triage-nuxtui-exportstar shells out to
-          # repoRoot/bin/tsc. pipefail is set explicitly so the tee below does
-          # not mask a group failure (the step shell's -eo pipefail default
-          # must not be load-bearing).
-          i=${{ matrix.index }}
-          set -o pipefail
-          rm -rf "/tmp/tnb-wg$i"
-          mkdir -p "/tmp/tnb-wg$i"
-          cp -R tools "/tmp/tnb-wg$i/tools"
-          ln -sfn "$GITHUB_WORKSPACE/vendor" "/tmp/tnb-wg$i/vendor"
-          ln -sfn "$GITHUB_WORKSPACE/lib" "/tmp/tnb-wg$i/lib"
-          ln -sfn "$GITHUB_WORKSPACE/native" "/tmp/tnb-wg$i/native"
-          ln -sfn "$GITHUB_WORKSPACE/README.md" "/tmp/tnb-wg$i/README.md"
-          ln -sfn "$GITHUB_WORKSPACE/patches" "/tmp/tnb-wg$i/patches"
-          ln -sfn "$GITHUB_WORKSPACE/bin" "/tmp/tnb-wg$i/bin"
-          rc=0
-          {
-            failed=()
-            for w in $WITNESSES; do
-              echo "=== [wg$i] $w ==="
-              (cd "/tmp/tnb-wg$i/tools" && node "$w.mjs") || failed+=("$w")
-            done
-            if ((${#failed[@]})); then
-              echo "WG$i FAILURES (${#failed[@]}): ${failed[*]}"
-              exit 1
-            fi
-          } 2>&1 | tee "/tmp/tnb-wg$i.log" || rc=$?
-          if ((rc)); then
-            # On failure, surface diff lines with their stock/tnb context —
-            # the streamed log can be thousands of lines, and a bare tail can
-            # land on a KNOWN-exemption pair and hide the real failure keys
-            # (run 30062511367 misread this way).
-            echo "=== witness group $i (failure lines) ==="
-            grep -E -A2 "^DIFF |^FAIL |VERDICT: FAIL|FAILURES \(|verdict=DIFF" "/tmp/tnb-wg$i.log" || true
-          fi
-          exit $rc
+        # Isolated tools copy, sequential under one harness lock; the log
+        # lands in /tmp/tnb-wg<N>.log (uploaded below on failure).
+        run: tools/ci-run-witnesses.sh "wg${{ matrix.index }}" $WITNESSES
 
       - name: Upload witness log on failure
         if: failure()
@@ -411,7 +374,7 @@ jobs:
   # local full gate.
   sim-nav-shard:
     needs: build
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       # One shard's failure must not cancel the others.
@@ -440,7 +403,7 @@ jobs:
           path: |
             ${{ runner.temp }}/volar
             ${{ runner.temp }}/volar-stock
-          key: volar-${{ env.VOLAR_SHA }}-v5
+          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-v5
           fail-on-cache-miss: true
 
       - name: Run sim-nav shard
@@ -491,7 +454,7 @@ jobs:
 
   merge:
     needs: sim-nav-shard
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
