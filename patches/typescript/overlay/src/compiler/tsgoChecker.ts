@@ -5724,7 +5724,7 @@ export function tsgoGetSignatureHelp(program: any, fileName: string, position: n
 }
 
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */
-export function tsgoGetCompletionsAtPosition(program: any, fileName: string, position: number, options: any): any {
+export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, options: any): any {
     const configFilePath = program?.getCompilerOptions?.()?.configFilePath;
     const registry = configFilePath && (_projectCache.get(configFilePath)?.checker as any)?.objectRegistry;
     const r = tsgoLsApiRequest(program, "getCompletionsAtPosition", {
@@ -5741,6 +5741,13 @@ export function tsgoGetCompletionsAtPosition(program: any, fileName: string, pos
         },
     });
     if (r == null) return undefined;
+    // An isPackageJsonImport entry sends stock's details path to the host's
+    // package.json auto-import provider. A host without one (preference
+    // includePackageJsonAutoImports "off", the provider's dependency cap, a
+    // plain language-service host) offers no such candidate in stock, and its
+    // details would read the absent provider.
+    const entries: any[] = r.entries ?? [];
+    const withoutProvider = entries.some(e => e.isPackageJsonImport) && !host.getPackageJsonAutoImportProvider?.();
     return {
         ...(r.flags !== undefined ? { flags: r.flags } : {}),
         isGlobalCompletion: r.isGlobalCompletion,
@@ -5748,7 +5755,7 @@ export function tsgoGetCompletionsAtPosition(program: any, fileName: string, pos
         isNewIdentifierLocation: r.isNewIdentifierLocation,
         ...(r.isIncomplete ? { isIncomplete: true } : {}),
         ...(r.optionalSpanStart !== undefined ? { optionalReplacementSpan: { start: r.optionalSpanStart, length: r.optionalSpanLength } } : {}),
-        entries: (r.entries ?? []).map((e: any) => ({
+        entries: (withoutProvider ? entries.filter(e => !e.isPackageJsonImport) : entries).map((e: any) => ({
             name: e.name,
             kind: e.elementKind,
             kindModifiers: e.kindModifiers ?? "",

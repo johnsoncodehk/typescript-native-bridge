@@ -2,7 +2,30 @@ package ls
 
 import (
 	"github.com/microsoft/typescript-go/internal/ls/autoimport"
+	"github.com/microsoft/typescript-go/internal/tspath"
 )
+
+// AutoImportModule is the module of an auto-import candidate as stock's
+// completion pipeline sees it.
+type AutoImportModule struct {
+	// FileName is the module file stock's export map keys the export by
+	// (CompletionEntryData.fileName); "" for an ambient module.
+	FileName string
+	// AmbientName names the ambient module when FileName is ""
+	// (CompletionEntryData.ambientModuleName).
+	AmbientName string
+	// DeclaringPath is the file stock's package.json filter and program
+	// coverage judge the candidate by: the module file, or the file that
+	// declares the ambient module.
+	DeclaringPath tspath.Path
+}
+
+func (l *LanguageService) autoImportModule(e *autoimport.Export) AutoImportModule {
+	if fileName := l.stockModuleFileName(e); fileName != "" {
+		return AutoImportModule{FileName: fileName, DeclaringPath: l.toPath(fileName)}
+	}
+	return AutoImportModule{AmbientName: e.AmbientModuleName(), DeclaringPath: e.Path}
+}
 
 // stockModuleFileName is the module file stock's export map keys an
 // auto-import export by (stock CompletionEntryData.fileName). tsgo records the

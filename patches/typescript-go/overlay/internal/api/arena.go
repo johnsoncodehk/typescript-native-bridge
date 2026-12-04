@@ -873,13 +873,14 @@ func (a *arena) encodeCompletionEntry(off int, r *CompletionEntryResponse) {
 	if r.Symbol != nil {
 		flags |= 16
 	}
-	var dataExportName, dataFileName, dataModuleSpecifier string
+	var dataExportName, dataFileName, dataModuleSpecifier, dataAmbientModuleName string
 	var autoImportFix *lsproto.AutoImportFix
 	if r.Data != nil {
 		flags |= 32
 		dataExportName = r.Data.ExportName
 		dataFileName = r.Data.FileName
 		dataModuleSpecifier = r.Data.ModuleSpecifier
+		dataAmbientModuleName = r.Data.AmbientModuleName
 		if r.Data.TnbCompletionData != nil {
 			autoImportFix = r.Data.TnbCompletionData.AutoImport
 		}
@@ -895,6 +896,7 @@ func (a *arena) encodeCompletionEntry(off int, r *CompletionEntryResponse) {
 	a.u32(off+72, a.str(dataExportName))
 	a.u32(off+76, a.str(dataFileName))
 	a.displayParts(off+80, r.SourceDisplay)
+	a.u32(off+92, a.str(dataAmbientModuleName))
 	if autoImportFix != nil {
 		flags |= 128
 		a.b(off+64, flags)
@@ -924,7 +926,7 @@ func (a *arena) encodeCompletionEntry(off int, r *CompletionEntryResponse) {
 	//   48 commitCharacters (ptr,count) / 56 symbolPtr / 60 kindU32 / 64 flags u8
 	//   65-67 pad / 68 dataModuleSpecifier / 72 dataExportName / 76 dataFileName
 	//   80 sourceDisplay (ptr,count of {text,kind} records)
-	//   88 autoImportFix pointer / 92 pad. The packed fix record is:
+	//   88 autoImportFix pointer / 92 dataAmbientModuleName. The packed fix record is:
 	//   0 kind / 4 name / 8 importKind / 12 addAsTypeOnly / 16 importIndex
 	//   20 namespacePrefix / 24 usageLine / 28 usageChar / 32 flags
 	//   (useRequire, hasUsagePosition).

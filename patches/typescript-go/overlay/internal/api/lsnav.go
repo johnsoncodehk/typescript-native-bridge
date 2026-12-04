@@ -22,6 +22,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/ls/lsutil"
 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
 	"github.com/microsoft/typescript-go/internal/module"
+	"github.com/microsoft/typescript-go/internal/modulespecifiers"
 	"github.com/microsoft/typescript-go/internal/tspath"
 	"github.com/microsoft/typescript-go/internal/vfs"
 )
@@ -393,9 +394,9 @@ func decodeCompletionsPreferences(r *arenaReq, off int) *CompletionsPreferences 
 // ── Completion candidate filter + ordering (stock parity) ─────────────────
 
 // filterAutoImportItemsByPackageJsonVisibility mirrors stock's auto-import
-// candidate rule (getPackageJsonsVisibleToFile): a bare-module candidate is
-// offered only when its package appears in a package.json visible from the
-// importing file — any of dependencies/devDependencies/optionalDependencies/
+// candidate rule (getPackageJsonsVisibleToFile): a candidate declared in a
+// package is offered only when the package appears in a package.json visible
+// from the importing file — any of dependencies/devDependencies/optionalDependencies/
 // peerDependencies, @types names canonicalized to the base package. tsgo's
 // view additionally unions program-resolved packages (ResolvedPackageNames),
 // which stock does not offer (verified against stock tsserver: a package
@@ -458,38 +459,38 @@ func filterAutoImportItemsByPackageJsonVisibility(items []*ls.CompletionItem, fi
 	}
 	out := make([]*ls.CompletionItem, 0, len(items))
 	for _, item := range items {
-		if item.Data != nil && item.Data.Source != "" && item.Data.AutoImport != nil {
-			if name := packageNameFromSpecifier(item.Data.AutoImport.ModuleSpecifier); name != "" && !allowed.Has(name) {
-				continue
-			}
+		if item.Data != nil && item.Data.Source != "" && item.Data.AutoImport != nil && !packageJsonAllowsImporting(allowed, item.AutoImportModule) {
+			continue
 		}
 		out = append(out, item)
 	}
 	return out, providerDeps
 }
 
-// packageNameFromSpecifier extracts the package name from a bare module
-// specifier; "" for relative specifiers (not package candidates).
-func packageNameFromSpecifier(spec string) string {
-	if spec == "" || spec[0] == '.' {
-		return ""
+// packageJsonAllowsImporting is stock's createPackageJsonImportFilter verdict
+// (getSourceFileInfo, allowsImportingAmbientModule), which judges the file the
+// candidate is declared in, not the specifier it is imported by: a file
+// outside node_modules is always importable (a project ambient module, a
+// `paths` alias), a package's file when its package is listed, and an ambient
+// module a package declares also when its own name is listed.
+func packageJsonAllowsImporting(allowed *collections.Set[string], m ls.AutoImportModule) bool {
+	pkg := declaringPackageName(m)
+	if pkg == "" {
+		return true
 	}
-	rest := spec
-	if spec[0] == '@' {
-		slash := strings.IndexByte(spec, '/')
-		if slash < 0 {
-			return spec
-		}
-		rest = spec[slash+1:]
-		if i := strings.IndexByte(rest, '/'); i >= 0 {
-			rest = rest[:i]
-		}
-		return spec[:slash] + "/" + rest
+	if allowed.Has(pkg) {
+		return true
 	}
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		rest = rest[:i]
-	}
-	return rest
+	ambientPackage, _ := module.ParsePackageName(m.AmbientName)
+	return ambientPackage != "" && allowed.Has(module.GetPackageNameFromTypesPackageName(ambientPackage))
+}
+
+// declaringPackageName is the package (@types names canonicalized to the base
+// package) whose node_modules directory holds the candidate's declaring file;
+// "" for a file outside node_modules. Read off the path; stock derives it
+// through the module specifier it would generate for the file.
+func declaringPackageName(m ls.AutoImportModule) string {
+	return module.GetPackageNameFromTypesPackageName(modulespecifiers.GetPackageNameFromDirectory(string(m.DeclaringPath)))
 }
 
 func autoImportModuleSpecifier(item *ls.CompletionItem) string {

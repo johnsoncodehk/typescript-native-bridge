@@ -2503,7 +2503,7 @@ index 9885093ed6..043f2a36f2 100644
 +        // completions (volar #5847's raw `completions` command path).
 +        synchronizeHostData();
 +        if ((program as any).isTsgoBackedProgram === true) {
-+            return tsgoGetCompletionsAtPosition(program, fileName, position, options);
++            return tsgoGetCompletionsAtPosition(program, host, fileName, position, options);
 +        }
          // Convert from deprecated options names to new names
          const fullPreferences: UserPreferences = {
