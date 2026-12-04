@@ -28,6 +28,10 @@
  * Each generation pins App.vue's served SourceFile text, and generation 1 the
  * diagnostic file's text, to the virtual TS (Volar's fillSourceFileText
  * replaces the SFC-length prefix, so the suffix and length are compared).
+ *   4. Other.vue is deleted: main.ts must report TS2307 for it, like stock.
+ *      Its pushed overlay had opened the file API-side in Go, where an open
+ *      file stays a program root with that text however the host's root set
+ *      churns, so the importer kept resolving the deleted file (0 errors).
  *
  * Needs VOLAR_ROOT (vue-tsc's @volar/typescript and @vue/language-core).
  * Usage: node tools/triage-vue-watch-overlay-text.mjs
@@ -93,11 +97,12 @@ const createProgram = proxyCreateProgram(ts, options => {
 });
 
 const fileWatchers = new Map();
+const directoryWatchers = [];
 let scheduled;
 const sys = {
 	...ts.sys,
 	watchFile: (fileName, cb) => (fileWatchers.set(path.resolve(fileName), cb), { close() {} }),
-	watchDirectory: () => ({ close() {} }),
+	watchDirectory: (dirName, cb) => (directoryWatchers.push(cb), { close() {} }),
 	setTimeout: (cb, _ms, ...args) => (scheduled = () => cb(...args)),
 	clearTimeout: () => { scheduled = undefined; },
 };
@@ -120,15 +125,18 @@ function edit(name, text) {
 	assert.ok(cb, `${name} must be watched`);
 	cb(file, ts.FileWatcherEventKind.Changed, mtime);
 }
+function runScheduled(label) {
+	assert.ok(scheduled, `${label}: an update must be scheduled`);
+	const run = scheduled;
+	scheduled = undefined;
+	run();
+}
 function generation(label, edits, { truncateApp = false } = {}) {
 	for (const [name, text] of edits) edit(name, text);
 	served = [];
 	diagnostics = [];
 	truncateAppOnNextRead = truncateApp;
-	assert.ok(scheduled, `${label}: an update must be scheduled`);
-	const run = scheduled;
-	scheduled = undefined;
-	run();
+	runScheduled(label);
 	assert.ok(served.length > 0, `${label}: App.vue must be checked`);
 	for (const sf of served) assertVirtualText(`${label}: App.vue SourceFile`, sf.text);
 }
@@ -155,7 +163,19 @@ try {
 		['b.ts', 'export const b: number = 2;\n'],
 	], { truncateApp: true });
 
-	console.log('PASS: App.vue keeps the virtual TS tsgo checked across watch generations (issue #88)');
+	const otherVue = path.join(src, 'Other.vue');
+	fs.rmSync(otherVue);
+	fileWatchers.get(otherVue)(otherVue, ts.FileWatcherEventKind.Deleted, new Date(0));
+	for (const cb of directoryWatchers) cb(otherVue);
+	diagnostics = [];
+	runScheduled('Other.vue deleted');
+	assert.deepEqual(
+		diagnostics.filter(d => d.file?.fileName === path.join(src, 'main.ts')).map(d => d.code),
+		[2307],
+		'the deleted Other.vue is reported missing in main.ts',
+	);
+
+	console.log('PASS: App.vue keeps the virtual TS tsgo checked across watch generations (issue #88); a deleted .vue leaves the program');
 } finally {
 	fs.rmSync(dir, { recursive: true, force: true });
 }
