@@ -446,7 +446,7 @@ index 4bcedabb7e..123aa62ee4 100644
          // Update the program
          scheduleProgramUpdate();
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..0e49d57945 100644
+index aa578c7ed0..fd2864d277 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
 @@ -121,6 +121,7 @@ import {
@@ -457,7 +457,51 @@ index aa578c7ed0..0e49d57945 100644
      toFileNameLowerCase,
      toPath,
      tracing,
-@@ -1900,6 +1901,9 @@ export class ProjectService {
+@@ -1847,7 +1848,7 @@ export class ProjectService {
+ 
+     private doEnsureDefaultProjectForFile(fileNameOrScriptInfo: NormalizedPath | ScriptInfo): Project {
+         this.ensureProjectStructuresUptoDate();
+-        const scriptInfo = isString(fileNameOrScriptInfo) ? this.getScriptInfoForNormalizedPath(fileNameOrScriptInfo) : fileNameOrScriptInfo;
++        const scriptInfo = isString(fileNameOrScriptInfo) ? this.getScriptInfoOfProgramFile(fileNameOrScriptInfo) : fileNameOrScriptInfo;
+         return scriptInfo ?
+             scriptInfo.getDefaultProject() :
+             (this.logErrorForScriptInfoNotFound(isString(fileNameOrScriptInfo) ? fileNameOrScriptInfo : fileNameOrScriptInfo.fileName), Errors.ThrowNoProject());
+@@ -1855,7 +1856,33 @@ export class ProjectService {
+ 
+     getScriptInfoEnsuringProjectsUptoDate(uncheckedFileName: string): ScriptInfo | undefined {
+         this.ensureProjectStructuresUptoDate();
+-        return this.getScriptInfo(uncheckedFileName);
++        return this.getScriptInfoOfProgramFile(toNormalizedPath(uncheckedFileName));
++    }
++
++    /**
++     * The ScriptInfo of a file a request names, attached to every project
++     * whose program holds the file. Stock attaches one per program file while
++     * building the program (the project's getScriptSnapshot); a tsgo-backed
++     * program never host-reads the files Go loads, so a node_modules .d.ts no
++     * client opened and no earlier request touched has no ScriptInfo, or one
++     * no project holds (a source-map probe creates it unattached), and the
++     * request failed with "No Project". Attaching on the request keeps project
++     * load free of a ScriptInfo and a watcher per program file.
++     *
++     * @internal
++     */
++    getScriptInfoOfProgramFile(fileName: NormalizedPath): ScriptInfo | undefined {
++        const info = this.getScriptInfoForNormalizedPath(fileName);
++        if (info && (info.isScriptOpen() || !info.isOrphan())) return info;
++        const path = normalizedPathToPath(fileName, this.currentDirectory, this.toCanonicalFileName);
++        let attached = info;
++        this.forEachEnabledProject(project => {
++            const file = project.getCurrentProgram()?.getSourceFileByPath(path);
++            if (!file || file.resolvedPath !== path) return;
++            attached = this.getOrCreateScriptInfoNotOpenedByClient(fileName, project.currentDirectory, project.directoryStructureHost, /*deferredDeleteOk*/ false);
++            attached?.attachToProject(project);
++        });
++        return attached;
+     }
+ 
+     /**
+@@ -1900,6 +1927,9 @@ export class ProjectService {
  
      private onSourceFileChanged(info: ScriptInfo, eventKind: FileWatcherEventKind) {
          Debug.assert(!info.isScriptOpen());
@@ -467,7 +511,7 @@ index aa578c7ed0..0e49d57945 100644
          if (eventKind === FileWatcherEventKind.Deleted) {
              this.handleDeletedFile(info, /*deferredDelete*/ true);
          }
-@@ -2191,7 +2195,28 @@ export class ProjectService {
+@@ -2191,7 +2221,28 @@ export class ProjectService {
          this.logger.info("`remove Project::");
          project.print(/*writeProjectFileNames*/ true, /*writeFileExplaination*/ true, /*writeFileVersionAndText*/ false);
  
@@ -496,7 +540,7 @@ index aa578c7ed0..0e49d57945 100644
          if (Debug.shouldAssert(AssertionLevel.Normal)) {
              this.filenameToScriptInfo.forEach(info =>
                  Debug.assert(
-@@ -2219,22 +2244,6 @@ export class ProjectService {
+@@ -2219,22 +2270,6 @@ export class ProjectService {
                  )
              );
          }
@@ -519,7 +563,7 @@ index aa578c7ed0..0e49d57945 100644
      }
  
      /** @internal */
-@@ -2718,6 +2727,11 @@ export class ProjectService {
+@@ -2718,6 +2753,11 @@ export class ProjectService {
      }
  
      private printProjects() {
@@ -531,7 +575,7 @@ index aa578c7ed0..0e49d57945 100644
          if (!this.logger.hasLevel(LogLevel.normal)) {
              return;
          }
-@@ -4920,6 +4934,17 @@ export class ProjectService {
+@@ -4920,6 +4960,17 @@ export class ProjectService {
              const info = this.getScriptInfoForPath(path)!;
              // Part of external project
              if (find(info.containingProjects, isExternalProject)) return;
@@ -631,6 +675,37 @@ index 8635d543cd..99cad4cab8 100644
          this.markContainingProjectsAsDirty();
      }
  
+diff --git a/src/server/session.ts b/src/server/session.ts
+index 56331182c0..2a978c35cb 100644
+--- a/src/server/session.ts
++++ b/src/server/session.ts
+@@ -2139,7 +2139,7 @@ export class Session<TMessage = string> implements EventSender {
+         else {
+             const scriptInfo = getScriptInfoEnsuringProjectsUptoDate ?
+                 this.projectService.getScriptInfoEnsuringProjectsUptoDate(args.file) :
+-                this.projectService.getScriptInfo(args.file);
++                this.projectService.getScriptInfoOfProgramFile(toNormalizedPath(args.file));
+             if (!scriptInfo) {
+                 if (ignoreNoProjectError) return emptyArray;
+                 this.projectService.logErrorForScriptInfoNotFound(args.file);
+@@ -2308,7 +2308,7 @@ export class Session<TMessage = string> implements EventSender {
+     }
+ 
+     private getPositionInFile(args: protocol.Location & { position?: number; }, file: NormalizedPath): number {
+-        const scriptInfo = this.projectService.getScriptInfoForNormalizedPath(file)!;
++        const scriptInfo = this.projectService.getScriptInfoOfProgramFile(file)!;
+         return this.getPosition(args, scriptInfo);
+     }
+ 
+@@ -3324,7 +3324,7 @@ export class Session<TMessage = string> implements EventSender {
+ 
+     private getScriptInfoFromProjectService(file: string) {
+         const normalizedFile = toNormalizedPath(file);
+-        const scriptInfo = this.projectService.getScriptInfoForNormalizedPath(normalizedFile);
++        const scriptInfo = this.projectService.getScriptInfoOfProgramFile(normalizedFile);
+         if (!scriptInfo) {
+             this.projectService.logErrorForScriptInfoNotFound(normalizedFile);
+             return Errors.ThrowNoProject();
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
 index 6034c9dfc3..0c9a6178db 100644
 --- a/src/services/codefixes/importFixes.ts
