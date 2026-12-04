@@ -2112,7 +2112,7 @@ index 7e29c44b6f..713e0fd9d2 100644
 +	if proj == nil {
 +		return nil, fmt.Errorf("%w: project not found", ErrClientError)
 +	}
-+	langSvc := ls.NewLanguageService(proj.ID(), program, &completionsPrefsHost{
++	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{
 +		Host:  sd.snapshot,
 +		prefs: mergeCompletionsPreferences(sd.snapshot.GetPreferences(""), params.Preferences),
 +	}, "")
@@ -2133,7 +2133,7 @@ index 7e29c44b6f..713e0fd9d2 100644
 +		if sourceFile == nil {
 +			return nil, nil
 +		}
-+		langSvc = ls.NewLanguageService(prepProj.ID(), program, &completionsPrefsHost{
++		langSvc = ls.NewLanguageService(prepProj.ID(), program, &requestPrefsHost{
 +			Host:  prepared,
 +			prefs: mergeCompletionsPreferences(prepared.GetPreferences(""), params.Preferences),
 +		}, "")
