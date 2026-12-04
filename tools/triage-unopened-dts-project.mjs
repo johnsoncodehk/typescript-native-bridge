@@ -89,6 +89,7 @@ try {
 		['documentHighlights', { ...thingDecl, filesToSearch: [LIB, path.join(root, 'one/main.ts')] }, b => b.flatMap(f => f.highlightSpans.map(s => `${rel(f.file)}:${s.start.line}:${s.start.offset}:${s.kind}`)), ['node_modules/lib/dist/index.d.ts:2:25:writtenReference', 'one/main.ts:1:10:writtenReference', 'one/main.ts:3:18:reference']],
 		['rename', thingDecl, b => [b.info.canRename, ...b.locs.flatMap(g => g.locs.map(s => `${rel(g.file)}:${s.start.line}:${s.start.offset}`))], [true, 'node_modules/lib/dist/index.d.ts:2:25', 'one/main.ts:1:10', 'one/main.ts:3:18']],
 		['provideCallHierarchyIncomingCalls', thingDecl, b => b.map(c => `${c.from.name}@${rel(c.from.file)}`), ['run@one/main.ts']],
+		['implementation', thingDecl, b => b.map(loc), ['node_modules/lib/dist/index.d.ts:2:25']],
 	]) {
 		await session(`cold ${command}`, async ({ send, open, check }) => {
 			await open('one/main.ts');
@@ -117,6 +118,7 @@ try {
 		check('references', failed(refs) ?? refs.body.refs.map(loc), ['node_modules/lib/dist/index.d.ts:2:25', 'one/main.ts:1:10', 'one/main.ts:3:18']);
 	});
 	for (const [command, args, read, expected] of [
+		['implementation', thingDecl, b => b.map(loc), ['node_modules/lib/dist/index.d.ts:2:25']],
 		['documentHighlights', { ...thingDecl, filesToSearch: [LIB] }, b => b.flatMap(f => f.highlightSpans.map(s => `${rel(f.file)}:${s.start.line}:${s.start.offset}:${s.kind}`)), ['node_modules/lib/dist/index.d.ts:2:25:writtenReference']],
 		['fileReferences', { file: LIB }, b => b.refs.map(loc), ['one/main.ts:1:29']],
 	]) {

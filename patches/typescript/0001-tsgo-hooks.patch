@@ -2531,7 +2531,7 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..043f2a36f2 100644
+index 9885093ed6..b4300fa824 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -330,6 +330,9 @@ import {
@@ -2660,7 +2660,22 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
-@@ -2430,6 +2484,10 @@ export function createLanguageService(
+@@ -2415,7 +2469,13 @@ export function createLanguageService(
+ 
+     function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
+         synchronizeHostData();
+-        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
++        // The request's file before the file list: a tsgo-backed program lists
++        // a metadata stub for a file it has not served yet, and serving it here
++        // after the list was taken left two SourceFiles for one file in this
++        // request (reference search matches the declaration's file by
++        // identity: a first request inside an unopened .d.ts answered []).
++        const sourceFile = getValidSourceFile(fileName);
++        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), sourceFile, position);
+     }
+ 
+     /// References and Occurrences
+@@ -2430,6 +2490,10 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -2671,7 +2686,7 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
-@@ -2469,6 +2527,9 @@ export function createLanguageService(
+@@ -2469,6 +2533,9 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -2681,7 +2696,7 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
-@@ -2497,6 +2558,9 @@ export function createLanguageService(
+@@ -2497,6 +2564,9 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -2691,7 +2706,7 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
  
          const sourceFile = getValidSourceFile(fileName);
-@@ -3255,6 +3319,9 @@ export function createLanguageService(
+@@ -3255,6 +3325,9 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
