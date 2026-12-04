@@ -8,6 +8,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -331,14 +332,15 @@ func lspRangeToSpan(sourceFile *ast.SourceFile, r lsproto.Range) (uint32, uint32
 	return start, end - start
 }
 
-// completionsPrefsHost wraps the snapshot host with per-request completion
-// preferences forwarded from the editor (issue #12).
-type completionsPrefsHost struct {
+// requestPrefsHost wraps the snapshot host with per-request preferences the
+// tsserver session forwards (issue #12); the bridge's project session is never
+// re-configured, so its own preferences are the LSP defaults.
+type requestPrefsHost struct {
 	ls.Host
 	prefs lsutil.UserPreferences
 }
 
-func (h *completionsPrefsHost) GetPreferences(string) lsutil.UserPreferences {
+func (h *requestPrefsHost) GetPreferences(string) lsutil.UserPreferences {
 	return h.prefs
 }
 
@@ -770,18 +772,25 @@ func (s *Session) handleGetRenameInfo(ctx context.Context, params *RenameInfoPar
 	if sourceFile == nil {
 		return nil, nil
 	}
-	langSvc, err := s.setupLanguageService(sd, program, params.Project, "")
-	if err != nil {
-		return nil, err
+	proj := sd.snapshot.ProjectCollection.GetProjectByPath(parseProjectHandle(params.Project))
+	if proj == nil {
+		return nil, fmt.Errorf("%w: project not found", ErrClientError)
 	}
+	// The rename guards (wouldRenameInOtherNodeModules) read
+	// useAliasesForRenames from the language service's preferences. Stock reads
+	// providePrefixAndSuffixTextForRename unset as off — the import specifier is
+	// then followed to its declaration — while the project session holds the
+	// LSP default (on).
+	prefs := sd.snapshot.GetPreferences("")
+	prefs.UseAliasesForRename = core.BoolToTristate(params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename)
+	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: sd.snapshot, prefs: prefs}, "")
 	positionMap := sourceFile.GetPositionMap()
 	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
 	allowImportPath := true
 	if params.AllowRenameOfImportPath != nil {
 		allowImportPath = *params.AllowRenameOfImportPath
 	}
-	providePrefixSuffix := params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename
-	payload := langSvc.GetRenameInfoForAPI(ctx, sourceFile, internalPos, allowImportPath, providePrefixSuffix)
+	payload := langSvc.GetRenameInfoForAPI(ctx, sourceFile, internalPos, allowImportPath)
 	if payload == nil {
 		return nil, nil
 	}

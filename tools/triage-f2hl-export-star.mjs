@@ -10,6 +10,13 @@
  * when the first lookup arrives through `propertyName` (`inner` in
  * `export { inner as renamed }`), where the checker answers the aliased
  * target instead.
+ *
+ * Rename at the importer of `renamed` (declared in node_modules) with the
+ * tsserver default preferences: stock refuses ("You cannot rename elements
+ * that are defined in a 'node_modules' folder"); the bridge's rename info read
+ * the project session's useAliasesForRenames default (on) instead of the
+ * request's unset providePrefixAndSuffixTextForRename (off) and allowed it,
+ * with a location inside node_modules.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -62,7 +69,7 @@ async function run(tsserverPath, env) {
 			changedFiles: [], closedFiles: [],
 			openFiles: [{ file, fileContent: text, projectRootPath: fixture }],
 		});
-		return Promise.all(positions.map(async position => {
+		const highlights = await Promise.all(positions.map(async position => {
 			const highlights = await send('documentHighlights', {
 				file, line: 1, offset: position + 1, filesToSearch: [file],
 			});
@@ -71,6 +78,21 @@ async function run(tsserverPath, env) {
 					`${span.start.line}:${span.start.offset}:${span.end.offset - span.start.offset}`),
 			))].sort();
 		}));
+		// Rename of an import whose declaration sits in node_modules, with
+		// providePrefixAndSuffixTextForRename unset (tsserver's default): stock
+		// follows the specifier to that declaration and refuses.
+		await send('updateOpen', {
+			changedFiles: [], closedFiles: [],
+			openFiles: [{ file: renamedFile, fileContent: fs.readFileSync(renamedFile, 'utf8'), projectRootPath: fixture }],
+		});
+		const rename = await send('rename', { file: renamedFile, line: 2, offset: 1 });
+		return {
+			highlights,
+			rename: rename?.body && {
+				canRename: rename.body.info.canRename,
+				locs: rename.body.locs.flatMap(group => group.locs.map(loc => `${path.relative(fixture, group.file)}:${loc.start.line}:${loc.start.offset}`)).sort(),
+			},
+		};
 	});
 }
 
@@ -100,11 +122,12 @@ function storedSpecifierSymbol(tsPath) {
 	return sym && { name: sym.name, flags: sym.flags, declarations: (sym.declarations ?? []).map(d => ts.SyntaxKind[d.kind]) };
 }
 
-console.log('=== WITNESS f2hl-export-star (highlights through `export *`) ===');
+console.log('=== WITNESS f2hl-export-star (highlights and rename through `export *`) ===');
 const tnb = await run(tnbPath, tnbHarnessEnv());
 const stock = await run(stockPath, process.env);
-const highlightsMatch = JSON.stringify(tnb) === JSON.stringify(stock);
-if (!highlightsMatch) {
+const serverMatch = JSON.stringify(tnb) === JSON.stringify(stock);
+console.log(`rename at the node_modules import: TNB ${JSON.stringify(tnb.rename)} STOCK ${JSON.stringify(stock.rename)}`);
+if (!serverMatch) {
 	console.log(`TNB   ${JSON.stringify(tnb)}`);
 	console.log(`STOCK ${JSON.stringify(stock)}`);
 }
@@ -112,6 +135,6 @@ const stockSymbol = storedSpecifierSymbol(path.join(path.dirname(stockPath), 'ty
 const tnbSymbol = storedSpecifierSymbol(path.join(repoRoot, 'lib', 'typescript.js'));
 const symbolMatch = JSON.stringify(tnbSymbol) === JSON.stringify(stockSymbol);
 console.log(`specifier symbol after a propertyName lookup: TNB ${JSON.stringify(tnbSymbol)} STOCK ${JSON.stringify(stockSymbol)}`);
-const match = highlightsMatch && symbolMatch;
+const match = serverMatch && symbolMatch;
 console.log(match ? 'VERDICT: PASS' : 'VERDICT: FAIL');
 process.exit(match ? 0 : 1);
