@@ -9,7 +9,6 @@ package ls
 
 import (
 	"context"
-	"strings"
 
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/astnav"
@@ -450,32 +449,34 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 	}
 
 	vc := &checker.VerbosityContext{Level: level, MaxTruncationLength: maxTruncLen}
-	info := getQuickInfoAndDeclarationAtLocation(c, symbol, nodeForQuickInfo, vc, true /*vsCapability*/, getMeaningFromLocation(nodeForQuickInfo))
-	display := info.displayParts.String()
+	info := writeQuickInfoAndDeclarationAtLocation(c, symbol, nodeForQuickInfo, vc, newStockDisplayPartsWriter(), getMeaningFromLocation(nodeForQuickInfo))
 	var canIncrease *bool
 	if verbosityLevel >= 0 {
 		v := vc.CanIncreaseVerbosity && !vc.Truncated
 		canIncrease = &v
 	}
-	displayParts := make([]DisplayPart, 0, len(info.displayParts.GetRuns()))
-	for _, run := range info.displayParts.GetRuns() {
-		kind := classificationToPartKind(lsproto.ClassificationTypeName(run.ClassificationTypeName))
-		// Stock uses a distinct "lineBreak" part kind for newlines.
-		if kind == "space" && strings.Contains(run.Text, "\n") {
-			kind = "lineBreak"
-		}
-		displayParts = append(displayParts, DisplayPart{Text: run.Text, Kind: kind})
-	}
 	return &QuickInfoPayload{
 		Kind:                      symbolKindString(c, symbol, nodeForQuickInfo),
 		KindModifiers:             symbolModifiersString(c, symbol),
 		Span:                      span,
-		DisplayString:             display,
-		DisplayParts:              displayParts,
+		DisplayString:             info.displayParts.String(),
+		DisplayParts:              stockDisplayParts(info.displayParts),
 		Documentation:             l.quickInfoDocumentation(c, symbol, nodeForQuickInfo, info.declaration),
-		Tags:                      l.jsDocTagPayloads(symbol),
+		Tags:                      l.quickInfoTags(c, symbol),
 		CanIncreaseVerbosityLevel: canIncrease,
 	}
+}
+
+// quickInfoTags mirrors the stock display worker's tag chain: the symbol's own
+// tags, else an alias takes its target's (tagsFromAlias).
+func (l *LanguageService) quickInfoTags(c *checker.Checker, symbol *ast.Symbol) []JSDocTagPayload {
+	tags := l.jsDocTagPayloads(symbol)
+	if len(tags) == 0 && symbol.Flags&ast.SymbolFlagsAlias != 0 {
+		if aliased := c.GetAliasedSymbol(symbol); aliased != symbol && aliased != c.GetUnknownSymbol() && len(aliased.Declarations) > 0 {
+			return l.jsDocTagPayloads(aliased)
+		}
+	}
+	return tags
 }
 
 // textSpanOfNode mirrors Strada FAR's getTextSpan (string literals shrink by the quotes).
@@ -516,8 +517,9 @@ func documentSpanOfNode(node *ast.Node, context *ast.Node) DocumentSpanPayload {
 	return docSpanWithContext(sourceFile, textSpanOfNode(node, sourceFile), context)
 }
 
-// definitionDisplayParts runs the classified writer (vsCapability) so definition
-// displayParts carry part kinds. Only consumed by references-full.
+// definitionDisplayParts mirrors getDefinitionKindAndDisplayParts with the
+// stock-shaped writer, so definition displayParts carry stock's part kinds and
+// layout. Only consumed by references-full.
 func (l *LanguageService) definitionDisplayParts(ctx context.Context, symbol *ast.Symbol, originalNode *ast.Node) (out []DisplayPart) {
 	// The display pipeline (GetTypeOfSymbolAtLocation and friends) can panic on
 	// synthetic symbols whose type never materialized (volar component-meta
@@ -528,15 +530,11 @@ func (l *LanguageService) definitionDisplayParts(ctx context.Context, symbol *as
 			out = nil
 		}
 	}()
-	element := l.getDefinitionKindAndDisplayParts(ctx, symbol, originalNode, true /*vsCapability*/)
-	if element == nil {
-		return nil
-	}
-	out = make([]DisplayPart, 0, len(element.Runs))
-	for _, run := range element.Runs {
-		out = append(out, DisplayPart{Text: run.Text, Kind: classificationToPartKind(lsproto.ClassificationTypeName(run.ClassificationTypeName))})
-	}
-	return out
+	c, done := l.GetProgram().GetTypeChecker(ctx)
+	defer done()
+	meaning := getIntersectingMeaningFromDeclarations(originalNode, symbol, ast.SemanticMeaningAll)
+	info := writeQuickInfoAndDeclarationAtLocation(c, symbol, originalNode, nil, newStockDisplayPartsWriter(), meaning)
+	return stockDisplayParts(info.displayParts)
 }
 
 // symbolKindString guards the kind computation against the same class of

@@ -6,20 +6,26 @@
  * reroute); stock composes them in JS.
  *
  * references compares loc SETS (symbol/entry ordering is not contractual);
- * quickinfo and definitionAndBoundSpan compare exact normalized bodies.
- * quickinfo runs twice: displayPartsForJSDoc true and false.
+ * quickinfo, quickinfo-full and definitionAndBoundSpan compare exact normalized
+ * bodies. quickinfo runs twice: displayPartsForJSDoc true and false.
+ *
+ * The libq probes sit in a node_modules declaration file, asked first while it
+ * is unopened, then again after it is opened; c.ts imports from it. Their
+ * quickinfo-full pins stock's display parts: line breaks and indentation as
+ * parts, no trailing ';' after a signature, stock's part kinds
+ * (Ledger(tsgo-ls-stock-display-parts) — the classified writer the bridge used
+ * before is Visual Studio's single-line one, which printed `fn(): R;` and
+ * `{ a: string; }`; pristine tsgo's own hover shows neither).
  *
  * v5 policy: display content is engine behavior referenced to pristine tsgo,
- * not stock. Diffs vs stock whose cause is a reverted stock-parity patch live
- * in KNOWN_DIVERGENCES keyed by probe key, with attribution classes:
- *   T-SEMI  tsgo prints a body-less signature declaration with its trailing
- *           ';' (pristine hover.go); stock's symbol display trims it.
- *   T-FLAT  tsgo's displayPartsWriter flattens line breaks to spaces
- *           (pristine WriteLine); stock emits lineBreak parts, so object
- *           type literals print multiline.
+ * not stock. Diffs vs stock whose cause is engine behavior live in
+ * KNOWN_DIVERGENCES keyed by probe key, with attribution classes:
  *   T-ALIAS tsgo displays an alias as the resolved symbol's own display
- *           (pristine hover.go); stock shows the shorthand form plus an
- *           "import X" line.
+ *           (pristine hover.go): `(alias) function fn(..)` with the target's
+ *           name and no "import X" line, where stock shows the shorthand
+ *           form plus that line. Only the display may differ: kind,
+ *           modifiers, span, documentation and tags (an alias takes its
+ *           target's JSDoc tags, stock's tagsFromAlias) still compare.
  *   T-PARAM tsgo's declarationJSDocTags does not assign the declaring
  *           function's @param tags to the parameter (pristine jsdoc.go);
  *           stock surfaces the tag on parameter quickinfo.
@@ -37,26 +43,12 @@ import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
 // ── Known divergences (probe key → class reason; see header) ───────────────
 const REASON = {
-	'T-SEMI': 'T-SEMI: tsgo keeps the trailing \';\' on signature displays (pristine tsgo reference)',
-	'T-FLAT': 'T-FLAT: tsgo flattens display line breaks to spaces (pristine tsgo reference)',
 	'T-ALIAS': 'T-ALIAS: tsgo alias display has no shorthand+import-line form (pristine tsgo reference)',
 	'T-PARAM': 'T-PARAM: tsgo does not surface @param tags on parameter quickinfo (pristine tsgo reference)',
 };
+// Fields a class may differ in; the rest of the body still compares.
+const DISPLAY_ONLY = { [REASON['T-ALIAS']]: ['displayString', 'displayParts', 'symbolDisplayString'] };
 const KNOWN_DIVERGENCES = new Map([
-	// T-SEMI — signature displayString / references symbolDisplayString
-	['quickinfo:a.ts:7:17:true:fn decl', REASON['T-SEMI']],
-	['quickinfo:a.ts:7:17:false:fn decl', REASON['T-SEMI']],
-	['quickinfo:b.ts:7:17:true:fn decl (b)', REASON['T-SEMI']],
-	['quickinfo:b.ts:7:17:false:fn decl (b)', REASON['T-SEMI']],
-	['quickinfo:a.ts:8:13:true:alias usage', REASON['T-SEMI']],
-	['quickinfo:a.ts:8:13:false:alias usage', REASON['T-SEMI']],
-	['references:a.ts:7:17:true:fn decl', REASON['T-SEMI']],
-	['references:b.ts:7:17:true:fn decl (b)', REASON['T-SEMI']],
-	['references:a.ts:8:13:true:alias usage', REASON['T-SEMI']],
-	// T-FLAT — object-literal property type display
-	['quickinfo:a.ts:11:21:true:shorthand local', REASON['T-FLAT']],
-	['quickinfo:a.ts:11:21:false:shorthand local', REASON['T-FLAT']],
-	['references:a.ts:11:21:true:shorthand local', REASON['T-FLAT']],
 	// T-ALIAS — alias call display form
 	['quickinfo:a.ts:9:14:true:call usage', REASON['T-ALIAS']],
 	['quickinfo:a.ts:9:14:false:call usage', REASON['T-ALIAS']],
@@ -64,6 +56,7 @@ const KNOWN_DIVERGENCES = new Map([
 	// T-PARAM — parameter quickinfo tags
 	['quickinfo:a.ts:7:26:true:type ref', REASON['T-PARAM']],
 	['quickinfo:a.ts:7:26:false:type ref', REASON['T-PARAM']],
+	// T-ALIAS — the libq alias probes register their keys themselves (probe.known)
 ]);
 
 const toolsDir = path.dirname(fileURLToPath(import.meta.url));
@@ -116,7 +109,33 @@ switch (msg) { case "x": break; default: break; }
 `;
 fs.writeFileSync(aTs, aSrc);
 fs.writeFileSync(bTs, bSrc);
+const cTs = path.join(dir, 'c.ts');
+const libDts = path.join(dir, 'node_modules', 'libq', 'dist', 'index.d.ts');
+const cSrc = `import { fn, cst, Cls, Box, Alias, En, Ns, reFn, nest, Gen } from "libq";
+const a: Box = fn(1); cst; new Cls(); const b: Alias = { a: "" }; En.A; Ns.x; reFn(2); nest(); let g: Gen<number>;
+`;
+const libSrc = `/** fn doc @param n the n */
+export declare function fn(n: number): Box;
+export declare const cst: Box;
+export declare class Cls { value: number; }
+export interface Box { value: number }
+export type Alias = { a: string };
+export declare enum En { A, B }
+export declare namespace Ns { const x: number; }
+export { fn as reFn };
+/** nest doc
+ * @param o the o
+ * @returns nothing */
+export declare function nest(o: { a: string; b: { c: number } }): { r: boolean };
+export type Gen<T> = { v: T; w: string };
+`;
+fs.writeFileSync(cTs, cSrc);
+fs.mkdirSync(path.dirname(libDts), { recursive: true });
+fs.writeFileSync(path.join(dir, 'node_modules', 'libq', 'package.json'), JSON.stringify({ name: 'libq', version: '1.0.0', types: 'dist/index.d.ts' }));
+fs.writeFileSync(libDts, libSrc);
+const sources = new Map([[aTs, aSrc], [bTs, bSrc], [cTs, cSrc], [libDts, libSrc]]);
 
+const LIBQ_CMDS = ['quickinfo', 'quickinfo-full', 'references'];
 // (file, needle, occurrence) — every position probed with all three commands.
 const PROBES = [
 	{ file: aTs, needle: 'useThing(t: Thing', note: 'fn decl' },
@@ -137,8 +156,15 @@ const PROBES = [
 	{ file: bTs, needle: '{ name }', note: 'shorthand return' },
 	{ file: aTs, needle: '"./b"', note: 'module specifier (named)' },
 	{ file: aTs, needle: '"./b";', note: 'module specifier (side-effect)' },
+	...[['fn(1)', 'alias call'], ['reFn(2)', 'alias re-export call'], ['nest()', 'alias nested literal'], ['Alias = {', 'alias type']]
+		.map(([needle, note]) => ({ file: cTs, needle, note, cmds: LIBQ_CMDS, known: REASON['T-ALIAS'] })),
+	...[['fn(n', 'fn'], ['cst:', 'const'], ['Cls {', 'class'], ['Box {', 'interface'], ['Alias =', 'type literal'], ['En {', 'enum'],
+		['Ns {', 'namespace'], ['reFn }', 're-export'], ['nest(o', 'nested literal'], ['Gen<T>', 'generic type literal']]
+		.map(([needle, note]) => ({ file: libDts, needle, note: `libq ${note}`, cmds: LIBQ_CMDS, known: note === 're-export' ? REASON['T-ALIAS'] : undefined })),
 ];
 const CMDS = ['quickinfo', 'references', 'definitionAndBoundSpan'];
+// Second pass (libq file opened) re-asks the display commands only.
+const PASSES = ['', ':open'];
 
 function offsetToLineCol(text, off) {
 	let line = 1, col = 1;
@@ -196,6 +222,13 @@ function compare(cmd, tnb, stock) {
 	return { ok: true };
 }
 
+function withoutFields(resp, fields) {
+	if (!resp?.body) return resp;
+	const body = { ...resp.body };
+	for (const f of fields) delete body[f];
+	return { ...resp, body };
+}
+
 async function openBoth(send, file, content) {
 	await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file, fileContent: content, projectRootPath: dir }] }, CMD_TIMEOUT_MS);
 }
@@ -207,17 +240,22 @@ async function runSide(label, tsserverPath, envExtra, results) {
 			server.stderr?.on?.('data', d => process.stdout.write(`[${label} stderr] ` + d));
 			await openBoth(send, aTs, aSrc);
 			await openBoth(send, bTs, bSrc);
+			await openBoth(send, cTs, cSrc);
+			for (const pass of PASSES) {
+			if (pass) await openBoth(send, libDts, libSrc);
 			for (const pref of [true, false]) {
 				console.log(`[${label}] configure displayPartsForJSDoc=${pref}`);
 				await send('configure', { preferences: { displayPartsForJSDoc: pref } }, CMD_TIMEOUT_MS);
 				for (const probe of PROBES) {
-					const src = probe.file === aTs ? aSrc : bSrc;
+					if (pass && !probe.cmds) continue;
+					const src = sources.get(probe.file);
 					const off = src.indexOf(probe.needle);
 					if (off < 0) throw new Error(`probe missing: ${probe.needle}`);
 					const lc = offsetToLineCol(src, off);
-					for (const cmd of CMDS) {
-						if (cmd !== 'quickinfo' && pref === false) continue; // pref only affects quickinfo
-						const key = `${cmd}:${path.basename(probe.file)}:${lc.line}:${lc.offset}:${pref}:${probe.note}`;
+					for (const cmd of probe.cmds ?? CMDS) {
+						if (!cmd.startsWith('quickinfo') && (pref === false || pass)) continue; // pref only affects quickinfo
+						const key = `${cmd}:${path.basename(probe.file)}:${lc.line}:${lc.offset}:${pref}:${probe.note}${pass}`;
+						if (probe.known) KNOWN_DIVERGENCES.set(key, probe.known);
 						console.log(`[${label}] ${key}`);
 						try {
 							const resp = await send(cmd, { file: probe.file, line: lc.line, offset: lc.offset }, CMD_TIMEOUT_MS);
@@ -227,6 +265,7 @@ async function runSide(label, tsserverPath, envExtra, results) {
 						}
 					}
 				}
+			}
 			}
 		},
 	);
@@ -252,6 +291,13 @@ for (const [key, t] of tnbResults) {
 		continue;
 	}
 	const cmp = compare(cmd, t, s);
+	const displayOnly = DISPLAY_ONLY[KNOWN_DIVERGENCES.get(key)];
+	if (!cmp.ok && displayOnly && !compare(cmd, withoutFields(t, displayOnly), withoutFields(s, displayOnly)).ok) {
+		diff++;
+		seenKnown.add(key);
+		diffs.push({ key, detail: `beyond ${displayOnly.join('/')}`, tnb: t.body, stock: s.body });
+		continue;
+	}
 	if (cmp.ok) {
 		if (KNOWN_DIVERGENCES.has(key)) {
 			stale++;
