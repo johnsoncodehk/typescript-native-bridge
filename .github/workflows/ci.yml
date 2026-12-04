@@ -291,7 +291,7 @@ jobs:
           cd "$RUNNER_TEMP/volar"
           export TSS_LOG="-level verbose -file $RUNNER_TEMP/tsslogs/tss.PID.log"
           mkdir -p "$RUNNER_TEMP/tsslogs"
-          npx vitest run packages/language-server/tests/quickFix.spec.ts || true
+          npx vitest run packages/language-server || true
           for f in "$RUNNER_TEMP"/tsslogs/*; do echo "=== $f"; grep -n -B3 -A60 -E "Exception|Err [0-9]|\"success\":false" "$f" | head -400; done
           exit 1
 
