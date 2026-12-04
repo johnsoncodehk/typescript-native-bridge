@@ -89,8 +89,12 @@ if (process.argv[2] === '--child') {
 // and its language plugin's module resolution is stood in for by a resolver
 // that answers the literal host file once stock's lookup misses.
 if (process.argv[2] === '--solution-builder') {
-	const [, , , tsPath, dir, ext] = process.argv;
+	const [, , , tsArg, dir, ext] = process.argv;
 	const { Module } = await import('node:module');
+	// Compiled in place of the module, so take the path require() would load
+	// it from: the bundle finds its package (package.json, vendor/, native/)
+	// relative to its own real location, as the sibling cells' require does.
+	const tsPath = fs.realpathSync(tsArg);
 	let text = fs.readFileSync(tsPath, 'utf8');
 	const edit = (search, replace) => {
 		const next = text.replace(search, replace);
