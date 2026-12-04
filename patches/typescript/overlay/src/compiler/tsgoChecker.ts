@@ -3433,7 +3433,7 @@ function isBridgeWireSymbol(symbol: any): boolean {
         && !!symbol.objectRegistry;
 }
 
-/** True when a bridge symbol's wire decls live in a host-bound (.vue) SF. */
+/** True when a bridge symbol's wire decls live in a host-parsed SF (overlay-bound .vue, or a soft-bound .d.ts getHostBoundSf hands out). */
 function bridgeSymbolNeedsHostDeclRemap(
     symbol: any,
     getHostSf: (fileName: string) => any | undefined,
@@ -3449,7 +3449,7 @@ function bridgeSymbolNeedsHostDeclRemap(
         if (!path || typeof path !== "string") continue;
         try {
             const host = getHostSf(wireFileNameToHost(path)) ?? getHostSf(path);
-            if (host?.__tnbHostBound) return true;
+            if (isHostParsedSourceFile(host)) return true;
         }
         catch { /* continue */ }
     }
@@ -6363,7 +6363,7 @@ export function createTsgoProgram(
         return sf;
     };
 
-    const getOrCreateSourceFileWorker = (fileName: string, forScan?: boolean): any => {
+    const sfCacheSlot = (fileName: string): { hostFileName: string; scriptVersion: string; cacheKey: string } => {
         // hostNameForQuery: a folded-Path query (tsserver rootFilesMap,
         // builder byPath) must land on the SAME SourceFile as the host-cased
         // one — never a second materialization keyed by the variant spelling.
@@ -6371,7 +6371,11 @@ export function createTsgoProgram(
         const scriptVersion = host?.getScriptVersion?.(fileName)
             ?? host?.getScriptVersion?.(hostFileName)
             ?? "1";
-        const cacheKey = `${hostFileName}@${scriptVersion}`;
+        return { hostFileName, scriptVersion, cacheKey: `${hostFileName}@${scriptVersion}` };
+    };
+
+    const getOrCreateSourceFileWorker = (fileName: string, forScan?: boolean): any => {
+        const { hostFileName, scriptVersion, cacheKey } = sfCacheSlot(fileName);
         // Disk-stable library declarations: reuse the bound host AST from the
         // previous program generation when the script version is unchanged.
         const stableSfCache = isStableHostSfPath(hostFileName) ? _hostSfStableGlobal : undefined;
@@ -7018,6 +7022,9 @@ export function createTsgoProgram(
         __tnbSyncOverlay: (): void => {
             if (tsserverWalk) _overlaySyncByConfig.get(configFilePath!)?.();
         },
+        /** The host SourceFile this program already materialized for the
+         * file's current version, without materializing one (getHostBoundSf). */
+        __tnbPeekHostSourceFile: (fileName: string): any => sfCache.get(sfCacheSlot(fileName).cacheKey),
         __tnbInvalidateHostSourceFile: (fileName: string): void => {
             // A content edit pushed via updateSnapshot leaves the JS-side host
             // SourceFile caches stale: sfCache keys on host.getScriptVersion,
@@ -9709,19 +9716,24 @@ export function createTsgoChecker(program: any): any {
             gen.hostBoundSfMemo.set(fileName, null);
             return undefined;
         }
-        // A .d.ts only needs host-bound remap when the host actually serves it
-        // (open editor tab or virtual overlay). A plain disk declaration —
-        // node_modules, or an unopened project .d.ts — is authoritative on the
-        // tsgo side, so probing getSourceFile here just materializes a full
-        // host parse + binder run for no remap benefit (getCodeFixes spelling
-        // on a 20k-member intersection .d.ts burned ~50ms per keystroke).
+        // A .d.ts the host does not serve (open editor tab or virtual
+        // overlay) — node_modules, or an unopened project .d.ts — is never
+        // materialized here: getSourceFile would run a full host parse +
+        // binder for it (getCodeFixes spelling on a 20k-member intersection
+        // .d.ts burned ~50ms per keystroke). The host AST the program already
+        // holds for it is used as is: a Language Service request inside that
+        // file walks that AST, and FAR finds references only when the
+        // symbol's declarations live in it (stock's getSymbolScope compares
+        // SourceFile identity), so documentHighlights there was empty.
         if (hostFileName.endsWith(".d.ts")
             && !(_hasHostBoundFiles
                 && isOverlayCandidatePath(hostFileName)
                 && (hostHasScriptSnapshot(hostForOverlaySyncLocal(), hostFileName, hostFileName)
                     || _syncedOverlayContentByFile.has(hostFileName)))) {
-            gen.hostBoundSfMemo.set(fileName, null);
-            return undefined;
+            const held = programCtx?.thinProgram?.__tnbPeekHostSourceFile(fileName);
+            const sf = isHostParsedSourceFile(held) ? held : null;
+            gen.hostBoundSfMemo.set(fileName, sf);
+            return sf ?? undefined;
         }
         // Prefer THIS project's thin program: _hostProgramRef is module-global
         // and tracks the most recently created project. With two configured

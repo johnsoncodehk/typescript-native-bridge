@@ -11,6 +11,12 @@
  * `export { inner as renamed }`), where the checker answers the aliased
  * target instead.
  *
+ * documentHighlights inside that node_modules .d.ts, with no tab open on it:
+ * stock answers at every identifier; the bridge answered [] because the
+ * symbol's declarations stayed on tsgo's RemoteSourceFile while FAR searched
+ * the host AST the Language Service walks (getHostBoundSf skipped every .d.ts
+ * the host does not serve, even the one the program already holds).
+ *
  * Rename at the importer of `renamed` (declared in node_modules) with the
  * tsserver default preferences: stock refuses ("You cannot rename elements
  * that are defined in a 'node_modules' folder"); the bridge's rename info read
@@ -43,7 +49,9 @@ fs.writeFileSync(path.join(pkg, 'dist/index.d.ts'), 'export * from "tnb-fixture-
 fs.writeFileSync(path.join(shared, 'package.json'), JSON.stringify({
 	name: 'tnb-fixture-shared', version: '0.0.0', types: './dist/index.d.ts',
 }));
-fs.writeFileSync(path.join(shared, 'dist/index.d.ts'), 'declare const starExportTarget: () => void;\nexport { starExportTarget };\ndeclare const inner: () => void;\nexport { inner as renamed };\n');
+const sharedDts = path.join(shared, 'dist/index.d.ts');
+const sharedText = 'declare const starExportTarget: () => void;\nexport { starExportTarget };\ndeclare const inner: () => void;\nexport { inner as renamed };\n';
+fs.writeFileSync(sharedDts, sharedText);
 fs.writeFileSync(path.join(fixture, 'tsconfig.json'), JSON.stringify({
 	compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', noEmit: true },
 }));
@@ -86,8 +94,21 @@ async function run(tsserverPath, env) {
 			openFiles: [{ file: renamedFile, fileContent: fs.readFileSync(renamedFile, 'utf8'), projectRootPath: fixture }],
 		});
 		const rename = await send('rename', { file: renamedFile, line: 2, offset: 1 });
+		// Highlights inside the declaring .d.ts, which no tab opened: the
+		// identifiers of each line, local `inner` and `starExportTarget`
+		// included. The importer's highlight that searches the .d.ts comes
+		// first, so tsserver knows the file in both builds.
+		await send('documentHighlights', { file: renamedFile, line: 2, offset: 1, filesToSearch: [renamedFile, sharedDts] });
+		const declaringFileHighlights = [];
+		for (const [lineIndex, line] of sharedText.split('\n').entries()) {
+			for (const m of line.matchAll(/\b(starExportTarget|inner|renamed)\b/g)) {
+				const result = await send('documentHighlights', { file: sharedDts, line: lineIndex + 1, offset: m.index + 1, filesToSearch: [sharedDts] });
+				declaringFileHighlights.push(`${lineIndex + 1}:${m.index + 1} ${result?.success === false ? 'ERR' : (result?.body ?? []).flatMap(item => item.highlightSpans.map(span => `${span.start.line}:${span.start.offset}:${span.kind}`)).sort().join(',')}`);
+			}
+		}
 		return {
 			highlights,
+			declaringFileHighlights,
 			rename: rename?.body && {
 				canRename: rename.body.info.canRename,
 				locs: rename.body.locs.flatMap(group => group.locs.map(loc => `${path.relative(fixture, group.file)}:${loc.start.line}:${loc.start.offset}`)).sort(),
