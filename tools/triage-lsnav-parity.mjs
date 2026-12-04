@@ -26,6 +26,12 @@
  *           form plus that line. Only the display may differ: kind,
  *           modifiers, span, documentation and tags (an alias takes its
  *           target's JSDoc tags, stock's tagsFromAlias) still compare.
+ *   T-OVERLOAD tsgo's display of an overloaded function has no
+ *           "(+N overloads)" suffix, and at a call no overload accepts it
+ *           shows one merged signature (`ov(a: string | number, b?: ..)`)
+ *           where stock shows the first overload (pristine hover.go, tsgo
+ *           7.0.2 and typescript@next 7.2.0-dev.20261204.2). Display only,
+ *           as T-ALIAS.
  *   T-PARAM tsgo's declarationJSDocTags does not assign the declaring
  *           function's @param tags to the parameter (pristine jsdoc.go);
  *           stock surfaces the tag on parameter quickinfo.
@@ -45,9 +51,11 @@ import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 const REASON = {
 	'T-ALIAS': 'T-ALIAS: tsgo alias display has no shorthand+import-line form (pristine tsgo reference)',
 	'T-PARAM': 'T-PARAM: tsgo does not surface @param tags on parameter quickinfo (pristine tsgo reference)',
+	'T-OVERLOAD': 'T-OVERLOAD: tsgo shows no overload count and a merged signature at a failing call (pristine tsgo reference)',
 };
 // Fields a class may differ in; the rest of the body still compares.
-const DISPLAY_ONLY = { [REASON['T-ALIAS']]: ['displayString', 'displayParts', 'symbolDisplayString'] };
+const DISPLAY_FIELDS = ['displayString', 'displayParts', 'symbolDisplayString'];
+const DISPLAY_ONLY = { [REASON['T-ALIAS']]: DISPLAY_FIELDS, [REASON['T-OVERLOAD']]: DISPLAY_FIELDS };
 const KNOWN_DIVERGENCES = new Map([
 	// T-ALIAS — alias call display form
 	['quickinfo:a.ts:9:14:true:call usage', REASON['T-ALIAS']],
@@ -111,8 +119,9 @@ fs.writeFileSync(aTs, aSrc);
 fs.writeFileSync(bTs, bSrc);
 const cTs = path.join(dir, 'c.ts');
 const libDts = path.join(dir, 'node_modules', 'libq', 'dist', 'index.d.ts');
-const cSrc = `import { fn, cst, Cls, Box, Alias, En, Ns, reFn, nest, Gen } from "libq";
+const cSrc = `import { fn, cst, Cls, Box, Alias, En, Ns, reFn, nest, Gen, ov } from "libq";
 const a: Box = fn(1); cst; new Cls(); const b: Alias = { a: "" }; En.A; Ns.x; reFn(2); nest(); let g: Gen<number>;
+ov(""); ov(true);
 `;
 const libSrc = `/** fn doc @param n the n */
 export declare function fn(n: number): Box;
@@ -128,6 +137,8 @@ export { fn as reFn };
  * @returns nothing */
 export declare function nest(o: { a: string; b: { c: number } }): { r: boolean };
 export type Gen<T> = { v: T; w: string };
+export declare function ov(a: string): void;
+export declare function ov(a: number, b?: { x: 1 }): void;
 `;
 fs.writeFileSync(cTs, cSrc);
 fs.mkdirSync(path.dirname(libDts), { recursive: true });
@@ -161,6 +172,8 @@ const PROBES = [
 	...[['fn(n', 'fn'], ['cst:', 'const'], ['Cls {', 'class'], ['Box {', 'interface'], ['Alias =', 'type literal'], ['En {', 'enum'],
 		['Ns {', 'namespace'], ['reFn }', 're-export'], ['nest(o', 'nested literal'], ['Gen<T>', 'generic type literal']]
 		.map(([needle, note]) => ({ file: libDts, needle, note: `libq ${note}`, cmds: LIBQ_CMDS, known: note === 're-export' ? REASON['T-ALIAS'] : undefined })),
+	...[[cTs, 'ov("")', 'overload call'], [cTs, 'ov(true)', 'overload failing call'], [libDts, 'ov(a: string', 'libq overload']]
+		.map(([file, needle, note]) => ({ file, needle, note, cmds: LIBQ_CMDS, known: REASON['T-OVERLOAD'] })),
 ];
 const CMDS = ['quickinfo', 'references', 'definitionAndBoundSpan'];
 // Second pass (libq file opened) re-asks the display commands only.
