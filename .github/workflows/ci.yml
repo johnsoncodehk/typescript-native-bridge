@@ -244,6 +244,16 @@ jobs:
         run: go vet ./internal/api/... ./internal/ls/... ./internal/checker/... ./internal/compiler/... ./internal/bundled/... ./internal/project/... ./internal/module/...
         working-directory: typescript-go
 
+      - name: Go witnesses
+        # Engine-side witnesses that need no bridge build, so they run here
+        # beside the patched tree instead of in the witness matrix (which has
+        # neither Go nor typescript-go). TestWholeProgramPass*: whole-program
+        # checker passes on one pool lease their checkers in one step, the
+        # `tsc --build` hang (overlay internal/project/zz_pass_lease_deadlock_test.go);
+        # a deadlock fails as synctest's "all goroutines in bubble are blocked".
+        run: go test -count=1 -run '^TestWholeProgramPass' ./internal/project/
+        working-directory: typescript-go
+
   volar-test:
     needs: build
     runs-on: ubuntu-latest

@@ -142,7 +142,7 @@ index 5817fc6bb8..698abd084a 100644
  				missingFiles = append(missingFiles, task.normalizedFilePath)
  				continue
 diff --git a/internal/compiler/program.go b/internal/compiler/program.go
-index 74b2504d9e..d6a714c18b 100644
+index 74b2504d9e..cc6b3e105e 100644
 --- a/internal/compiler/program.go
 +++ b/internal/compiler/program.go
 @@ -116,6 +116,20 @@ type Program struct {
@@ -187,7 +187,7 @@ index 74b2504d9e..d6a714c18b 100644
  	supportedExtensions := tsoptions.GetSupportedExtensionsWithJsonIfResolveJsonModule(p.Options(), supportedExtensionsBase)
  	allowNonTsExtensions := p.Options().AllowNonTsExtensions.IsTrue()
  	if tspath.HasExtension(fileName) {
-@@ -585,18 +604,90 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
+@@ -585,18 +604,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
  			diagnostics[fileIndex] = collect(ctx, c, file)
  		})
  	} else {
@@ -218,44 +218,28 @@ index 74b2504d9e..d6a714c18b 100644
 +		// blame sites that both stock tsc and the strided pool report.
 +		// Which pool slot a group leases is irrelevant (checkers are
 +		// symmetric) as long as no slot serves two groups, so groups never
-+		// exceed the pool's query slots. The whole-program pass runs before
-+		// query traffic on the paths that reach it (one-shot tsc/build,
-+		// fresh snapshot), so the slots are free at pass start — and with
-+		// releases deferred past RunAndWait (below, issue #51) no slot goes
-+		// idle mid-pass, so the 1:1 pairing is guaranteed rather than
-+		// scheduling-dependent.
-+		groupCount := 4
-+		if qp, ok := p.checkerPool.(interface{ QueryCheckerSlots() int }); ok {
-+			groupCount = qp.QueryCheckerSlots()
++		// exceed the pool's query slots, and every group keeps its checker
++		// until all groups have finished: the pool prefers an idle slot, so a
++		// checker released mid-pass could be re-leased by a later group,
++		// carrying its checker-local lazy state (merged-global
++		// interfaceChecked gates) across groups and silently dropping that
++		// group's blame sites (issue #51). A pass therefore holds several
++		// slots at once; the pool leases them in one step (LeasePassCheckers)
++		// so two passes on one pool never each hold part of it and wait for
++		// the rest.
++		pool := p.checkerPool.(passCheckerPool)
++		groups := min(pool.QueryCheckerSlots(), len(checkable))
++		groupFiles := make([][]*ast.SourceFile, groups)
++		for _, i := range checkable {
++			groupFiles[i%groups] = append(groupFiles[i%groups], sourceFiles[i])
 +		}
-+		groups := min(groupCount, len(checkable))
++		checkers, release := pool.LeasePassCheckers(ctx, groupFiles)
 +		wg := core.NewWorkGroup(p.SingleThreaded())
-+		dones := make([]func(), groups)
-+		for g := 0; g < groups; g++ {
-+			g := g
++		for g, c := range checkers {
  			wg.Queue(func() {
 -				c, done := p.checkerPool.GetChecker(ctx, file)
 -				diagnostics[i] = collect(ctx, c, file)
 -				done()
-+				c, done := p.checkerPool.GetChecker(ctx, nil)
-+				// The nil lease names no file, so without this the group's
-+				// files keep no file→checker affinity — queue pickup used to
-+				// record it implicitly, and the per-file diagnostic RPCs
-+				// after the pass (build-mode getDiagnosticsBatch,
-+				// declaration emit) reacquire the warm checker through it.
-+				// Without affinity every file re-resolved on a cold checker
-+				// (~1.5s on elk's app project).
-+				if ap, ok := p.checkerPool.(interface {
-+					AssociateFiles(*checker.Checker, []*ast.SourceFile)
-+				}); ok {
-+					groupFiles := make([]*ast.SourceFile, 0, (len(checkable)+groups-1)/groups)
-+					for _, i := range checkable {
-+						if i%groups == g {
-+							groupFiles = append(groupFiles, sourceFiles[i])
-+						}
-+					}
-+					ap.AssociateFiles(c, groupFiles)
-+				}
 +				for _, i := range checkable {
 +					if i%groups != g {
 +						continue
@@ -269,18 +253,10 @@ index 74b2504d9e..d6a714c18b 100644
 +					}
 +					diagnostics[i] = collect(ctx, c, sourceFiles[i])
 +				}
-+				dones[g] = done
  			})
  		}
  		wg.RunAndWait()
-+		// Releases happen only after every group has leased and finished:
-+		// the pool prefers an idle slot, so a checker released mid-pass
-+		// could be re-leased by a later-scheduled group, carrying its
-+		// checker-local lazy state (merged-global interfaceChecked gates)
-+		// across groups and silently dropping that group's blame sites.
-+		for _, done := range dones {
-+			done()
-+		}
++		release()
  	}
  	return diagnostics
  }
@@ -429,44 +405,26 @@ index 09d977e6f5..688d8125b4 100644
  }
  
 diff --git a/internal/project/checkerpool.go b/internal/project/checkerpool.go
-index 32f68d413f..2fe5c76b1b 100644
+index 32f68d413f..e8c183b14d 100644
 --- a/internal/project/checkerpool.go
 +++ b/internal/project/checkerpool.go
-@@ -215,6 +215,34 @@ func (p *checkerPool) tryReacquireForRequest(requestID string, sem chan<- struct
- 	return nil, nil, false
- }
+@@ -72,6 +72,8 @@ type checkerPool struct {
+ 	diagSem       chan struct{}
+ 	querySem      chan struct{}
+ 	persistentSem chan struct{}
++	// passSem serializes LeasePassCheckers (checkerpool_bridge.go).
++	passSem chan struct{}
  
-+// QueryCheckerSlots returns the number of query checker slots (MaxCheckers-1).
-+// compiler.Program's whole-program diagnostics pass shards files into at most
-+// this many deterministic groups so no slot ever serves two groups (issue #42).
-+func (p *checkerPool) QueryCheckerSlots() int {
-+	return p.opts.MaxCheckers - 1
-+}
-+
-+// AssociateFiles records file→checker affinity for a currently leased query
-+// checker. compiler.Program's whole-program diagnostics pass leases one
-+// checker per stride group via GetChecker(nil), which names no file; without
-+// this registration the pass leaves no affinity behind and the per-file
-+// diagnostic RPCs that follow (build-mode getDiagnosticsBatch, declaration
-+// emit) re-resolve every file on a cold checker instead of reacquiring the
-+// warm one. Affinity never influences which checker checks which file during
-+// the pass (the stride grouping decides that), so determinism is unaffected.
-+func (p *checkerPool) AssociateFiles(c *checker.Checker, files []*ast.SourceFile) {
-+	p.mu.Lock()
-+	defer p.mu.Unlock()
-+	for index, existing := range p.checkers {
-+		if existing == c {
-+			for _, file := range files {
-+				p.fileAssociations[file] = index
-+			}
-+			return
-+		}
-+	}
-+}
-+
- // getDiagnosticsChecker returns the dedicated diagnostics checker (index 0).
- // Creates it on first use. Blocks on diagSem if it's currently in use.
- func (p *checkerPool) getDiagnosticsChecker(ctx context.Context, requestID string) (*checker.Checker, func()) {
+ 	log                    func(msg string)
+ 	globalDiagAccumulated  []*ast.Diagnostic
+@@ -102,6 +104,7 @@ func newCheckerPool(opts CheckerPoolOptions, program *compiler.Program, log func
+ 		diagSem:                make(chan struct{}, 1),
+ 		querySem:               make(chan struct{}, querySlots),
+ 		persistentSem:          make(chan struct{}, 1),
++		passSem:                make(chan struct{}, 1),
+ 		log:                    log,
+ 		globalDiagCheckerCount: make([]int, opts.MaxCheckers),
+ 	}
 diff --git a/internal/project/compilerhost.go b/internal/project/compilerhost.go
 index 212601d4b8..abb4d611de 100644
 --- a/internal/project/compilerhost.go
