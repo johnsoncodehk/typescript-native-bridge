@@ -2,6 +2,7 @@ package ls_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -146,5 +147,68 @@ func TestQuickInfoForAPIStockDisplay(t *testing.T) {
 			tags = append(tags, tag.Name+" "+b.String())
 		}
 		assert.Check(t, cmp.Equal(strings.Join(tags, " | "), strings.Join(cell.tags, " | ")), cell.name)
+	}
+}
+
+// GetQuickInfoForAPI shows what tsgo's own hover shows. The hover prints through
+// typeToStringEx / signatureToStringEx, which build with the hover's verbosity
+// context (a 500-character truncation budget) and strip source comments; the
+// bridge's display-part path built with the node builder's default budget and
+// kept the comments of a reused type node, so a 30-member object read
+// `... 20 more ...` where the hover lists every member, and a member's
+// `// the reason` comment appeared in the type.
+func TestQuickInfoForAPIMatchesHover(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const file = "/home/src/q/main.ts"
+	var members strings.Builder
+	for i := range 30 {
+		if i > 0 {
+			members.WriteString(", ")
+		}
+		fmt.Fprintf(&members, "p%02d: \"v%d\"", i, i)
+	}
+	text := "export const big = { " + members.String() + " } as const;\n" + `export const withComments = {
+    verification: {
+        // the reason
+        shouldReport: (code: number) => code > 0,
+    },
+};
+export function make() {
+    return { ...withComments, big, extra: 1 };
+}
+`
+	session, _ := projecttestutil.Setup(map[string]any{
+		"/home/src/q/tsconfig.json": `{"compilerOptions":{"module":"esnext","strict":true,"noEmit":true}}`,
+		file:                        text,
+	})
+	ctx := projecttestutil.WithRequestID(context.Background())
+	uri := lsproto.DocumentUri("file://" + file)
+	session.DidOpenFile(ctx, uri, 1, text, lsproto.LanguageKindTypeScript)
+	languageService, err := session.GetLanguageService(ctx, uri)
+	assert.NilError(t, err)
+	sourceFile := languageService.GetProgram().GetSourceFile(file)
+
+	for _, cell := range []struct{ at, word string }{
+		{"const big", "big"},
+		{"const withComments", "withComments"},
+		{"verification: {", "verification"},
+		{"function make", "make"},
+	} {
+		at := strings.Index(text, cell.at)
+		assert.Assert(t, at >= 0, cell.at)
+		position := at + strings.Index(cell.at, cell.word)
+		info := languageService.GetQuickInfoForAPI(ctx, sourceFile, position, 0, -1)
+		assert.Assert(t, info != nil, cell.at)
+		before := text[:position]
+		hover, err := languageService.ProvideHover(ctx, &lsproto.HoverParams{
+			TextDocument: lsproto.TextDocumentIdentifier{Uri: uri},
+			Position:     lsproto.Position{Line: uint32(strings.Count(before, "\n")), Character: uint32(position - strings.LastIndex(before, "\n") - 1)},
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, hover.Hover != nil && hover.Hover.Contents.MarkupContent != nil, cell.at)
+		assert.Check(t, cmp.Equal(info.DisplayString, hover.Hover.Contents.MarkupContent.Value), cell.at)
 	}
 }
