@@ -1,8 +1,16 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..2d8b70564d 100644
+index 88fa23c1bc..5b9d3086c7 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
-@@ -76,6 +76,7 @@ import {
+@@ -25,6 +25,7 @@ import {
+     createLanguageService,
+     createResolutionCache,
+     createSymlinkCache,
++    createTnbLookupWatch,
+     Debug,
+     Diagnostic,
+     directorySeparator,
+@@ -76,6 +77,7 @@ import {
      isDeclarationFileName,
      isExternalModuleNameRelative,
      isInsideNodeModules,
@@ -10,7 +18,7 @@ index 88fa23c1bc..2d8b70564d 100644
      JSDocParsingMode,
      JsTyping,
      LanguageService,
-@@ -112,6 +113,7 @@ import {
+@@ -112,6 +114,7 @@ import {
      ResolvedRefAndOutputDts,
      ResolvedTypeReferenceDirectiveWithFailedLookupLocations,
      resolvePackageNameToPackageJson,
@@ -18,7 +26,46 @@ index 88fa23c1bc..2d8b70564d 100644
      returnFalse,
      ScriptKind,
      some,
-@@ -1129,8 +1131,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -127,6 +130,7 @@ import {
+     SymlinkCache,
+     ThrottledCancellationToken,
+     timestamp,
++    TnbLookupWatch,
+     toPath,
+     toSorted,
+     tracing,
+@@ -409,6 +413,10 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+ 
+     /** @internal */
+     resolutionCache: ResolutionCache;
++    // A tsgo-backed program resolves in Go and gives the resolution cache no
++    // resolution, so stock's failed-lookup watchers never exist: the lookup
++    // watch takes the locations from Go's build instead (createTnbLookupWatch).
++    private tnbLookupWatch: TnbLookupWatch | undefined;
+ 
+     private builderState: BuilderState | undefined;
+     /**
+@@ -884,6 +892,11 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+         }
+     }
+ 
++    private closeTnbLookupWatch(): void {
++        this.tnbLookupWatch?.close();
++        this.tnbLookupWatch = undefined;
++    }
++
+     /** @internal */
+     onInvalidatedResolution(): void {
+         this.projectService.delayUpdateProjectGraphAndEnsureProjectStructureForOpenFiles(this);
+@@ -1074,6 +1087,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+         }
+         this.autoImportProviderHost = undefined;
+         this.resolutionCache.closeTypeRootsWatch();
++        this.closeTnbLookupWatch();
+         this.clearGeneratedFileWatch();
+         this.projectService.verifyDocumentRegistry();
+         this.projectService.onUpdateLanguageServiceStateForProject(this, /*languageServiceEnabled*/ false);
+@@ -1129,8 +1143,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          this.cleanupProgram();
          // Release external files
          forEach(this.externalFiles, externalFile => this.detachScriptInfoIfNotRoot(externalFile));
@@ -37,7 +84,15 @@ index 88fa23c1bc..2d8b70564d 100644
          this.projectService.pendingEnsureProjectForOpenFiles = true;
  
          this.rootFilesMap = undefined!;
-@@ -1213,10 +1223,10 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1139,6 +1161,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+         this.builderState = undefined;
+         this.resolutionCache.clear();
+         this.resolutionCache = undefined!;
++        this.closeTnbLookupWatch();
+         this.cachedUnresolvedImportsPerFile = undefined!;
+         this.packageJsonWatches?.forEach(watcher => {
+             watcher.projects.delete(this);
+@@ -1213,10 +1236,10 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              // if language service is not enabled - return just root files
              return this.getRootScriptInfos();
          }
@@ -52,7 +107,7 @@ index 88fa23c1bc..2d8b70564d 100644
          });
      }
  
-@@ -1449,7 +1459,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1449,7 +1472,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              // (can reuse cached imports for files that were not changed)
              // 4. compilation settings were changed in the way that might affect module resolution - drop all caches and collect all data from the scratch
              if (hasNewProgram || changedFiles.length) {
@@ -70,7 +125,32 @@ index 88fa23c1bc..2d8b70564d 100644
              }
  
              this.enqueueInstallTypingsForProject(hasAddedorRemovedFiles);
-@@ -1690,8 +1709,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1672,6 +1704,24 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+         this.updateFromProjectInProgress = true;
+         this.program = this.languageService.getProgram(); // TODO: GH#18217
+         this.updateFromProjectInProgress = false;
++        // Every update, not only a new program: Go rebuilds a kept thin
++        // program's project when the overlay push carries an edit. An event
++        // dirties the project like an invalidated resolution; the update's
++        // overlay push carries it to Go.
++        if ((this.program as any)?.isTsgoBackedProgram && this.projectService.serverMode === LanguageServiceMode.Semantic) {
++            (this.tnbLookupWatch ??= createTnbLookupWatch({
++                rootDirForResolution: this.resolutionCache.rootDirForResolution,
++                getCurrentDirectory: () => this.currentDirectory,
++                toPath: fileName => this.toPath(fileName),
++                realpath: this.realpath,
++                preferNonRecursiveWatch: this.preferNonRecursiveWatch,
++                watchDirectoryOfFailedLookupLocation: (directory, cb, flags) => this.watchDirectoryOfFailedLookupLocation(directory, cb, flags),
++                onLookupChange: (fileOrDirectory, fileOrDirectoryPath) => {
++                    this.getCachedDirectoryStructureHost()?.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
++                    this.onInvalidatedResolution();
++                },
++            })).update(this.compilerOptions.configFilePath as string);
++        }
+         tracing?.push(tracing.Phase.Session, "finishCachingPerDirectoryResolution");
+         this.resolutionCache.finishCachingPerDirectoryResolution(this.program, oldProgram);
+         tracing?.pop();
+@@ -1690,8 +1740,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
                  const file = this.program!.getSourceFileByPath(path);
                  const info = value.info;
                  if (!file || value.info?.path === file.resolvedPath) return;
@@ -85,7 +165,7 @@ index 88fa23c1bc..2d8b70564d 100644
                  info?.detachFromProject(this);
              });
  
-@@ -1956,6 +1979,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1956,6 +2010,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      print(writeProjectFileNames: boolean, writeFileExplaination: boolean, writeFileVersionAndText: boolean): void {
@@ -100,7 +180,7 @@ index 88fa23c1bc..2d8b70564d 100644
          this.writeLog(`Project '${this.projectName}' (${ProjectKind[this.projectKind]})`);
          this.writeLog(this.filesToStringWorker(
              writeProjectFileNames && this.projectService.logger.hasLevel(LogLevel.verbose),
-@@ -2646,7 +2677,8 @@ export class AutoImportProviderProject extends Project {
+@@ -2646,7 +2708,8 @@ export class AutoImportProviderProject extends Project {
              }
          }
  
@@ -110,7 +190,7 @@ index 88fa23c1bc..2d8b70564d 100644
          let referencesAddded = 0;
          if (references?.length && hostProject.projectService.getHostPreferences().includeCompletionsForModuleExports) {
              // Add direct referenced projects to rootFiles names
-@@ -2729,6 +2761,27 @@ export class AutoImportProviderProject extends Project {
+@@ -2729,6 +2792,27 @@ export class AutoImportProviderProject extends Project {
                  }
              });
          }
@@ -138,7 +218,7 @@ index 88fa23c1bc..2d8b70564d 100644
      }
  
      /** @internal */
-@@ -2751,10 +2804,20 @@ export class AutoImportProviderProject extends Project {
+@@ -2751,10 +2835,20 @@ export class AutoImportProviderProject extends Project {
              return undefined;
          }
  
@@ -163,7 +243,7 @@ index 88fa23c1bc..2d8b70564d 100644
  
          const rootNames = this.getRootFileNames(dependencySelection, hostProject, host, compilerOptions);
          if (!rootNames.length) {
-@@ -2815,7 +2878,13 @@ export class AutoImportProviderProject extends Project {
+@@ -2815,7 +2909,13 @@ export class AutoImportProviderProject extends Project {
          this.rootFileNames = rootFileNames;
          const oldProgram = this.getCurrentProgram();
          const hasSameSetOfFiles = super.updateGraph();
