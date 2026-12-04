@@ -9,6 +9,7 @@ package ls
 
 import (
 	"context"
+	"strings"
 
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/astnav"
@@ -430,8 +431,17 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 		if t == nil {
 			return nil
 		}
+		// Stock's typeToDisplayParts: the type printed through the display-part
+		// writer with MultilineObjectLiterals.
 		vc := &checker.VerbosityContext{Level: level, MaxTruncationLength: maxTruncLen}
-		display := c.TypeToStringEx(t, getContainerNode(nodeForQuickInfo), typeFormatFlags, vc)
+		nb, p, _ := stockNodePrinter(c)
+		nb.SetVerbosity(vc)
+		typeNode := nb.TypeToTypeNode(t, getContainerNode(nodeForQuickInfo), nodebuilder.Flags((typeFormatFlags|checker.TypeFormatFlagsMultilineObjectLiterals)&checker.TypeFormatFlagsNodeBuilderFlagsMask)|nodebuilder.FlagsIgnoreErrors, nodebuilder.InternalFlagsNone, nil)
+		parts := printStockParts(p, typeNode, file)
+		var display strings.Builder
+		for _, part := range parts {
+			display.WriteString(part.Text)
+		}
 		var canIncrease *bool
 		if verbosityLevel >= 0 {
 			v := vc.CanIncreaseVerbosity && !vc.Truncated
@@ -441,7 +451,8 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 			Kind:                      "",
 			KindModifiers:             "",
 			Span:                      span,
-			DisplayString:             display,
+			DisplayString:             display.String(),
+			DisplayParts:              parts,
 			Documentation:             l.documentationCommentParts(c, t.Symbol()),
 			Tags:                      l.jsDocTagPayloads(t.Symbol()),
 			CanIncreaseVerbosityLevel: canIncrease,
@@ -1030,16 +1041,23 @@ type SignatureHelpParameterPayload struct {
 	IsRest        bool
 }
 
-// runsToDisplayParts maps VS-classified runs onto Strada part kinds.
-func runsToDisplayParts(runs []*lsproto.VSClassifiedTextRun) []DisplayPart {
-	if len(runs) == 0 {
-		return nil
-	}
-	out := make([]DisplayPart, 0, len(runs))
-	for _, r := range runs {
-		out = append(out, DisplayPart{Text: r.Text, Kind: classificationToPartKind(lsproto.ClassificationTypeName(r.ClassificationTypeName))})
-	}
-	return out
+// printStockParts prints node through the stock-shaped display-part writer
+// (Ledger(tsgo-ls-stock-display-parts)), as stock's mapToDisplayParts does.
+func printStockParts(p *printer.Printer, node *ast.Node, sourceFile *ast.SourceFile) []DisplayPart {
+	w := newStockDisplayPartsWriter()
+	p.Write(node, sourceFile, w, nil)
+	return stockDisplayParts(w)
+}
+
+// stockNodePrinter returns a node builder and a printer sharing one emit
+// context, the builder recording identifier symbols for the printer.
+func stockNodePrinter(c *checker.Checker) (*checker.NodeBuilder, *printer.Printer, map[*ast.IdentifierNode]*ast.Symbol) {
+	emitContext := printer.NewEmitContext()
+	idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
+	nb := checker.NewNodeBuilderEx(c, emitContext, idToSymbol)
+	p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
+	p.IdToSymbol = idToSymbol
+	return nb, p, idToSymbol
 }
 
 // symbolDisplayPartsForCallTarget mirrors stock's symbolToDisplayParts for a
@@ -1052,24 +1070,23 @@ func symbolDisplayPartsForCallTarget(c *checker.Checker, symbol *ast.Symbol, enc
 	if text == "" {
 		return nil
 	}
-	return []DisplayPart{{Text: text, Kind: classificationToPartKind(classificationForSymbol(symbol))}}
+	return []DisplayPart{{Text: text, Kind: stockSymbolPartKind(symbol)}}
 }
 
-// parameterDisplayParts prints one parameter declaration with classified runs
-// (mirrors stock's createSignatureHelpParameterForParameter displayParts).
+// parameterDisplayParts prints one parameter declaration (mirrors stock's
+// createSignatureHelpParameterForParameter displayParts). Stock's builder leaves
+// the parameter's name without a symbol, so the printer writes it as a parameter
+// name even where the parameter came from a tuple element.
 func (l *LanguageService) parameterDisplayParts(param *ast.Symbol, enclosing *ast.Node, sourceFile *ast.SourceFile, c *checker.Checker) []DisplayPart {
-	emitContext := printer.NewEmitContext()
-	idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
-	nb := checker.NewNodeBuilderEx(c, emitContext, idToSymbol)
+	nb, p, idToSymbol := stockNodePrinter(c)
 	node := nb.SymbolToParameterDeclaration(param, enclosing, signatureHelpNodeBuilderFlags, nodebuilder.InternalFlagsNone, nil)
 	if node == nil {
 		return nil
 	}
-	p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
-	p.IdToSymbol = idToSymbol
-	dpw := newDisplayPartsWriter(true)
-	p.Write(node, sourceFile, dpw, nil)
-	return runsToDisplayParts(dpw.GetRuns())
+	if name := node.Name(); name != nil && ast.IsIdentifier(name) {
+		delete(idToSymbol, name)
+	}
+	return printStockParts(p, node, sourceFile)
 }
 
 // typeParameterListParts prints the type-parameter list "<T, U>" as parts.
@@ -1078,22 +1095,32 @@ func (l *LanguageService) typeParameterListParts(candidate *checker.Signature, e
 		return nil
 	}
 	out := []DisplayPart{{Text: "<", Kind: "punctuation"}}
-	emitContext := printer.NewEmitContext()
-	idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
-	nb := checker.NewNodeBuilderEx(c, emitContext, idToSymbol)
-	p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
-	p.IdToSymbol = idToSymbol
+	nb, p, _ := stockNodePrinter(c)
 	for i, tp := range candidate.TypeParameters() {
 		if i > 0 {
 			out = append(out, DisplayPart{Text: ",", Kind: "punctuation"}, DisplayPart{Text: " ", Kind: "space"})
 		}
 		node := nb.TypeParameterToDeclaration(tp, enclosing, signatureHelpNodeBuilderFlags, nodebuilder.InternalFlagsNone, nil)
-		dpw := newDisplayPartsWriter(true)
-		p.Write(node, sourceFile, dpw, nil)
-		out = append(out, runsToDisplayParts(dpw.GetRuns())...)
+		out = append(out, printStockParts(p, node, sourceFile)...)
 	}
 	out = append(out, DisplayPart{Text: ">", Kind: "punctuation"})
 	return out
+}
+
+// returnTypeStockParts mirrors stock's signatureHelp returnTypeToDisplayParts:
+// ": " then checker.writeTypePredicate or checker.writeType with their default
+// flags (writeType's include AllowUniqueESSymbolType, so a `typeof sym` return
+// prints `unique symbol`).
+func returnTypeStockParts(candidate *checker.Signature, c *checker.Checker, enclosing *ast.Node, sourceFile *ast.SourceFile) []DisplayPart {
+	out := []DisplayPart{{Text: ":", Kind: "punctuation"}, {Text: " ", Kind: "space"}}
+	nb, p, _ := stockNodePrinter(c)
+	var node *ast.Node
+	if predicate := c.GetTypePredicateOfSignature(candidate); predicate != nil {
+		node = nb.TypePredicateToTypePredicateNode(predicate, enclosing, nodebuilder.FlagsUseAliasDefinedOutsideCurrentScope|nodebuilder.FlagsIgnoreErrors|nodebuilder.FlagsWriteTypeParametersInQualifiedName, nodebuilder.InternalFlagsNone, nil)
+	} else {
+		node = nb.TypeToTypeNode(c.GetReturnTypeOfSignature(candidate), enclosing, nodebuilder.FlagsAllowUniqueESSymbolType|nodebuilder.FlagsUseAliasDefinedOutsideCurrentScope|nodebuilder.FlagsIgnoreErrors, nodebuilder.InternalFlagsNone, nil)
+	}
+	return append(out, printStockParts(p, node, sourceFile)...)
 }
 
 // signatureHelpParameterForParam mirrors stock's createSignatureHelpParameterForParameter.
@@ -1102,9 +1129,10 @@ func (l *LanguageService) signatureHelpParameterForParam(param *ast.Symbol, encl
 		Name:         param.Name,
 		DisplayParts: l.parameterDisplayParts(param, enclosing, sourceFile, c),
 		IsRest:       param.CheckFlags&ast.CheckFlagsRestParameter != 0,
-	}
-	if param.CheckFlags&ast.CheckFlagsOptionalParameter != 0 {
-		payload.IsOptional = true
+		// Stock asks checker.isOptionalParameter of the declaration: a
+		// declared `b?` is optional, a tuple element's `b?` (no parameter
+		// declaration) is not.
+		IsOptional: param.ValueDeclaration != nil && c.GetEmitResolver().IsOptionalParameter(param.ValueDeclaration),
 	}
 	if param.ValueDeclaration != nil {
 		if doc := l.getDocumentationFromDeclaration(c, nil, param.ValueDeclaration, nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
@@ -1122,7 +1150,7 @@ var signatureHelpSeparatorParts = []DisplayPart{{Text: ",", Kind: "punctuation"}
 // signatureHelpItemForCandidate mirrors stock's getSignatureHelpItem.
 func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, candidate *checker.Signature, callTargetParts []DisplayPart, isTypeParameterList bool, argumentInfo *argumentListInfo, sourceFile *ast.SourceFile, c *checker.Checker) []*SignatureHelpItemPayload {
 	enclosing := getEnclosingDeclarationFromInvocation(argumentInfo.invocation)
-	suffixDpw := returnTypeToDisplayParts(candidate, c, enclosing, sourceFile, true /*vsCapability*/)
+	returnParts := returnTypeStockParts(candidate, c, enclosing, sourceFile)
 
 	var documentation []DisplayPart
 	var tags []JSDocTagPayload
@@ -1155,7 +1183,7 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 		if candidate.Target() != nil {
 			typeParameters = candidate.Target().TypeParameters()
 		}
-		for range expanded {
+		for _, parameterList := range expanded {
 			params := make([]*SignatureHelpParameterPayload, 0, len(typeParameters))
 			for _, tp := range typeParameters {
 				param := &SignatureHelpParameterPayload{IsOptional: false, IsRest: false, Documentation: []DisplayPart{}}
@@ -1165,19 +1193,26 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 						param.Documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 					}
 				}
-				emitContext := printer.NewEmitContext()
-				idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
-				nb := checker.NewNodeBuilderEx(c, emitContext, idToSymbol)
-				p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
-				p.IdToSymbol = idToSymbol
+				nb, p, _ := stockNodePrinter(c)
 				node := nb.TypeParameterToDeclaration(tp, enclosing, signatureHelpNodeBuilderFlags, nodebuilder.InternalFlagsNone, nil)
-				dpw := newDisplayPartsWriter(true)
-				p.Write(node, sourceFile, dpw, nil)
-				param.DisplayParts = runsToDisplayParts(dpw.GetRuns())
+				param.DisplayParts = printStockParts(p, node, sourceFile)
 				params = append(params, param)
 			}
 			prefix := append(append([]DisplayPart{}, callTargetParts...), DisplayPart{Text: "<", Kind: "punctuation"})
-			suffix := append([]DisplayPart{{Text: ">", Kind: "punctuation"}}, runsToDisplayParts(suffixDpw.GetRuns())...)
+			// Stock's itemInfoForTypeParameters: the call's parameter list
+			// (this parameter first) between ">" and the return type.
+			if thisParameter := candidate.ThisParameter(); thisParameter != nil {
+				parameterList = append([]*ast.Symbol{thisParameter}, parameterList...)
+			}
+			suffix := []DisplayPart{{Text: ">", Kind: "punctuation"}, {Text: "(", Kind: "punctuation"}}
+			for i, param := range parameterList {
+				if i > 0 {
+					suffix = append(suffix, signatureHelpSeparatorParts...)
+				}
+				suffix = append(suffix, l.parameterDisplayParts(param, enclosing, sourceFile, c)...)
+			}
+			suffix = append(suffix, DisplayPart{Text: ")", Kind: "punctuation"})
+			suffix = append(suffix, returnParts...)
 			out = append(out, &SignatureHelpItemPayload{
 				IsVariadic:    false,
 				Prefix:        prefix,
@@ -1197,7 +1232,7 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 			params = append(params, l.signatureHelpParameterForParam(param, enclosing, sourceFile, c))
 		}
 		prefix := append(append(append([]DisplayPart{}, callTargetParts...), l.typeParameterListParts(candidate, enclosing, sourceFile, c)...), DisplayPart{Text: "(", Kind: "punctuation"})
-		suffix := append([]DisplayPart{{Text: ")", Kind: "punctuation"}}, runsToDisplayParts(suffixDpw.GetRuns())...)
+		suffix := append([]DisplayPart{{Text: ")", Kind: "punctuation"}}, returnParts...)
 		out = append(out, &SignatureHelpItemPayload{
 			IsVariadic:    isVariadic(parameterList),
 			Prefix:        prefix,
