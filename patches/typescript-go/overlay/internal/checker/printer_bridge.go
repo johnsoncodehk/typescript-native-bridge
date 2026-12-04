@@ -61,3 +61,9 @@ func (c *Checker) IndexInfoToIndexSignatureDeclaration(keyType, valueType *Type,
 	defer release()
 	return nodeBuilder.IndexInfoToIndexSignatureDeclaration(info, enclosingDeclaration, flags, nodebuilder.InternalFlagsNone, nil)
 }
+
+// SetVerbosity gives a builder from NewNodeBuilderEx the hover verbosity context
+// typeToStringEx gives its own: expansion depth in, CanIncreaseVerbosity out.
+func (b *NodeBuilder) SetVerbosity(vc *VerbosityContext) {
+	b.verbosity = vc
+}
