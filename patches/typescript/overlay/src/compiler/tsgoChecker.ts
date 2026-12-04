@@ -1218,23 +1218,28 @@ function diskStamp(st: import("fs").Stats): string {
 }
 
 /**
- * Whether Go's session holds `text` for a file, as far as the bridge knows
- * without reading Go's copy: the synced overlay when one rides the file,
- * otherwise disk while the file's ordered stamp says disk has not moved since
- * Go read it (the disk-stamp tradeoff). A watch program asks this for a file
- * its host signalled changed: stock compares the host text's hash with the
- * program's version, which for the thin program is Go's content hash, so a
- * signal carrying the program's own text (typescript-estree fires one for
- * every file it first lints) would otherwise rebuild the program.
+ * Whether Go's program for `configFilePath` holds `text` for a file. A watch
+ * program asks this for a file its host signalled changed: stock compares the
+ * host text's hash with the program's version, which for the thin program is
+ * Go's content hash, so a signal carrying the program's own text would
+ * otherwise rebuild the program — typescript-estree fires one for every file
+ * it first lints, an editor's no-op save or a `touch` fires one with only the
+ * mtime moved. Answered without Go while the bridge knows Go's text: the
+ * synced overlay when one rides the file, otherwise disk while the file's
+ * ordered stamp has not moved since Go read it (the disk-stamp tradeoff).
+ * Past that — a moved or unordered stamp — Go's own copy of this one file
+ * decides.
  */
-export function tnbSessionHoldsText(fileName: string, text: string): boolean {
+export function tnbSessionHoldsText(configFilePath: string, fileName: string, text: string): boolean {
     const f = resolveHostFileName(fileName);
     const overlay = _syncedOverlayContentByFile.get(f);
     if (overlay !== undefined) return overlay === text;
     const stamp = _diskStampByFile.get(f);
-    if (stamp === undefined || stamp === UNORDERED_DISK_STAMP) return false;
-    const st = nodeFs().statSync(f, { throwIfNoEntry: false });
-    return !!st && diskStamp(st) === stamp && readDiskText(f) === text;
+    if (stamp !== undefined && stamp !== UNORDERED_DISK_STAMP) {
+        const st = nodeFs().statSync(f, { throwIfNoEntry: false });
+        if (st && diskStamp(st) === stamp) return readDiskText(f) === text;
+    }
+    return _projectCache.get(configFilePath)?.program.getSourceFile(toTsgoFileName(f))?.text === text;
 }
 
 function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): string[] {
