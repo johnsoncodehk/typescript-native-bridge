@@ -1,8 +1,8 @@
 diff --git a/_packages/native-preview/src/api/async/api.ts b/_packages/native-preview/src/api/async/api.ts
-index 1c8b5d7f0f..d11c271c76 100644
+index 1c8b5d7f0f..e86e49dfc6 100644
 --- a/_packages/native-preview/src/api/async/api.ts
 +++ b/_packages/native-preview/src/api/async/api.ts
-@@ -49,6 +49,7 @@ import type {
+@@ -49,12 +49,14 @@ import type {
      ConfigResponse,
      DocumentIdentifier,
      DocumentPosition,
@@ -10,7 +10,14 @@ index 1c8b5d7f0f..d11c271c76 100644
      IndexInfoResponse,
      InitializeResponse,
      LSPUpdateSnapshotParams,
-@@ -66,6 +67,7 @@ import {
+     ProfileResult,
+     ProjectResponse,
+     SignatureResponse,
++    WriteDisplayPartsResponse,
+     SourceFileMetadata,
+     SymbolResponse,
+     TypePredicateResponse,
+@@ -66,6 +68,7 @@ import {
      resolveFileName,
      toUpdateSnapshotRequest,
  } from "../proto.ts";
@@ -18,7 +25,7 @@ index 1c8b5d7f0f..d11c271c76 100644
  import { SourceFileCache } from "../sourceFileCache.ts";
  import type {
      RequestTiming,
-@@ -403,6 +405,14 @@ class SnapshotObjectRegistry {
+@@ -403,6 +406,14 @@ class SnapshotObjectRegistry {
          if (symbolData == null) return [];
          else return symbolData.map(data => this.getOrCreateSymbol(data));
      }
@@ -33,7 +40,7 @@ index 1c8b5d7f0f..d11c271c76 100644
  }
  
  class ProjectObjectRegistry {
-@@ -536,6 +546,21 @@ class ProjectObjectRegistry {
+@@ -536,6 +547,21 @@ class ProjectObjectRegistry {
          if (typesData == null) return [];
          return typesData.map(data => this.getOrCreateType(data));
      }
@@ -55,7 +62,7 @@ index 1c8b5d7f0f..d11c271c76 100644
  }
  
  export class Project {
-@@ -701,6 +726,128 @@ export class Program {
+@@ -701,6 +727,128 @@ export class Program {
          return metadata?.isDefaultLibrary ?? false;
      }
  
@@ -184,7 +191,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      /**
       * Get syntactic (parse) diagnostics for a specific file or all files.
       * @param file - Optional file to get diagnostics for. If omitted, returns diagnostics for all files.
-@@ -798,6 +945,70 @@ export class Program {
+@@ -798,6 +946,70 @@ export class Program {
          });
          return data ?? [];
      }
@@ -255,7 +262,7 @@ index 1c8b5d7f0f..d11c271c76 100644
  }
  
  export class Checker {
-@@ -823,6 +1034,91 @@ export class Checker {
+@@ -823,6 +1035,91 @@ export class Checker {
          this.objectRegistry.clear();
      }
  
@@ -347,7 +354,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      getSymbolAtLocation(node: Node): Promise<Symbol | undefined>;
      getSymbolAtLocation(nodes: readonly Node[]): Promise<(Symbol | undefined)[]>;
      async getSymbolAtLocation(nodeOrNodes: Node | readonly Node[]): Promise<Symbol | (Symbol | undefined)[] | undefined> {
-@@ -990,6 +1286,101 @@ export class Checker {
+@@ -990,6 +1287,101 @@ export class Checker {
          return data ? this.objectRegistry.getOrCreateSignature(data) : undefined;
      }
  
@@ -449,7 +456,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      getTypeAtPosition(file: DocumentIdentifier, position: number): Promise<Type | undefined>;
      getTypeAtPosition(file: DocumentIdentifier, positions: readonly number[]): Promise<(Type | undefined)[]>;
      async getTypeAtPosition(file: DocumentIdentifier, positionOrPositions: number | readonly number[]): Promise<Type | (Type | undefined)[] | undefined> {
-@@ -1005,235 +1396,1015 @@ export class Checker {
+@@ -1005,235 +1397,1058 @@ export class Checker {
          const data = await this.client.apiRequest<(TypeResponse | null)[]>("getTypesAtPositions", {
              snapshot: this.snapshotId,
              project: this.project.id,
@@ -817,6 +824,49 @@ index 1c8b5d7f0f..d11c271c76 100644
 +            snapshot: this.snapshotId,
 +            project: this.project.id,
 +            type: type.id,
++            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
++            flags,
++        });
++    }
++
++    /**
++     * The checker's writer-taking printers (Strada writeType / writeSignature /
++     * writeSymbol): the parts a display-part writer receives, each name
++     * classified by its symbol. maximumLength / verbosityLevel undefined are
++     * Strada's undefined; the two flags are its WriterContextOut.
++     */
++    async writeType(type: Type, enclosingDeclaration?: Node, flags?: number, maximumLength?: number, verbosityLevel?: number): Promise<WriteDisplayPartsResponse> {
++        return this.client.apiRequest<WriteDisplayPartsResponse>("writeType", {
++            snapshot: this.snapshotId,
++            project: this.project.id,
++            type: type.id,
++            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
++            flags,
++            maximumLength,
++            verbosityLevel,
++        });
++    }
++
++    async writeSignature(signature: Signature, enclosingDeclaration?: Node, flags?: number, kind?: SignatureKind, maximumLength?: number, verbosityLevel?: number): Promise<WriteDisplayPartsResponse> {
++        return this.client.apiRequest<WriteDisplayPartsResponse>("writeSignature", {
++            snapshot: this.snapshotId,
++            project: this.project.id,
++            signature: signature.id,
++            kind,
++            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
++            flags,
++            maximumLength,
++            verbosityLevel,
++        });
++    }
++
++    async writeSymbol(symbol: Symbol, enclosingDeclaration?: Node, meaning?: number, flags?: number, local?: boolean): Promise<WriteDisplayPartsResponse> {
++        return this.client.apiRequest<WriteDisplayPartsResponse>("writeSymbol", {
++            snapshot: this.snapshotId,
++            project: this.project.id,
++            symbol: symbol.id,
++            local: local || undefined,
++            meaning,
 +            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
 +            flags,
 +        });
@@ -1595,7 +1645,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      }
  
      async getReturnTypeOfSignature(signature: Signature): Promise<Type | undefined> {
-@@ -1307,12 +2478,37 @@ export class Checker {
+@@ -1307,12 +2522,37 @@ export class Checker {
              type: type.id,
          });
          if (!data) return [];
@@ -1636,7 +1686,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      }
  
      /**
-@@ -1442,6 +2638,15 @@ export class Checker {
+@@ -1442,6 +2682,15 @@ export class Checker {
          return data ? data.map(d => this.objectRegistry.getOrCreateSymbol(d)) : [];
      }
  
@@ -1652,7 +1702,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      async getMemberInModuleExports(symbol: Symbol, name: string): Promise<Symbol | undefined> {
          const data = await this.client.apiRequest<SymbolResponse | null>("getMemberInModuleExports", {
              snapshot: this.snapshotId,
-@@ -1452,6 +2657,15 @@ export class Checker {
+@@ -1452,6 +2701,15 @@ export class Checker {
          return data ? this.objectRegistry.getOrCreateSymbol(data) : undefined;
      }
  
@@ -1668,7 +1718,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      async getJsDocTagsOfSymbol(symbol: Symbol): Promise<readonly JSDocTagInfo[]> {
          const data = await this.client.apiRequest<JSDocTagInfo[] | null>("getJsDocTags", {
              snapshot: this.snapshotId,
-@@ -1482,6 +2696,23 @@ export class Checker {
+@@ -1482,6 +2740,23 @@ export class Checker {
      }
  }
  
@@ -1692,7 +1742,7 @@ index 1c8b5d7f0f..d11c271c76 100644
  export interface PrintNodeOptions {
      preserveSourceNewlines?: boolean | undefined;
      neverAsciiEscape?: boolean | undefined;
-@@ -1587,13 +2818,14 @@ export class Symbol {
+@@ -1587,13 +2862,14 @@ export class Symbol {
          this.name = unescapeLeadingUnderscores(data.name);
          this.flags = data.flags;
          this.checkFlags = data.checkFlags;
@@ -1712,7 +1762,7 @@ index 1c8b5d7f0f..d11c271c76 100644
  
          if (data.parent !== undefined) this.parent = data.parent;
          if (data.exportSymbol !== undefined) this.exportSymbol = data.exportSymbol;
-@@ -1648,7 +2880,8 @@ class TypeObject implements Type {
+@@ -1648,7 +2924,8 @@ class TypeObject implements Type {
      readonly id: number;
      readonly flags: TypeFlags;
      readonly objectFlags!: ObjectFlags;
@@ -1722,7 +1772,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      readonly value!: string | number | boolean | bigint;
      readonly intrinsicName!: string;
      readonly isThisType!: boolean;
-@@ -1680,7 +2913,7 @@ class TypeObject implements Type {
+@@ -1680,7 +2957,7 @@ class TypeObject implements Type {
          this.id = data.id;
          this.flags = data.flags;
          if (data.objectFlags !== undefined) this.objectFlags = data.objectFlags;
@@ -1731,7 +1781,7 @@ index 1c8b5d7f0f..d11c271c76 100644
          if (data.value != null) {
              // BigInt literal values are serialized as decimal strings (e.g. "-123") because
              // JSON cannot represent bigint. Decode them back into a real bigint here.
-@@ -1712,7 +2945,7 @@ class TypeObject implements Type {
+@@ -1712,7 +2989,7 @@ class TypeObject implements Type {
      }
  
      async getSymbol(): Promise<Symbol | undefined> {
@@ -1740,7 +1790,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      }
  
      async getAliasSymbol(): Promise<Symbol | undefined> {
-@@ -1762,7 +2995,7 @@ class TypeObject implements Type {
+@@ -1762,7 +3039,7 @@ class TypeObject implements Type {
      }
  
      async getIndexType(): Promise<Type> {
@@ -1749,7 +1799,7 @@ index 1c8b5d7f0f..d11c271c76 100644
      }
  
      async getCheckType(): Promise<Type> {
-@@ -1977,36 +3210,60 @@ export class Signature {
+@@ -1977,36 +3254,60 @@ export class Signature {
  
      readonly id: number;
      readonly declaration?: NodeHandle | undefined;
@@ -2164,7 +2214,7 @@ index edea7d5ca4..95b1cb9b47 100644
  
      get text(): string {
 diff --git a/_packages/native-preview/src/api/proto.ts b/_packages/native-preview/src/api/proto.ts
-index 1aba5087e5..72b3317083 100644
+index 1aba5087e5..a299bb7bad 100644
 --- a/_packages/native-preview/src/api/proto.ts
 +++ b/_packages/native-preview/src/api/proto.ts
 @@ -24,6 +24,19 @@ export type { CompilerOptions } from "./compilerOptions.ts";
@@ -2299,20 +2349,36 @@ index 1aba5087e5..72b3317083 100644
  export interface SignatureResponse {
      id: number;
      flags: number;
+@@ -244,6 +328,13 @@ export interface SignatureResponse {
+     target?: number;
+ }
+ 
++/** A checker writer's output as display parts (writeType / writeSignature / writeSymbol). */
++export interface WriteDisplayPartsResponse {
++    parts: { text: string; kind: string; }[];
++    canIncreaseExpansionDepth?: boolean;
++    truncated?: boolean;
++}
++
+ export interface TypePredicateResponse {
+     kind: number;
+     parameterIndex: number;
 diff --git a/_packages/native-preview/src/api/sync/api.ts b/_packages/native-preview/src/api/sync/api.ts
-index 1a0296ac77..e059dc3adc 100644
+index 1a0296ac77..422cb611f7 100644
 --- a/_packages/native-preview/src/api/sync/api.ts
 +++ b/_packages/native-preview/src/api/sync/api.ts
-@@ -62,6 +62,8 @@ import type {
+@@ -62,7 +62,10 @@ import type {
      LSPUpdateSnapshotParams,
      ProfileResult,
      ProjectResponse,
 +    GetPropertiesForObjectExpressionResponse,
 +    GetSymbolsInScopeResponse,
      SignatureResponse,
++    WriteDisplayPartsResponse,
      SourceFileMetadata,
      SymbolResponse,
-@@ -90,11 +92,21 @@ import type {
+     TypePredicateResponse,
+@@ -90,11 +93,21 @@ import type {
      AssertsThisTypePredicate,
      BigIntLiteralType,
      BooleanLiteralType,
@@ -2334,7 +2400,7 @@ index 1a0296ac77..e059dc3adc 100644
      FreshableType,
      IdentifierTypePredicate,
      IndexedAccessType,
-@@ -364,6 +376,12 @@ class SnapshotObjectRegistry {
+@@ -364,6 +377,12 @@ class SnapshotObjectRegistry {
              symbol = new Symbol(data, this);
              this.symbols.set(data.id, symbol);
          }
@@ -2347,7 +2413,7 @@ index 1a0296ac77..e059dc3adc 100644
          return symbol;
      }
  
-@@ -375,17 +393,118 @@ class SnapshotObjectRegistry {
+@@ -375,17 +394,118 @@ class SnapshotObjectRegistry {
          this.symbols.clear();
      }
  
@@ -2471,7 +2537,7 @@ index 1a0296ac77..e059dc3adc 100644
          return this.getOrCreateSymbol(data);
      }
  
-@@ -441,6 +560,18 @@ class ProjectObjectRegistry {
+@@ -441,6 +561,18 @@ class ProjectObjectRegistry {
          return this.snapshotRegistry.getSymbol(id);
      }
  
@@ -2490,7 +2556,7 @@ index 1a0296ac77..e059dc3adc 100644
      getOrCreateType(data: TypeResponse): TypeObject {
          let type = this.types.get(data.id);
          if (!type) {
-@@ -544,6 +675,18 @@ class ProjectObjectRegistry {
+@@ -544,6 +676,18 @@ class ProjectObjectRegistry {
          if (typesData == null) return [];
          return typesData.map(data => this.getOrCreateType(data));
      }
@@ -2509,7 +2575,7 @@ index 1a0296ac77..e059dc3adc 100644
  }
  
  export class Project {
-@@ -709,6 +852,111 @@ export class Program {
+@@ -709,6 +853,111 @@ export class Program {
          return metadata?.isDefaultLibrary ?? false;
      }
  
@@ -2621,7 +2687,7 @@ index 1a0296ac77..e059dc3adc 100644
      /**
       * Get syntactic (parse) diagnostics for a specific file or all files.
       * @param file - Optional file to get diagnostics for. If omitted, returns diagnostics for all files.
-@@ -748,6 +996,40 @@ export class Program {
+@@ -748,6 +997,40 @@ export class Program {
          return data ?? [];
      }
  
@@ -2662,7 +2728,7 @@ index 1a0296ac77..e059dc3adc 100644
      /**
       * Get suggestion diagnostics for a specific file or all files.
       * @param file - Optional file to get diagnostics for. If omitted, returns diagnostics for all files.
-@@ -806,6 +1088,71 @@ export class Program {
+@@ -806,6 +1089,71 @@ export class Program {
          });
          return data ?? [];
      }
@@ -2734,7 +2800,7 @@ index 1a0296ac77..e059dc3adc 100644
  }
  
  export class Checker {
-@@ -814,6 +1161,25 @@ export class Checker {
+@@ -814,6 +1162,25 @@ export class Checker {
      private client: Client;
      private objectRegistry: ProjectObjectRegistry;
      private wellKnownSymbols: { unknown: number; undefined: number; arguments: number; } | undefined;
@@ -2760,7 +2826,7 @@ index 1a0296ac77..e059dc3adc 100644
  
      constructor(
          snapshotId: number,
-@@ -831,6 +1197,84 @@ export class Checker {
+@@ -831,6 +1198,84 @@ export class Checker {
          this.objectRegistry.clear();
      }
  
@@ -2845,7 +2911,7 @@ index 1a0296ac77..e059dc3adc 100644
      getSymbolAtLocation(node: Node): Symbol | undefined;
      getSymbolAtLocation(nodes: readonly Node[]): (Symbol | undefined)[];
      getSymbolAtLocation(nodeOrNodes: Node | readonly Node[]): Symbol | (Symbol | undefined)[] | undefined {
-@@ -998,6 +1442,103 @@ export class Checker {
+@@ -998,6 +1443,103 @@ export class Checker {
          return data ? this.objectRegistry.getOrCreateSignature(data) : undefined;
      }
  
@@ -2949,7 +3015,7 @@ index 1a0296ac77..e059dc3adc 100644
      getTypeAtPosition(file: DocumentIdentifier, position: number): Type | undefined;
      getTypeAtPosition(file: DocumentIdentifier, positions: readonly number[]): (Type | undefined)[];
      getTypeAtPosition(file: DocumentIdentifier, positionOrPositions: number | readonly number[]): Type | (Type | undefined)[] | undefined {
-@@ -1019,6 +1560,43 @@ export class Checker {
+@@ -1019,6 +1561,43 @@ export class Checker {
          return data.map(d => d ? this.objectRegistry.getOrCreateType(d) : undefined);
      }
  
@@ -2993,7 +3059,7 @@ index 1a0296ac77..e059dc3adc 100644
      resolveName(
          name: string,
          meaning: SymbolFlags,
-@@ -1046,17 +1624,36 @@ export class Checker {
+@@ -1046,17 +1625,36 @@ export class Checker {
          return this.resolveName(text, SymbolFlags.Value | SymbolFlags.ExportValue, node);
      }
  
@@ -3032,7 +3098,7 @@ index 1a0296ac77..e059dc3adc 100644
              snapshot: this.snapshotId,
              project: this.project.id,
              type: type.id,
-@@ -1064,8 +1661,8 @@ export class Checker {
+@@ -1064,8 +1662,8 @@ export class Checker {
          return data ? this.objectRegistry.getOrCreateType(data) : undefined;
      }
  
@@ -3043,7 +3109,7 @@ index 1a0296ac77..e059dc3adc 100644
              snapshot: this.snapshotId,
              project: this.project.id,
              type: type.id,
-@@ -1082,166 +1679,1004 @@ export class Checker {
+@@ -1082,166 +1680,1047 @@ export class Checker {
          return data ? this.objectRegistry.getOrCreateType(data) : undefined;
      }
  
@@ -3397,6 +3463,49 @@ index 1a0296ac77..e059dc3adc 100644
 +            snapshot: this.snapshotId,
 +            project: this.project.id,
 +            type: type.id,
++            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
++            flags,
++        });
++    }
++
++    /**
++     * The checker's writer-taking printers (Strada writeType / writeSignature /
++     * writeSymbol): the parts a display-part writer receives, each name
++     * classified by its symbol. maximumLength / verbosityLevel undefined are
++     * Strada's undefined; the two flags are its WriterContextOut.
++     */
++    writeType(type: Type, enclosingDeclaration?: Node, flags?: number, maximumLength?: number, verbosityLevel?: number): WriteDisplayPartsResponse {
++        return this.client.apiRequest<WriteDisplayPartsResponse>("writeType", {
++            snapshot: this.snapshotId,
++            project: this.project.id,
++            type: type.id,
++            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
++            flags,
++            maximumLength,
++            verbosityLevel,
++        });
++    }
++
++    writeSignature(signature: Signature, enclosingDeclaration?: Node, flags?: number, kind?: SignatureKind, maximumLength?: number, verbosityLevel?: number): WriteDisplayPartsResponse {
++        return this.client.apiRequest<WriteDisplayPartsResponse>("writeSignature", {
++            snapshot: this.snapshotId,
++            project: this.project.id,
++            signature: signature.id,
++            kind,
++            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
++            flags,
++            maximumLength,
++            verbosityLevel,
++        });
++    }
++
++    writeSymbol(symbol: Symbol, enclosingDeclaration?: Node, meaning?: number, flags?: number, local?: boolean): WriteDisplayPartsResponse {
++        return this.client.apiRequest<WriteDisplayPartsResponse>("writeSymbol", {
++            snapshot: this.snapshotId,
++            project: this.project.id,
++            symbol: symbol.id,
++            local: local || undefined,
++            meaning,
 +            location: enclosingDeclaration ? getNodeId(enclosingDeclaration) : undefined,
 +            flags,
 +        });
@@ -4148,7 +4257,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      getReturnTypeOfSignature(signature: Signature): Type | undefined {
-@@ -1291,12 +2726,14 @@ export class Checker {
+@@ -1291,12 +2770,14 @@ export class Checker {
      }
  
      getApparentType(type: Type): Type | undefined {
@@ -4168,7 +4277,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      getPropertiesOfType(type: Type): readonly Symbol[] {
-@@ -1315,12 +2752,37 @@ export class Checker {
+@@ -1315,12 +2796,37 @@ export class Checker {
              type: type.id,
          });
          if (!data) return [];
@@ -4209,7 +4318,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      /**
-@@ -1337,12 +2799,24 @@ export class Checker {
+@@ -1337,12 +2843,24 @@ export class Checker {
      }
  
      getBaseConstraintOfType(type: Type): Type | undefined {
@@ -4239,7 +4348,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      getPropertyOfType(type: Type, name: string): Symbol | undefined {
-@@ -1450,6 +2924,24 @@ export class Checker {
+@@ -1450,6 +2968,24 @@ export class Checker {
          return data ? data.map(d => this.objectRegistry.getOrCreateSymbol(d)) : [];
      }
  
@@ -4264,7 +4373,7 @@ index 1a0296ac77..e059dc3adc 100644
      getMemberInModuleExports(symbol: Symbol, name: string): Symbol | undefined {
          const data = this.client.apiRequest<SymbolResponse | null>("getMemberInModuleExports", {
              snapshot: this.snapshotId,
-@@ -1460,6 +2952,15 @@ export class Checker {
+@@ -1460,6 +2996,15 @@ export class Checker {
          return data ? this.objectRegistry.getOrCreateSymbol(data) : undefined;
      }
  
@@ -4280,7 +4389,7 @@ index 1a0296ac77..e059dc3adc 100644
      getJsDocTagsOfSymbol(symbol: Symbol): readonly JSDocTagInfo[] {
          const data = this.client.apiRequest<JSDocTagInfo[] | null>("getJsDocTags", {
              snapshot: this.snapshotId,
-@@ -1481,12 +2982,14 @@ export class Checker {
+@@ -1481,12 +3026,14 @@ export class Checker {
       * Get the type arguments of a type reference (e.g. the `string` in `Array<string>`).
       */
      getTypeArguments(type: TypeReference): readonly Type[] {
@@ -4300,7 +4409,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  }
  
-@@ -1496,6 +2999,23 @@ export interface PrintNodeOptions {
+@@ -1496,6 +3043,23 @@ export interface PrintNodeOptions {
      terminateUnterminatedLiterals?: boolean | undefined;
  }
  
@@ -4324,7 +4433,7 @@ index 1a0296ac77..e059dc3adc 100644
  export class Emitter {
      private client: Client;
  
-@@ -1513,6 +3033,25 @@ export class Emitter {
+@@ -1513,6 +3077,25 @@ export class Emitter {
      }
  }
  
@@ -4350,7 +4459,7 @@ index 1a0296ac77..e059dc3adc 100644
  export class NodeHandle {
      /**
       * The project this handle was produced in, used as the default for {@link resolve}.
-@@ -1527,7 +3066,7 @@ export class NodeHandle {
+@@ -1527,7 +3110,7 @@ export class NodeHandle {
      constructor(handle: string, canonicalProject: Project) {
          const parsed = parseNodeHandle(handle);
          this.index = parsed.index;
@@ -4359,7 +4468,7 @@ index 1a0296ac77..e059dc3adc 100644
          this.path = parsed.path;
          this.canonicalProject = canonicalProject;
      }
-@@ -1564,6 +3103,105 @@ export interface SignatureUsage {
+@@ -1564,6 +3147,105 @@ export interface SignatureUsage {
      call?: NodeHandle | undefined;
  }
  
@@ -4465,7 +4574,7 @@ index 1a0296ac77..e059dc3adc 100644
  export class Symbol {
      private objectRegistry: SnapshotObjectRegistry;
      /**
-@@ -1580,35 +3218,138 @@ export class Symbol {
+@@ -1580,35 +3262,138 @@ export class Symbol {
      readonly name: string;
      readonly flags: SymbolFlags;
      readonly checkFlags: number;
@@ -4617,7 +4726,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      /**
-@@ -1628,7 +3369,7 @@ export class Symbol {
+@@ -1628,7 +3413,7 @@ export class Symbol {
      }
  
      private fetchSymbolTable(method: string): ReadonlyMap<__String, Symbol> {
@@ -4626,7 +4735,7 @@ index 1a0296ac77..e059dc3adc 100644
          const table = new Map<__String, Symbol>();
          for (const symbol of symbols) {
              table.set(symbol.escapedName, symbol);
-@@ -1638,7 +3379,7 @@ export class Symbol {
+@@ -1638,7 +3423,7 @@ export class Symbol {
  
      getExportSymbol(): Symbol {
          if (!this.exportSymbol) return this;
@@ -4635,7 +4744,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      getJsDocTags(checker: Checker): readonly JSDocTagInfo[] {
-@@ -1656,7 +3397,8 @@ class TypeObject implements Type {
+@@ -1656,7 +3441,8 @@ class TypeObject implements Type {
      readonly id: number;
      readonly flags: TypeFlags;
      readonly objectFlags!: ObjectFlags;
@@ -4645,7 +4754,7 @@ index 1a0296ac77..e059dc3adc 100644
      readonly value!: string | number | boolean | bigint;
      readonly intrinsicName!: string;
      readonly isThisType!: boolean;
-@@ -1688,7 +3430,7 @@ class TypeObject implements Type {
+@@ -1688,7 +3474,7 @@ class TypeObject implements Type {
          this.id = data.id;
          this.flags = data.flags;
          if (data.objectFlags !== undefined) this.objectFlags = data.objectFlags;
@@ -4654,7 +4763,7 @@ index 1a0296ac77..e059dc3adc 100644
          if (data.value != null) {
              // BigInt literal values are serialized as decimal strings (e.g. "-123") because
              // JSON cannot represent bigint. Decode them back into a real bigint here.
-@@ -1719,8 +3461,17 @@ class TypeObject implements Type {
+@@ -1719,8 +3505,17 @@ class TypeObject implements Type {
          this.falseType = false;
      }
  
@@ -4673,7 +4782,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      getAliasSymbol(): Symbol | undefined {
-@@ -1770,7 +3521,7 @@ class TypeObject implements Type {
+@@ -1770,7 +3565,7 @@ class TypeObject implements Type {
      }
  
      getIndexType(): Type {
@@ -4682,7 +4791,7 @@ index 1a0296ac77..e059dc3adc 100644
      }
  
      getCheckType(): Type {
-@@ -1985,36 +3736,94 @@ export class Signature {
+@@ -1985,36 +3780,94 @@ export class Signature {
  
      readonly id: number;
      readonly declaration?: NodeHandle | undefined;

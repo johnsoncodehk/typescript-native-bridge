@@ -3178,17 +3178,6 @@ function attachTypeParameterNameSymbols(typeNode: any, typeParameters: readonly 
     };
     visit(typeNode);
 }
-function attachTypeParameterSymbolsFromType(type: any, typeNode: any): void {
-    if (!type || !typeNode) return;
-    const sym = type.symbol;
-    if (!(sym?.flags & SymbolFlags.TypeParameter)) return;
-    const visit = (node: any): void => {
-        if (!node) return;
-        if (node.kind === SyntaxKind.Identifier && !node.symbol) node.symbol = sym;
-        ts.forEachChild(node, visit);
-    };
-    visit(typeNode);
-}
 /**
  * Pair a Type with its typeToTypeNode result and attach `.symbol` to type
  * reference name identifiers. The emitter classifies identifier display parts
@@ -3230,14 +3219,10 @@ function applySingleLineEmitFlagsToTypeSubtree(node: any): void {
 }
 /**
  * Stock NodeBuilder (checker.ts ~7416) stamps EmitFlags.SingleLine on each
- * TypeLiteral unless NodeBuilderFlags.MultilineObjectLiterals is set.
- * typeToDisplayParts / signatureToDisplayParts always OR
- * TypeFormatFlags.MultilineObjectLiterals (= 1<<10, same bit) before writeType.
- *
- * Early bridge writeType forced SingleLine on the whole type subtree for
- * signature-help part classification — that also crushed QI type-alias /
- * declaration bodies that stock prints multiline. Gate on the flag instead:
- * multiline callers clear SingleLine on TypeLiterals; others keep SingleLine.
+ * TypeLiteral unless NodeBuilderFlags.MultilineObjectLiterals is set (the same
+ * bit as TypeFormatFlags.MultilineObjectLiterals). A decoded typeToTypeNode
+ * result is gated on the flag: multiline callers clear SingleLine on
+ * TypeLiterals; others keep SingleLine.
  */
 const TypeFormatFlagsMultilineObjectLiterals = 1 << 10;
 /**
@@ -3250,36 +3235,55 @@ const TypeFormatFlagsMultilineObjectLiterals = 1 << 10;
 const TypeFormatFlagsWriteCallStyleSignature = 1 << 27;
 /** SignatureKind.Construct — only value that should keep construct print style. */
 const SignatureKindConstruct = 1;
+/** Stock writeType's default flags (typeToString: AllowUniqueESSymbolType | UseAliasDefinedOutsideCurrentScope). */
+const TypeFormatFlagsWriteTypeDefault = (1 << 20) | (1 << 14);
 /**
- * Stock writeType → typeToString converts TypeFormatFlags → NodeBuilderFlags via
- * `toNodeBuilderFlags(flags) | IgnoreErrors | (noTruncation ? NoTruncation : 0)`
- * and passes maximumLength/verbosityLevel into NodeBuilder VerbosityContext.
- *
- * typeToDisplayParts ORs MultilineObjectLiterals | UseAliasDefinedOutsideCurrentScope
- * and passes maximumLength (QI defaultHoverMaximumTruncationLength=500).
- *
- * Bridge writeType must mask to NodeBuilderFlagsMask and OR IgnoreErrors before the
- * typeToTypeNode RPC (expects NodeBuilderFlags). maximumLength/verbosityLevel still
- * cannot cross RPC (TypeToTypeNodeParams has no Verbosity fields) — Go defaults to
- * maxTruncationLength=160 vs stock hover 500; that density delta is (b) in
- * checker/nodebuilder.go VerbosityContext + api/session.go handleTypeToTypeNode.
- * Do not fake MaxTruncationLength with NoTruncation (overshoots to 1e6).
+ * A display-part writer classifies writeSymbol's symbol by its flags (services
+ * symbolPart's displayPartKind) and has no other way to write a name part, so
+ * a name part Go classified is written with a stand-in carrying the flag that
+ * kind is read from. No declarations: a variable reads as localName.
  */
-/** Matches TypeFormatFlags.NodeBuilderFlagsMask (types.ts). */
-const TypeFormatFlagsNodeBuilderFlagsMask =
-    (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) |
-    (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 20) | (1 << 23) | (1 << 25) | (1 << 28) | (1 << 29);
-/** NodeBuilderFlags.IgnoreErrors composite (Allow* recoverability bits). */
-const NodeBuilderFlagsIgnoreErrors =
-    (1 << 15) | (1 << 16) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 21) | (1 << 26);
-function toWriteTypeNodeBuilderFlags(flags?: number): number {
-    // Stock typeToString: toNodeBuilderFlags(flags) | IgnoreErrors | (noTruncation ? NoTruncation : 0).
-    // Preserve caller's NoTruncation bit via the mask; do NOT invent NoTruncation from
-    // maximumLength — that overshoots stock hover MaxTruncationLength (500) to Go's
-    // noTruncation budget (1e6) and inflates display past stock (see defineComponent-call).
-    // Passing MaxTruncationLength requires VerbosityContext on typeToTypeNode RPC → (b).
-    let nodeFlags = ((flags ?? 0) & TypeFormatFlagsNodeBuilderFlagsMask) | NodeBuilderFlagsIgnoreErrors;
-    return nodeFlags;
+const symbolKindStandIns: ReadonlyMap<string, { flags: number; }> = new Map([
+    ["aliasName", { flags: SymbolFlags.Alias }],
+    ["className", { flags: SymbolFlags.Class }],
+    ["interfaceName", { flags: SymbolFlags.Interface }],
+    ["enumName", { flags: SymbolFlags.RegularEnum }],
+    ["enumMemberName", { flags: SymbolFlags.EnumMember }],
+    ["functionName", { flags: SymbolFlags.Function }],
+    ["localName", { flags: SymbolFlags.BlockScopedVariable }],
+    ["methodName", { flags: SymbolFlags.Method }],
+    ["moduleName", { flags: SymbolFlags.ValueModule }],
+    ["typeParameterName", { flags: SymbolFlags.TypeParameter }],
+]);
+/**
+ * Replays the parts a Go writer RPC (writeType / writeSignature / writeSymbol)
+ * returns onto the caller's writer, method by part kind, so the writer's own
+ * indentation and length limit apply as they do to stock's printer; stock's
+ * WriterContextOut comes back in `out`.
+ */
+function writeDisplayPartsOnto(writer: any, written: { parts: readonly { text: string; kind: string; }[]; canIncreaseExpansionDepth?: boolean; truncated?: boolean; }, out?: any): void {
+    for (const { text, kind } of written.parts) {
+        switch (kind) {
+            case "keyword": writer.writeKeyword(text); break;
+            case "operator": writer.writeOperator(text); break;
+            case "punctuation": writer.writePunctuation(text); break;
+            case "space": writer.writeSpace(text); break;
+            case "lineBreak": writer.writeLine(); break;
+            case "stringLiteral": writer.writeStringLiteral(text); break;
+            case "parameterName": writer.writeParameter(text); break;
+            case "propertyName": writer.writeProperty(text); break;
+            case "text": writer.write(text); break;
+            default: {
+                const standIn = symbolKindStandIns.get(kind);
+                if (!standIn) throw new Error(`writeDisplayPartsOnto: no writer method for display part kind "${kind}"`);
+                writer.writeSymbol(text, standIn);
+            }
+        }
+    }
+    if (out) {
+        out.canIncreaseExpansionDepth = !!written.canIncreaseExpansionDepth;
+        out.truncated = !!written.truncated;
+    }
 }
 function clearTypeLiteralSingleLineEmitFlags(node: any): void {
     if (!node) return;
@@ -3343,19 +3347,6 @@ function stampIdentifierEscapedText(node: any, fallbackName?: string): void {
 function applySingleLineEmitFlagsRecursive(node: any): any {
     applySingleLineEmitFlagsToTypeSubtree(node);
     return node;
-}
-const typeKeywordNames = new Set([
-    "string", "number", "boolean", "undefined", "null", "void", "never",
-    "unknown", "any", "bigint", "symbol", "object",
-]);
-function writeTypeTextFallback(writer: any, text: string): void {
-    if (!text) return;
-    if (typeKeywordNames.has(text) && writer.writeKeyword) {
-        writer.writeKeyword(text);
-    }
-    else {
-        writer.write?.(text);
-    }
 }
 function bridgeTypePredicateToHostNode(predicate: any, typeNode: any): any {
     const factory = ts.factory;
@@ -7557,9 +7548,10 @@ export function createTsgoProgram(
                 displayParts: r.displayParts ?? (r.displayString === "" ? [] : [{ text: r.displayString, kind: "text" }]),
                 // Stock's symbol display reports documentation as an array and
                 // tags as undefined when there are none; its type path (kind "")
-                // reads both off the type's symbol as arrays.
-                documentation: r.documentation ?? [],
-                tags: r.tags?.map((t: any) => ({ name: t.name, text: t.text })) ?? (r.kind === "" ? [] : undefined),
+                // reads both off the type's symbol as arrays, and leaves both
+                // undefined when the type has no symbol.
+                documentation: r.noDocumentation ? undefined : r.documentation ?? [],
+                tags: r.tags?.map((t: any) => ({ name: t.name, text: t.text })) ?? (r.kind === "" && !r.noDocumentation ? [] : undefined),
                 canIncreaseVerbosityLevel: r.canIncreaseVerbosityLevel,
             };
         },
@@ -9461,6 +9453,14 @@ export function createTsgoChecker(program: any): any {
         if (!enclosingDeclaration || typeof enclosingDeclaration.getStart !== "function") return undefined;
         const sf = enclosingDeclaration.getSourceFile?.();
         if (!sf?.fileName) return undefined;
+        // A source file is its mirror. By position it would be refused (the
+        // lookup never maps a non-zero position to the root, and a file
+        // starting with a comment starts past 0) and the descent below would
+        // walk every statement to land on the first token's node.
+        if (enclosingDeclaration.kind === SyntaxKind.SourceFile) {
+            const tsgoSf = getTsgoSourceFile(sf.fileName);
+            return tsgoSf?.kind === SyntaxKind.SourceFile ? tsgoSf : undefined;
+        }
         const start = enclosingDeclaration.getStart(sf);
         const exact = findTsgoNodeAtPosition(sf.fileName, start, enclosingDeclaration.kind, enclosingDeclaration.getEnd(sf));
         if (exact) return exact;
@@ -10778,7 +10778,7 @@ export function createTsgoChecker(program: any): any {
             const typeNode = project.checker.typeToTypeNode(type, tsgoLocation, flags);
             if (!typeNode) return undefined;
             attachTypeReferenceSymbols(project.checker, type, typeNode);
-            // Same MultilineObjectLiterals gate as writeType (stock NodeBuilder).
+            // MultilineObjectLiterals gate of stock NodeBuilder (applyWriteTypeEmitFlagsForFormat).
             // hostifyDecodedTypeNode re-parses via a single-line string writer for
             // mutable AST; emit flags still matter for callers that print before hostify.
             applyWriteTypeEmitFlagsForFormat(typeNode, flags);
@@ -10821,6 +10821,16 @@ export function createTsgoChecker(program: any): any {
             if (!rpcSym) return undefined;
             const tsgoLocation = mapEnclosingToTsgoWithSymbolFallback(enclosingDeclaration, rpcSym);
             const nodes = project.checker.symbolToTypeParameterDeclarations(rpcSym, tsgoLocation, flags) ?? [];
+            if (nodes.length) {
+                // Stock builds each declaration from the symbol's local type
+                // parameters in order, its name carrying the parameter's
+                // symbol, which the printer writes as a typeParameterName part.
+                const typeParameters = checkerProxyRef.getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(rpcSym);
+                nodes.forEach((node: any, i: number) => {
+                    const tpSymbol = typeParameters?.[i]?.symbol;
+                    if (node?.name && tpSymbol && !node.name.symbol) node.name.symbol = tpSymbol;
+                });
+            }
             const list: any = nodes.slice();
             list.pos = -1;
             list.end = -1;
@@ -10872,43 +10882,25 @@ export function createTsgoChecker(program: any): any {
             for (const t of tps) fixupType(t);
             return tps;
         },
-        // Stock checker exposes writer-based emitters consumed by the services
-        // displayParts builders (typeToDisplayParts/symbolToDisplayParts/
-        // signatureToDisplayParts → quickInfo, references symbolDisplayString).
-        // tsgo has no writer RPC; build a TypeNode via typeToTypeNode and print
-        // with the host printer so DisplayPartsSymbolWriter gets keyword/punct
-        // kinds (signatureHelp return-type suffix, quickInfo, etc.).
-        //
-        // Stock signature: writeType(type, enclosing, flags, writer, maximumLength,
-        // verbosityLevel, out). Convert flags like typeToString; see
-        // toWriteTypeNodeBuilderFlags. verbosityLevel requires VerbosityContext on
-        // the Go NodeBuilder — not available over typeToTypeNode RPC → (b).
+        // Stock's writer-taking printers, which the services displayParts
+        // builders (typeToDisplayParts / signatureToDisplayParts /
+        // symbolToDisplayParts → completion details' symbol display) hand their
+        // display-part writer. Go builds and prints the node with each
+        // identifier's symbol and returns the parts that writer receives; they
+        // are replayed onto it (writeDisplayPartsOnto).
         writeType(
             type: any,
             enclosingDeclaration?: any,
             flags?: number,
             writer?: any,
-            _maximumLength?: number,
-            _verbosityLevel?: number,
-            _out?: any,
+            maximumLength?: number,
+            verbosityLevel?: number,
+            out?: any,
         ): void {
             if (!type || !writer) return;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            const nodeBuilderFlags = toWriteTypeNodeBuilderFlags(flags);
-            const typeNode = project.checker.typeToTypeNode(type, tsgoLocation, nodeBuilderFlags);
-            if (typeNode) {
-                attachTypeParameterSymbolsFromType(type, typeNode);
-                attachTypeReferenceSymbols(project.checker, type, typeNode);
-                applyWriteTypeEmitFlagsForFormat(typeNode, flags);
-                const sourceFile = enclosingDeclaration?.getSourceFile?.();
-                getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, typeNode, sourceFile, writer);
-                return;
-            }
-            // typeToString RPC → typeToStringEx (IgnoreErrors + TypeFormatFlags). Verbosity /
-            // MaxTruncationLength still unavailable over RPC → (b).
-            const text = project.checker.typeToString(type, tsgoLocation, flags) ?? "";
-            writeTypeTextFallback(writer, text);
+            const written = project.checker.writeType(type, mapHostEnclosingToTsgo(enclosingDeclaration), flags ?? TypeFormatFlagsWriteTypeDefault, maximumLength, verbosityLevel);
+            writeDisplayPartsOnto(writer, written, out);
         },
         writeTypePredicate(predicate: any, enclosingDeclaration?: any, flags?: number, writer?: any): void {
             if (!predicate || !writer) return;
@@ -10925,29 +10917,40 @@ export function createTsgoChecker(program: any): any {
             if (!predicate) return "";
             return usingSingleLineStringWriter(writer => checkerProxyRef.writeTypePredicate(predicate, enclosingDeclaration, flags, writer));
         },
-        writeSymbol(symbol: any, enclosing?: any, _meaning?: number, flags?: number, writer?: any): void {
+        writeSymbol(symbol: any, enclosing?: any, meaning?: number, flags?: number, writer?: any): void {
             if (!symbol || !writer) return;
-            const text = symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
-            if (text) writer.writeSymbol?.(text, symbol);
+            ensureProject();
+            const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
+            if (!rpcSym) {
+                // A host-bound symbol with no counterpart in the tsgo program (a
+                // package.json auto-import candidate's export, read from a light
+                // stub) has no node for Go to build: its name, as before.
+                const text = symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
+                if (text) writer.writeSymbol(text, symbol);
+                return;
+            }
+            // A host binder symbol carrying exportSymbol is the module-local
+            // symbol of an exported declaration (what the completion list's
+            // scope lookup returns). It resolves to the exported tsgo symbol;
+            // Go writes that declaration's local instead, as stock names it.
+            const local = rpcSym !== symbol && !!symbol.exportSymbol;
+            const written = project.checker.writeSymbol(rpcSym, mapHostEnclosingToTsgo(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind, local);
+            writeDisplayPartsOnto(writer, written);
         },
-        // Stock writeSignature → signatureToString(enclosing, flags, kind, writer,
-        // maximumLength, verbosityLevel, out). Map enclosing; pass kind so
-        // call-style is preserved (see signatureToString). Accept but do not
-        // invent truncation flags for maximumLength — VerbosityContext is (b).
         writeSignature(
             signature: any,
             enclosing?: any,
             flags?: number,
             kind?: any,
             writer?: any,
-            _maximumLength?: number,
-            _verbosityLevel?: number,
-            _out?: any,
+            maximumLength?: number,
+            verbosityLevel?: number,
+            out?: any,
         ): void {
             if (!signature || !writer) return;
             ensureProject();
-            const text = checkerProxyRef.signatureToString(signature, enclosing, flags, kind) ?? "";
-            if (text) writer.write?.(text);
+            const written = project.checker.writeSignature(signature, mapHostEnclosingToTsgo(enclosing), flags, kind, maximumLength, verbosityLevel);
+            writeDisplayPartsOnto(writer, written, out);
         },
         // tsgo has no symbolToString/getFullyQualifiedName RPC. Stock semantics
         // for the common LS consumers (renameInfo displayName/fullDisplayName,

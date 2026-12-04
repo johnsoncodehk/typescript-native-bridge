@@ -552,6 +552,9 @@ func (a *arena) encodeQuickinfoResponse(r *QuickinfoResponse) {
 			flags |= 2
 		}
 	}
+	if r.NoDocumentation {
+		flags |= 4
+	}
 	a.b(off+36, flags)
 	a.b(off+37, 0)
 	a.b(off+38, 0)
@@ -559,7 +562,8 @@ func (a *arena) encodeQuickinfoResponse(r *QuickinfoResponse) {
 	a.displayParts(off+40, r.DisplayParts)
 	// offset map (u32 unless noted):
 	//   0 kind / 4 kindModifiers / 8 start / 12 length / 16 displayString
-	//   20 documentation (ptr,count) / 28 tags (ptr,count) / 36 flags u8 / 37-39 pad
+	//   20 documentation (ptr,count) / 28 tags (ptr,count) / 36 flags u8 (1 has
+	//   canIncreaseVerbosityLevel, 2 its value, 4 noDocumentation) / 37-39 pad
 	//   40 displayParts (ptr,count)
 }
 

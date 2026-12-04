@@ -637,6 +637,7 @@ class ArenaClient {
         }
         const flags = v.getUint8(off + 36);
         if (flags & 1) d.canIncreaseVerbosityLevel = (flags & 2) !== 0;
+        if (flags & 4) d.noDocumentation = true;
         const displayParts = this.readDisplayParts(off + 40);
         if (displayParts) d.displayParts = displayParts;
         return d;
