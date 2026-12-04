@@ -43,6 +43,10 @@
  * its qualifier (`const x` where stock shows `const Ns.x`). The auto-import
  * probe also pins the entry's codeActions and source.
  *
+ *   T-IMPORTMETA tsgo's quickinfo on `import.meta` displays the ImportMeta
+ *           type's symbol (`interface ImportMeta`, pristine hover.go on 7.0.2
+ *           and typescript@next) where stock's display is empty with kind
+ *           interface. Display only, as T-ALIAS.
  * A registered key whose sides converged FAILS as stale so the list cannot
  * rot — when pristine tsgo converges with stock, the gate demands removal.
  *
@@ -60,10 +64,11 @@ const REASON = {
 	'T-ALIAS': 'T-ALIAS: tsgo alias display has no shorthand+import-line form (pristine tsgo reference)',
 	'T-PARAM': 'T-PARAM: tsgo does not surface @param tags on parameter quickinfo (pristine tsgo reference)',
 	'T-OVERLOAD': 'T-OVERLOAD: tsgo shows no overload count and a merged signature at a failing call (pristine tsgo reference)',
+	'T-IMPORTMETA': 'T-IMPORTMETA: tsgo displays import.meta as interface ImportMeta, stock as empty (pristine tsgo reference)',
 };
 // Fields a class may differ in; the rest of the body still compares.
 const DISPLAY_FIELDS = ['displayString', 'displayParts', 'symbolDisplayString'];
-const DISPLAY_ONLY = { [REASON['T-ALIAS']]: DISPLAY_FIELDS, [REASON['T-OVERLOAD']]: DISPLAY_FIELDS };
+const DISPLAY_ONLY = { [REASON['T-ALIAS']]: DISPLAY_FIELDS, [REASON['T-OVERLOAD']]: DISPLAY_FIELDS, [REASON['T-IMPORTMETA']]: DISPLAY_FIELDS };
 const KNOWN_DIVERGENCES = new Map([
 	// T-ALIAS — alias call display form
 	['quickinfo:a.ts:9:14:true:call usage', REASON['T-ALIAS']],
@@ -122,6 +127,7 @@ const msg = g.message;
 const café = 1;
 const afterCafé = café;
 switch (msg) { case "x": break; default: break; }
+import.meta;
 `;
 fs.writeFileSync(aTs, aSrc);
 fs.writeFileSync(bTs, bSrc);
@@ -190,6 +196,7 @@ const PROBES = [
 		[aTs, '= g.message', 11, 'message', 'accessor'], [aTs, 'useThing(thing)', 8, 'useThing', 'documented function'],
 		[aTs, 'useThing(thing)', 8, 'Greeter', 'class'], [aTs, 'useThing(thing)', 8, 'thing', 'imported const'], [bTs, 'makeThing("x")', 9, 'makeThing', 'local function']]
 		.map(([file, needle, at, entry, note]) => ({ file, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'] })),
+	{ file: aTs, needle: 'import.meta', at: 9, note: 'import.meta', cmds: ['quickinfo', 'quickinfo-full'], known: REASON['T-IMPORTMETA'] },
 	{ file: cTs, needle: 'makeThi;', at: 7, entry: 'makeThing', auto: true, note: 'details auto-import', cmds: ['completionEntryDetails'] },
 ];
 const CMDS = ['quickinfo', 'references', 'definitionAndBoundSpan'];
