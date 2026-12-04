@@ -74,7 +74,9 @@ if (process.argv[2] === '--child') {
 }
 
 function main() {
-	const libDir = path.resolve(process.argv[2] ?? path.join(path.dirname(self), '..', 'lib'));
+	// Real path: CI runs witnesses from a tools copy whose lib/ is a symlink into
+	// the repo, and the bundle reads its package.json relative to its own path.
+	const libDir = fs.realpathSync(process.argv[2] ?? path.join(path.dirname(self), '..', 'lib'));
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-build-info-version-'));
 	const ERR = 'export const x: number = "real";\n';
 	const OK = 'export const y: number = 1;\n';
