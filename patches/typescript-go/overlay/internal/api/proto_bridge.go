@@ -470,13 +470,14 @@ type TryGetThisTypeAtParams struct {
 	Container         NodeHandle `json:"container,omitempty"`
 }
 
-// IsValidPropertyAccessForCompletionsParams are parameters for isValidPropertyAccessForCompletions.
-type IsValidPropertyAccessForCompletionsParams struct {
+// AreValidPropertyAccessesForCompletionsParams are parameters for
+// areValidPropertyAccessesForCompletions: one verdict per symbol, in order.
+type AreValidPropertyAccessesForCompletionsParams struct {
 	Snapshot SnapshotID `json:"snapshot"`
 	Project  ProjectID  `json:"project"`
 	Location NodeHandle `json:"location"`
 	Type     TypeID     `json:"type"`
-	Symbol   SymbolID   `json:"symbol"`
+	Symbols  []SymbolID `json:"symbols"`
 }
 
 // IsPropertyAccessibleParams are parameters for isPropertyAccessible.
@@ -508,12 +509,13 @@ type GetContextualTypeForArgumentAtIndexParams struct {
 	ArgIndex int32      `json:"argIndex"`
 }
 
-// IsValidPropertyAccessParams are parameters for isValidPropertyAccess.
-type IsValidPropertyAccessParams struct {
-	Snapshot     SnapshotID `json:"snapshot"`
-	Project      ProjectID  `json:"project"`
-	Location     NodeHandle `json:"location"`
-	PropertyName string     `json:"propertyName"`
+// AreValidPropertyAccessesParams are parameters for areValidPropertyAccesses:
+// one verdict per property name, in order.
+type AreValidPropertyAccessesParams struct {
+	Snapshot      SnapshotID `json:"snapshot"`
+	Project       ProjectID  `json:"project"`
+	Location      NodeHandle `json:"location"`
+	PropertyNames []string   `json:"propertyNames"`
 }
 
 // GetCandidateSignaturesForStringLiteralCompletionsParams are parameters for
