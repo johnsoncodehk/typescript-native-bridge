@@ -191,6 +191,7 @@ type CompletionEntryDataResponse struct {
 	ExportName        string                     `json:"exportName,omitempty"`
 	FileName          string                     `json:"fileName,omitempty"`
 	ModuleSpecifier   string                     `json:"moduleSpecifier,omitempty"`
+	AmbientModuleName string                     `json:"ambientModuleName,omitempty"`
 	TnbCompletionData *TnbCompletionDataResponse `json:"tnbCompletionData,omitempty"`
 }
 
