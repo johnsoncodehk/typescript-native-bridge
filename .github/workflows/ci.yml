@@ -251,7 +251,11 @@ jobs:
         # checker passes on one pool lease their checkers in one step, the
         # `tsc --build` hang (overlay internal/project/zz_pass_lease_deadlock_test.go);
         # a deadlock fails as synctest's "all goroutines in bubble are blocked".
-        run: go test -count=1 -run '^TestWholeProgramPass' ./internal/project/
+        # TestQuickInfoForAPIStockDisplay: the bridge's quickinfo display parts
+        # equal stock's (overlay internal/ls/zz_quickinfo_display_test.go).
+        run: |
+          go test -count=1 -run '^TestWholeProgramPass' ./internal/project/
+          go test -count=1 -run '^TestQuickInfoForAPIStockDisplay$' ./internal/ls/
         working-directory: typescript-go
 
   volar-test:
