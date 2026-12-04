@@ -82,7 +82,8 @@ func (c *Checker) WriteType(t *Type, enclosingDeclaration *ast.Node, flags TypeF
 	if noTruncation {
 		combinedFlags |= nodebuilder.FlagsNoTruncation
 	}
-	nodeBuilder, p := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: t != c.unresolvedType})
+	nodeBuilder, p, done := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: t != c.unresolvedType})
+	defer done()
 	typeNode := nodeBuilder.TypeToTypeNode(t, enclosingDeclaration, combinedFlags, nodebuilder.InternalFlagsNone, nil)
 	StockDisplayNameSymbols(typeNode, p.IdToSymbol)
 	p.Write(typeNode, sourceFileOfEnclosing(enclosingDeclaration), writer, nil)
@@ -103,7 +104,8 @@ func (c *Checker) WriteSignature(signature *Signature, enclosingDeclaration *ast
 	default:
 		sigOutput = ast.KindCallSignature
 	}
-	nodeBuilder, p := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: true})
+	nodeBuilder, p, done := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: true})
+	defer done()
 	sig := nodeBuilder.SignatureToSignatureDeclaration(signature, sigOutput, enclosingDeclaration, toNodeBuilderFlags(flags)|nodebuilder.FlagsIgnoreErrors|nodebuilder.FlagsWriteTypeParametersInQualifiedName, nodebuilder.InternalFlagsNone, nil)
 	StockDisplayNameSymbols(sig, p.IdToSymbol)
 	p.Write(sig, sourceFileOfEnclosing(enclosingDeclaration), getTrailingSemicolonDeferringWriter(writer), nil)
@@ -131,7 +133,8 @@ func (c *Checker) WriteSymbol(symbol *ast.Symbol, enclosingDeclaration *ast.Node
 	if enclosingDeclaration != nil && enclosingDeclaration.Kind == ast.KindSourceFile {
 		options.NeverAsciiEscape = true
 	}
-	nodeBuilder, p := c.symbolPrintingNodeBuilder(nil, options)
+	nodeBuilder, p, done := c.symbolPrintingNodeBuilder(nil, options)
+	defer done()
 	var entity *ast.Node
 	if flags&SymbolFormatFlagsAllowAnyNodeKind != 0 {
 		entity = nodeBuilder.SymbolToNode(symbol, meaning, enclosingDeclaration, nodeFlags, internalNodeFlags, nil)
@@ -194,17 +197,26 @@ var (
 	StockParameterNameSymbol = &ast.Symbol{Name: "__stockParameterName"}
 )
 
-// symbolPrintingNodeBuilder returns a fresh node builder recording the symbol
-// of each identifier it creates, and a printer on its emit context that writes
-// those identifiers through the writer's WriteSymbol.
-func (c *Checker) symbolPrintingNodeBuilder(vc *VerbosityContext, options printer.PrinterOptions) (*NodeBuilder, *printer.Printer) {
+// symbolPrintingNodeBuilder returns the checker's reused node builder (the
+// one typeToString takes, so its allocations and module specifier cache carry
+// over between calls, as Strada's checker-wide node builder does) recording the
+// symbol of each identifier it creates into a map of this call, and a printer
+// on its emit context that writes those identifiers through the writer's
+// WriteSymbol. done restores the builder; call it after printing.
+func (c *Checker) symbolPrintingNodeBuilder(vc *VerbosityContext, options printer.PrinterOptions) (*NodeBuilder, *printer.Printer, func()) {
+	nodeBuilder, release := c.getNodeBuilder()
 	idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
-	nodeBuilder := c.getNodeBuilderEx(idToSymbol)
+	savedIdToSymbol, savedVerbosity := nodeBuilder.impl.idToSymbol, nodeBuilder.verbosity
+	nodeBuilder.impl.idToSymbol = idToSymbol
 	nodeBuilder.verbosity = vc
 	options.NewLine = core.NewLineKindLF
 	p := printer.NewPrinter(options, printer.PrintHandlers{}, nodeBuilder.EmitContext())
 	p.IdToSymbol = idToSymbol
-	return nodeBuilder, p
+	return nodeBuilder, p, func() {
+		nodeBuilder.impl.idToSymbol = savedIdToSymbol
+		nodeBuilder.verbosity = savedVerbosity
+		release()
+	}
 }
 
 func sourceFileOfEnclosing(enclosingDeclaration *ast.Node) *ast.SourceFile {
