@@ -15,6 +15,14 @@
  * program holds the file (ProjectService.getScriptInfoOfProgramFile), so
  * project load still creates none.
  *
+ * Opening the .d.ts took the same gap: the open found an orphan ScriptInfo
+ * and gave the file an inferred project of its own, whose program lacks the
+ * importers, so highlights and file references inside it lost main.ts; and
+ * the open ScriptInfo, its text never read while closed, answered positions
+ * through the ScriptVersionCache (navtree's module span ended at 3:34 where
+ * stock's ends at 4:1). The open now attaches the file first, text read, the
+ * state stock's program build leaves it in.
+ *
  * Once the request reached a project, two more gaps left the file's host
  * AST and what the request compared against it out of step. A first
  * implementation request inside the file answered []: the services took the
@@ -129,6 +137,21 @@ try {
 			check(command, failed(r) ?? read(r.body), expected);
 		});
 	}
+
+	// The client opens the .d.ts after the project loaded (VS Code F12 into a
+	// package): the file stays in the project that holds it.
+	await session('opened after load', async ({ send, open, check }) => {
+		await open('one/main.ts');
+		await open('node_modules/lib/dist/index.d.ts');
+		const info = await send('projectInfo', { file: LIB, needFileNameList: false });
+		check('projectInfo', failed(info) ?? rel(info.body.configFileName), 'one/tsconfig.json');
+		const hl = await send('documentHighlights', { ...thingDecl, filesToSearch: [LIB, path.join(root, 'one/main.ts')] });
+		check('documentHighlights', failed(hl) ?? hl.body.flatMap(f => f.highlightSpans.map(s => `${rel(f.file)}:${s.start.line}:${s.start.offset}:${s.kind}`)), ['node_modules/lib/dist/index.d.ts:2:25:writtenReference', 'one/main.ts:1:10:writtenReference', 'one/main.ts:3:18:reference']);
+		const fr = await send('fileReferences', { file: LIB });
+		check('fileReferences', failed(fr) ?? fr.body.refs.map(loc), ['one/main.ts:1:29']);
+		const nav = await send('navtree', { file: LIB });
+		check('navtree module span', failed(nav) ?? nav.body.spans.map(s => `${s.start.line}:${s.start.offset}-${s.end.line}:${s.end.offset}`), ['1:1-4:1']);
+	});
 
 	// Two projects hold the file: each one's program attaches it, and the
 	// default project is the one stock picks (the first to load).
