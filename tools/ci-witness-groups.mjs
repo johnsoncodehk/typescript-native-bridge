@@ -49,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 102;
+const TOTAL = 103;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -201,6 +201,7 @@ const groups = [
 			'triage-importclause-nil-symbol', // ~0s (issue #71)
 			'triage-empty-tuple-basetypes', // ~2s (issue #73)
 			'triage-empty-file-position', // ~2s (issue #72)
+			'triage-ls-declaration-identity', // ~3s (plain language service references/implementations)
 			'triage-case-sensitive-volume', // ~15s (issue #84)
 			'triage-deep-relation-cache', // ~3s (issue #77)
 			'triage-extra-extension-dts', // ~5s (issue #63)
