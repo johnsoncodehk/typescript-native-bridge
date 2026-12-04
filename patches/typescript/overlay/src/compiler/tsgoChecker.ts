@@ -1313,11 +1313,13 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let missingDirectories = new Set<Path>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
-    // (Go clones the program and keeps what the build looked up): an equal
-    // answer leaves the watchers as they are, since computing them costs a
-    // stat per looked-up file (~35 ms per update on 1,700 lookups).
+    // (Go clones the program and keeps what the build looked up): Go answers
+    // the key of the locations, and an answer under the key the watchers were
+    // computed from carries nothing and leaves them as they are — computing
+    // them costs a stat per looked-up file (~35 ms per update on 1,700
+    // lookups), sending them ~2 ms.
     let readProject: any;
-    let readLocations: { files: readonly string[]; missingDirectories: readonly string[]; } | undefined;
+    let readKey: string | undefined;
     const isUnderMissingDirectory = (path: Path): boolean => {
         for (let p = path; ; p = ts.getDirectoryPath(p)) {
             if (missingDirectories.has(p)) return true;
@@ -1336,9 +1338,9 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             const project = _projectCache.get(configFilePath)!;
             if (project === readProject) return;
             readProject = project;
-            const locations = project.program.getLookupLocations();
-            if (readLocations && ts.arrayIsEqualTo(locations.files, readLocations.files) && ts.arrayIsEqualTo(locations.missingDirectories, readLocations.missingDirectories)) return;
-            readLocations = locations;
+            const locations = project.program.getLookupLocations(readKey);
+            if (!locations) return;
+            readKey = locations.key;
             files = new Set(locations.files.map((f: string) => host.toPath(wireFileNameToHost(f))));
             missingDirectories = new Set(locations.missingDirectories.map((d: string) => host.toPath(wireFileNameToHost(d))));
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
