@@ -75,13 +75,17 @@ interface TnbProgramContext {
     /** useSourceOfProjectReferenceRedirect: the createProgram host's opt-in, read like stock's program.ts. */
     overlayHostCtx: { host: any; options: any; configFilePath: string; useSourceOfProjectReferenceRedirect: boolean };
     pendingOverlays?: any[];
+    /** Synced overlays the collect found the host no longer serves
+     * (planOverlayPush) — forwarded as updateSnapshot closeFiles. */
+    pendingOverlayCloses?: string[];
     pendingExtraFileExtensions?: any[];
     /** Root files the host computed but the tsconfig expansion may miss (LS getScriptFileNames shims, glint readDirectory extras) — forwarded as updateSnapshot additionalFiles. */
     pendingAdditionalFiles?: string[];
     /** Externally-changed disk files drained from _pendingExternalChangePaths by
-     * the overlay collect — forwarded as updateSnapshot fileChanges.changed so
-     * Go drops its frozen first-read disk view and re-reads (issue #49). */
-    pendingExternalChanged?: string[];
+     * the overlay collect — forwarded as updateSnapshot fileChanges so Go drops
+     * its frozen first-read disk view and re-reads, or forgets a deleted file
+     * (issue #49). */
+    pendingExternalChanges?: DiskFileChanges;
     pendingReferencedProjects?: string[];
     /** Set for a direct createProgram (no language service): stock re-reads
      * disk for every such program, so its files are disk-stamped
@@ -803,9 +807,11 @@ type SteadySyncParams = {
     additionalFiles?: string[];
 };
 /** The one-shot half: consumed by the send that carries it. */
+/** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
+type DiskFileChanges = { changed?: string[]; deleted?: string[] };
 type SyncDelta = {
     openFilesWithContent?: any[];
-    fileChanges?: { changed: string[] };
+    fileChanges?: DiskFileChanges;
     closeFiles?: string[];
     closeProjects?: string[];
     prefetchDiagnostics?: boolean;
@@ -926,9 +932,12 @@ function tnbProgramInfo(configFilePath: string, proj: any): TnbProgramInfo {
 }
 
 /**
- * Initialize the shared bridge session once per process. Sets _tsgoUseCaseSensitive
- * from bridge initialize() — the authoritative source, because tsgo keys fileInfos
- * with this rule. Must run before any SourceFile path is canonicalized.
+ * Initialize the shared bridge session once per process. The session's case
+ * rule is the host's — stock sys.ts's probe of the bundle's own __filename —
+ * handed to Go at creation (Go's own probe reads the node executable, which
+ * can sit on a differently-cased volume: issue #84). _tsgoUseCaseSensitive is
+ * read back from bridge initialize(), because tsgo keys fileInfos with the
+ * rule it holds. Must run before any SourceFile path is canonicalized.
  */
 function ensureBridgeSession(): void {
     const proc = tnbBridgeProcessState();
@@ -938,7 +947,7 @@ function ensureBridgeSession(): void {
     }
     loadBridgeDeps();
     const cwd = process.cwd();
-    _client = new BridgeClient(cwd, _bridgeFns);
+    _client = new BridgeClient(cwd, ts.sys.useCaseSensitiveFileNames, _bridgeFns);
     const init = _client.apiRequest("initialize", null) || {};
     if (!_tnbDebugAnnounced) {
         _tnbDebugAnnounced = true;
@@ -1077,12 +1086,15 @@ const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: num
  * #49). Every signal source — a moved disk stamp (direct createProgram, see
  * _diskStampByFile), a host read diverging from disk at materialization,
  * tsserver ScriptInfo reloadForOpen/reloadWithFileText/editContent,
- * ProjectService.onSourceFileChanged — feeds this set and nothing else;
+ * ProjectService.onSourceFileChanged, a watch program's per-file
+ * onSourceFileChange (issue #87: typescript-estree fires it for the linted
+ * in-memory buffer) — feeds this set and nothing else;
  * drainExternalFileChanges is the single choke that decides the transport:
  * host text diverging from disk rides the normal overlay push, host text
  * equal to CURRENT disk becomes updateSnapshot fileChanges.changed (Go's
  * SnapshotFS froze the FIRST disk read, so "same as disk" is not "same as Go
- * saw" — the changed entry drops the frozen entry and Go re-reads).
+ * saw" — the changed entry drops the frozen entry and Go re-reads), and a
+ * file gone from disk becomes fileChanges.deleted.
  * Process-global: it mirrors the shared tsgo session's disk view.
  */
 const _pendingExternalChangePaths: Set<string> = tnbBridgeProcessState().pendingExternalChangePaths ??= new Set();
@@ -1101,16 +1113,13 @@ export function tnbNoteExternalFileChange(fileName: string): void {
  * createTsgoProgram collect, and pushHostOverlayToTsgo for a reused thin
  * program — tsserver's steady state (issue #74: __tnbIsProgramUptoDate keeps
  * the program across updateOpen/reload, so the collect never reruns and a
- * host==disk rewrite would otherwise never reach Go). `changed` is the
- * host==disk wire list; files with a synced overlay are excluded (the overlay
- * already supersedes disk in Go's reads), as are gone-from-disk files (their
- * rootNames/params churn drives a real snapshot on its own).
+ * host==disk rewrite would otherwise never reach Go). The disk half of the
+ * rule is diskFileChanges.
  */
-function drainExternalFileChanges(): { drained: Set<string>; changed: string[] | undefined; } | undefined {
+function drainExternalFileChanges(): { drained: Set<string>; fileChanges: DiskFileChanges | undefined; } | undefined {
     if (_pendingExternalChangePaths.size === 0) return undefined;
     const drained = new Set(_pendingExternalChangePaths);
     _pendingExternalChangePaths.clear();
-    let changed: string[] | undefined;
     for (const f of drained) {
         // An externally-rewritten stable-path file (node_modules/lib .d.ts)
         // must not keep serving the process-global bound AST: a
@@ -1118,20 +1127,39 @@ function drainExternalFileChanges(): { drained: Set<string>; changed: string[] |
         // matches the stable version check forever, so evict the entry and
         // the next materialization re-reads host/disk like Go does.
         if (isStableHostSfPath(f)) _hostSfStableGlobal.delete(f);
-        if (fileExistsOnDisk(f) && !_syncedOverlayContentByFile.has(f)) (changed ??= []).push(f);
     }
-    return { drained, changed };
+    return { drained, fileChanges: diskFileChanges(drained) };
+}
+
+/**
+ * The wire form of external-change signals on disk files: `changed` for a file
+ * still on disk, `deleted` for one gone — Go's SnapshotFS keeps serving its
+ * frozen read of a deleted file until told, so the importer resolves it and
+ * the deletion stays invisible (stock re-reads and reports TS2307). Files with
+ * a synced overlay are excluded: the overlay supersedes disk in Go's reads,
+ * and whether the host still serves the file is planOverlayPush's call.
+ */
+function diskFileChanges(files: Iterable<string>): DiskFileChanges | undefined {
+    let changed: string[] | undefined;
+    let deleted: string[] | undefined;
+    for (const f of files) {
+        if (_syncedOverlayContentByFile.has(f)) continue;
+        if (nodeFs().existsSync(f)) (changed ??= []).push(f);
+        else (deleted ??= []).push(f);
+    }
+    if (!changed && !deleted) return undefined;
+    return { ...(changed ? { changed } : {}), ...(deleted ? { deleted } : {}) };
 }
 
 /**
  * Disk stamp per file Go serves from disk, as of the last time Go's view of it
- * was (re)established. A direct createProgram (CompilerHost, watch host) gets
- * no change signal a program could consume — stock simply re-reads disk
+ * was (re)established. A direct createProgram (CompilerHost, watch host) may
+ * get no change signal a program could consume — stock simply re-reads disk
  * there — so every such program creation re-stamps its files, and a moved
- * stamp is an external-change signal like any other: it enters
- * _pendingExternalChangePaths, so the drain still decides overlay vs
- * fileChanges.changed (a host serving unsaved text over a rewritten file must
- * win over disk); files first listed by Go take the same rule in
+ * stamp (a deleted file's included) is an external-change signal like any
+ * other: it enters _pendingExternalChangePaths, so the drain still decides
+ * overlay vs fileChanges (a host serving unsaved text over a rewritten file
+ * must win over disk); files first listed by Go take the same rule in
  * ensureProject's late pass. A language service's programs are not stamped:
  * Go must see what the host's snapshots serve, which moves with the host's own version
  * events (tnbNoteExternalFileChange), not with disk.
@@ -1159,7 +1187,9 @@ function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): str
         if (isBundledLibPath(f) || _syncedOverlayContentByFile.has(f)) continue;
         const st = fs.statSync(f, { throwIfNoEntry: false });
         if (!st) {
-            _diskStampByFile.delete(f);
+            // A stamped file gone from disk moved too: Go still serves the
+            // read it froze.
+            if (_diskStampByFile.delete(f)) changed.push(f);
             continue;
         }
         const stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
@@ -1221,9 +1251,16 @@ function forgetSyncedOverlay(fileName: string): void {
 	_pendingOverlayEditsByFile.delete(fileName);
 }
 
-/** The per-file overlay rule every sync site shares. Returns the wire entry
- * (undefined = Go already holds the host text) and whether host text
- * diverges from disk (or disk lacks the file).
+/** The per-file overlay rule every sync site shares. Takes the host's answer
+ * for the file (undefined = the host serves nothing) and returns the wire
+ * entry (undefined = Go already holds the host text), whether host text
+ * diverges from disk (or disk lacks the file), and whether Go must close the
+ * file's overlay.
+ * - Gone from the host after a prior overlay (a deleted .vue under watch):
+ *   close it, and the mirror forgets the file. The overlay opened the file
+ *   API-side, and an open file stays a program root with that text however
+ *   the host's root set churns — the importer kept resolving it, where
+ *   stock's program, built from host.getSourceFile, reports TS2307.
  * - Diverging: nothing when the mirror already equals the host text; an
  *   `{edits, baseVersion}` delta when splicing the recorded host edits into
  *   the synced base reproduces it (plain TS only — .vue-class virtual TS is
@@ -1234,21 +1271,27 @@ function forgetSyncedOverlay(fileName: string): void {
  *   the first disk read; that case rides fileChanges.changed via the #49
  *   pending set, not this rule.
  * Consumes the file's pending edits either way. */
-function planOverlayPush(fileName: string, hostText: string, scriptKind: number): { entry: any | undefined; diverges: boolean } {
+function planOverlayPush(fileName: string, host: { text: string; scriptKind: number } | undefined): { entry: any | undefined; diverges: boolean; close: boolean } {
 	const synced = _syncedOverlayContentByFile.get(fileName);
-	if (!shouldSendHostOverlay(fileName, hostText)) {
-		if (synced === undefined) return { entry: undefined, diverges: false };
+	if (!host) {
+		if (synced === undefined) return { entry: undefined, diverges: false, close: false };
 		forgetSyncedOverlay(fileName);
-		return { entry: synced === hostText ? undefined : { fileName, content: hostText, scriptKind }, diverges: false };
+		return { entry: undefined, diverges: false, close: true };
+	}
+	const { text: hostText, scriptKind } = host;
+	if (!shouldSendHostOverlay(fileName, hostText)) {
+		if (synced === undefined) return { entry: undefined, diverges: false, close: false };
+		forgetSyncedOverlay(fileName);
+		return { entry: synced === hostText ? undefined : { fileName, content: hostText, scriptKind }, diverges: false, close: false };
 	}
 	const pendingEdits = _pendingOverlayEditsByFile.get(fileName);
 	_pendingOverlayEditsByFile.delete(fileName);
-	if (synced === hostText) return { entry: undefined, diverges: true };
+	if (synced === hostText) return { entry: undefined, diverges: true, close: false };
 	if (synced !== undefined && pendingEdits?.length && !isExtraExtensionFileName(fileName)
 		&& applyOverlayEdits(synced, pendingEdits) === hostText) {
-		return { entry: { fileName, content: "", scriptKind, edits: pendingEdits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, diverges: true };
+		return { entry: { fileName, content: "", scriptKind, edits: pendingEdits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, diverges: true, close: false };
 	}
-	return { entry: { fileName, content: hostText, scriptKind }, diverges: true };
+	return { entry: { fileName, content: hostText, scriptKind }, diverges: true, close: false };
 }
 
 /** overlay.sync trace line for a send batch (witness + perf A/B read this). */
@@ -1298,9 +1341,10 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 // Overlay-path cache: only files missing on disk are fed to tsgo as overlays
 // (typically Volar virtual documents).
 const _overlayDiskExistsCache = new Map<string, boolean>();
-// Set once by ensureBridgeSession() from bridge initialize() — the authoritative
-// source, because tsgo keys fileInfos with this rule. ensureBridgeSession() runs
-// at createTsgoProgram entry, before any SourceFile path is canonicalized.
+// Set once by ensureBridgeSession() from bridge initialize() — the rule tsgo
+// keys fileInfos with, which is the host's sys.useCaseSensitiveFileNames handed
+// to the session at creation. ensureBridgeSession() runs at createTsgoProgram
+// entry, before any SourceFile path is canonicalized.
 let _tsgoUseCaseSensitive = true;
 // tsgo engine version from bridge initialize(). .tsbuildinfo files are emitted
 // by tsgo and stamped with this version (not ts.version), so buildinfo
@@ -5770,6 +5814,15 @@ export function createTsgoProgram(
     // file on every watch generation instead of serving light stubs
     // (issue #11).
     const hostContentByFile = new Map<string, { text: string; scriptKind: number; fromHost?: boolean }>();
+    // An overlay an earlier generation pushed and this collect found unchanged
+    // gets no hostContentByFile entry (planOverlayPush returns no wire entry),
+    // yet it is still the file's text in Go — and the text stock's program
+    // holds, since stock keeps the SourceFile its host produced at creation.
+    // A later host or disk read instead serves an extra-extension file's raw
+    // source (the .vue SFC, not its virtual TS), or the empty file an
+    // in-progress save leaves, which drops the file to the RemoteSourceFile
+    // fallback that Volar's fillSourceFileText cannot write to (issue #88).
+    const syncedOverlayTextOf = (hostFileName: string): string | undefined => _syncedOverlayContentByFile.get(hostFileName);
 
     // Collect host file content for tsgo overlays — makes the fork host the
     // single source of truth. Uses getSourceFile when present (vue-tsc / Volar
@@ -5794,9 +5847,10 @@ export function createTsgoProgram(
     }
     // Drained external-change signals (issue #49) — declared outside the
     // collect block: the walk bypasses contentCanDiverge on these paths and
-    // ensureProject forwards externalChanged as fileChanges.changed.
+    // ensureProject forwards externalChanges as fileChanges.
     let pendingExternalSet: Set<string> | undefined;
-    let externalChanged: string[] | undefined;
+    let externalChanges: DiskFileChanges | undefined;
+    const overlayCloses: string[] = [];
     {
         for (const fn of rootNames) {
             if (typeof fn === "string") names.add(fn);
@@ -5832,7 +5886,7 @@ export function createTsgoProgram(
         // eviction is the only host-SF invalidation this site needs.
         const external = drainExternalFileChanges();
         pendingExternalSet = external?.drained;
-        externalChanged = external?.changed;
+        externalChanges = external?.fileChanges;
         // Skip the whole collect when host content provably cannot diverge
         // anywhere: no snapshot/LS host, no projectService, no extra-extension
         // or disk-absent file, no still-synced overlay, no external-change
@@ -5870,16 +5924,16 @@ export function createTsgoProgram(
             // eslint repro rewrites a .md-adjacent .ts through the plain-disk path).
             if (!pendingExternalSet?.has(resolvedFn) && !contentCanDiverge(fn, resolvedFn)) continue;
             const content = getHostScriptContentForOverlay(resolvedFn, options, host);
-            if (!content) continue;
             // Only true overlays (content differs from disk — Volar virtual
             // .vue TS, unsaved edits) are retained and pushed. No AST parse
             // here: the parse is lazy (getLanguageServiceSourceFile re-parses
             // from the same host snapshot on first access), so program
             // creation pays text only, not one JS AST per virtual file (B-1).
             // Pure disk lint skips this and uses tsgo-backed single-parse.
-            const { entry, diverges } = planOverlayPush(resolvedFn, content.text, content.scriptKind);
+            const { entry, diverges, close } = planOverlayPush(resolvedFn, content);
+            if (close) overlayCloses.push(resolvedFn);
             if (!entry) continue;
-            if (diverges) hostContentByFile.set(resolvedFn, content);
+            if (diverges) hostContentByFile.set(resolvedFn, content!);
             overlays.push(entry);
             }
         }
@@ -5887,10 +5941,11 @@ export function createTsgoProgram(
     const preferHostSourceFiles = overlays.length > 0
         || !!(lsHost as any)?.projectService;
     programCtx.pendingOverlays = overlays.length > 0 ? overlays : undefined;
-    // #49: host==disk external rewrites ride the next updateSnapshot as
-    // fileChanges.changed (consumed in ensureProject); undefined when nothing
-    // was pending or the drained paths were dropped (deleted / synced overlay).
-    programCtx.pendingExternalChanged = externalChanged;
+    programCtx.pendingOverlayCloses = overlayCloses.length > 0 ? overlayCloses : undefined;
+    // #49: host==disk external rewrites and deletions ride the next
+    // updateSnapshot as fileChanges (consumed in ensureProject); undefined
+    // when nothing was pending or every drained path holds a synced overlay.
+    programCtx.pendingExternalChanges = externalChanges;
     programCtx.pendingExtraFileExtensions = collectExtraFileExtensions(names, options);
     // Host-computed root set (rootNames + LS getScriptFileNames) — tsgo's
     // config expansion may miss entries (injected shim d.ts, readDirectory
@@ -6242,9 +6297,9 @@ export function createTsgoProgram(
         }
 
         if (!hasSnapshot) {
-            const disk = ls?.readFile?.(hostFileName);
-            if (typeof disk === "string" && disk.length) {
-                const sf = createSourceFile(hostFileName, disk, hostSourceFileOptions(options.target ?? 99), /*setParentNodes*/ true, inferScriptKind(hostFileName));
+            const text = syncedOverlayTextOf(hostFileName) ?? ls?.readFile?.(hostFileName);
+            if (typeof text === "string" && text.length) {
+                const sf = createSourceFile(hostFileName, text, hostSourceFileOptions(options.target ?? 99), /*setParentNodes*/ true, inferScriptKind(hostFileName));
                 return attachHostSourceFileMetadata(sf, hostFileName);
             }
         }
@@ -6361,7 +6416,7 @@ export function createTsgoProgram(
                 hostText = snap.getText(0, snap.getLength());
             }
             else {
-                const cachedText = hostContentByFile.get(hostFileName)?.text;
+                const cachedText = hostContentByFile.get(hostFileName)?.text ?? syncedOverlayTextOf(hostFileName);
                 if (cachedText !== undefined) {
                     hostText = cachedText;
                 }
@@ -6376,6 +6431,9 @@ export function createTsgoProgram(
             // and self-read text are same-as-disk by construction, so pure
             // disk hosts pay nothing here. Divergence must re-run the walk's
             // overlay compare even when contentCanDiverge skips this file.
+            // This program already synced, so the signal reaches Go at the
+            // NEXT creation's drain; a host that announces its change (a
+            // watch program's onSourceFileChange, #87) reaches this one's.
             if (hostTextFromHostRead && hostText !== readDiskTextForOverlayCompare(hostFileName)) {
                 tnbNoteExternalFileChange(hostFileName);
             }
@@ -6474,7 +6532,7 @@ export function createTsgoProgram(
         const hostFileName = resolveHostFileName(fileName, host);
         if (diagnosticSfCache.has(hostFileName)) return diagnosticSfCache.get(hostFileName);
         const hostContent = hostContentByFile.get(fileName) ?? hostContentByFile.get(hostFileName);
-        const text = hostContent?.text ?? host?.readFile?.(fileName) ?? "";
+        const text = hostContent?.text ?? syncedOverlayTextOf(hostFileName) ?? host?.readFile?.(fileName) ?? "";
         const scriptKind = hostContent?.scriptKind ?? inferScriptKind(hostFileName);
         const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
@@ -8411,12 +8469,14 @@ export function createTsgoChecker(program: any): any {
         }
 
         // #49: files the host told us were rewritten on disk (or where a
-        // host read diverged from disk at materialization). They are NOT
-        // pushed as overlays — host text == disk text — instead Go re-reads
-        // them via fileChanges.changed (its disk-file cache entry is marked
-        // needsReload). One-shot per collect; not persisted per config.
-        const externalChanged = programCtx?.pendingExternalChanged;
-        if (programCtx) programCtx.pendingExternalChanged = undefined;
+        // host read diverged from disk at materialization), or deleted. They
+        // are NOT pushed as overlays — host text == disk text — instead Go
+        // re-reads or forgets them via fileChanges (its disk-file cache entry
+        // is marked needsReload). One-shot per collect; not persisted per
+        // config.
+        const externalChanges = programCtx?.pendingExternalChanges;
+        const overlayCloses = programCtx?.pendingOverlayCloses;
+        if (programCtx) programCtx.pendingExternalChanges = programCtx.pendingOverlayCloses = undefined;
 
         const syncHost = hostForOverlaySyncLocal();
         const openFiles = syncHost ? collectTsgoOpenFileNames(syncHost) : [];
@@ -8455,11 +8515,12 @@ export function createTsgoChecker(program: any): any {
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
         const steady = steadySyncParams(configFilePath!, options, !!programCtx?.overlayHostCtx.useSourceOfProjectReferenceRedirect, openFiles);
+        const closeFiles = [...closedTabs ?? [], ...overlayCloses ?? [], ...buildClose.closeParams?.closeFiles ?? []];
         const synced = syncSnapshot(configFilePath!, steady, {
             openFilesWithContent,
-            ...(externalChanged?.length ? { fileChanges: { changed: externalChanged } } : {}),
-            ...(closedTabs?.length ? { closeFiles: closedTabs } : {}),
+            ...(externalChanges ? { fileChanges: externalChanges } : {}),
             ...buildClose.closeParams,
+            ...(closeFiles.length ? { closeFiles } : {}),
             prefetchDiagnostics,
         });
         if (programCtx) programCtx.pendingReferencedProjects = undefined;
@@ -8474,11 +8535,13 @@ export function createTsgoChecker(program: any): any {
         // virtual TS for a cross-project ../other/foo.vue) and, for a direct
         // createProgram, files whose disk stamp moved (the drain's re-compare,
         // so host text over a rewritten file wins) or that hold a synced
-        // overlay (so a host back at disk releases it). A language service's
+        // overlay (so a host back at disk releases it, and a host that no
+        // longer serves the file — deleted — closes it). A language service's
         // own sync owns its overlays — and its getSourceFile would re-enter
         // the program under construction.
         {
             const lateOverlays: any[] = [];
+            const lateCloses: string[] = [];
             // names are host-form already (decode-boundary normalized in
             // tsgoSourceFileNames) — no per-entry re-normalization here.
             const programNames = tsgoSourceFileNames(configFilePath!, project).names;
@@ -8492,16 +8555,17 @@ export function createTsgoChecker(program: any): any {
                 const redecide = !!stampPass && !collected?.has(hostFileName) && (synced || lateStampMoved.has(hostFileName));
                 if (!redecide && (synced || !isExtraExtensionFileName(hostFileName))) continue;
                 const content = getHostScriptContent(syncHost ?? programCtx?.overlayHostCtx?.host, hostFileName, options);
-                if (!content?.fromHost) continue;
-                const { entry } = planOverlayPush(hostFileName, content.text, content.scriptKind);
+                if (content && !content.fromHost) continue;
+                const { entry, close } = planOverlayPush(hostFileName, content);
                 if (entry) lateOverlays.push(entry);
+                if (close) lateCloses.push(hostFileName);
             }
             const lateOverlaid = new Set(lateOverlays.map(f => f.fileName));
-            const lateChanged = lateDiskChanged.filter(f => !lateOverlaid.has(f));
+            const lateChanges = diskFileChanges(lateDiskChanged.filter(f => !lateOverlaid.has(f)));
             // Go already read these for this snapshot, past the drain — the
             // drain's stable-SF eviction is repeated here.
             for (const f of lateDiskChanged) if (isStableHostSfPath(f)) _hostSfStableGlobal.delete(f);
-            if (lateOverlays.length > 0 || lateChanged.length > 0) {
+            if (lateOverlays.length > 0 || lateChanges || lateCloses.length > 0) {
                 // This push supersedes the snapshot that carried the
                 // build-mode prefetch, and Go cancels a superseded
                 // snapshot's in-flight pass — re-request it here so the
@@ -8510,7 +8574,8 @@ export function createTsgoChecker(program: any): any {
                 // of running synchronously inside getGlobalDiagnostics.
                 const late = syncSnapshot(configFilePath!, steady, {
                     openFilesWithContent: lateOverlays,
-                    ...(lateChanged.length ? { fileChanges: { changed: lateChanged } } : {}),
+                    ...(lateChanges ? { fileChanges: lateChanges } : {}),
+                    ...(lateCloses.length ? { closeFiles: lateCloses } : {}),
                     prefetchDiagnostics,
                 });
                 project = late.project;
@@ -8875,20 +8940,21 @@ export function createTsgoChecker(program: any): any {
 
         // Drained before the walk so the synced-overlay exclusion sees the
         // mirror the walk is about to reconcile — the same order as the collect.
-        const externalChanged = drainExternalFileChanges()?.changed;
+        const externalChanges = drainExternalFileChanges()?.fileChanges;
         const openFiles = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
         const openFilesWithContent: any[] = [];
+        const closeFiles: string[] = [];
         for (const hostFileName of openFiles) {
             if (!isOverlayCandidatePath(hostFileName)) continue;
-            const content = getHostScriptContent(syncHost, hostFileName, ctx.options);
-            if (!content) continue;
-            const { entry } = planOverlayPush(hostFileName, content.text, content.scriptKind);
+            const { entry, close } = planOverlayPush(hostFileName, getHostScriptContent(syncHost, hostFileName, ctx.options));
             if (entry) openFilesWithContent.push(entry);
+            if (close) closeFiles.push(hostFileName);
         }
-        if (!openFiles.length && !openFilesWithContent.length && !externalChanged) return;
+        if (!openFiles.length && !openFilesWithContent.length && !externalChanges && !closeFiles.length) return;
         const { project: refreshed, snapshot } = syncSnapshot(ctx.configFilePath, steadySyncParams(ctx.configFilePath, ctx.options, ctx.useSourceOfProjectReferenceRedirect, openFiles), {
             openFilesWithContent,
-            ...(externalChanged ? { fileChanges: { changed: externalChanged } } : {}),
+            ...(externalChanges ? { fileChanges: externalChanges } : {}),
+            ...(closeFiles.length ? { closeFiles } : {}),
         });
         if (!snapshot) return;
         project = refreshed;
@@ -8899,7 +8965,7 @@ export function createTsgoChecker(program: any): any {
         _projectCache.set(ctx.configFilePath, refreshed);
         _currentProjectRef.project = refreshed;
         installTsgoBackedSourceFileLoader(() => project);
-        for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...(externalChanged ?? [])]) {
+        for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...externalChanges?.changed ?? [], ...externalChanges?.deleted ?? [], ...closeFiles]) {
             tsgoSfCache.delete(fileName);
             nodeIndexCache.delete(fileName);
             nodeAtPosCache.delete(fileName);

@@ -67,7 +67,7 @@ export type TnbBridgeProcessState = {
     pendingOverlayEditsByFile?: Map<string, { start: number; deleteLength: number; insertText: string }[]>;
     /** Files an external-change signal fired on since the last overlay
      * collect (see _pendingExternalChangePaths) — the collect drains this into
-     * updateSnapshot fileChanges.changed / overlay pushes (issue #49). */
+     * updateSnapshot fileChanges.changed/deleted / overlay pushes (issue #49). */
     pendingExternalChangePaths?: Set<string>;
     /** Disk stamp per file Go serves from disk, for direct createProgram
      * programs (see _diskStampByFile). */
