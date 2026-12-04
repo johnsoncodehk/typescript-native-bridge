@@ -1781,7 +1781,7 @@ function fileExistsOnDisk(fileName: string): boolean {
 function collectTsgoOpenFileNames(syncHost: any, extra?: Iterable<string>): string[] {
     const names = new Set<string>();
     const add = (fn: string) => {
-        if (typeof fn === "string" && fn.length) names.add(resolveHostFileName(fn, syncHost));
+        if (typeof fn === "string" && fn.length) names.add(resolveHostFileNameMemoized(fn, syncHost));
     };
     // Extra (query-requested) names go LAST: hoisting them first makes the
     // collected order depend on the query target, which alternates the
@@ -7068,10 +7068,22 @@ export function createTsgoProgram(
     // consults this instead of materializing each SourceFile to inspect
     // fileIncludeReasons, which the thin program does not track).
     let rootPathSetCache: Set<string> | undefined;
+    // A host with no root source of its own (no getScriptFileNames, no
+    // projectService: a CompilerHost, a watch program's) gives the program's
+    // rootNames, fixed for the program's life — a root added is a new
+    // program — so its root names are collected once. watch.getProgram()
+    // compares them with the host's on every call (isProgramUptoDate), and
+    // typescript-estree calls it for every linted file.
+    let fixedRootFileNames: string[] | undefined;
+    const getRootFileNames = (): string[] => {
+        const lsHost = programCtx.lsHost;
+        if (lsHost?.getScriptFileNames || lsHost?.projectService) return collectTsgoOpenFileNames(lsHost, rootNames as string[]);
+        return fixedRootFileNames ??= collectTsgoOpenFileNames(lsHost, rootNames as string[]);
+    };
     const isRootFilePath = (path: any): boolean => {
         if (!rootPathSetCache) {
             rootPathSetCache = new Set();
-            for (const fn of collectTsgoOpenFileNames(programCtx.lsHost, rootNames as string[])) {
+            for (const fn of getRootFileNames()) {
                 rootPathSetCache.add(canonicalSourceFilePath(fn));
             }
         }
@@ -7241,7 +7253,7 @@ export function createTsgoProgram(
                 if (key.startsWith(prefix)) sfCache.delete(key);
             }
         },
-        getRootFileNames: () => collectTsgoOpenFileNames(programCtx.lsHost, rootNames as string[]),
+        getRootFileNames,
         getCompilerOptions: () => options,
         getSourceFileNames,
         getSourceFile: (fileName: string) => {

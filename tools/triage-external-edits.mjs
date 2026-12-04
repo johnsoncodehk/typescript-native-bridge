@@ -716,6 +716,13 @@ const created = (p) => { for (const [d, cb, recursive] of dirWatchers) if (p.sta
 fs.writeFileSync(data, '{ "x": 1 }');
 created(data);
 stage('created-import');
+// A root added: a new program, whose root names are its own (a watch host's
+// are collected once per program), so the next idle call keeps it.
+const extra = path.join(dir, 'src', 'extra.ts');
+fs.writeFileSync(extra, 'export const extra: number = 1;\\n');
+created(extra);
+stage('created-root');
+stage('idle-after-root');
 fs.writeFileSync(a, "export const a: number = 'x';\\n");
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, new Date());
 stage('edit');
@@ -739,14 +746,14 @@ function runWatchreuseCase() {
 	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
 	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
 	const tnb = parse(outTnb), stock = parse(outStock);
-	const expected = { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt",2307,2307]', edit: '["rebuilt",2307,2307,2322]', 'created-outside-import': '["rebuilt",2307,2322]', 'installed-package': '["rebuilt",2322]' };
+	const expected = { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt",2307,2307]', 'created-root': '["rebuilt",2307,2307]', 'idle-after-root': '["kept"]', edit: '["rebuilt",2307,2307,2322]', 'created-outside-import': '["rebuilt",2307,2322]', 'installed-package': '["rebuilt",2322]' };
 	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
 		return fail('watchreuse', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
 	}
 	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
 		return fail('watchreuse', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 	}
-	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import, an edit, a created import outside the config directory and an installed package, stock-identical)');
+	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import, a created root (and keeps the new program idle), an edit, a created import outside the config directory and an installed package, stock-identical)');
 	return true;
 }
 
