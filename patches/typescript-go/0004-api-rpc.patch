@@ -1,8 +1,8 @@
 diff --git a/internal/api/proto.go b/internal/api/proto.go
-index 0917c385d6..b2c40e7440 100644
+index 0917c385d6..866f64943f 100644
 --- a/internal/api/proto.go
 +++ b/internal/api/proto.go
-@@ -67,37 +67,81 @@ const (
+@@ -67,37 +67,82 @@ const (
  	// the connection itself and is not recorded.
  	MethodResetServerTiming Method = "resetServerTiming"
  
@@ -44,6 +44,7 @@ index 0917c385d6..b2c40e7440 100644
 +	MethodGetSourceFileNames                                  Method = "getSourceFileNames"
 +	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
 +	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
++	MethodGetLookupLocations                                  Method = "getLookupLocations"
 +	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 +	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
 +	MethodGetClassifiableNames                                Method = "getClassifiableNames"
@@ -106,7 +107,7 @@ index 0917c385d6..b2c40e7440 100644
  	MethodGetFreshTypeOfType           Method = "getFreshTypeOfType"
  	MethodGetRegularTypeOfType         Method = "getRegularTypeOfType"
  	MethodGetTypesOfType               Method = "getTypesOfType"
-@@ -107,7 +151,7 @@ const (
+@@ -107,7 +152,7 @@ const (
  	MethodGetAliasTypeArgumentsOfType  Method = "getAliasTypeArgumentsOfType"
  	MethodGetAliasSymbolOfType         Method = "getAliasSymbolOfType"
  	MethodGetObjectTypeOfType          Method = "getObjectTypeOfType"
@@ -115,7 +116,7 @@ index 0917c385d6..b2c40e7440 100644
  	MethodGetCheckTypeOfType           Method = "getCheckTypeOfType"
  	MethodGetExtendsTypeOfType         Method = "getExtendsTypeOfType"
  	MethodGetBaseTypeOfType            Method = "getBaseTypeOfType"
-@@ -120,44 +164,124 @@ const (
+@@ -120,44 +165,124 @@ const (
  	MethodGetTargetOfSignature         Method = "getTargetOfSignature"
  
  	// Checker methods
@@ -278,7 +279,7 @@ index 0917c385d6..b2c40e7440 100644
  
  	// Reference methods
  	MethodGetReferencesToSymbolInFile Method = "getReferencesToSymbolInFile"
-@@ -166,11 +290,19 @@ const (
+@@ -166,11 +291,19 @@ const (
  
  	// Language service methods
  	MethodGetCompletionsAtPosition Method = "getCompletionsAtPosition"
@@ -298,7 +299,7 @@ index 0917c385d6..b2c40e7440 100644
  	MethodGetSuggestionDiagnostics        Method = "getSuggestionDiagnostics"
  	MethodGetDeclarationDiagnostics       Method = "getDeclarationDiagnostics"
  	MethodGetProgramDiagnostics           Method = "getProgramDiagnostics"
-@@ -178,20 +310,30 @@ const (
+@@ -178,20 +311,30 @@ const (
  	MethodGetConfigFileParsingDiagnostics Method = "getConfigFileParsingDiagnostics"
  
  	// Emitter methods
@@ -341,7 +342,7 @@ index 0917c385d6..b2c40e7440 100644
  
  	// Well-known per-checker symbols
  	MethodGetWellKnownSymbols Method = "getWellKnownSymbols"
-@@ -208,6 +350,10 @@ type InitializeResponse struct {
+@@ -208,6 +351,10 @@ type InitializeResponse struct {
  	UseCaseSensitiveFileNames bool `json:"useCaseSensitiveFileNames"`
  	// CurrentDirectory is the server's current working directory.
  	CurrentDirectory string `json:"currentDirectory"`
@@ -352,7 +353,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  // DocumentIdentifier identifies a document by either a file name (plain string) or a URI object.
-@@ -217,6 +363,8 @@ type DocumentIdentifier struct {
+@@ -217,6 +364,8 @@ type DocumentIdentifier struct {
  	URI      lsproto.DocumentUri `json:"uri,omitempty"`
  }
  
@@ -361,7 +362,7 @@ index 0917c385d6..b2c40e7440 100644
  var _ json.UnmarshalerFrom = (*DocumentIdentifier)(nil)
  
  func (d *DocumentIdentifier) UnmarshalJSONFrom(dec *json.Decoder) error {
-@@ -308,7 +456,9 @@ type APIFileChanges struct {
+@@ -308,7 +457,9 @@ type APIFileChanges struct {
  type UpdateSnapshotParams struct {
  	// OpenProjects lists tsconfig.json files to open/load in the new snapshot.
  	// Opens are ref-counted and persist across snapshots until closed.
@@ -372,7 +373,7 @@ index 0917c385d6..b2c40e7440 100644
  	// CloseProjects lists tsconfig.json files to release in the new snapshot.
  	// A project is only unloaded once every API client that opened it closes it.
  	CloseProjects []DocumentIdentifier `json:"closeProjects,omitempty"`
-@@ -324,6 +474,30 @@ type UpdateSnapshotParams struct {
+@@ -324,6 +475,30 @@ type UpdateSnapshotParams struct {
  	// CloseFiles lists files to release in the new snapshot. A file is only fully
  	// closed once every API client that opened it closes it.
  	CloseFiles []DocumentIdentifier `json:"closeFiles,omitempty"`
@@ -403,7 +404,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  // ProjectFileChanges describes what source files changed within a single project.
-@@ -332,6 +506,11 @@ type ProjectFileChanges struct {
+@@ -332,6 +507,11 @@ type ProjectFileChanges struct {
  	ChangedFiles []tspath.Path `json:"changedFiles,omitempty"`
  	// DeletedFiles lists source file paths removed from the project's program.
  	DeletedFiles []tspath.Path `json:"deletedFiles,omitempty"`
@@ -415,7 +416,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  // SnapshotChanges describes what changed between the previous latest snapshot
-@@ -358,36 +537,66 @@ type UpdateSnapshotResponse struct {
+@@ -358,36 +538,67 @@ type UpdateSnapshotResponse struct {
  }
  
  var unmarshalers = map[Method]func([]byte) (any, error){
@@ -457,6 +458,7 @@ index 0917c385d6..b2c40e7440 100644
 +	MethodGetSourceFileNames:                                  unmarshallerFor[GetSourceFileNamesParams],
 +	MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
 +	MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
++	MethodGetLookupLocations:                                  unmarshallerFor[GetProgramInfoParams],
 +	MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 +	MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
 +	MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
@@ -509,7 +511,7 @@ index 0917c385d6..b2c40e7440 100644
  	MethodGetFreshTypeOfType:            unmarshallerFor[GetTypePropertyParams],
  	MethodGetRegularTypeOfType:          unmarshallerFor[GetTypePropertyParams],
  	MethodGetTypesOfType:                unmarshallerFor[GetTypePropertyParams],
-@@ -410,70 +619,167 @@ var unmarshalers = map[Method]func([]byte) (any, error){
+@@ -410,70 +621,167 @@ var unmarshalers = map[Method]func([]byte) (any, error){
  	MethodGetThisParameterOfSignature:  unmarshallerFor[GetSignaturePropertyParams],
  	MethodGetTargetOfSignature:         unmarshallerFor[GetSignaturePropertyParams],
  
@@ -741,7 +743,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  type ParseConfigFileParams struct {
-@@ -558,6 +864,11 @@ type SymbolResponse struct {
+@@ -558,6 +866,11 @@ type SymbolResponse struct {
  	ValueDeclaration NodeHandle   `json:"valueDeclaration,omitempty"`
  	Parent           SymbolID     `json:"parent,omitzero"`
  	ExportSymbol     SymbolID     `json:"exportSymbol,omitzero"`
@@ -753,7 +755,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  func symbolHandles(symbols []*ast.Symbol) []SymbolID {
-@@ -603,6 +914,15 @@ type TypeResponse struct {
+@@ -603,6 +916,15 @@ type TypeResponse struct {
  	ElementFlags  []checker.ElementFlags `json:"elementFlags,omitempty"`
  	FixedLength   *int                   `json:"fixedLength,omitempty"`
  	TupleReadonly *bool                  `json:"readonly,omitempty"`
@@ -769,7 +771,7 @@ index 0917c385d6..b2c40e7440 100644
  
  	// IndexedAccessType data
  	ObjectType TypeID `json:"objectType,omitzero"`
-@@ -629,6 +949,9 @@ type TypeResponse struct {
+@@ -629,6 +951,9 @@ type TypeResponse struct {
  	// IntrinsicType data
  	IntrinsicName string `json:"intrinsicName,omitempty"`
  
@@ -779,7 +781,7 @@ index 0917c385d6..b2c40e7440 100644
  	// TypeAlias data
  	AliasTypeArguments []TypeID `json:"aliasTypeArguments,omitempty"`
  	AliasSymbol        SymbolID `json:"aliasSymbol,omitzero"`
-@@ -660,6 +983,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -660,6 +985,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		if flags&checker.TypeFlagsLiteral != 0 {
  			resp.Value = literalValueToJSON(lit.Value())
  		}
@@ -797,7 +799,7 @@ index 0917c385d6..b2c40e7440 100644
  		if lit.FreshType() != nil {
  			resp.FreshType = TypeHandle(lit.FreshType())
  		}
-@@ -669,21 +1003,39 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -669,21 +1005,39 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  	case flags&checker.TypeFlagsObject != 0:
  		resp.ObjectFlags = uint32(t.ObjectFlags())
  		objectFlags := t.ObjectFlags()
@@ -851,7 +853,7 @@ index 0917c385d6..b2c40e7440 100644
  			}
  		}
  		if objectFlags&checker.ObjectFlagsClassOrInterface != 0 {
-@@ -716,6 +1068,8 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -716,6 +1070,8 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		resp.Target = TypeHandle(t.AsStringMappingType().Target())
  	case flags&checker.TypeFlagsTypeParameter != 0:
  		resp.IsThisType = t.AsTypeParameter().IsThisType()
@@ -860,7 +862,7 @@ index 0917c385d6..b2c40e7440 100644
  	case flags&checker.TypeFlagsIntrinsic != 0:
  		resp.IntrinsicName = t.AsIntrinsicType().IntrinsicName()
  	}
-@@ -815,9 +1169,10 @@ type GetSignaturePropertyParams struct {
+@@ -815,9 +1171,10 @@ type GetSignaturePropertyParams struct {
  
  // GetContextualTypeParams returns the contextual type for a node.
  type GetContextualTypeParams struct {
@@ -874,7 +876,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  // GetTypeOfSymbolAtLocationParams returns the narrowed type of a symbol at a specific location.
-@@ -866,12 +1221,13 @@ type SignatureUsageResponse struct {
+@@ -866,12 +1223,13 @@ type SignatureUsageResponse struct {
  
  // GetCompletionsAtPositionParams are the parameters for the getCompletionsAtPosition method.
  type GetCompletionsAtPositionParams struct {
@@ -894,7 +896,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  // CompletionEntryLabelDetailsResponse holds additional label display text for a completion entry.
-@@ -882,20 +1238,42 @@ type CompletionEntryLabelDetailsResponse struct {
+@@ -882,20 +1240,42 @@ type CompletionEntryLabelDetailsResponse struct {
  
  // CompletionEntryResponse represents a single completion item.
  type CompletionEntryResponse struct {
@@ -947,7 +949,7 @@ index 0917c385d6..b2c40e7440 100644
  }
  
  // GetIntrinsicTypeParams is used for intrinsic type getters (anyType, stringType, etc.).
-@@ -1095,6 +1473,9 @@ type IndexInfoResponse struct {
+@@ -1095,6 +1475,9 @@ type IndexInfoResponse struct {
  	ValueType   TypeResponse `json:"valueType"`
  	IsReadonly  bool         `json:"isReadonly,omitempty"`
  	Declaration NodeHandle   `json:"declaration,omitempty"`
@@ -958,7 +960,7 @@ index 0917c385d6..b2c40e7440 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/internal/api/session.go b/internal/api/session.go
-index 7e29c44b6f..713e0fd9d2 100644
+index 7e29c44b6f..345304d9ec 100644
 --- a/internal/api/session.go
 +++ b/internal/api/session.go
 @@ -3,6 +3,7 @@ package api
@@ -1147,7 +1149,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	cpuProfiler pprof.CPUProfiler
  }
  
-@@ -564,6 +661,38 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -564,6 +661,40 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetSourceFileNames(ctx, parsed.(*GetSourceFileNamesParams))
  	case string(MethodGetSourceFileMetadata):
  		return s.handleGetSourceFileMetadata(ctx, parsed.(*GetSourceFileParams))
@@ -1155,6 +1157,8 @@ index 7e29c44b6f..713e0fd9d2 100644
 +		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
 +	case string(MethodGetMissingFilePaths):
 +		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
++	case string(MethodGetLookupLocations):
++		return s.handleGetLookupLocations(ctx, parsed.(*GetProgramInfoParams))
 +	case string(MethodGetFileIncludeReasons):
 +		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 +	case string(MethodGetProgramResolutionInfo):
@@ -1186,7 +1190,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetSymbolAtPosition):
  		return s.handleGetSymbolAtPosition(ctx, parsed.(*GetSymbolAtPositionParams))
  	case string(MethodGetSymbolsAtPositions):
-@@ -580,10 +709,26 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -580,10 +711,26 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetDeclaredTypeOfSymbol(ctx, parsed.(*GetTypeOfSymbolParams))
  	case string(MethodResolveName):
  		return s.handleResolveName(ctx, parsed.(*ResolveNameParams))
@@ -1213,7 +1217,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetTypeAtLocation):
  		return s.handleGetTypeAtLocation(ctx, parsed.(*GetTypeAtLocationParams))
  	case string(MethodGetTypeAtLocations):
-@@ -594,16 +739,26 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -594,16 +741,26 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetTypesAtPositions(ctx, parsed.(*GetTypesAtPositionsParams))
  	case string(MethodGetParentOfSymbol):
  		return s.handleGetParentOfSymbol(ctx, parsed.(*GetSymbolPropertyParams))
@@ -1240,7 +1244,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetFreshTypeOfType):
  		return s.handleGetFreshTypeOfType(ctx, parsed.(*GetTypePropertyParams))
  	case string(MethodGetRegularTypeOfType):
-@@ -650,6 +805,8 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -650,6 +807,8 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetBaseTypeOfLiteralType(ctx, parsed.(*GetBaseTypeOfLiteralTypeParams))
  	case string(MethodGetNonNullableType):
  		return s.handleGetNonNullableType(ctx, parsed.(*GetNonNullableTypeParams))
@@ -1249,7 +1253,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetTypeFromTypeNode):
  		return s.handleGetTypeFromTypeNode(ctx, parsed.(*GetTypeFromTypeNodeParams))
  	case string(MethodGetWidenedType):
-@@ -660,14 +817,34 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -660,14 +819,34 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleIsArrayLikeType(ctx, parsed.(*IsArrayLikeTypeParams))
  	case string(MethodIsTypeAssignableTo):
  		return s.handleIsTypeAssignableTo(ctx, parsed.(*IsTypeAssignableToParams))
@@ -1284,7 +1288,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodTypeToString):
  		return s.handleTypeToString(ctx, parsed.(*TypeToTypeNodeParams))
  	case string(MethodPrintNode):
-@@ -690,10 +867,22 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -690,10 +869,22 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetPropertyOfType(ctx, parsed.(*GetPropertyOfTypeParams))
  	case string(MethodGetIndexInfosOfType):
  		return s.handleGetIndexInfosOfType(ctx, parsed.(*CheckerTypeParams))
@@ -1307,7 +1311,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetTypeArguments):
  		return s.handleGetTypeArguments(ctx, parsed.(*CheckerTypeParams))
  	case string(MethodGetConstantValue):
-@@ -708,8 +897,14 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -708,8 +899,14 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetImmediateAliasedSymbol(ctx, parsed.(*CheckerSymbolParams))
  	case string(MethodGetExportsOfModule):
  		return s.handleGetExportsOfModule(ctx, parsed.(*CheckerSymbolParams))
@@ -1322,7 +1326,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetJSDocTags):
  		return s.handleGetJSDocTags(ctx, parsed.(*CheckerSymbolParams))
  	case string(MethodGetDocumentationComment):
-@@ -718,8 +913,130 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -718,8 +915,130 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleIsArrayType(ctx, parsed.(*CheckerTypeParams))
  	case string(MethodIsTupleType):
  		return s.handleIsTupleType(ctx, parsed.(*CheckerTypeParams))
@@ -1453,7 +1457,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetStringType):
  		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetStringType)
  	case string(MethodGetNumberType):
-@@ -730,6 +1047,16 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -730,6 +1049,16 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetVoidType)
  	case string(MethodGetUndefinedType):
  		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetUndefinedType)
@@ -1470,7 +1474,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetNullType):
  		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetNullType)
  	case string(MethodGetNeverType):
-@@ -748,6 +1075,12 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -748,6 +1077,12 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetBindDiagnostics(ctx, parsed.(*GetDiagnosticsParams))
  	case string(MethodGetSemanticDiagnostics):
  		return s.handleGetSemanticDiagnostics(ctx, parsed.(*GetDiagnosticsParams))
@@ -1483,7 +1487,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	case string(MethodGetSuggestionDiagnostics):
  		return s.handleGetSuggestionDiagnostics(ctx, parsed.(*GetDiagnosticsParams))
  	case string(MethodGetDeclarationDiagnostics):
-@@ -772,6 +1105,20 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -772,6 +1107,20 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  		return s.handleGetSignatureUsages(ctx, parsed.(*GetSignatureUsagesParams))
  	case string(MethodGetCompletionsAtPosition):
  		return s.handleGetCompletionsAtPosition(ctx, parsed.(*GetCompletionsAtPositionParams))
@@ -1504,7 +1508,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	default:
  		return nil, fmt.Errorf("unknown method: %s", method)
  	}
-@@ -816,6 +1163,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
+@@ -816,6 +1165,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
  	return &InitializeResponse{
  		UseCaseSensitiveFileNames: s.projectSession.FS().UseCaseSensitiveFileNames(),
  		CurrentDirectory:          s.projectSession.GetCurrentDirectory(),
@@ -1512,7 +1516,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	}, nil
  }
  
-@@ -832,6 +1180,17 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -832,6 +1182,17 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  	s.updateMu.Lock()
  	defer s.updateMu.Unlock()
  
@@ -1530,7 +1534,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	fileChanges := s.toFileChangeSummary(params.FileChanges)
  
  	apiRequest := &project.APISnapshotRequest{}
-@@ -840,6 +1199,15 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -840,6 +1201,15 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  	var openedProjects []tspath.Path
  	for _, p := range params.OpenProjects {
  		configFileName := p.ToAbsoluteFileName(s.projectSession.GetCurrentDirectory())
@@ -1546,7 +1550,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  		configPath := s.toPath(configFileName)
  		if s.openProjects.Has(configPath) {
  			continue
-@@ -850,6 +1218,18 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -850,6 +1220,18 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  		apiRequest.OpenProjects.Add(configFileName)
  		openedProjects = append(openedProjects, configPath)
  	}
@@ -1565,7 +1569,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  
  	// Close projects: only release a ref we currently hold.
  	var closedProjects []tspath.Path
-@@ -883,6 +1263,7 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -883,6 +1265,7 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  
  	// Close files: only release a ref we currently hold.
  	var closedFiles []tspath.Path
@@ -1573,7 +1577,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	for _, f := range params.CloseFiles {
  		path := s.toPath(f.ToURI(s.projectSession.GetCurrentDirectory()).FileName())
  		if !s.openFiles.Has(path) {
-@@ -893,6 +1274,92 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -893,6 +1276,92 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  		}
  		apiRequest.CloseFiles.Add(path)
  		closedFiles = append(closedFiles, path)
@@ -1666,7 +1670,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	}
  
  	// Even when nothing is opened or closed, APIUpdate ensures all projects and
-@@ -938,12 +1405,22 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -938,12 +1407,22 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  			refCount:                1,
  			symbolRegistry:          make(map[SymbolID]*ast.Symbol),
  			symbolCanonicalProjects: make(map[SymbolID]ProjectID),
@@ -1689,7 +1693,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	s.snapshotsMu.Unlock()
  
  	// Build projects list
-@@ -962,6 +1439,57 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -962,6 +1441,57 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  		changes = computeSnapshotChanges(prevSD.snapshot, snapshot)
  	}
  
@@ -1747,7 +1751,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	return &UpdateSnapshotResponse{
  		Snapshot: handle,
  		Projects: projectResponses,
-@@ -985,6 +1513,11 @@ func (s *Session) handleRelease(ctx context.Context, params *ReleaseParams) (any
+@@ -985,6 +1515,11 @@ func (s *Session) handleRelease(ctx context.Context, params *ReleaseParams) (any
  	sd.refCount--
  	if sd.refCount <= 0 {
  		delete(s.snapshots, params.Snapshot)
@@ -1759,7 +1763,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  		// Release the API session's ref on the project snapshot.
  		sd.snapshot.Deref(s.projectSession)
  	}
-@@ -1061,8 +1594,8 @@ func (s *Session) handleGetSourceFile(ctx context.Context, params *GetSourceFile
+@@ -1061,8 +1596,8 @@ func (s *Session) handleGetSourceFile(ctx context.Context, params *GetSourceFile
  		return nil, nil
  	}
  
@@ -1770,7 +1774,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	if err != nil {
  		return nil, fmt.Errorf("failed to encode source file: %w", err)
  	}
-@@ -1512,27 +2045,27 @@ func (s *Session) handleGetTargetOfType(_ context.Context, params *GetTypeProper
+@@ -1512,27 +2047,27 @@ func (s *Session) handleGetTargetOfType(_ context.Context, params *GetTypeProper
  }
  
  func (s *Session) handleGetFreshTypeOfType(_ context.Context, params *GetTypePropertyParams) (*TypeResponse, error) {
@@ -1804,7 +1808,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  }
  
  func (s *Session) handleGetAliasTypeArgumentsOfType(_ context.Context, params *GetTypePropertyParams) ([]*TypeResponse, error) {
-@@ -1554,27 +2087,27 @@ func (s *Session) handleGetAliasSymbolOfType(_ context.Context, params *GetTypeP
+@@ -1554,27 +2089,27 @@ func (s *Session) handleGetAliasSymbolOfType(_ context.Context, params *GetTypeP
  }
  
  func (s *Session) handleGetObjectTypeOfType(_ context.Context, params *GetTypePropertyParams) (*TypeResponse, error) {
@@ -1838,7 +1842,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  }
  
  func (s *Session) handleGetTypeParametersOfSignature(_ context.Context, params *GetSignaturePropertyParams) ([]*TypeResponse, error) {
-@@ -1819,7 +2352,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
+@@ -1819,7 +2354,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
  		return nil, nil
  	}
  
@@ -1847,7 +1851,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	if t == nil {
  		return nil, nil
  	}
-@@ -2313,6 +2846,61 @@ func (s *Session) handleIsTupleType(ctx context.Context, params *CheckerTypePara
+@@ -2313,6 +2848,61 @@ func (s *Session) handleIsTupleType(ctx context.Context, params *CheckerTypePara
  	return checker.IsTupleType(t), nil
  }
  
@@ -1909,7 +1913,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  // handleGetBaseTypes returns the base types of an interface/class type.
  func (s *Session) handleGetBaseTypes(ctx context.Context, params *CheckerTypeParams) ([]*TypeResponse, error) {
  	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-@@ -2412,13 +3000,41 @@ func (s *Session) handleGetIndexInfosOfType(ctx context.Context, params *Checker
+@@ -2412,13 +3002,41 @@ func (s *Session) handleGetIndexInfosOfType(ctx context.Context, params *Checker
  			IsReadonly: info.IsReadonly(),
  		}
  		if info.Declaration() != nil {
@@ -1952,7 +1956,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  // handleGetConstraintOfTypeParameter returns the constraint of a type parameter.
  func (s *Session) handleGetConstraintOfTypeParameter(ctx context.Context, params *CheckerTypeParams) (*TypeResponse, error) {
  	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-@@ -2430,6 +3046,7 @@ func (s *Session) handleGetConstraintOfTypeParameter(ctx context.Context, params
+@@ -2430,6 +3048,7 @@ func (s *Session) handleGetConstraintOfTypeParameter(ctx context.Context, params
  	t, err := setup.resolveTypeHandle(params.Type)
  	if err != nil {
  		return nil, err
@@ -1960,7 +1964,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	}
  
  	constraint := setup.checker.GetConstraintOfTypeParameter(t)
-@@ -2830,7 +3447,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -2830,7 +3449,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  			var projectChanges ProjectFileChanges
  			core.DiffMaps(
  				oldFiles, newFiles,
@@ -1971,7 +1975,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  				func(path tspath.Path, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -2838,7 +3457,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -2838,7 +3459,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
@@ -1980,7 +1984,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  				if changes.ChangedProjects == nil {
  					changes.ChangedProjects = make(map[ProjectID]*ProjectFileChanges)
  				}
-@@ -2853,11 +3472,23 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -2853,11 +3474,23 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  // Close closes the session and releases all active snapshots,
  // regardless of their ref counts.
  func (s *Session) Close() {
@@ -2004,7 +2008,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  		sd.snapshot.Deref(s.projectSession)
  		delete(s.snapshots, handle)
  	}
-@@ -2979,7 +3610,6 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
+@@ -2979,7 +3612,6 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // handleGetSemanticDiagnostics returns semantic diagnostics for a file or all files.
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -2012,7 +2016,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	sd, err := s.getSnapshotData(params.Snapshot)
  	if err != nil {
  		return nil, err
-@@ -2995,6 +3625,19 @@ func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetD
+@@ -2995,6 +3627,19 @@ func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetD
  		return nil, err
  	}
  
@@ -2032,7 +2036,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	diags := program.GetSemanticDiagnostics(ctx, sourceFile)
  	return NewDiagnosticResponses(diags), nil
  }
-@@ -3077,7 +3720,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -3077,7 +3722,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -2040,7 +2044,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	sd, err := s.getSnapshotData(params.Snapshot)
  	if err != nil {
  		return nil, err
-@@ -3094,11 +3736,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
+@@ -3094,11 +3738,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
  	}
  
  	// Global diagnostics are accumulated lazily by the project's checker pool as
@@ -2073,7 +2077,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  
  	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
  		return d.File() == nil
-@@ -3143,7 +3801,7 @@ func (s *Session) handleGetReferencesToSymbolInFile(ctx context.Context, params
+@@ -3143,7 +3803,7 @@ func (s *Session) handleGetReferencesToSymbolInFile(ctx context.Context, params
  	nodes := setup.checker.GetReferencesToSymbolInFile(sourceFile, symbol)
  	result := make([]NodeHandle, len(nodes))
  	for i, node := range nodes {
@@ -2082,7 +2086,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  	}
  	return result, nil
  }
-@@ -3179,10 +3837,10 @@ func (s *Session) handleGetSignatureUsages(ctx context.Context, params *GetSigna
+@@ -3179,10 +3839,10 @@ func (s *Session) handleGetSignatureUsages(ctx context.Context, params *GetSigna
  	result := make([]SignatureUsageResponse, 0, len(usages))
  	for _, u := range usages {
  		entry := SignatureUsageResponse{
@@ -2095,7 +2099,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  		}
  		result = append(result, entry)
  	}
-@@ -3206,29 +3864,74 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -3206,29 +3866,74 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if sourceFile == nil {
  		return nil, nil
  	}
@@ -2182,7 +2186,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  			entry.LabelDetails = &CompletionEntryLabelDetailsResponse{
  				Detail:      item.LabelDetails.Detail,
  				Description: item.LabelDetails.Description,
-@@ -3237,12 +3940,70 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -3237,12 +3942,70 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if item.Symbol != nil {
  			entry.Symbol = sd.newSymbolResponse(item.Symbol, params.Project)
  		}
@@ -2257,7 +2261,7 @@ index 7e29c44b6f..713e0fd9d2 100644
  }
  
  // handleGetReferencedSymbolsForNode returns node handles for all references found at a node.
-@@ -3284,11 +4044,11 @@ func (s *Session) handleGetReferencedSymbolsForNode(ctx context.Context, params
+@@ -3284,11 +4047,11 @@ func (s *Session) handleGetReferencedSymbolsForNode(ctx context.Context, params
  		var refs []NodeHandle
  		for _, ref := range entry.References() {
  			if ref.IsNodeEntry() {
