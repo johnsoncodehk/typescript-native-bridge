@@ -707,14 +707,27 @@ const sys = { ...ts.sys,
 let codes = [];
 const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, sys, ts.createEmitAndSemanticDiagnosticsBuilderProgram, d => codes.push(d.code), () => {});
 const watch = ts.createWatchProgram(host);
-const stage = (name) => {
+// getSourceFiles() as stock's one files array: the program's files (default
+// libs aside: the bridge leaves them out), the same array on every call, and
+// a file materialized by getSourceFile after the array was taken is in it.
+const view = (name, program, probe) => {
+	const files = program.getSourceFiles();
+	const v = { files: files.map(f => path.relative(path.dirname(dir), f.fileName)).filter(n => !n.startsWith('..')).sort() };
+	if (probe) {
+		const sf = program.getSourceFile(probe);
+		v.probe = { inArrayTakenBefore: files.includes(sf), sameArray: program.getSourceFiles() === files };
+	}
+	console.log('view ' + name + ': ' + JSON.stringify(v));
+};
+const stage = (name, probe) => {
 	const before = watch.getCurrentProgram().getProgram();
 	codes = [];
 	while (pending) { const p = pending; pending = undefined; p(); }
 	const after = watch.getProgram().getProgram();
 	console.log('stage ' + name + ':', JSON.stringify([before === after ? 'kept' : 'rebuilt', ...codes.sort((x, y) => x - y)]));
+	view(name, after, probe);
 };
-stage('idle');
+stage('idle', path.join(dir, 'src', 'main.ts'));
 // What a directory watcher reports for a new entry: each watcher of its
 // directory, or of an ancestor recursively, fires once.
 const created = (p) => { for (const [d, cb, recursive] of dirWatchers) if (p.startsWith(d + path.sep) && (recursive || path.dirname(p) === d)) cb(p); };
@@ -736,7 +749,7 @@ const extra = path.join(dir, 'src', 'extra.ts');
 fs.writeFileSync(extra, 'export const extra: number = 1;\\n');
 created(extra);
 stage('created-root');
-stage('idle-after-root');
+stage('idle-after-root', extra);
 fs.writeFileSync(a, "export const a: number = 'x';\\n");
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, new Date());
 stage('edit');
@@ -780,8 +793,12 @@ function runWatchreuseCase() {
 		if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
 			return fail('watchreuse', `${mode}: stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 		}
+		const views = (out) => [...out.matchAll(/^view ([\w-]+): (.*)$/gm)].map(m => `${m[1]} ${m[2]}`);
+		if (JSON.stringify(views(outTnb)) !== JSON.stringify(views(outStock))) {
+			return fail('watchreuse', `${mode}: getSourceFiles() mismatch vs stock:\n  tnb:   ${views(outTnb).join('\n         ')}\n  stock: ${views(outStock).join('\n         ')}`);
+		}
 	}
-	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import, a created root (and keeps the new program idle), an edit, a created import outside the config directory and an installed package, also after a one-file edit Go answers with a cloned program, stock-identical)');
+	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import, a created root (and keeps the new program idle), an edit, a created import outside the config directory and an installed package, also after a one-file edit Go answers with a cloned program; getSourceFiles() lists the program files, is one array per program and holds what getSourceFile later materializes, stock-identical)');
 	return true;
 }
 
