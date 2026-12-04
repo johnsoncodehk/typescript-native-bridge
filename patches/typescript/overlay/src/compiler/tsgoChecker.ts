@@ -10890,7 +10890,14 @@ export function createTsgoChecker(program: any): any {
             if (!symbol || !writer) return;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
-            if (!rpcSym) throw new Error(`writeSymbol: no tsgo symbol for ${symbolDisplayNameOf(symbol)}`);
+            if (!rpcSym) {
+                // A host-bound symbol with no counterpart in the tsgo program (a
+                // package.json auto-import candidate's export, read from a light
+                // stub) has no node for Go to build: its name, as before.
+                const text = symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
+                if (text) writer.writeSymbol(text, symbol);
+                return;
+            }
             const written = project.checker.writeSymbol(rpcSym, mapHostEnclosingToTsgo(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind);
             writeDisplayPartsOnto(writer, written);
         },
