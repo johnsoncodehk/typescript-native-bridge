@@ -19,8 +19,9 @@
 import * as ts from "./_namespaces/ts.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
-import { getBuildInfoText, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments } from "./emitter.js";
+import { SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
+import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
+import { noTransformers } from "./transformer.js";
 import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall } from "./utilities.js";
 import { getParseTreeNode, isFunctionLike, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
@@ -7847,10 +7848,24 @@ export function createTsgoProgram(
                     builderBuildInfo = thinProgram.getBuildInfo();
                 } catch { /* fall through to the Go path */ }
                 if (builderBuildInfo?.version) {
-                    const text = getBuildInfoText(builderBuildInfo);
-                    writeFile(buildInfoPath, text, false, undefined, undefined, { buildInfo: builderBuildInfo });
-                    emittedFiles?.push(buildInfoPath);
-                    return { emitSkipped: false, diagnostics: [], emittedFiles, sourceMaps: [] };
+                    // Written through stock's emitter, as stock Program.emitBuildInfo
+                    // does: its `host.getBuildInfo() || { version }` is where build
+                    // info is stamped, and a tool that patches that stamp (and the
+                    // readers comparing it) must see this write too.
+                    const emitHost = {
+                        getCompilerOptions: () => options,
+                        getSourceFiles: () => thinProgram.getSourceFiles(),
+                        isSourceFileFromExternalLibrary: (sf: any) => thinProgram.isSourceFileFromExternalLibrary(sf),
+                        isSourceOfProjectReferenceRedirect: (fileName: string) => thinProgram.isSourceOfProjectReferenceRedirect(fileName),
+                        getRedirectFromSourceFile: (fileName: string) => thinProgram.getRedirectFromSourceFile(fileName),
+                        getCurrentDirectory: () => thinProgram.getCurrentDirectory(),
+                        getCanonicalFileName: (fileName: string) => thinProgram.getCanonicalFileName(fileName),
+                        useCaseSensitiveFileNames: () => thinProgram.useCaseSensitiveFileNames(),
+                        isEmitBlocked: () => false,
+                        getBuildInfo: () => builderBuildInfo,
+                        writeFile,
+                    } as unknown as EmitHost;
+                    return emitFiles(notImplementedResolver, emitHost, /*targetSourceFile*/ undefined, noTransformers, /*emitOnly*/ false, /*onlyBuildInfo*/ true);
                 }
             }
 
