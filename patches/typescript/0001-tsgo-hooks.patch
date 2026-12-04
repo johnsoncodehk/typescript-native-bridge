@@ -501,7 +501,7 @@ index 4bcedabb7e..68b1a5caa3 100644
                  if (
                      isIgnoredFileFromWildCardWatching({
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..fd2864d277 100644
+index aa578c7ed0..9e4f9a43fb 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
 @@ -121,6 +121,7 @@ import {
@@ -521,7 +521,7 @@ index aa578c7ed0..fd2864d277 100644
          return scriptInfo ?
              scriptInfo.getDefaultProject() :
              (this.logErrorForScriptInfoNotFound(isString(fileNameOrScriptInfo) ? fileNameOrScriptInfo : fileNameOrScriptInfo.fileName), Errors.ThrowNoProject());
-@@ -1855,7 +1856,33 @@ export class ProjectService {
+@@ -1855,7 +1856,36 @@ export class ProjectService {
  
      getScriptInfoEnsuringProjectsUptoDate(uncheckedFileName: string): ScriptInfo | undefined {
          this.ensureProjectStructuresUptoDate();
@@ -530,14 +530,21 @@ index aa578c7ed0..fd2864d277 100644
 +    }
 +
 +    /**
-+     * The ScriptInfo of a file a request names, attached to every project
-+     * whose program holds the file. Stock attaches one per program file while
-+     * building the program (the project's getScriptSnapshot); a tsgo-backed
++     * The ScriptInfo of a file a request or an open names, in the state stock's
++     * program build leaves every program file in: attached to each project
++     * whose program holds the file, its text read (the project's
++     * getScriptSnapshot, the call stock's build makes per file). A tsgo-backed
 +     * program never host-reads the files Go loads, so a node_modules .d.ts no
 +     * client opened and no earlier request touched has no ScriptInfo, or one
-+     * no project holds (a source-map probe creates it unattached), and the
-+     * request failed with "No Project". Attaching on the request keeps project
-+     * load free of a ScriptInfo and a watcher per program file.
++     * no project holds (a source-map probe creates it unattached): a request
++     * failed with "No Project", and an open handed the orphan to an inferred
++     * project, whose program lacks the importers (highlights and file
++     * references inside the opened .d.ts lost every other file). The text read
++     * is part of that state: an opened ScriptInfo with no snapshot taken while
++     * closed answers positions through the ScriptVersionCache instead of the
++     * line map (a span ending at end of file read 3:34 where stock reads 4:1). Doing
++     * this on demand keeps project load free of a ScriptInfo and a watcher per
++     * program file.
 +     *
 +     * @internal
 +     */
@@ -545,18 +552,14 @@ index aa578c7ed0..fd2864d277 100644
 +        const info = this.getScriptInfoForNormalizedPath(fileName);
 +        if (info && (info.isScriptOpen() || !info.isOrphan())) return info;
 +        const path = normalizedPathToPath(fileName, this.currentDirectory, this.toCanonicalFileName);
-+        let attached = info;
 +        this.forEachEnabledProject(project => {
-+            const file = project.getCurrentProgram()?.getSourceFileByPath(path);
-+            if (!file || file.resolvedPath !== path) return;
-+            attached = this.getOrCreateScriptInfoNotOpenedByClient(fileName, project.currentDirectory, project.directoryStructureHost, /*deferredDeleteOk*/ false);
-+            attached?.attachToProject(project);
++            if (project.getCurrentProgram()?.getSourceFileByPath(path)?.resolvedPath === path) project.getScriptSnapshot(fileName);
 +        });
-+        return attached;
++        return this.getScriptInfoForNormalizedPath(fileName);
      }
  
      /**
-@@ -1900,6 +1927,9 @@ export class ProjectService {
+@@ -1900,6 +1930,9 @@ export class ProjectService {
  
      private onSourceFileChanged(info: ScriptInfo, eventKind: FileWatcherEventKind) {
          Debug.assert(!info.isScriptOpen());
@@ -566,7 +569,7 @@ index aa578c7ed0..fd2864d277 100644
          if (eventKind === FileWatcherEventKind.Deleted) {
              this.handleDeletedFile(info, /*deferredDelete*/ true);
          }
-@@ -2191,7 +2221,28 @@ export class ProjectService {
+@@ -2191,7 +2224,28 @@ export class ProjectService {
          this.logger.info("`remove Project::");
          project.print(/*writeProjectFileNames*/ true, /*writeFileExplaination*/ true, /*writeFileVersionAndText*/ false);
  
@@ -595,7 +598,7 @@ index aa578c7ed0..fd2864d277 100644
          if (Debug.shouldAssert(AssertionLevel.Normal)) {
              this.filenameToScriptInfo.forEach(info =>
                  Debug.assert(
-@@ -2219,22 +2270,6 @@ export class ProjectService {
+@@ -2219,22 +2273,6 @@ export class ProjectService {
                  )
              );
          }
@@ -618,7 +621,7 @@ index aa578c7ed0..fd2864d277 100644
      }
  
      /** @internal */
-@@ -2718,6 +2753,11 @@ export class ProjectService {
+@@ -2718,6 +2756,11 @@ export class ProjectService {
      }
  
      private printProjects() {
@@ -630,7 +633,15 @@ index aa578c7ed0..fd2864d277 100644
          if (!this.logger.hasLevel(LogLevel.normal)) {
              return;
          }
-@@ -4920,6 +4960,17 @@ export class ProjectService {
+@@ -4864,6 +4907,7 @@ export class ProjectService {
+     }
+ 
+     openClientFileWithNormalizedPath(fileName: NormalizedPath, fileContent?: string, scriptKind?: ScriptKind, hasMixedContent?: boolean, projectRootPath?: NormalizedPath): OpenConfiguredProjectResult {
++        this.getScriptInfoOfProgramFile(fileName);
+         const existing = this.getScriptInfoForPath(normalizedPathToPath(
+             fileName,
+             projectRootPath ? this.getNormalizedAbsolutePath(projectRootPath) : this.currentDirectory,
+@@ -4920,6 +4964,17 @@ export class ProjectService {
              const info = this.getScriptInfoForPath(path)!;
              // Part of external project
              if (find(info.containingProjects, isExternalProject)) return;
@@ -648,6 +659,14 @@ index aa578c7ed0..fd2864d277 100644
              // We want to retain the projects for open file if they are pending updates so deferredClosed projects are ok
              const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
                  info,
+@@ -5092,6 +5147,7 @@ export class ProjectService {
+         let assignOrphanScriptInfosToInferredProject = false;
+         if (openFiles) {
+             for (const file of openFiles) {
++                this.getScriptInfoOfProgramFile(toNormalizedPath(file.fileName));
+                 (existingOpenScriptInfos ??= []).push(this.getScriptInfoForPath(normalizedPathToPath(
+                     toNormalizedPath(file.fileName),
+                     file.projectRootPath ? this.getNormalizedAbsolutePath(file.projectRootPath) : this.currentDirectory,
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
 index 8635d543cd..99cad4cab8 100644
 --- a/src/server/scriptInfo.ts
@@ -2531,7 +2550,7 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..043f2a36f2 100644
+index 9885093ed6..b4300fa824 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -330,6 +330,9 @@ import {
@@ -2660,7 +2679,22 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
-@@ -2430,6 +2484,10 @@ export function createLanguageService(
+@@ -2415,7 +2469,13 @@ export function createLanguageService(
+ 
+     function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
+         synchronizeHostData();
+-        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
++        // The request's file before the file list: a tsgo-backed program lists
++        // a metadata stub for a file it has not served yet, and serving it here
++        // after the list was taken left two SourceFiles for one file in this
++        // request (reference search matches the declaration's file by
++        // identity: a first request inside an unopened .d.ts answered []).
++        const sourceFile = getValidSourceFile(fileName);
++        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), sourceFile, position);
+     }
+ 
+     /// References and Occurrences
+@@ -2430,6 +2490,10 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -2671,7 +2705,7 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
-@@ -2469,6 +2527,9 @@ export function createLanguageService(
+@@ -2469,6 +2533,9 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -2681,7 +2715,7 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
-@@ -2497,6 +2558,9 @@ export function createLanguageService(
+@@ -2497,6 +2564,9 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -2691,7 +2725,7 @@ index 9885093ed6..043f2a36f2 100644
          synchronizeHostData();
  
          const sourceFile = getValidSourceFile(fileName);
-@@ -3255,6 +3319,9 @@ export function createLanguageService(
+@@ -3255,6 +3325,9 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
