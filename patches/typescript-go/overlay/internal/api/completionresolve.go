@@ -41,7 +41,7 @@ func (s *Session) handleResolveCompletionItem(ctx context.Context, params *Resol
 	if proj == nil {
 		return nil, fmt.Errorf("%w: project %s not found", ErrClientError, projectName)
 	}
-	langSvc := ls.NewLanguageService(proj.ID(), program, &completionsPrefsHost{Host: sd.snapshot, prefs: params.Preferences}, "")
+	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: sd.snapshot, prefs: params.Preferences}, "")
 	item, err := langSvc.ResolveCompletionItem(ctx, &lsproto.CompletionItem{Label: params.Data.Name}, &params.Data)
 	if err != nil {
 		return nil, err

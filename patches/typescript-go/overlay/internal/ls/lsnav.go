@@ -1342,7 +1342,7 @@ func renameTriggerSpan(node *ast.Node, sourceFile *ast.SourceFile) core.TextRang
 
 // GetRenameInfoForAPI mirrors services/rename.ts getRenameInfo (identifier /
 // string-literal / label paths; module-specifier renames included).
-func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.SourceFile, position int, allowRenameOfImportPath bool, providePrefixAndSuffix bool) *RenameInfoPayload {
+func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.SourceFile, position int, allowRenameOfImportPath bool) *RenameInfoPayload {
 	node := astnav.GetTouchingPropertyName(file, position)
 	node = getAdjustedLocation(node, true /*forRename*/, file)
 	if !nodeIsEligibleForRename(node) {
