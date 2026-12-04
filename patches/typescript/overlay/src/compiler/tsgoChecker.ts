@@ -449,8 +449,18 @@ const _builderMetaByConfig = new Map<string, { epoch: number | undefined; proj: 
 const _namesByConfig = new Map<string, { epoch: number | undefined; proj: any; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
 /** Latest per-file version/format, merged on every fetch — read by shared stub version getters. */
 const _latestMetaByPath = new Map<string, { version: string; impliedFormat: number | undefined }>();
-/** Shared light-stub SourceFiles, keyed by file path (canonicalSourceFilePath) only — a stub created by one config is served to every config asking for that file, so its metaEnabled/configFilePath stay fixed by the first creator (see getOrCreateLightSourceFile). Each is one content version's SourceFile: evictChangedLightStubs drops it when a snapshot reports the file changed. */
-const _lightSfSharedByFile = new Map<string, any>();
+/**
+ * Light-stub SourceFiles per config, then file path (canonicalSourceFilePath),
+ * shared across that config's program generations. Each is one content
+ * version's SourceFile: evictChangedLightStubs drops it when a snapshot
+ * reports the file changed. Per config because a stub's AST reads delegate to
+ * its config's live materializer (createSharedLightStub): keyed by path alone,
+ * a stub created by another project kept answering through that project's
+ * host after it closed (tsserver closes a configured project once none of its
+ * files is open), and the next auto-import walk in a live project threw
+ * reading the closed project's script info.
+ */
+const _lightSfByConfig = new Map<string, Map<string, any>>();
 /** Raw absolute path → host file name (CPU memo; resolveHostFileName is host-dependent for relative paths). */
 const _lightSfHostNameByRawPath = new Map<string, string>();
 
@@ -469,8 +479,10 @@ const _lightSfHostNameByRawPath = new Map<string, string>();
  */
 function evictChangedLightStubs(changes: any): void {
     for (const c of Object.values<any>(changes?.changedProjects ?? {})) {
-        for (const p of c?.changedFiles ?? []) _lightSfSharedByFile.delete(p);
-        for (const p of c?.deletedFiles ?? []) _lightSfSharedByFile.delete(p);
+        for (const stubs of _lightSfByConfig.values()) {
+            for (const p of c?.changedFiles ?? []) stubs.delete(p);
+            for (const p of c?.deletedFiles ?? []) stubs.delete(p);
+        }
     }
 }
 
@@ -567,14 +579,12 @@ function scheduleScanSfEviction(evict: () => void): void {
 }
 
 /**
- * Metadata-only SourceFile stub shared across program generations while its
- * file's content is unchanged (evictChangedLightStubs). Only path-derived
- * constants and primitives are captured — the version/line getters read
- * current stores, so the object never pins a generation's closures.
- * metaEnabled (builder meta consumed) and delegatesToLive mirror the
- * creating program's flavor; a stub shared into a differently-flavored
- * program keeps its creator's flags (single-tool processes make this
- * theoretical).
+ * Metadata-only SourceFile stub shared across one config's program
+ * generations while its file's content is unchanged (_lightSfByConfig,
+ * evictChangedLightStubs). Only path-derived constants and primitives are
+ * captured — the version/line getters read current stores, so the object
+ * never pins a generation's closures. metaEnabled (builder meta consumed) and
+ * delegatesToLive mirror the config's program flavor.
  *
  * AST fields (imports/statements/referencedFiles…) are NOT empty the way a
  * naive stub's would be: whole-program enumeration (auto-import scan,
@@ -1382,6 +1392,7 @@ function beginBuildProject(configFilePath: string): { closeParams: any; staleSna
     if (!prev) return { closeParams: undefined, staleSnapshots: undefined };
     _projectCache.delete(prev.configFilePath);
     _lastSyncByConfig.delete(prev.configFilePath);
+    _lightSfByConfig.delete(prev.configFilePath);
     // The overlays are being closed in tsgo — forget the synced-content memo
     // so a later re-push of identical content is not skipped.
     for (const f of prev.openedFiles) forgetSyncedOverlay(f);
@@ -6570,12 +6581,11 @@ export function createTsgoProgram(
         // silently drifting the BuilderState fileInfos key (Axis C).
         return lightStubForHostFile(hostNameForQuery(resolveHostFileNameMemoized(fileName, host)));
     };
+    let configStubs = _lightSfByConfig.get(configFilePath);
+    if (!configStubs) _lightSfByConfig.set(configFilePath, configStubs = new Map());
     const lightStubForHostFile = (hostFileName: string): any => {
-        // Cross-config sharing is first-creator-fixed: the Map is keyed by file
-        // path alone, so a stub's metaEnabled/configFilePath were captured from
-        // whichever config created it, not the one asking now.
         const key = canonicalSourceFilePath(hostFileName);
-        let sf = _lightSfSharedByFile.get(key);
+        let sf = configStubs.get(key);
         if (!sf) {
             // Metadata-only SourceFile stub: no host.readFile, no computeLineStarts,
             // no AST. BuilderProgram state creation only needs these fields to key
@@ -6584,7 +6594,7 @@ export function createTsgoProgram(
             // default libs are not opened as ScriptInfo — exclude them here.
             sf = createSharedLightStub(hostFileName, configFilePath, builderMetaEnabled, options.target ?? 99, tsserverWalk);
             ensureFileModuleMeta(sf);
-            _lightSfSharedByFile.set(key, sf);
+            configStubs.set(key, sf);
         }
         return sf;
     };

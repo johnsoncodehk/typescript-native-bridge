@@ -293,11 +293,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/node_modules"
           ln -sfn "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/node_modules/typescript"
           cd "$RUNNER_TEMP/volar"
-          export TSS_LOG="-level terse -file $RUNNER_TEMP/tsslogs/tss.PID.log"
-          mkdir -p "$RUNNER_TEMP/tsslogs"
-          npm test || true
-          for f in "$RUNNER_TEMP"/tsslogs/*; do echo "=== $f"; grep -n -A45 -E "Exception on executing" "$f" | cut -c1-400 | head -1500; done
-          exit 1
+          npm test
 
       - name: Cleanup harness processes
         if: always()
