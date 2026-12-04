@@ -144,13 +144,21 @@ type BuilderFileGraphEntry struct {
 }
 
 // GetProgramInfoParams are parameters for the program-info methods that need
-// only a snapshot and a project: getMissingFilePaths, getFileIncludeReasons,
-// getProgramResolutionInfo, getClassifiableNames and
+// only a snapshot and a project: getMissingFilePaths, getLookupLocations,
+// getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
 // getUsesUriStyleNodeCoreModules. Response payloads are the wire DTOs built in
 // internal/compiler/programinfo.go.
 type GetProgramInfoParams struct {
 	Snapshot SnapshotID `json:"snapshot"`
 	Project  ProjectID  `json:"project"`
+}
+
+// LookupLocationsResponse is the getLookupLocations payload: canonical paths
+// the program build probed without the program holding them, and directories
+// it found missing.
+type LookupLocationsResponse struct {
+	Files              []string `json:"files,omitempty"`
+	MissingDirectories []string `json:"missingDirectories,omitempty"`
 }
 
 // GetSymbolsInScopeParams are parameters for the getSymbolsInScope method.
