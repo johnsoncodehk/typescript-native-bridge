@@ -4,7 +4,9 @@ import (
 	"strings"
 
 	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
+	"github.com/microsoft/typescript-go/internal/printer"
 )
 
 // Stock-shaped display parts for the bridge (Ledger(tsgo-ls-stock-display-parts)).
@@ -101,8 +103,11 @@ func (w *displayPartsWriter) writeStockLine() {
 
 // stockSymbolPartKind mirrors Strada's displayPartKind (services/utilities.ts symbolPart).
 func stockSymbolPartKind(symbol *ast.Symbol) string {
-	if symbol == nil {
+	switch symbol {
+	case nil, checker.StockTextNameSymbol:
 		return "text"
+	case checker.StockParameterNameSymbol:
+		return "parameterName"
 	}
 	flags := symbol.Flags
 	switch {
@@ -162,4 +167,13 @@ func stockDisplayParts(w *displayPartsWriter) []DisplayPart {
 		out = append(out, DisplayPart{Text: run.Text, Kind: run.ClassificationTypeName})
 	}
 	return out
+}
+
+// StockDisplayParts returns what write prints into a stock-shaped writer: the
+// checker's writeType / writeSignature / writeSymbol as the bridge's services
+// display (completion details) reads them, classified like quickinfo's parts.
+func StockDisplayParts(write func(printer.EmitTextWriter)) []DisplayPart {
+	w := newStockDisplayPartsWriter()
+	write(w)
+	return stockDisplayParts(w)
 }

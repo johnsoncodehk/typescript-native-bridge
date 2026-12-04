@@ -26,9 +26,27 @@
  *           form plus that line. Only the display may differ: kind,
  *           modifiers, span, documentation and tags (an alias takes its
  *           target's JSDoc tags, stock's tagsFromAlias) still compare.
+ *   T-OVERLOAD tsgo's display of an overloaded function has no
+ *           "(+N overloads)" suffix, and at a call no overload accepts it
+ *           shows one merged signature (`ov(a: string | number, b?: ..)`)
+ *           where stock shows the first overload (pristine hover.go, tsgo
+ *           7.0.2 and typescript@next 7.2.0-dev.20261204.2). Display only,
+ *           as T-ALIAS.
  *   T-PARAM tsgo's declarationJSDocTags does not assign the declaring
  *           function's @param tags to the parameter (pristine jsdoc.go);
  *           stock surfaces the tag on parameter quickinfo.
+ * completionEntryDetails probes run stock's symbol display in JS on the
+ * bridge checker; its writeType / writeSignature / writeSymbol print in Go with
+ * each name's symbol and replay the parts onto the services writer. Before,
+ * a signature arrived as one text part (`text:(n: number): Box`), a symbol
+ * chain as one part (`methodName:Greeter.message`) and a namespace member lost
+ * its qualifier (`const x` where stock shows `const Ns.x`). The auto-import
+ * probe also pins the entry's codeActions and source.
+ *
+ *   T-IMPORTMETA tsgo's quickinfo on `import.meta` displays the ImportMeta
+ *           type's symbol (`interface ImportMeta`, pristine hover.go on 7.0.2
+ *           and typescript@next) where stock's display is empty with kind
+ *           interface. Display only, as T-ALIAS.
  * A registered key whose sides converged FAILS as stale so the list cannot
  * rot — when pristine tsgo converges with stock, the gate demands removal.
  *
@@ -45,9 +63,12 @@ import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 const REASON = {
 	'T-ALIAS': 'T-ALIAS: tsgo alias display has no shorthand+import-line form (pristine tsgo reference)',
 	'T-PARAM': 'T-PARAM: tsgo does not surface @param tags on parameter quickinfo (pristine tsgo reference)',
+	'T-OVERLOAD': 'T-OVERLOAD: tsgo shows no overload count and a merged signature at a failing call (pristine tsgo reference)',
+	'T-IMPORTMETA': 'T-IMPORTMETA: tsgo displays import.meta as interface ImportMeta, stock as empty (pristine tsgo reference)',
 };
 // Fields a class may differ in; the rest of the body still compares.
-const DISPLAY_ONLY = { [REASON['T-ALIAS']]: ['displayString', 'displayParts', 'symbolDisplayString'] };
+const DISPLAY_FIELDS = ['displayString', 'displayParts', 'symbolDisplayString'];
+const DISPLAY_ONLY = { [REASON['T-ALIAS']]: DISPLAY_FIELDS, [REASON['T-OVERLOAD']]: DISPLAY_FIELDS, [REASON['T-IMPORTMETA']]: DISPLAY_FIELDS };
 const KNOWN_DIVERGENCES = new Map([
 	// T-ALIAS — alias call display form
 	['quickinfo:a.ts:9:14:true:call usage', REASON['T-ALIAS']],
@@ -106,13 +127,16 @@ const msg = g.message;
 const café = 1;
 const afterCafé = café;
 switch (msg) { case "x": break; default: break; }
+import.meta;
 `;
 fs.writeFileSync(aTs, aSrc);
 fs.writeFileSync(bTs, bSrc);
 const cTs = path.join(dir, 'c.ts');
 const libDts = path.join(dir, 'node_modules', 'libq', 'dist', 'index.d.ts');
-const cSrc = `import { fn, cst, Cls, Box, Alias, En, Ns, reFn, nest, Gen } from "libq";
+const cSrc = `import { fn, cst, Cls, Box, Alias, En, Ns, reFn, nest, Gen, ov } from "libq";
 const a: Box = fn(1); cst; new Cls(); const b: Alias = { a: "" }; En.A; Ns.x; reFn(2); nest(); let g: Gen<number>;
+ov(""); ov(true);
+makeThi;
 `;
 const libSrc = `/** fn doc @param n the n */
 export declare function fn(n: number): Box;
@@ -121,19 +145,42 @@ export declare class Cls { value: number; }
 export interface Box { value: number }
 export type Alias = { a: string };
 export declare enum En { A, B }
-export declare namespace Ns { const x: number; }
+export declare namespace Ns { const x: number; function f(a: Box): Box[]; }
 export { fn as reFn };
 /** nest doc
  * @param o the o
  * @returns nothing */
 export declare function nest(o: { a: string; b: { c: number } }): { r: boolean };
 export type Gen<T> = { v: T; w: string };
+export declare function ov(a: string): void;
+export declare function ov(a: number, b?: { x: 1 }): void;
 `;
 fs.writeFileSync(cTs, cSrc);
+// Names stock's builder leaves without a symbol (an object literal method in a
+// type, a destructured or tuple-expanded parameter, a type parameter
+// declaration of a symbol), module-local exports named in their own file, and
+// quickinfo of a type with no symbol (no documentation).
+// Gen2 is not exported: stock's details of an exported interface name its
+// module-local symbol, which has no type parameters to print.
+const dTs = path.join(dir, 'd.ts');
+const dSrc = `interface Gen2<K, V> { k: K; v: V }
+export const objLit = { f(x: number) { return x; }, a: 1 };
+export declare function des({ a, b: [c] }: { a: number; b: [string] }): void;
+export declare function tup(...args: [a: string, b?: number]): void;
+export namespace Outer2 { export const v = 1; }
+const useObj = objLit;
+des({ a: 1, b: [""] });
+tup("");
+let gv: Gen2<number, string>;
+Outer2.v;
+declare const anyv: any;
+anyv.foo;
+`;
+fs.writeFileSync(dTs, dSrc);
 fs.mkdirSync(path.dirname(libDts), { recursive: true });
 fs.writeFileSync(path.join(dir, 'node_modules', 'libq', 'package.json'), JSON.stringify({ name: 'libq', version: '1.0.0', types: 'dist/index.d.ts' }));
 fs.writeFileSync(libDts, libSrc);
-const sources = new Map([[aTs, aSrc], [bTs, bSrc], [cTs, cSrc], [libDts, libSrc]]);
+const sources = new Map([[aTs, aSrc], [bTs, bSrc], [cTs, cSrc], [dTs, dSrc], [libDts, libSrc]]);
 
 const LIBQ_CMDS = ['quickinfo', 'quickinfo-full', 'references'];
 // (file, needle, occurrence) — every position probed with all three commands.
@@ -161,6 +208,25 @@ const PROBES = [
 	...[['fn(n', 'fn'], ['cst:', 'const'], ['Cls {', 'class'], ['Box {', 'interface'], ['Alias =', 'type literal'], ['En {', 'enum'],
 		['Ns {', 'namespace'], ['reFn }', 're-export'], ['nest(o', 'nested literal'], ['Gen<T>', 'generic type literal']]
 		.map(([needle, note]) => ({ file: libDts, needle, note: `libq ${note}`, cmds: LIBQ_CMDS, known: note === 're-export' ? REASON['T-ALIAS'] : undefined })),
+	...[[cTs, 'ov("")', 'overload call'], [cTs, 'ov(true)', 'overload failing call'], [libDts, 'ov(a: string', 'libq overload']]
+		.map(([file, needle, note]) => ({ file, needle, note, cmds: LIBQ_CMDS, known: REASON['T-OVERLOAD'] })),
+	// completionEntryDetails of the entry `entry`, asked `at` characters into the needle.
+	...[[cTs, 'fn(1)', 2, 'fn', 'alias function'], [cTs, 'reFn(2)', 4, 'reFn', 'alias re-export'], [cTs, 'nest()', 4, 'nest', 'alias nested literal'],
+		[cTs, 'ov("")', 2, 'ov', 'alias overloads'], [cTs, 'new Cls()', 7, 'Cls', 'alias class'], [cTs, 'cst;', 3, 'cst', 'alias const'],
+		[cTs, 'Ns.x', 3, 'x', 'namespace const'], [cTs, 'Ns.x', 3, 'f', 'namespace function'], [cTs, 'En.A', 3, 'A', 'enum member'],
+		[aTs, '= g.message', 11, 'message', 'accessor'], [aTs, 'useThing(thing)', 8, 'useThing', 'documented function'],
+		[aTs, 'useThing(thing)', 8, 'Greeter', 'class'], [aTs, 'useThing(thing)', 8, 'thing', 'imported const'], [bTs, 'makeThing("x")', 9, 'makeThing', 'local function']]
+		.map(([file, needle, at, entry, note]) => ({ file, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'] })),
+	...[['useObj = objLit', 9, 'objLit', 'exported const, method in type'], ['Gen2<number', 0, 'Gen2', 'type parameters'], ['tup("")', 0, 'tup', 'tuple-expanded parameters'],
+		['tup("")', 0, 'des', 'destructured parameter'],
+		['Outer2.v', 0, 'Outer2', 'exported namespace']]
+		.map(([needle, at, entry, note]) => ({ file: dTs, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'] })),
+	{ file: dTs, needle: 'useObj = objLit', note: 'method in type', cmds: ['quickinfo', 'quickinfo-full'] },
+	{ file: dTs, needle: 'anyv.foo', at: 5, note: 'type without symbol', cmds: ['quickinfo', 'quickinfo-full'] },
+	{ file: dTs, needle: 'des({ a: 1', at: 4, note: 'destructured parameter', cmds: ['signatureHelp'] },
+	{ file: dTs, needle: 'tup("")', at: 4, note: 'tuple-expanded parameters', cmds: ['signatureHelp'] },
+	{ file: aTs, needle: 'import.meta', at: 9, note: 'import.meta', cmds: ['quickinfo', 'quickinfo-full'], known: REASON['T-IMPORTMETA'] },
+	{ file: cTs, needle: 'makeThi;', at: 7, entry: 'makeThing', auto: true, note: 'details auto-import', cmds: ['completionEntryDetails'] },
 ];
 const CMDS = ['quickinfo', 'references', 'definitionAndBoundSpan'];
 // Second pass (libq file opened) re-asks the display commands only.
@@ -233,6 +299,16 @@ async function openBoth(send, file, content) {
 	await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file, fileContent: content, projectRootPath: dir }] }, CMD_TIMEOUT_MS);
 }
 
+// An auto-import entry's details need the source and data its completion
+// entry carries.
+async function detailsEntry(send, probe, args) {
+	if (!probe.auto) return probe.entry;
+	const info = await send('completionInfo', { ...args, includeExternalModuleExports: true }, CMD_TIMEOUT_MS);
+	const entry = info?.body?.entries?.find(e => e.name === probe.entry && e.source);
+	if (!entry) throw new Error(`no auto-import entry ${probe.entry}`);
+	return { name: entry.name, source: entry.source, data: entry.data };
+}
+
 async function runSide(label, tsserverPath, envExtra, results) {
 	await withTsserver(
 		{ tsserverPath, args: ['--disableAutomaticTypingAcquisition'], env: envExtra, deadlineMs: 10 * 60 * 1000 },
@@ -241,24 +317,27 @@ async function runSide(label, tsserverPath, envExtra, results) {
 			await openBoth(send, aTs, aSrc);
 			await openBoth(send, bTs, bSrc);
 			await openBoth(send, cTs, cSrc);
+			await openBoth(send, dTs, dSrc);
 			for (const pass of PASSES) {
 			if (pass) await openBoth(send, libDts, libSrc);
 			for (const pref of [true, false]) {
 				console.log(`[${label}] configure displayPartsForJSDoc=${pref}`);
-				await send('configure', { preferences: { displayPartsForJSDoc: pref } }, CMD_TIMEOUT_MS);
+				await send('configure', { preferences: { displayPartsForJSDoc: pref, includeCompletionsForModuleExports: true } }, CMD_TIMEOUT_MS);
 				for (const probe of PROBES) {
 					if (pass && !probe.cmds) continue;
 					const src = sources.get(probe.file);
 					const off = src.indexOf(probe.needle);
 					if (off < 0) throw new Error(`probe missing: ${probe.needle}`);
-					const lc = offsetToLineCol(src, off);
+					const lc = offsetToLineCol(src, off + (probe.at ?? 0));
 					for (const cmd of probe.cmds ?? CMDS) {
-						if (!cmd.startsWith('quickinfo') && (pref === false || pass)) continue; // pref only affects quickinfo
+						if (!cmd.startsWith('quickinfo') && cmd !== 'completionEntryDetails' && (pref === false || pass)) continue; // pref only affects quickinfo and details
 						const key = `${cmd}:${path.basename(probe.file)}:${lc.line}:${lc.offset}:${pref}:${probe.note}${pass}`;
 						if (probe.known) KNOWN_DIVERGENCES.set(key, probe.known);
 						console.log(`[${label}] ${key}`);
 						try {
-							const resp = await send(cmd, { file: probe.file, line: lc.line, offset: lc.offset }, CMD_TIMEOUT_MS);
+							const args = { file: probe.file, line: lc.line, offset: lc.offset };
+							if (cmd === 'completionEntryDetails') args.entryNames = [await detailsEntry(send, probe, args)];
+							const resp = await send(cmd, args, CMD_TIMEOUT_MS);
 							results.set(key, resp);
 						} catch (err) {
 							results.set(key, { error: String(err?.message ?? err) });
@@ -324,6 +403,7 @@ for (const key of KNOWN_DIVERGENCES.keys()) {
 }
 console.log(`SUMMARY total=${match + known + diff} match=${match} known=${known} diff=${diff} warn=${warns.length} stale=${stale}`);
 for (const w of warns) console.log(`WARN ${w.key}: ${w.warn.slice(0, 300)}`);
+for (const d of diffs.slice(12)) console.log(`DIFF ${d.key}: ${d.detail} (body not printed)`);
 for (const d of diffs.slice(0, 12)) {
 	console.log(`\nDIFF ${d.key}: ${d.detail}`);
 	if (d.tnb !== undefined) console.log('  tnb  :', norm(d.tnb)?.slice(0, 900));

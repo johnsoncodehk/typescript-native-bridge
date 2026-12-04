@@ -808,7 +808,7 @@ index e38812bc45..ed707447fb 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/internal/project/projectcollectionbuilder.go b/internal/project/projectcollectionbuilder.go
-index 3355b68878..e50bd3d09d 100644
+index 3355b68878..33da221f53 100644
 --- a/internal/project/projectcollectionbuilder.go
 +++ b/internal/project/projectcollectionbuilder.go
 @@ -4,6 +4,7 @@ import (
@@ -956,7 +956,7 @@ index 3355b68878..e50bd3d09d 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1137,7 +1209,11 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1137,11 +1209,19 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				project.host = newCompilerHost(project.currentDirectory, project, b, logger.Fork("CompilerHost"))
  				result := project.CreateProgram()
  				project.Program = result.Program
@@ -969,6 +969,14 @@ index 3355b68878..e50bd3d09d 100644
  				project.ProgramUpdateKind = result.UpdateKind
  				project.ProgramLastUpdate = b.newSnapshotID
  				if result.UpdateKind == ProgramUpdateKindCloned {
+ 					project.host.sourceFS.seenFiles = oldHost.sourceFS.seenFiles
++					// Ledger(tsgo-clone-missing-directories) — README behavior table row.
++					// A clone keeps the old program's resolutions, so the directories
++					// they found missing are still what an install must dirty.
++					project.host.sourceFS.missingDirectories = oldHost.sourceFS.missingDirectories
+ 				}
+ 				if result.UpdateKind == ProgramUpdateKindNewFiles {
+ 					filesChanged = true
 diff --git a/internal/project/refcountcache.go b/internal/project/refcountcache.go
 index 909b5aa4b1..2237d958c0 100644
 --- a/internal/project/refcountcache.go

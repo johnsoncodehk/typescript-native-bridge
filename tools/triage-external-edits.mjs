@@ -16,8 +16,9 @@
  *               clear the dependent b.ts diagnostic and classify a.ts at its
  *               new offsets.
  *   - tsslookup: a missing import created later outside the config's
- *               directory, a package installed into a missing node_modules,
- *               and an import the client edits in before its file is
+ *               directory, a package installed into a missing node_modules
+ *               (also after edits to another open file let Go clone the
+ *               program), and an import the client edits in before its file is
  *               created must reach the next request like stock (stock's
  *               failed-lookup watchers; the project watches Go's lookups).
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
@@ -46,7 +47,9 @@
  *               config's directory that an import was missing, a content
  *               edit, a missing import created outside the config's
  *               directory and a package installed into a missing
- *               node_modules (stock's failed-lookup watchers) still rebuild.
+ *               node_modules (stock's failed-lookup watchers) still rebuild,
+ *               the install also after a one-file edit that let Go clone
+ *               the program (`clone` mode).
  *   - hosttext: a CompilerHost serving its own text for an on-disk file,
  *               nothing on disk moving — pins the accepted boundary
  *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
@@ -293,7 +296,7 @@ const app = path.join(dir, 'app');
 fs.mkdirSync(path.join(app, 'src'), { recursive: true });
 fs.mkdirSync(path.join(dir, 'lib'));
 const main = path.join(app, 'src', 'main.ts');
-const imported = mode === 'pkg' ? "import { o } from 'pkg';\\nexport const n: number = o;\\n" : "import { o } from '../../lib/o';\\nexport const n: number = o;\\n";
+const imported = mode.startsWith('pkg') ? "import { o } from 'pkg';\\nexport const n: number = o;\\n" : "import { o } from '../../lib/o';\\nexport const n: number = o;\\n";
 const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : imported;
 fs.writeFileSync(main, initial);
 fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ['src'] }));
@@ -316,13 +319,21 @@ const send = (command, args) => new Promise((res) => {
 });
 const codes = async () => JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => d.code));
 
-send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }] });
+const other = path.join(app, 'src', 'other.ts');
+fs.writeFileSync(other, 'export const k = 1;\\n');
+send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : [])] });
 const seen = [await codes()];
+if (mode === 'pkgedit2') {
+	for (const line of [2, 3]) {
+		await send('updateOpen', { changedFiles: [{ fileName: other, textChanges: [{ start: { line, offset: 1 }, end: { line, offset: 1 }, newText: '// ' + line + '\\n' }] }] });
+		seen.push(await codes());
+	}
+}
 if (mode === 'edit') {
 	await send('updateOpen', { changedFiles: [{ fileName: main, textChanges: [{ start: { line: 1, offset: 1 }, end: { line: 2, offset: 1 }, newText: imported }] }] });
 	seen.push(await codes());
 }
-if (mode === 'pkg') {
+if (mode.startsWith('pkg')) {
 	const pkg = path.join(app, 'node_modules', 'pkg');
 	fs.mkdirSync(pkg, { recursive: true });
 	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"index.d.ts"}');
@@ -342,13 +353,13 @@ srv.kill();
 process.exit(0);
 `;
 
-const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit'];
+const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit', 'pkgedit2'];
 
 function runTsslookupCase() {
 	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
 	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
-	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]' };
+	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]' };
 	for (const mode of TSSLOOKUP_MODES) {
 		const stage = (out) => out.match(/stage [\w-]+: (.*)/)?.[1];
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'tsserver.js'), mode], scratchRoot);
@@ -360,7 +371,7 @@ function runTsslookupCase() {
 			return fail('tsslookup', `${mode}: mismatch vs stock:\n  tnb:   ${stage(outTnb)}\n  stock: ${stage(outStock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules, and an import edited in then created reach the next request, stock-identical)');
+	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program), and an import edited in then created reach the next request, stock-identical)');
 	return true;
 }
 
@@ -689,7 +700,7 @@ const fileWatchers = new Map(), dirWatchers = [];
 let pending;
 const sys = { ...ts.sys,
 	watchFile(f, cb) { fileWatchers.set(path.resolve(f), cb); return { close() {} }; },
-	watchDirectory(d, cb, recursive) { dirWatchers.push([path.resolve(d), cb, recursive]); return { close() {} }; },
+	watchDirectory(d, cb, recursive) { const w = [path.resolve(d), cb, recursive]; dirWatchers.push(w); return { close() { const i = dirWatchers.indexOf(w); if (i >= 0) dirWatchers.splice(i, 1); } }; },
 	setTimeout(cb, _ms, ...args) { pending = () => cb(...args); return pending; },
 	clearTimeout() { pending = undefined; },
 };
@@ -704,24 +715,43 @@ const stage = (name) => {
 	console.log('stage ' + name + ':', JSON.stringify([before === after ? 'kept' : 'rebuilt', ...codes.sort((x, y) => x - y)]));
 };
 stage('idle');
+// What a directory watcher reports for a new entry: each watcher of its
+// directory, or of an ancestor recursively, fires once.
+const created = (p) => { for (const [d, cb, recursive] of dirWatchers) if (p.startsWith(d + path.sep) && (recursive || path.dirname(p) === d)) cb(p); };
+// clone: only the edit-kept-imports stage runs before the install (the other
+// stages' fresh stamps would ride along and make Go rebuild, not clone).
+if (process.argv[3] !== 'clone') {
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, aged);
 stage('same-text');
 const touched = new Date();
 fs.utimesSync(a, touched, touched);
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, touched);
 stage('touch');
-// What a directory watcher reports for a new entry: each watcher of its
-// directory, or of an ancestor recursively, fires once.
-const created = (p) => { for (const [d, cb, recursive] of dirWatchers) if (p.startsWith(d + path.sep) && (recursive || path.dirname(p) === d)) cb(p); };
 fs.writeFileSync(data, '{ "x": 1 }');
 created(data);
 stage('created-import');
+// A root added: a new program, whose root names are its own (a watch host's
+// are collected once per program), so the next idle call keeps it.
+const extra = path.join(dir, 'src', 'extra.ts');
+fs.writeFileSync(extra, 'export const extra: number = 1;\\n');
+created(extra);
+stage('created-root');
+stage('idle-after-root');
 fs.writeFileSync(a, "export const a: number = 'x';\\n");
 fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, new Date());
 stage('edit');
 fs.writeFileSync(path.join(outside, 'o.ts'), 'export const o = 1;\\n');
 created(path.join(outside, 'o.ts'));
 stage('created-outside-import');
+}
+else {
+	// An edit of one file that keeps its imports, nothing else moved: Go
+	// clones the program, and the clone must keep the missing node_modules
+	// its resolutions probed.
+	fs.appendFileSync(a, '// edited\\n');
+	fileWatchers.get(a)(a, ts.FileWatcherEventKind.Changed, new Date());
+	stage('edit-kept-imports');
+}
 // npm install during watch: node_modules did not exist.
 const pkg = path.join(dir, 'node_modules', 'pkg');
 fs.mkdirSync(pkg, { recursive: true });
@@ -736,17 +766,22 @@ function runWatchreuseCase() {
 	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, WATCHREUSE_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
-	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
-	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
-	const tnb = parse(outTnb), stock = parse(outStock);
-	const expected = { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt",2307,2307]', edit: '["rebuilt",2307,2307,2322]', 'created-outside-import': '["rebuilt",2307,2322]', 'installed-package': '["rebuilt",2322]' };
-	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
-		return fail('watchreuse', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
+	const expectedByMode = {
+		all: { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt",2307,2307]', 'created-root': '["rebuilt",2307,2307]', 'idle-after-root': '["kept"]', edit: '["rebuilt",2307,2307,2322]', 'created-outside-import': '["rebuilt",2307,2322]', 'installed-package': '["rebuilt",2322]' },
+		clone: { idle: '["kept"]', 'edit-kept-imports': '["rebuilt",2307,2307,2307]', 'installed-package': '["rebuilt",2307,2307]' },
+	};
+	for (const [mode, expected] of Object.entries(expectedByMode)) {
+		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), mode], scratchRoot);
+		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), mode], scratchRoot);
+		const tnb = parse(outTnb), stock = parse(outStock);
+		if (JSON.stringify(stock) !== JSON.stringify(expected)) {
+			return fail('watchreuse', `${mode}: stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
+		}
+		if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
+			return fail('watchreuse', `${mode}: stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
+		}
 	}
-	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
-		return fail('watchreuse', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
-	}
-	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import, an edit, a created import outside the config directory and an installed package, stock-identical)');
+	console.log('[watchreuse] ok (getProgram() keeps the program idle, after a same-text Changed event and after a touch, rebuilds for a created import, a created root (and keeps the new program idle), an edit, a created import outside the config directory and an installed package, also after a one-file edit Go answers with a cloned program, stock-identical)');
 	return true;
 }
 
