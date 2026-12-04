@@ -253,11 +253,13 @@ jobs:
         # a deadlock fails as synctest's "all goroutines in bubble are blocked".
         # TestQuickInfoForAPIStockDisplay: the bridge's quickinfo display parts
         # equal stock's (overlay internal/ls/zz_quickinfo_display_test.go);
+        # TestQuickInfoForAPIMatchesHover: its text equals tsgo's own hover
+        # (truncation budget, no source comments; same file);
         # TestSignatureHelpAndTypeQuickInfoStockDisplay: signature help's and the
         # quickinfo type path's parts too (zz_signaturehelp_display_test.go).
         run: |
           go test -count=1 -run '^TestWholeProgramPass' ./internal/project/
-          go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
+          go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
         working-directory: typescript-go
 
   volar-test:
