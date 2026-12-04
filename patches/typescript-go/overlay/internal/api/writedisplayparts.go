@@ -40,11 +40,15 @@ type WriteSignatureParams struct {
 	VerbosityLevel *int32      `json:"verbosityLevel,omitempty"`
 }
 
-// WriteSymbolParams are the parameters for the writeSymbol method.
+// WriteSymbolParams are the parameters for the writeSymbol method. Local: the
+// caller holds the module-local symbol of an exported declaration (the binder's
+// local carrying ExportValue, which a scope lookup such as the completion list
+// returns), whose handle resolves to the exported symbol; the local is written.
 type WriteSymbolParams struct {
 	Snapshot SnapshotID `json:"snapshot"`
 	Project  ProjectID  `json:"project"`
 	Symbol   SymbolID   `json:"symbol"`
+	Local    bool       `json:"local,omitempty"`
 	Meaning  int32      `json:"meaning,omitempty"`
 	Location NodeHandle `json:"location,omitempty"`
 	Flags    int32      `json:"flags,omitempty"`
@@ -89,6 +93,19 @@ func writeDisplayPartsResponse(vc *checker.VerbosityContext, write func(printer.
 		resp.Truncated = vc.Truncated
 	}
 	return resp
+}
+
+// localSymbolOfExported is the binder's module-local symbol of an exported
+// declaration of symbol (Strada's node.localSymbol), the symbol itself when no
+// declaration has one. Stock's symbol display names that local, whose
+// ExportValue-only flags print the name as text.
+func localSymbolOfExported(symbol *ast.Symbol) *ast.Symbol {
+	for _, decl := range symbol.Declarations {
+		if local := decl.LocalSymbol(); local != nil {
+			return local
+		}
+	}
+	return symbol
 }
 
 func (s *Session) handleWriteType(ctx context.Context, params *WriteTypeParams) (*WriteDisplayPartsResponse, error) {
@@ -140,6 +157,9 @@ func (s *Session) handleWriteSymbol(ctx context.Context, params *WriteSymbolPara
 	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return nil, err
+	}
+	if params.Local {
+		symbol = localSymbolOfExported(symbol)
 	}
 	enclosing, err := setup.resolveOptionalNodeHandle(params.Location)
 	if err != nil {

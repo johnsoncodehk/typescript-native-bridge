@@ -84,6 +84,7 @@ func (c *Checker) WriteType(t *Type, enclosingDeclaration *ast.Node, flags TypeF
 	}
 	nodeBuilder, p := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: t != c.unresolvedType})
 	typeNode := nodeBuilder.TypeToTypeNode(t, enclosingDeclaration, combinedFlags, nodebuilder.InternalFlagsNone, nil)
+	StockDisplayNameSymbols(typeNode, p.IdToSymbol)
 	p.Write(typeNode, sourceFileOfEnclosing(enclosingDeclaration), writer, nil)
 }
 
@@ -104,6 +105,7 @@ func (c *Checker) WriteSignature(signature *Signature, enclosingDeclaration *ast
 	}
 	nodeBuilder, p := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: true})
 	sig := nodeBuilder.SignatureToSignatureDeclaration(signature, sigOutput, enclosingDeclaration, toNodeBuilderFlags(flags)|nodebuilder.FlagsIgnoreErrors|nodebuilder.FlagsWriteTypeParametersInQualifiedName, nodebuilder.InternalFlagsNone, nil)
+	StockDisplayNameSymbols(sig, p.IdToSymbol)
 	p.Write(sig, sourceFileOfEnclosing(enclosingDeclaration), getTrailingSemicolonDeferringWriter(writer), nil)
 }
 
@@ -138,6 +140,59 @@ func (c *Checker) WriteSymbol(symbol *ast.Symbol, enclosingDeclaration *ast.Node
 	}
 	p.Write(entity, sourceFileOfEnclosing(enclosingDeclaration), writer, nil)
 }
+
+// StockDisplayNameSymbols gives the names of a built node the part kinds
+// Strada's display gives them, for a stock-shaped display-part writer
+// (Ledger(tsgo-ls-stock-display-parts)). Strada's builder creates these names
+// with no symbol, and its printer writes them by position: a property
+// signature's name as a property, a parameter's name (every identifier of a
+// binding pattern included) as a parameter, a method signature's or an
+// accessor's name as plain text. tsgo's builder records a symbol on them, whose
+// flags then pick the kind (an object literal method reads as a property, a
+// destructured property as a property, a tuple-expanded parameter with no
+// declaration as a local), and its printer writes an unrecorded property name
+// as a property. So a property signature's name drops its symbol and the other
+// names are recorded with the marker symbol of their kind.
+func StockDisplayNameSymbols(node *ast.Node, idToSymbol map[*ast.IdentifierNode]*ast.Symbol) {
+	if node == nil || idToSymbol == nil {
+		return
+	}
+	var markParameterName func(n *ast.Node) bool
+	markParameterName = func(n *ast.Node) bool {
+		if ast.IsIdentifier(n) {
+			idToSymbol[n] = StockParameterNameSymbol
+		}
+		n.ForEachChild(markParameterName)
+		return false
+	}
+	var visit func(n *ast.Node) bool
+	visit = func(n *ast.Node) bool {
+		switch n.Kind {
+		case ast.KindPropertySignature, ast.KindMethodSignature, ast.KindGetAccessor, ast.KindSetAccessor:
+			if name := n.Name(); name != nil && ast.IsIdentifier(name) {
+				if n.Kind == ast.KindPropertySignature {
+					delete(idToSymbol, name)
+				} else {
+					idToSymbol[name] = StockTextNameSymbol
+				}
+			}
+		case ast.KindParameter:
+			if name := n.Name(); name != nil {
+				markParameterName(name)
+			}
+		}
+		n.ForEachChild(visit)
+		return false
+	}
+	visit(node)
+}
+
+// Marker symbols of StockDisplayNameSymbols: a stock-shaped display-part
+// writer classifies a name written with one as that kind.
+var (
+	StockTextNameSymbol      = &ast.Symbol{Name: "__stockTextName"}
+	StockParameterNameSymbol = &ast.Symbol{Name: "__stockParameterName"}
+)
 
 // symbolPrintingNodeBuilder returns a fresh node builder recording the symbol
 // of each identifier it creates, and a printer on its emit context that writes

@@ -7536,9 +7536,10 @@ export function createTsgoProgram(
                 displayParts: r.displayParts ?? (r.displayString === "" ? [] : [{ text: r.displayString, kind: "text" }]),
                 // Stock's symbol display reports documentation as an array and
                 // tags as undefined when there are none; its type path (kind "")
-                // reads both off the type's symbol as arrays.
-                documentation: r.documentation ?? [],
-                tags: r.tags?.map((t: any) => ({ name: t.name, text: t.text })) ?? (r.kind === "" ? [] : undefined),
+                // reads both off the type's symbol as arrays, and leaves both
+                // undefined when the type has no symbol.
+                documentation: r.noDocumentation ? undefined : r.documentation ?? [],
+                tags: r.tags?.map((t: any) => ({ name: t.name, text: t.text })) ?? (r.kind === "" && !r.noDocumentation ? [] : undefined),
                 canIncreaseVerbosityLevel: r.canIncreaseVerbosityLevel,
             };
         },
@@ -10800,6 +10801,16 @@ export function createTsgoChecker(program: any): any {
             if (!rpcSym) return undefined;
             const tsgoLocation = mapEnclosingToTsgoWithSymbolFallback(enclosingDeclaration, rpcSym);
             const nodes = project.checker.symbolToTypeParameterDeclarations(rpcSym, tsgoLocation, flags) ?? [];
+            if (nodes.length) {
+                // Stock builds each declaration from the symbol's local type
+                // parameters in order, its name carrying the parameter's
+                // symbol, which the printer writes as a typeParameterName part.
+                const typeParameters = checkerProxyRef.getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(rpcSym);
+                nodes.forEach((node: any, i: number) => {
+                    const tpSymbol = typeParameters?.[i]?.symbol;
+                    if (node?.name && tpSymbol && !node.name.symbol) node.name.symbol = tpSymbol;
+                });
+            }
             const list: any = nodes.slice();
             list.pos = -1;
             list.end = -1;
@@ -10898,7 +10909,12 @@ export function createTsgoChecker(program: any): any {
                 if (text) writer.writeSymbol(text, symbol);
                 return;
             }
-            const written = project.checker.writeSymbol(rpcSym, mapHostEnclosingToTsgo(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind);
+            // A host binder symbol carrying exportSymbol is the module-local
+            // symbol of an exported declaration (what the completion list's
+            // scope lookup returns). It resolves to the exported tsgo symbol;
+            // Go writes that declaration's local instead, as stock names it.
+            const local = rpcSym !== symbol && !!symbol.exportSymbol;
+            const written = project.checker.writeSymbol(rpcSym, mapHostEnclosingToTsgo(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind, local);
             writeDisplayPartsOnto(writer, written);
         },
         writeSignature(

@@ -82,6 +82,7 @@ type QuickinfoResponse struct {
 	Documentation             []DisplayPartResponse `json:"documentation,omitempty"`
 	Tags                      []JSDocTagResponse    `json:"tags,omitempty"`
 	CanIncreaseVerbosityLevel *bool                 `json:"canIncreaseVerbosityLevel,omitzero"`
+	NoDocumentation           bool                  `json:"noDocumentation,omitempty"`
 }
 
 // DocumentSpanResponse mirrors Strada's DocumentSpan with the span decomposed
@@ -232,6 +233,7 @@ func (s *Session) handleQuickinfo(ctx context.Context, params *QuickinfoParams) 
 		Documentation:             displayParts(qi.Documentation),
 		Tags:                      tags,
 		CanIncreaseVerbosityLevel: qi.CanIncreaseVerbosityLevel,
+		NoDocumentation:           qi.NoDocumentation,
 	}, nil
 }
 

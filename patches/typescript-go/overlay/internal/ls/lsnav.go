@@ -49,6 +49,9 @@ type QuickInfoPayload struct {
 	Documentation             []DisplayPart
 	Tags                      []JSDocTagPayload
 	CanIncreaseVerbosityLevel *bool
+	// NoDocumentation: stock's type path found no symbol on the type, so its
+	// documentation is undefined rather than empty.
+	NoDocumentation bool
 }
 
 // DocumentSpanPayload mirrors Strada's DocumentSpan: absolute UTF-8 span in a file,
@@ -456,6 +459,7 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 			Documentation:             l.documentationCommentParts(c, t.Symbol()),
 			Tags:                      l.jsDocTagPayloads(t.Symbol()),
 			CanIncreaseVerbosityLevel: canIncrease,
+			NoDocumentation:           t.Symbol() == nil,
 		}
 	}
 
@@ -1045,6 +1049,7 @@ type SignatureHelpParameterPayload struct {
 // (Ledger(tsgo-ls-stock-display-parts)), as stock's mapToDisplayParts does.
 func printStockParts(p *printer.Printer, node *ast.Node, sourceFile *ast.SourceFile) []DisplayPart {
 	w := newStockDisplayPartsWriter()
+	checker.StockDisplayNameSymbols(node, p.IdToSymbol)
 	p.Write(node, sourceFile, w, nil)
 	return stockDisplayParts(w)
 }

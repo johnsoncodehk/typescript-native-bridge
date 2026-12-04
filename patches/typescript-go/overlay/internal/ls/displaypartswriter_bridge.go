@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
 	"github.com/microsoft/typescript-go/internal/printer"
 )
@@ -102,8 +103,11 @@ func (w *displayPartsWriter) writeStockLine() {
 
 // stockSymbolPartKind mirrors Strada's displayPartKind (services/utilities.ts symbolPart).
 func stockSymbolPartKind(symbol *ast.Symbol) string {
-	if symbol == nil {
+	switch symbol {
+	case nil, checker.StockTextNameSymbol:
 		return "text"
+	case checker.StockParameterNameSymbol:
+		return "parameterName"
 	}
 	flags := symbol.Flags
 	switch {

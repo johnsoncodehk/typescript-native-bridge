@@ -769,7 +769,7 @@ index eaced7b9ae..743594af34 100644
  }
  
 diff --git a/internal/ls/hover.go b/internal/ls/hover.go
-index da4f11883c..b30a875f90 100644
+index da4f11883c..fa7dd40b1c 100644
 --- a/internal/ls/hover.go
 +++ b/internal/ls/hover.go
 @@ -273,11 +273,18 @@ type symbolDisplayInfo struct {
@@ -792,21 +792,27 @@ index da4f11883c..b30a875f90 100644
  
  	// Source file for printer context
  	var sourceFile *ast.SourceFile
-@@ -307,7 +314,7 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+@@ -307,7 +314,10 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
  		}
  		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
  		p.IdToSymbol = idToSymbol
 -		tempDpw := newDisplayPartsWriter(true)
 +		tempDpw := dpw.fork()
++		if dpw.stock != nil {
++			checker.StockDisplayNameSymbols(typeNode, idToSymbol)
++		}
  		p.Write(typeNode, sourceFile, tempDpw, nil)
  		dpw.WriteFrom(tempDpw)
  	}
-@@ -345,7 +352,7 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+@@ -345,7 +355,10 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
  		}
  		p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
  		p.IdToSymbol = idToSymbol
 -		tempDpw := newDisplayPartsWriter(true)
 +		tempDpw := dpw.fork()
++		if dpw.stock != nil {
++			checker.StockDisplayNameSymbols(sigNode, idToSymbol)
++		}
  		p.Write(sigNode, sourceFile, tempDpw, nil)
  		dpw.WriteFrom(tempDpw)
  	}

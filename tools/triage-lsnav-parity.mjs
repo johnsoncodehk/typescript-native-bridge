@@ -156,10 +156,31 @@ export declare function ov(a: string): void;
 export declare function ov(a: number, b?: { x: 1 }): void;
 `;
 fs.writeFileSync(cTs, cSrc);
+// Names stock's builder leaves without a symbol (an object literal method in a
+// type, a destructured or tuple-expanded parameter, a type parameter
+// declaration of a symbol), module-local exports named in their own file, and
+// quickinfo of a type with no symbol (no documentation).
+// Gen2 is not exported: stock's details of an exported interface name its
+// module-local symbol, which has no type parameters to print.
+const dTs = path.join(dir, 'd.ts');
+const dSrc = `interface Gen2<K, V> { k: K; v: V }
+export const objLit = { f(x: number) { return x; }, a: 1 };
+export declare function des({ a, b: [c] }: { a: number; b: [string] }): void;
+export declare function tup(...args: [a: string, b?: number]): void;
+export namespace Outer2 { export const v = 1; }
+const useObj = objLit;
+des({ a: 1, b: [""] });
+tup("");
+let gv: Gen2<number, string>;
+Outer2.v;
+declare const anyv: any;
+anyv.foo;
+`;
+fs.writeFileSync(dTs, dSrc);
 fs.mkdirSync(path.dirname(libDts), { recursive: true });
 fs.writeFileSync(path.join(dir, 'node_modules', 'libq', 'package.json'), JSON.stringify({ name: 'libq', version: '1.0.0', types: 'dist/index.d.ts' }));
 fs.writeFileSync(libDts, libSrc);
-const sources = new Map([[aTs, aSrc], [bTs, bSrc], [cTs, cSrc], [libDts, libSrc]]);
+const sources = new Map([[aTs, aSrc], [bTs, bSrc], [cTs, cSrc], [dTs, dSrc], [libDts, libSrc]]);
 
 const LIBQ_CMDS = ['quickinfo', 'quickinfo-full', 'references'];
 // (file, needle, occurrence) — every position probed with all three commands.
@@ -196,6 +217,14 @@ const PROBES = [
 		[aTs, '= g.message', 11, 'message', 'accessor'], [aTs, 'useThing(thing)', 8, 'useThing', 'documented function'],
 		[aTs, 'useThing(thing)', 8, 'Greeter', 'class'], [aTs, 'useThing(thing)', 8, 'thing', 'imported const'], [bTs, 'makeThing("x")', 9, 'makeThing', 'local function']]
 		.map(([file, needle, at, entry, note]) => ({ file, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'] })),
+	...[['useObj = objLit', 9, 'objLit', 'exported const, method in type'], ['Gen2<number', 0, 'Gen2', 'type parameters'], ['tup("")', 0, 'tup', 'tuple-expanded parameters'],
+		['tup("")', 0, 'des', 'destructured parameter'],
+		['Outer2.v', 0, 'Outer2', 'exported namespace']]
+		.map(([needle, at, entry, note]) => ({ file: dTs, needle, at, entry, note: `details ${note}`, cmds: ['completionEntryDetails'] })),
+	{ file: dTs, needle: 'useObj = objLit', note: 'method in type', cmds: ['quickinfo', 'quickinfo-full'] },
+	{ file: dTs, needle: 'anyv.foo', at: 5, note: 'type without symbol', cmds: ['quickinfo', 'quickinfo-full'] },
+	{ file: dTs, needle: 'des({ a: 1', at: 4, note: 'destructured parameter', cmds: ['signatureHelp'] },
+	{ file: dTs, needle: 'tup("")', at: 4, note: 'tuple-expanded parameters', cmds: ['signatureHelp'] },
 	{ file: aTs, needle: 'import.meta', at: 9, note: 'import.meta', cmds: ['quickinfo', 'quickinfo-full'], known: REASON['T-IMPORTMETA'] },
 	{ file: cTs, needle: 'makeThi;', at: 7, entry: 'makeThing', auto: true, note: 'details auto-import', cmds: ['completionEntryDetails'] },
 ];
@@ -288,6 +317,7 @@ async function runSide(label, tsserverPath, envExtra, results) {
 			await openBoth(send, aTs, aSrc);
 			await openBoth(send, bTs, bSrc);
 			await openBoth(send, cTs, cSrc);
+			await openBoth(send, dTs, dSrc);
 			for (const pass of PASSES) {
 			if (pass) await openBoth(send, libDts, libSrc);
 			for (const pref of [true, false]) {
@@ -373,6 +403,7 @@ for (const key of KNOWN_DIVERGENCES.keys()) {
 }
 console.log(`SUMMARY total=${match + known + diff} match=${match} known=${known} diff=${diff} warn=${warns.length} stale=${stale}`);
 for (const w of warns) console.log(`WARN ${w.key}: ${w.warn.slice(0, 300)}`);
+for (const d of diffs.slice(12)) console.log(`DIFF ${d.key}: ${d.detail} (body not printed)`);
 for (const d of diffs.slice(0, 12)) {
 	console.log(`\nDIFF ${d.key}: ${d.detail}`);
 	if (d.tnb !== undefined) console.log('  tnb  :', norm(d.tnb)?.slice(0, 900));
