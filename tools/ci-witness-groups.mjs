@@ -117,6 +117,7 @@ const groups = [
 			'triage-exit-codes',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',
+			'triage-f2hl-export-star',
 			'triage-geterr-5823',
 			'triage-defineprops-refs',
 			'triage-program-info',
