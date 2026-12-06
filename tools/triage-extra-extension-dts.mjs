@@ -10,9 +10,13 @@
  * Mirrors the issue's Compiler-API repro (custom CompilerHost,
  * allowNonTsExtensions as vue-tsc's own dts test sets, a real configFilePath
  * so the native project path is active) across outDir / declarationDir /
- * in-place layouts with declaration maps, and diffs against stock: the
- * written file set, each declaration's sourceMappingURL, and each map's
- * file/sources.
+ * in-place layouts with declaration maps, plus a JS emit with source maps,
+ * and diffs against stock: the written file set, each output's
+ * sourceMappingURL, each map's file/sources, and the source files each write
+ * names. A whole-program emit wrote every file with no source files, where
+ * stock names the one file it was emitted from; @volar/typescript maps the
+ * source maps of plugin files (`.vue`) back to their source through that
+ * argument, so on TNB `vue-tsc -p` wrote maps in generated-code positions.
  *
  * Stock side: STOCK_TYPESCRIPT_PATH, else derived from STOCK_TSSERVER_PATH
  * (CI), else /tmp/stock-ts-p3/package/lib/typescript.js.
@@ -45,9 +49,9 @@ if (process.argv[2] === '--child') {
 	};
 	const options = {
 		module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.ESNext,
-		strict: true, skipLibCheck: true, types: [], declaration: true, declarationMap: true, emitDeclarationOnly: true,
-		allowArbitraryExtensions: true, allowNonTsExtensions: true,
+		strict: true, skipLibCheck: true, types: [], allowArbitraryExtensions: true, allowNonTsExtensions: true,
 		rootDir: path.join(dir, 'src'), configFilePath: path.join(dir, 'tsconfig.json'),
+		...layout === 'js' ? { sourceMap: true, outDir: path.join(dir, 'dist') } : { declaration: true, declarationMap: true, emitDeclarationOnly: true },
 		...layout === 'outDir' ? { outDir: path.join(dir, 'dist') } : layout === 'declarationDir' ? { declarationDir: path.join(dir, 'types') } : {},
 	};
 	const host = ts.createCompilerHost(options);
@@ -56,11 +60,14 @@ if (process.argv[2] === '--child') {
 	host.fileExists = f => f in files || fileExists(f);
 	host.getSourceFile = (f, lang, ...rest) => f in files ? ts.createSourceFile(f, files[f], lang, true, ts.ScriptKind.TS) : getSourceFile(f, lang, ...rest);
 	const written = {};
-	host.writeFile = (f, text) => {
-		const rel = path.relative(dir, f).replaceAll('\\', '/');
-		written[rel] = rel.endsWith('.map')
-			? (({ file, sources }) => ({ file, sources }))(JSON.parse(text))
-			: /\/\/# sourceMappingURL=.*/.exec(text)?.[0] ?? null;
+	const relative = f => path.relative(dir, f).replaceAll('\\', '/');
+	host.writeFile = (f, text, _bom, _onError, sourceFiles) => {
+		written[relative(f)] = {
+			...relative(f).endsWith('.map')
+				? (({ file, sources }) => ({ file, sources }))(JSON.parse(text))
+				: { url: /\/\/# sourceMappingURL=.*/.exec(text)?.[0] ?? null },
+			sourceFiles: sourceFiles?.map(sf => relative(sf.fileName)),
+		};
 	};
 	const r = ts.createProgram({ rootNames: Object.keys(files), options, host }).emit();
 	console.log(JSON.stringify({ emitSkipped: r.emitSkipped, diagnostics: r.diagnostics.map(d => d.code), written: Object.fromEntries(Object.entries(written).sort()) }));
@@ -79,14 +86,15 @@ function run(tsPath, ext, layout) {
 let failed = 0;
 let cells = 0;
 for (const ext of ['.foo', '.vue']) {
-	for (const layout of ['outDir', 'declarationDir', 'inPlace']) {
+	for (const layout of ['outDir', 'declarationDir', 'inPlace', 'js']) {
 		cells++;
 		const label = `${ext} ${layout}`;
 		const stock = run(stockTs, ext, layout);
 		const fork = run(forkTs, ext, layout);
-		const want = `Button${ext}.d.ts`;
-		if (!stock.includes(`"${layout === 'declarationDir' ? 'types' : layout === 'outDir' ? 'dist' : 'src'}/components/${want}"`)) {
-			console.error(`FAIL ${label}: stock no longer writes ${want} — fixture is stale.\n${stock}`);
+		const want = `Button${ext}.${layout === 'js' ? 'js.map' : 'd.ts'}`;
+		if (!stock.includes(`"${layout === 'declarationDir' ? 'types' : layout === 'inPlace' ? 'src' : 'dist'}/components/${want}"`)
+			|| !stock.includes(`"sourceFiles":["src/components/Button${ext}"]`)) {
+			console.error(`FAIL ${label}: stock no longer writes ${want} for src/components/Button${ext} — fixture is stale.\n${stock}`);
 			failed++;
 		} else if (fork !== stock) {
 			console.error(`FAIL ${label}: fork emit diverges from stock.\n--- stock ---\n${stock}\n--- fork ---\n${fork}`);
@@ -98,7 +106,7 @@ for (const ext of ['.foo', '.vue']) {
 }
 fs.rmSync(root, { recursive: true, force: true });
 if (failed) {
-	console.error(`FAIL: ${failed}/${cells} extra-extension declaration-emit cells diverged`);
+	console.error(`FAIL: ${failed}/${cells} extra-extension emit cells diverged`);
 	process.exit(1);
 }
-console.log(`PASS: all ${cells} extra-extension declaration-emit cells match stock`);
+console.log(`PASS: all ${cells} extra-extension emit cells match stock`);

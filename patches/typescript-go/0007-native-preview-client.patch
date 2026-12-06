@@ -4906,7 +4906,7 @@ index 1a0296ac77..6c2709e19b 100644
  
      get hasRestParameter(): boolean {
 diff --git a/_packages/native-preview/src/api/sync/types.ts b/_packages/native-preview/src/api/sync/types.ts
-index 658d078065..8c37e42323 100644
+index 658d078065..bfc23ddc76 100644
 --- a/_packages/native-preview/src/api/sync/types.ts
 +++ b/_packages/native-preview/src/api/sync/types.ts
 @@ -12,6 +12,7 @@ import type { ElementFlags } from "#enums/elementFlags";
@@ -4917,7 +4917,7 @@ index 658d078065..8c37e42323 100644
  import type {
      NodeHandle,
      Symbol,
-@@ -334,6 +335,190 @@ export interface CompletionInfo {
+@@ -334,6 +335,192 @@ export interface CompletionInfo {
      readonly entries: readonly CompletionEntry[];
  }
  
@@ -4926,6 +4926,8 @@ index 658d078065..8c37e42323 100644
 +    readonly fileName: string;
 +    readonly text: string;
 +    readonly writeByteOrderMark: boolean;
++    /** The file the output was emitted from. */
++    readonly sourceFile: string;
 +}
 +
 +/** Result of {@link Program.emit}; output files are written by the caller. */

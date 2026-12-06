@@ -7787,11 +7787,15 @@ export function createTsgoProgram(
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
             // Match stock emitter.ts — see emitBuildInfo comment above.
             const emittedFiles: string[] | undefined = options.listEmittedFiles ? [] : undefined;
-            const sourceFiles = targetSourceFile ? [targetSourceFile] : undefined;
             for (const o of outputs) {
                 // Go-computed output path — crosses the wire boundary before
                 // reaching writeFile/emittedFiles consumers.
                 const outFileName = wireFileNameToHost(o.fileName);
+                // Like stock, a write names the one program file it was
+                // emitted from (tsgo has no outFile bundle): the builder keys
+                // declaration signatures on it, and @volar/typescript maps a
+                // plugin file's source maps back to its source through it.
+                const sourceFiles = [thinProgram.getSourceFileByPath(canonicalSourceFilePath(wireFileNameToHost(o.sourceFile)))];
                 // Builder wrappers mutate data (data.skippedDtsWrite on the
                 // dts-unchanged skip path in builder.ts), so a data object
                 // must always ride along — stock emitter threads one too.

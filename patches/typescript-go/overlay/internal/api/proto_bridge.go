@@ -713,6 +713,9 @@ type EmitOutputFile struct {
 	FileName           string `json:"fileName"`
 	Text               string `json:"text"`
 	WriteByteOrderMark bool   `json:"writeByteOrderMark"`
+	// SourceFile is the file the output was emitted from: stock's writeFile
+	// names it, and hosts (the builder, @volar/typescript) act on it.
+	SourceFile string `json:"sourceFile"`
 }
 
 // EmitResponse is the API response for the emit method.

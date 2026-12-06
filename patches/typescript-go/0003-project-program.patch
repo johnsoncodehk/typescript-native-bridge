@@ -1,3 +1,24 @@
+diff --git a/internal/compiler/emitter.go b/internal/compiler/emitter.go
+index 81fa16ad4d..beb1ce2f5a 100644
+--- a/internal/compiler/emitter.go
++++ b/internal/compiler/emitter.go
+@@ -317,7 +317,7 @@ func (e *emitter) printSourceFile(jsFilePath string, sourceMapFilePath string, s
+ 		// Write the source map
+ 		if len(sourceMapFilePath) > 0 {
+ 			sourceMap := sourceMapGenerator.String()
+-			err := e.writeText(sourceMapFilePath, sourceMap, nil)
++			err := e.writeText(sourceMapFilePath, sourceMap, &WriteFileData{SourceFile: e.sourceFile})
+ 			if err != nil {
+ 				e.emitterDiagnostics.Add(ast.NewCompilerDiagnostic(diagnostics.Could_not_write_file_0_Colon_1, jsFilePath, err.Error()))
+ 			} else {
+@@ -336,6 +336,7 @@ func (e *emitter) printSourceFile(jsFilePath string, sourceMapFilePath string, s
+ 	data := &WriteFileData{
+ 		SourceMapUrlPos: sourceMapUrlPos,
+ 		Diagnostics:     e.emitterDiagnostics.GetDiagnostics(),
++		SourceFile:      e.sourceFile,
+ 	}
+ 	err := e.writeText(jsFilePath, text, data)
+ 	skippedDtsWrite := data.SkippedDtsWrite
 diff --git a/internal/compiler/fileloader.go b/internal/compiler/fileloader.go
 index f8d006e925..82e128ca2e 100644
 --- a/internal/compiler/fileloader.go
@@ -142,7 +163,7 @@ index 5817fc6bb8..698abd084a 100644
  				missingFiles = append(missingFiles, task.normalizedFilePath)
  				continue
 diff --git a/internal/compiler/program.go b/internal/compiler/program.go
-index 74b2504d9e..cc6b3e105e 100644
+index 74b2504d9e..7b7ccb8e51 100644
 --- a/internal/compiler/program.go
 +++ b/internal/compiler/program.go
 @@ -116,6 +116,20 @@ type Program struct {
@@ -260,6 +281,15 @@ index 74b2504d9e..cc6b3e105e 100644
  	}
  	return diagnostics
  }
+@@ -1607,6 +1674,8 @@ type WriteFileData struct {
+ 	BuildInfo       any
+ 	Diagnostics     []*ast.Diagnostic
+ 	SkippedDtsWrite bool
++	// Ledger(tsgo-emit-writefile-source-file) — README behavior table row.
++	SourceFile *ast.SourceFile
+ }
+ 
+ type WriteFile func(fileName string, text string, data *WriteFileData) error
 diff --git a/internal/execute/incremental/programtosnapshot.go b/internal/execute/incremental/programtosnapshot.go
 index 44b9b4cbc6..0a8aafd0d4 100644
 --- a/internal/execute/incremental/programtosnapshot.go
