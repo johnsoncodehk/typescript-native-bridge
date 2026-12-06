@@ -5108,17 +5108,20 @@ function extensionFromPathOrTs(fileName: string): any {
 /**
  * Builds the `extraFileExtensions` field sent with tsgo snapshots.
  *
- * `runTsc` advertises language-plugin extensions through
- * `supportedTSExtensionsFlat`, including extensions used only by imported
- * files. Scanning `fileNames` registers nonstandard root extensions for hosts
- * that do not modify that table.
+ * `runTsc` (@volar/typescript) registers language-plugin extensions where
+ * stock computes its input extensions, `getSupportedExtensions` — by wrapping
+ * the function (2.4.32+) or by editing the tables it returns (earlier) —
+ * including extensions used only by imported files: stock lets the host's
+ * module resolution reach those, tsgo resolves only extensions it is given.
+ * Scanning `fileNames` registers nonstandard root extensions for hosts that
+ * register none.
  */
 function collectExtraFileExtensions(fileNames: Iterable<string>, options: any): any[] | undefined {
     // Explicit opt-out in tsconfig must be respected (tsgo mirrors this).
     if (options?.allowArbitraryExtensions === false) return undefined;
     const builtin = BUILTIN_SCRIPT_EXTENSIONS;
     const exts = new Set<string>();
-    for (const extension of ts.supportedTSExtensionsFlat) {
+    for (const extension of ts.flatten(ts.getSupportedExtensions(options))) {
         const ext = extension.toLowerCase();
         // Declaration extensions (.d.ts / .d.cts / .d.mts) are builtin script
         // extensions in declaration form, not "arbitrary" extensions — normalize
