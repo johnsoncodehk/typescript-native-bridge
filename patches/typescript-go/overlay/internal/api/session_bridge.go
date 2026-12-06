@@ -1797,9 +1797,9 @@ func (s *Session) handleEmit(ctx context.Context, params *EmitParams) (*EmitResp
 	result := program.Emit(ctx, compiler.EmitOptions{
 		TargetSourceFile: sourceFile,
 		EmitOnly:         emitOnly,
-		WriteFile: func(fileName string, text string, _ *compiler.WriteFileData) error {
+		WriteFile: func(fileName string, text string, data *compiler.WriteFileData) error {
 			mu.Lock()
-			outputs = append(outputs, &EmitOutputFile{FileName: fileName, Text: text})
+			outputs = append(outputs, &EmitOutputFile{FileName: fileName, Text: text, SourceFile: data.SourceFile.FileName()})
 			mu.Unlock()
 			return nil
 		},
