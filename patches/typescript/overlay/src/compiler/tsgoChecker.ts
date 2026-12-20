@@ -469,7 +469,7 @@ function isStableHostSfPath(p: string): boolean {
 
 // Cross-generation node index reuse, keyed by the tsgo RemoteSourceFile
 // object. The checker adapter (and its per-generation nodeIndexCache) is
-// recreated per program, but MiniSourceFileCache hands back the same decoded
+// recreated per program, but the client's SourceFileCache hands back the same decoded
 // RemoteSourceFile object for disk-stable declaration files across snapshots,
 // so a full-file position index keyed by that object stays valid until the
 // file's content changes (which yields a new object). Auto-import codefix
@@ -487,8 +487,9 @@ const _nodeIndexBySf = new WeakMap<object, Map<number, any[]>>();
 const _nodeIndexGenStampByPath = new Map<string, number>();
 let _nodeIndexGenCounter = 0;
 /** Hot files that proved cross-generation index demand (see _nodeIndexBySf).
- * Keyed by path — hot stays hot across content changes, and no shell object
- * is pinned. The idle shell drain (dropDecodedAstExcept) spares exactly these. */
+ * Keyed by the tsgo file's own name (the name the client's source-file cache
+ * holds) — hot stays hot across content changes, and no shell object is
+ * pinned. The idle shell drain (dropDecodedAstExcept) spares exactly these. */
 const _nodeIndexPromotedPaths = new Set<string>();
 /** Idle drain for cross-generation shell decode populations (issue #11
  * residue) — registered into the same B-3 eviction batch as the per-gen
@@ -546,8 +547,8 @@ const _lightSfHostNameByRawPath = new Map<string, string>();
  * WeakSet). Kept past an edit, the stub served the pre-edit text through
  * every later generation's getSourceFiles / getSourceFileByPath while
  * getSourceFile served the new one. Go's snapshot change report is the
- * version event — the same one that drops the transport's stable blob
- * entries (MiniSourceFileCache.invalidateChangedPaths) — so a changed or
+ * version event — the same one on which the client's SourceFileCache stops
+ * carrying the file into the new snapshot (retainForSnapshot) — so a changed or
  * deleted file's stub goes and the next request builds it from current
  * content. Unchanged files keep theirs (identity across generations, as
  * stock's oldProgram reuse keeps the SourceFile).
@@ -2542,33 +2543,34 @@ function patchSignatureFlagsRemap(s: any, project: any): void {
 // never throw, so neither do these.
 const convertedWireObjects = new WeakSet<object>();
 
-// Raw wire payload stash for symbols. convertSymbolWireShape needs fields the
-// vendored Symbol ctor drops (hasGlobalExports) and incremental-upgrade
-// handles (exportSymbol) that getOrCreateSymbol only applies to freshly
-// created instances — the symbol object itself carries neither. The entry is
-// replaced on every getOrCreateSymbol pass, so a later full payload upgrades
-// a light-first symbol.
+// Raw wire payload stash for symbols. convertSymbolWireShape needs a field
+// the client's Symbol drops (hasGlobalExports). The entry is replaced on
+// every payload the client applies to the symbol (creation and a full
+// payload completing a light-first symbol), so a later payload upgrades it.
 const _symbolRawPayload = new WeakMap<object, any>();
 
-// [own property, registry fetch method] — method names mirror the
-// vendored TypeObject getters (and the Go dispatcher).
-const NESTED_TYPE_SINGLE: ReadonlyArray<readonly [string, string]> = [
-    ["target", "getTargetOfType"],
-    ["thisType", "getThisTypeOfType"],
-    ["freshType", "getFreshTypeOfType"],
-    ["regularType", "getRegularTypeOfType"],
-    ["objectType", "getObjectTypeOfType"],
-    ["indexType", "getIndexedAccessIndexType"],
-    ["checkType", "getCheckTypeOfType"],
-    ["extendsType", "getExtendsTypeOfType"],
-    ["baseType", "getBaseTypeOfType"],
-    ["substConstraint", "getConstraintOfType"],
+// [stock property, client wire-id field, registry fetch method] — the client
+// keeps a type's references as ids under `<name>Handle(s)` and answers the
+// stock name with a getter that fetches on every read; the loops below lay a
+// memoizing accessor over the stock name, reading only the id field (reading
+// the stock name here would fire the fetch at wrap time).
+const NESTED_TYPE_SINGLE: ReadonlyArray<readonly [string, string, string]> = [
+    ["target", "targetHandle", "getTargetOfType"],
+    ["thisType", "thisTypeHandle", "getThisTypeOfType"],
+    ["freshType", "freshTypeHandle", "getFreshTypeOfType"],
+    ["regularType", "regularTypeHandle", "getRegularTypeOfType"],
+    ["objectType", "objectTypeHandle", "getObjectTypeOfType"],
+    ["indexType", "indexTypeHandle", "getIndexTypeOfType"],
+    ["checkType", "checkTypeHandle", "getCheckTypeOfType"],
+    ["extendsType", "extendsTypeHandle", "getExtendsTypeOfType"],
+    ["baseType", "baseTypeHandle", "getBaseTypeOfType"],
+    ["substConstraint", "substConstraintHandle", "getConstraintOfType"],
 ];
-const NESTED_TYPE_ARRAY: ReadonlyArray<readonly [string, string]> = [
-    ["typeParameters", "getTypeParametersOfType"],
-    ["outerTypeParameters", "getOuterTypeParametersOfType"],
-    ["localTypeParameters", "getLocalTypeParametersOfType"],
-    ["aliasTypeArguments", "getAliasTypeArgumentsOfType"],
+const NESTED_TYPE_ARRAY: ReadonlyArray<readonly [string, string, string]> = [
+    ["typeParameters", "typeParameterHandles", "getTypeParametersOfType"],
+    ["outerTypeParameters", "outerTypeParameterHandles", "getOuterTypeParametersOfType"],
+    ["localTypeParameters", "localTypeParameterHandles", "getLocalTypeParametersOfType"],
+    ["aliasTypeArguments", "aliasTypeArgumentHandles", "getAliasTypeArgumentsOfType"],
 ];
 
 function memoizedOwnValue(obj: any, prop: string, value: any): any {
@@ -2576,7 +2578,7 @@ function memoizedOwnValue(obj: any, prop: string, value: any): any {
     return value;
 }
 
-function convertTypeWireShape(t: any, data?: any): void {
+function convertTypeWireShape(t: any): void {
     if (convertedWireObjects.has(t)) return;
     convertedWireObjects.add(t);
     // ObjectFlags cross in the tsgo bit layout; fork consumers read the
@@ -2586,20 +2588,6 @@ function convertTypeWireShape(t: any, data?: any): void {
     if (typeof t.objectFlags === "number") t.objectFlags = remapObjectFlags(t.objectFlags);
     const registry = t.objectRegistry;
     if (!registry) return;
-    // labeledElementDeclarations (issue #52) crosses as a full-length handle
-    // array (null holes at unlabeled positions) on both transports, but the
-    // vendored TypeObject ctor doesn't know the TNB-only field — copy it off
-    // the wire record and materialize NodeHandles, the same construction the
-    // vendored Symbol ctor applies to symbol declarations. Stock elements
-    // are declaration nodes, so holes read back as undefined.
-    const labels = data?.labeledElementDeclarations;
-    if (Array.isArray(labels)) {
-        const NodeHandleCtor = tnbBridgeProcessState().NodeHandleCtor;
-        if (NodeHandleCtor) {
-            const project = registry.project;
-            t.labeledElementDeclarations = labels.map((h: any) => h == null ? undefined : new NodeHandleCtor(h, project));
-        }
-    }
     // Stock derives minLength/combinedFlags/hasRestElement from elementFlags
     // at tuple creation (createTupleTargetType); tsgo carries elementFlags
     // only, so the public TupleType scalars read back undefined (issue #53).
@@ -2617,16 +2605,9 @@ function convertTypeWireShape(t: any, data?: any): void {
         t.combinedFlags = combinedFlags;
         t.hasRestElement = (combinedFlags & Variable) !== 0;
     }
-    // thisType (issue #53) is a TNB-only wire field — the vendored TypeObject
-    // ctor drops it, so copy the raw id off the wire record and let the
-    // NESTED_TYPE_SINGLE loop below lay the lazy accessor over it.
-    if (typeof data?.thisType === "number") t.thisType = data.thisType;
-    // escapedName (unique-symbol types) is likewise TNB-only on the wire; a
-    // plain string, copied straight off the record.
-    if (typeof data?.escapedName === "string") t.escapedName = data.escapedName;
     const descs: Record<string, PropertyDescriptor> = {};
-    for (const [prop, method] of NESTED_TYPE_SINGLE) {
-        const raw = t[prop];
+    for (const [prop, field, method] of NESTED_TYPE_SINGLE) {
+        const raw = t[field];
         if (typeof raw !== "number") continue;
         descs[prop] = {
             configurable: true,
@@ -2647,22 +2628,12 @@ function convertTypeWireShape(t: any, data?: any): void {
             },
         };
     }
-    for (const [prop, method] of NESTED_TYPE_ARRAY) {
-        const raw = t[prop];
-        if (!Array.isArray(raw)) continue;
-        if (raw.length === 0) {
-            // tsgo emits aliasTypeArguments: [] on reference/array types
-            // where stock leaves the property absent. Rule helpers
-            // (no-unnecessary-type-assertion's containsAny) branch on
-            // `type.aliasTypeArguments ?? checker.getTypeArguments(type)`
-            // — an empty array is truthy for ?? and suppresses the
-            // fallback, misclassifying any[]. Drop the empty slot; the
-            // other array props keep the wire [] (consumers and the
-            // field audit treat empty ≡ absent there).
-            if (prop === "aliasTypeArguments") delete t[prop];
-            continue;
-        }
-        if (typeof raw[0] !== "number") continue;
+    for (const [prop, field, method] of NESTED_TYPE_ARRAY) {
+        const raw = t[field];
+        // Empty: the client's getter answers (aliasTypeArguments undefined,
+        // like stock — an empty array would suppress rule helpers'
+        // `type.aliasTypeArguments ?? checker.getTypeArguments(type)`).
+        if (!Array.isArray(raw) || raw.length === 0) continue;
         descs[prop] = {
             configurable: true,
             enumerable: true,
@@ -2682,8 +2653,8 @@ function convertTypeWireShape(t: any, data?: any): void {
             },
         };
     }
-    const aliasSym = t.aliasSymbol;
-    if (typeof aliasSym === "number") {
+    const aliasSym = t.aliasSymbolReference;
+    if (aliasSym !== undefined) {
         descs.aliasSymbol = {
             configurable: true,
             enumerable: true,
@@ -2711,14 +2682,14 @@ function convertTypeWireShape(t: any, data?: any): void {
     // only on Substitution flags. No audit fixture triggers SubstitutionType
     // (no reliable source-level trigger — see triage-type-field-audit notes),
     // so this is code-path parity without gate coverage.
-    if (data && (t.flags & ts.TypeFlags.Substitution) !== 0 && typeof data.substConstraint === "number") {
+    if ((t.flags & ts.TypeFlags.Substitution) !== 0 && typeof t.substConstraintHandle === "number") {
         const method = "getConstraintOfType";
         descs.constraint = {
             configurable: true,
             enumerable: true,
             get() {
                 let resolved: any;
-                try { resolved = registry.fetchType(t, method, data.substConstraint); }
+                try { resolved = registry.fetchType(t, method, t.substConstraintHandle); }
                 catch (e) {
                     // A failed RPC must not memoize: it would pin a transient
                     // registry failure as the permanent value. Keep the
@@ -2736,53 +2707,33 @@ function convertTypeWireShape(t: any, data?: any): void {
 }
 
 function convertSymbolWireShape(sym: any): void {
-    const registry = sym.objectRegistry;
     const data = _symbolRawPayload.get(sym);
 
     // exportSymbol — descriptor-based incremental install (no WeakSet gate).
-    // The vendored Symbol class field initializer always creates an own
-    // `exportSymbol: undefined` (light payloads included), so the install
-    // signal is the raw NUMBER handle, not property presence. A light-first
-    // symbol re-receiving a full payload gets its exportSymbol handle taken
-    // from the stashed payload and surfaced as an own raw number, then
-    // wrapped like a fresh one. Installed accessors (get) and already
-    // resolved values (object) skip naturally.
-    const esDesc = Object.getOwnPropertyDescriptor(sym, "exportSymbol");
-    if (esDesc && (typeof esDesc.get === "function" || (esDesc.value !== undefined && typeof esDesc.value !== "number"))) {
-        // accessor installed or already resolved — leave it
-    }
-    else {
-        const esRaw = esDesc && typeof esDesc.value === "number"
-            ? esDesc.value
-            : typeof data?.exportSymbol === "number" ? data.exportSymbol : undefined;
-        if (esRaw !== undefined && registry) {
-            if (!esDesc || typeof esDesc.value !== "number") {
-                Object.defineProperty(sym, "exportSymbol", {
-                    configurable: true,
-                    enumerable: true,
-                    writable: true,
-                    value: esRaw,
-                });
-            }
-            const raw = esRaw;
-            Object.defineProperty(sym, "exportSymbol", {
-                configurable: true,
-                enumerable: true,
-                get() {
-                    let resolved: any;
-                    try { resolved = registry.fetchSymbol(sym, "getExportSymbolOfSymbol", raw, sym.canonicalProject?.id); }
-                    catch (e) {
-                        // A failed RPC must not memoize: it would pin a transient
-                        // registry failure as the permanent value. Keep the
-                        // accessor live (next read retries); TNB_TRACE_THROW
-                        // rethrows for diagnosis.
-                        if (_traceThrowEnabled) throw e;
-                        return undefined;
-                    }
-                    return memoizedOwnValue(sym, "exportSymbol", resolved);
-                },
-            });
-        }
+    // The client keeps the wire reference in exportSymbolReference (a
+    // light-first symbol gains it from the full payload that completes it)
+    // and answers the stock name with an unmemoized getter that throws on a
+    // failed fetch; the accessor installed here memoizes a success and keeps
+    // a failed read live (undefined, retried on the next read). An installed
+    // accessor or a resolved value is left alone.
+    if (sym.exportSymbolReference !== undefined && !Object.prototype.hasOwnProperty.call(sym, "exportSymbol")) {
+        Object.defineProperty(sym, "exportSymbol", {
+            configurable: true,
+            enumerable: true,
+            get() {
+                let resolved: any;
+                try { resolved = sym.getExportSymbol(); }
+                catch (e) {
+                    // A failed RPC must not memoize: it would pin a transient
+                    // registry failure as the permanent value. Keep the
+                    // accessor live (next read retries); TNB_TRACE_THROW
+                    // rethrows for diagnosis.
+                    if (_traceThrowEnabled) throw e;
+                    return undefined;
+                }
+                return memoizedOwnValue(sym, "exportSymbol", resolved);
+            },
+        });
     }
 
     // globalExports — same incremental mechanism, installed only when the
@@ -2792,14 +2743,15 @@ function convertSymbolWireShape(sym: any): void {
     // own property is the install condition; the accessor stays until its
     // first successful read memoizes the stock-shaped Map keyed by escaped
     // name (consumers use `.get(name)`).
-    if (data?.hasGlobalExports && registry && !Object.prototype.hasOwnProperty.call(sym, "globalExports")) {
+    if (data?.hasGlobalExports && !Object.prototype.hasOwnProperty.call(sym, "globalExports")) {
         Object.defineProperty(sym, "globalExports", {
             configurable: true,
             enumerable: true,
             get() {
                 let resolved: any;
                 try {
-                    resolved = registry.fetchSymbols(sym, "getGlobalExportsOfSymbol", undefined, sym.canonicalProject?.id);
+                    // The client's own fetch: it interns by the symbol's owner (file or snapshot).
+                    resolved = sym.fetchSymbols("getGlobalExportsOfSymbol");
                 }
                 catch (e) {
                     // A failed RPC must not memoize: it would pin a transient
@@ -2817,33 +2769,24 @@ function convertSymbolWireShape(sym: any): void {
     }
 }
 
-// Wrap the two registry creation sites so every bridge object is
-// converted no matter which RPC delivered it — one path, no reliance on
-// consumers passing through an adapter method first. The registry
-// classes are not exported; reach their prototypes through live
-// instances (same pattern as patchSignatureFlagsRemap).
+// Wrap the client's creation points so every bridge object is converted
+// no matter which RPC delivered it — one path, no reliance on consumers
+// passing through an adapter method first. Types are created only by a
+// project registry (not exported; reached through a live instance, same
+// pattern as patchSignatureFlagsRemap); symbols only by Symbol.create, whatever
+// their owner, and a later payload reaches an existing symbol only through
+// applyDeclarationPayload (patchSymbolProto).
 function patchRegistryWireShapes(project: any): void {
     const proc = tnbBridgeProcessState();
     if (proc.wireShapeWrapApplied) return;
-    const registry = project?.checker?.objectRegistry;
-    const registryProto = registry ? Object.getPrototypeOf(registry) : undefined;
-    const snapshotRegistryProto = registry?.snapshotRegistry ? Object.getPrototypeOf(registry.snapshotRegistry) : undefined;
-    if (!registryProto?.getOrCreateType || !snapshotRegistryProto?.getOrCreateSymbol) return;
+    const registryProto = project?.checker?.objectRegistry ? Object.getPrototypeOf(project.checker.objectRegistry) : undefined;
+    if (!registryProto?.getOrCreateType) return;
     proc.wireShapeWrapApplied = true;
     const origGetOrCreateType = registryProto.getOrCreateType;
     registryProto.getOrCreateType = function (this: any, data: any) {
         const t = origGetOrCreateType.call(this, data);
-        if (t) convertTypeWireShape(t, data);
+        if (t) convertTypeWireShape(t);
         return t;
-    };
-    const origGetOrCreateSymbol = snapshotRegistryProto.getOrCreateSymbol;
-    snapshotRegistryProto.getOrCreateSymbol = function (this: any, data: any) {
-        const s = origGetOrCreateSymbol.call(this, data);
-        if (s) {
-            if (data && typeof data === "object") _symbolRawPayload.set(s, data);
-            convertSymbolWireShape(s);
-        }
-        return s;
     };
 }
 
@@ -2854,8 +2797,21 @@ function patchSymbolProto(s: any): void {
     if (!SymbolCtor?.prototype) return;
     const proto = SymbolCtor.prototype;
     proc.symbolProtoPatched = true;
+    const origCreate = SymbolCtor.create;
+    SymbolCtor.create = function (this: any, data: any, ...rest: any[]) {
+        const sym = origCreate.call(this, data, ...rest);
+        _symbolRawPayload.set(sym, data);
+        convertSymbolWireShape(sym);
+        return sym;
+    };
+    const origApplyDeclarationPayload = proto.applyDeclarationPayload;
+    proto.applyDeclarationPayload = function (this: any, data: any) {
+        origApplyDeclarationPayload.call(this, data);
+        if (data) _symbolRawPayload.set(this, data);
+        convertSymbolWireShape(this);
+    };
     if (!proto.getName) proto.getName = function () { return this.name; };
-    if (!proto.getEscapedName) proto.getEscapedName = function () { return this.name; };
+    if (!proto.getEscapedName) proto.getEscapedName = function () { return this.escapedName; };
     if (!proto.getFlags) proto.getFlags = function () { return this.flags; };
     if (!proto.getDeclarations) proto.getDeclarations = function () { return this.declarations; };
     if (!Object.getOwnPropertyDescriptor(proto, "escapedName")) {
@@ -2886,12 +2842,11 @@ function patchSymbolProto(s: any): void {
             },
         });
     }
-    // Memoize Symbol.parent across repeated reads in one snapshot epoch.
-    // Covers confirmed-none (RPC null) so omitzero symbols pay one lazy
-    // getParentOfSymbol, not per-entry FFI. Invalidate on: parentHandle
-    // upgrade (ph key) or overlay content refresh (_tnbParentMemoEpoch).
-    // Soft-P′ instance data properties still shadow this getter.
-    // parentHandle===0 ("unfilled") stays lazy — do not seal undefined.
+    // Memoize Symbol.parent across repeated reads in one snapshot epoch; a
+    // failed fetch reads undefined (stock property reads never throw).
+    // Invalidate on: a parent reference gained from a later payload (ph key)
+    // or overlay content refresh (_tnbParentMemoEpoch). Soft-P′ instance data
+    // properties still shadow this getter.
     // Wrapped exactly once (the proc gate above): a second wrap would
     // capture the previous wrap's getter closure and pin its defining
     // scope through the closure context chain.
@@ -2902,7 +2857,7 @@ function patchSymbolProto(s: any): void {
             configurable: true,
             enumerable: parentDesc.enumerable ?? true,
             get() {
-                const ph = this.parentHandle;
+                const ph = this.parentReference?.id ?? 0;
                 if (
                     Object.prototype.hasOwnProperty.call(this, "__tnbParentMemo")
                     && this.__tnbParentMemoPh === ph
@@ -3740,81 +3695,24 @@ function bridgeSymbolConfirmedLibOnlyNoHostRemap(
 }
 
 /**
- * Batch-seal `.parent` for scope wire symbols that carry a real parentHandle.
- *
- * Three-state parent semantics (omitzero ≠ none):
- * 1. parentHandle > 0 and materializable → seal data property (no per-entry RPC).
- * 2. parentHandle omitted / 0 ("unfilled") → leave native-preview lazy getter;
- *    first read RPCs via fetchSymbol(getParentOfSymbol); proto memo caches the
- *    result (including confirmed undefined) until snapshot epoch bumps.
- * 3. Confirmed no parent (lazy RPC returned null) → memoized undefined; not
- *    sealed here (payload omission alone must not invent "no parent").
+ * Intern, in one request, the parents scope symbols name but the client does
+ * not hold yet: completion's getSymbolKind reads `.parent` for every entry,
+ * and each miss would otherwise be one getParentOfSymbol round-trip. A
+ * payload names its symbol's parent whenever it has one, so a symbol without
+ * a parentReference has none and costs nothing.
  */
-function hydrateScopeSymbolParents(symbols: readonly any[]): void {
-    if (!symbols?.length) return;
-    let registry: any;
-    const missingParentIds: number[] = [];
+function hydrateScopeSymbolParents(registry: any, symbols: readonly any[]): void {
+    const missing: number[] = [];
     const seen = new Set<number>();
     for (const sym of symbols) {
-        if (!isBridgeWireSymbol(sym)) continue;
-        if (!registry) registry = sym.objectRegistry;
-        const own = Object.getOwnPropertyDescriptor(sym, "parent");
-        if (own && !own.get && !own.set) continue;
-        const ph = sym.parentHandle;
-        if (typeof ph === "number" && ph !== 0) {
-            if (registry?.getSymbol?.(ph)) continue;
-            if (!seen.has(ph)) {
-                seen.add(ph);
-                missingParentIds.push(ph);
-            }
-        }
+        const ref = isBridgeWireSymbol(sym) ? sym.parentReference : undefined;
+        if (!ref || seen.has(ref.id) || registry.getCachedSymbol(ref)) continue;
+        seen.add(ref.id);
+        missing.push(ref.id);
     }
-    if (registry && missingParentIds.length && typeof registry.materializeSymbols === "function") {
-        try { registry.materializeSymbols(missingParentIds); }
-        catch { /* parent getter falls back to RPC */ }
-    }
-    const unfilled: any[] = [];
-    for (const sym of symbols) {
-        if (!isBridgeWireSymbol(sym)) continue;
-        const own = Object.getOwnPropertyDescriptor(sym, "parent");
-        if (own && !own.get && !own.set) continue;
-        const ph = sym.parentHandle;
-        // omitzero / missing handle: not "no parent" — batch-resolve below.
-        if (typeof ph !== "number" || ph === 0) {
-            if (
-                !Object.prototype.hasOwnProperty.call(sym, "__tnbParentMemo")
-                || sym.__tnbParentMemoPh !== ph
-                || sym.__tnbParentMemoEpoch !== _tnbParentMemoEpoch
-            ) {
-                unfilled.push(sym);
-            }
-            continue;
-        }
-        const parent = registry?.getSymbol?.(ph);
-        if (!parent) continue; // leave lazy getter
-        try {
-            Object.defineProperty(sym, "parent", { value: parent, configurable: true });
-        }
-        catch { /* read-only */ }
-    }
-    // Batch the "unfilled" remainder: each would otherwise pay one lazy
-    // getParentOfSymbol RPC on first .parent read (completion's getSymbolKind
-    // reads it for every entry — ~1k FFI round-trips per keystroke). The batch
-    // reads the same sd.symbol.Parent the lazy path reads, so writing the
-    // result (including confirmed "no parent") into the memo fields is
-    // observationally identical, just one RPC.
-    if (registry && unfilled.length && typeof registry.fetchParentsOfSymbols === "function") {
-        try {
-            const parents = registry.fetchParentsOfSymbols(unfilled.map(s => s.id));
-            for (let i = 0; i < unfilled.length; i++) {
-                const sym = unfilled[i];
-                sym.__tnbParentMemo = parents[i];
-                sym.__tnbParentMemoPh = sym.parentHandle;
-                sym.__tnbParentMemoEpoch = _tnbParentMemoEpoch;
-            }
-        }
-        catch { /* lazy getter fallback */ }
-    }
+    if (!missing.length) return;
+    try { registry.materializeSymbols(missing); }
+    catch { /* each parent getter fetches on its own */ }
 }
 /**
  * Stock symbolToString/writeSymbol include the accessible parent chain only
@@ -4132,9 +4030,8 @@ function isLocallyInvisibleModuleExportSymbol(symbol: any): boolean {
  * the module default-export symbol). Stock copyLocallyVisibleExportSymbols
  * excludes escapedName === InternalSymbolName.Default unconditionally.
  *
- * Wire scope symbols often arrive with parentHandle omitted/0 (unfilled). After
- * hydrate leaves the lazy getter, `.parent` may still be unresolved until first
- * read; a Module-parent-only filter misses that window and the `default`
+ * A wire scope symbol's `.parent` may fail to resolve (it reads undefined
+ * then); a Module-parent-only filter misses that case and the `default`
  * keyword completion (sortText 15) is displaced by property/export (sortText 11)
  * — vue-script-global parity witness. Only keep a "default" member when its
  * parent is a class/interface/type/object container (those appear via
@@ -4540,7 +4437,7 @@ function sourceFileStatementsHaveStringAmbientModule(sf: any): boolean {
     catch { return true; } // fail open — keep the climb
 }
 // "File contains a string ambient module" memo. node_modules declarations are
-// path-keyed (content-stable in a session; MiniSourceFileCache reuses their
+// path-keyed (content-stable in a session; the client's SourceFileCache reuses their
 // decoded objects on the same assumption). Everything else keys on the
 // SourceFile object so edited project files can never serve a stale flag.
 const _stringAmbientByPath = new Map<string, boolean>();
@@ -5167,7 +5064,7 @@ if (process.env.TSGO_PROFILE === "1") {
 /**
  * Canonical program path key — mirrors tsgo client `toPath` from initialize()
  * EXACTLY: case-fold only when the host is case-insensitive, no normalization.
- * tsgo keys MiniSourceFileCache / fileInfos with this rule; adding normalize()
+ * tsgo keys the client's SourceFileCache / fileInfos with this rule; adding normalize()
  * here would diverge from tsgo. Callers MUST pass a resolveHostFileName-
  * normalized (absolute, forward-slash) host name so the key is format-stable
  * across every materialization of the same logical file.
@@ -6834,7 +6731,7 @@ export function createTsgoProgram(
             } catch {}
         }
         ensureFileModuleMeta(result);
-        // Lib shells wrap the shared (MiniSourceFileCache) RemoteSourceFile;
+        // Lib shells wrap the shared (client SourceFileCache) RemoteSourceFile;
         // a scan walk tags the per-program wrapper for eviction like any
         // other scan materialization — re-wrapping is a cache hit, not a
         // re-decode.
@@ -7787,8 +7684,9 @@ export function createTsgoProgram(
             // maps the per-call emitOnlyDtsFiles builder state.
             // DocumentIdentifier wire format is plain path string or { uri }, not { fileName }.
             const file = targetSourceFile?.fileName ? tsgoFileArg(targetSourceFile.fileName) : undefined;
-            const emitOnly = forceDtsEmit ? 3 : (emitOnlyDtsFiles ? 2 : undefined);
-            const res = liveProject().program?.emit?.({ file, emitOnly, forceDtsEmit: !!forceDtsEmit });
+            // A forced declaration emit is forceDtsEmit; emitOnly is 0..2 (All/Js/Dts).
+            const emitOnly = emitOnlyDtsFiles ? 2 : undefined;
+            const res = liveProject().program?.emitToHost?.({ file, emitOnly, forceDtsEmit: !!forceDtsEmit });
             const outputs = res?.outputFiles ?? [];
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
             // Match stock emitter.ts — see emitBuildInfo comment above.
@@ -7953,7 +7851,7 @@ export function createTsgoProgram(
             const id = programFileId(file);
             const pos = usagePosition(usage);
             if (!id || typeof pos !== "number") return undefined;
-            try { return goProgram()?.getModeForUsageLocation?.(id, pos); } catch { return undefined; }
+            try { return goProgram()?.getModeForUsageLocationAtPosition?.(id, pos); } catch { return undefined; }
         },
         getModeForResolutionAtIndex: (file: any, index: number) => {
             if (!file) return undefined;
@@ -9439,7 +9337,7 @@ export function createTsgoChecker(program: any): any {
 
     function getAmbientModuleBatch(): any {
         if (gen.ambientModuleBatchCache !== undefined) return gen.ambientModuleBatchCache ?? undefined;
-        gen.ambientModuleBatchCache = project.checker.getAmbientModules() ?? null;
+        gen.ambientModuleBatchCache = project.checker.getAmbientModuleIndex() ?? null;
         return gen.ambientModuleBatchCache ?? undefined;
     }
 
@@ -9496,7 +9394,7 @@ export function createTsgoChecker(program: any): any {
             const stamped = _nodeIndexGenStampByPath.get(fileName);
             if (stamped !== undefined && stamped !== nodeIndexGen) {
                 _nodeIndexBySf.set(sf, idx);
-                _nodeIndexPromotedPaths.add(fileName);
+                _nodeIndexPromotedPaths.add(sf.fileName);
             }
             _nodeIndexGenStampByPath.set(fileName, nodeIndexGen);
         }
@@ -12461,8 +12359,8 @@ export function createTsgoChecker(program: any): any {
                 tsgoNode = getTsgoSourceFile(sf.fileName);
             }
             if (tsgoNode) {
-                const raw = project.checker.getSymbolsInScope(tsgoNode, meaning >>> 0) ?? [];
-                hydrateScopeSymbolParents(raw);
+                const raw = project.checker.getSymbolsInScopeDedup(tsgoNode, meaning >>> 0) ?? [];
+                hydrateScopeSymbolParents(project.checker.objectRegistry, raw);
                 let result = raw.map(refineNavSymbol);
                 // Host-bound overlays and Soft-P′ soft-bound open files: prefer
                 // host binder locals so completion sortText uses === sourceFile.

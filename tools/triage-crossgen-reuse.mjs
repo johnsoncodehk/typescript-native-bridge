@@ -3,7 +3,7 @@
  * Cross-generation RemoteSourceFile reuse (issue #11).
  *
  * Drives createTsgoProgram generations programmatically (no eslint deps) and
- * asserts the MiniSourceFileCache stable-entry contract:
+ * asserts the client SourceFileCache's cross-snapshot reuse contract:
  *
  *  - gen 2 with no edits re-fetches NOTHING (runB.rpc == runA.rpc) and the
  *    vendored Program.getSourceFile returns the IDENTICAL RemoteSourceFile
