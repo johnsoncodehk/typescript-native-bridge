@@ -109,9 +109,10 @@ type LookupLocationsResponse struct {
 }
 
 // GetSymbolsInScopeResponse is the dedup response shape for getSymbolsInScope.
-// Known lists symbol ids the client has already materialized from an earlier
-// dedup response against the same snapshot; Symbols carries the full payload
-// for first-seen symbols.
+// Known lists ids of symbols an earlier dedup response against the same
+// snapshot carried in full; the client looks them up among the payloads it
+// kept (a client that kept none asks upstream's getSymbolsInScope). Symbols
+// carries the full payload for first-seen symbols.
 type GetSymbolsInScopeResponse struct {
 	Known   []SymbolID        `json:"known,omitempty"`
 	Symbols []*SymbolResponse `json:"symbols,omitempty"`
@@ -120,8 +121,7 @@ type GetSymbolsInScopeResponse struct {
 // GetSymbolsDeclarationsParams batch-upgrades light prefetch symbols to full
 // declaration payloads in one RPC (snapshot registry only; no checker).
 type GetSymbolsDeclarationsParams struct {
-	Snapshot SnapshotID `json:"snapshot"`
-	Symbols  []SymbolID `json:"symbols"`
+	Symbols []SymbolReference `json:"symbols"`
 }
 
 // CompletionEntryDataResponse mirrors the stock CompletionEntryData payload:
@@ -286,14 +286,14 @@ type CreateTransientSymbolWithTypeParams struct {
 
 // CreateSignatureFromPartsParams are parameters for createSignatureFromParts.
 type CreateSignatureFromPartsParams struct {
-	Snapshot         SnapshotID     `json:"snapshot"`
-	Project          project.Handle `json:"project"`
-	Parameters       []SymbolID     `json:"parameters"`
-	ReturnType       TypeID         `json:"returnType"`
-	MinArgumentCount int32          `json:"minArgumentCount"`
-	Flags            uint32         `json:"flags"`
-	TypeParameters   []TypeID       `json:"typeParameters,omitempty"`
-	ThisParameter    SymbolID       `json:"thisParameter,omitempty"`
+	Snapshot         SnapshotID        `json:"snapshot"`
+	Project          project.Handle    `json:"project"`
+	Parameters       []SymbolReference `json:"parameters"`
+	ReturnType       TypeID            `json:"returnType"`
+	MinArgumentCount int32             `json:"minArgumentCount"`
+	Flags            uint32            `json:"flags"`
+	TypeParameters   []TypeID          `json:"typeParameters,omitempty"`
+	ThisParameter    *SymbolReference  `json:"thisParameter,omitempty"`
 }
 
 // IndexInfoPartWire is the wire shape for an index info in createAnonymousTypeFromParts.
@@ -307,8 +307,8 @@ type IndexInfoPartWire struct {
 type CreateAnonymousTypeFromPartsParams struct {
 	Snapshot            SnapshotID          `json:"snapshot"`
 	Project             project.Handle      `json:"project"`
-	Symbol              SymbolID            `json:"symbol,omitempty"`
-	Members             []SymbolID          `json:"members"`
+	Symbol              *SymbolReference    `json:"symbol,omitempty"`
+	Members             []SymbolReference   `json:"members"`
 	CallSignatures      []SignatureID       `json:"callSignatures"`
 	ConstructSignatures []SignatureID       `json:"constructSignatures"`
 	IndexInfos          []IndexInfoPartWire `json:"indexInfos"`
@@ -316,14 +316,14 @@ type CreateAnonymousTypeFromPartsParams struct {
 
 // GetMemberOverrideModifierStatusParams are parameters for getMemberOverrideModifierStatus.
 type GetMemberOverrideModifierStatusParams struct {
-	Snapshot          SnapshotID     `json:"snapshot"`
-	Project           project.Handle `json:"project"`
-	ClassLike         NodeHandle     `json:"classLike"`
-	Symbol            SymbolID       `json:"symbol"`
-	MemberHasOverride bool           `json:"memberHasOverride"`
-	MemberHasAbstract bool           `json:"memberHasAbstract"`
-	MemberIsStatic    bool           `json:"memberIsStatic"`
-	MemberHasName     bool           `json:"memberHasName"`
+	Snapshot          SnapshotID      `json:"snapshot"`
+	Project           project.Handle  `json:"project"`
+	ClassLike         NodeHandle      `json:"classLike"`
+	Symbol            SymbolReference `json:"symbol"`
+	MemberHasOverride bool            `json:"memberHasOverride"`
+	MemberHasAbstract bool            `json:"memberHasAbstract"`
+	MemberIsStatic    bool            `json:"memberIsStatic"`
+	MemberHasName     bool            `json:"memberHasName"`
 }
 
 // GetSymbolOfExpandoParams are parameters for getSymbolOfExpando.
@@ -346,32 +346,32 @@ type TryGetThisTypeAtParams struct {
 // AreValidPropertyAccessesForCompletionsParams are parameters for
 // areValidPropertyAccessesForCompletions: one verdict per symbol, in order.
 type AreValidPropertyAccessesForCompletionsParams struct {
-	Snapshot SnapshotID     `json:"snapshot"`
-	Project  project.Handle `json:"project"`
-	Location NodeHandle     `json:"location"`
-	Type     TypeID         `json:"type"`
-	Symbols  []SymbolID     `json:"symbols"`
+	Snapshot SnapshotID        `json:"snapshot"`
+	Project  project.Handle    `json:"project"`
+	Location NodeHandle        `json:"location"`
+	Type     TypeID            `json:"type"`
+	Symbols  []SymbolReference `json:"symbols"`
 }
 
 // IsPropertyAccessibleParams are parameters for isPropertyAccessible.
 type IsPropertyAccessibleParams struct {
-	Snapshot SnapshotID     `json:"snapshot"`
-	Project  project.Handle `json:"project"`
-	Location NodeHandle     `json:"location"`
-	IsSuper  bool           `json:"isSuper"`
-	IsWrite  bool           `json:"isWrite"`
-	Type     TypeID         `json:"type"`
-	Symbol   SymbolID       `json:"symbol"`
+	Snapshot SnapshotID      `json:"snapshot"`
+	Project  project.Handle  `json:"project"`
+	Location NodeHandle      `json:"location"`
+	IsSuper  bool            `json:"isSuper"`
+	IsWrite  bool            `json:"isWrite"`
+	Type     TypeID          `json:"type"`
+	Symbol   SymbolReference `json:"symbol"`
 }
 
 // GetAccessibleSymbolChainParams are parameters for getAccessibleSymbolChain.
 type GetAccessibleSymbolChainParams struct {
-	Snapshot                SnapshotID     `json:"snapshot"`
-	Project                 project.Handle `json:"project"`
-	Symbol                  SymbolID       `json:"symbol"`
-	EnclosingDeclaration    NodeHandle     `json:"enclosingDeclaration,omitempty"`
-	Meaning                 uint32         `json:"meaning"`
-	UseOnlyExternalAliasing bool           `json:"useOnlyExternalAliasing"`
+	Snapshot                SnapshotID      `json:"snapshot"`
+	Project                 project.Handle  `json:"project"`
+	Symbol                  SymbolReference `json:"symbol"`
+	EnclosingDeclaration    NodeHandle      `json:"enclosingDeclaration,omitempty"`
+	Meaning                 uint32          `json:"meaning"`
+	UseOnlyExternalAliasing bool            `json:"useOnlyExternalAliasing"`
 }
 
 // GetContextualTypeForArgumentAtIndexParams are parameters for getContextualTypeForArgumentAtIndex.
@@ -431,12 +431,12 @@ type GetUnmatchedPropertiesParams struct {
 
 // IsSymbolAccessibleParams are parameters for isSymbolAccessible.
 type IsSymbolAccessibleParams struct {
-	Snapshot                          SnapshotID     `json:"snapshot"`
-	Project                           project.Handle `json:"project"`
-	Symbol                            SymbolID       `json:"symbol"`
-	EnclosingDeclaration              NodeHandle     `json:"enclosingDeclaration,omitempty"`
-	Meaning                           uint32         `json:"meaning"`
-	ShouldComputeAliasesToMakeVisible bool           `json:"shouldComputeAliasesToMakeVisible"`
+	Snapshot                          SnapshotID      `json:"snapshot"`
+	Project                           project.Handle  `json:"project"`
+	Symbol                            SymbolReference `json:"symbol"`
+	EnclosingDeclaration              NodeHandle      `json:"enclosingDeclaration,omitempty"`
+	Meaning                           uint32          `json:"meaning"`
+	ShouldComputeAliasesToMakeVisible bool            `json:"shouldComputeAliasesToMakeVisible"`
 }
 
 // SymbolAccessibilityResultResponse is the JSON shape for isSymbolAccessible.
@@ -448,9 +448,9 @@ type SymbolAccessibilityResultResponse struct {
 
 // GetIndexInfosOfIndexSymbolParams are parameters for getIndexInfosOfIndexSymbol.
 type GetIndexInfosOfIndexSymbolParams struct {
-	Snapshot SnapshotID     `json:"snapshot"`
-	Project  project.Handle `json:"project"`
-	Symbol   SymbolID       `json:"symbol"`
+	Snapshot SnapshotID      `json:"snapshot"`
+	Project  project.Handle  `json:"project"`
+	Symbol   SymbolReference `json:"symbol"`
 }
 
 // GetSuggestedSymbolForNonexistentPropertyParams — name is a MemberName node.
@@ -479,10 +479,10 @@ type GetSuggestedSymbolForNonexistentJSXAttributeParams struct {
 
 // GetSuggestedSymbolForNonexistentModuleParams — name node + module symbol.
 type GetSuggestedSymbolForNonexistentModuleParams struct {
-	Snapshot SnapshotID     `json:"snapshot"`
-	Project  project.Handle `json:"project"`
-	Location NodeHandle     `json:"location"`
-	Symbol   SymbolID       `json:"symbol"`
+	Snapshot SnapshotID      `json:"snapshot"`
+	Project  project.Handle  `json:"project"`
+	Location NodeHandle      `json:"location"`
+	Symbol   SymbolReference `json:"symbol"`
 }
 
 // GetSuggestedSymbolForNonexistentSymbolParams — location + name + meaning.
@@ -496,13 +496,13 @@ type GetSuggestedSymbolForNonexistentSymbolParams struct {
 
 // SymbolToNodeBuilderParams — shared by symbolToExpression/Node/EntityName.
 type SymbolToNodeBuilderParams struct {
-	Snapshot      SnapshotID     `json:"snapshot"`
-	Project       project.Handle `json:"project"`
-	Symbol        SymbolID       `json:"symbol"`
-	Meaning       int32          `json:"meaning"`
-	Location      NodeHandle     `json:"location,omitempty"`
-	Flags         int32          `json:"flags,omitempty"`
-	InternalFlags int32          `json:"internalFlags,omitempty"`
+	Snapshot      SnapshotID      `json:"snapshot"`
+	Project       project.Handle  `json:"project"`
+	Symbol        SymbolReference `json:"symbol"`
+	Meaning       int32           `json:"meaning"`
+	Location      NodeHandle      `json:"location,omitempty"`
+	Flags         int32           `json:"flags,omitempty"`
+	InternalFlags int32           `json:"internalFlags,omitempty"`
 }
 
 // TypePredicateToTypePredicateNodeParams — reconstruct TypePredicate from wire fields.

@@ -213,18 +213,23 @@ func (r arenaReq) symbolReference(off int) (SymbolReference, error) {
 	return ref, nil
 }
 
-// symbolIDs decodes a (ptr,count) array of u64 symbol ids at off.
-func (r arenaReq) symbolIDs(off int) []SymbolID {
+// symbolReferences decodes a (ptr,count) array of symbolReferenceRecordSize
+// records at off.
+func (r arenaReq) symbolReferences(off int) ([]SymbolReference, error) {
 	count := r.u32(off + 4)
 	if count == 0 {
-		return nil
+		return nil, nil
 	}
-	p := r.u32(off)
-	ids := make([]SymbolID, count)
-	for i := range ids {
-		ids[i] = SymbolID(r.u64(int(p) + 8*i))
+	p := int(r.u32(off))
+	refs := make([]SymbolReference, count)
+	for i := range refs {
+		ref, err := r.symbolReference(p + symbolReferenceRecordSize*i)
+		if err != nil {
+			return nil, err
+		}
+		refs[i] = ref
 	}
-	return ids
+	return refs, nil
 }
 
 // ── Response framing ─────────────────────────────────────────────────────
@@ -906,9 +911,10 @@ func (a *arena) encodeAmbientModulesResponse(r *AmbientModulesResponse) {
 // getExpandedParameters result; same three-way mirror as symbolRecordSize.
 const expandedParamsRecordSize = 8
 
-// encodeExpandedParameters writes a [][]SymbolID as an outer (ptr,count) array
-// of inner (ptr,count) u64 runs (the getExpandedParameters result).
-func (a *arena) encodeExpandedParameters(v [][]SymbolID) {
+// encodeExpandedParameters writes a [][]*SymbolResponse as an outer (ptr,count)
+// array of inner (ptr,count) runs of symbol records (the getExpandedParameters
+// result).
+func (a *arena) encodeExpandedParameters(v [][]*SymbolResponse) {
 	off := a.rec(expandedParamsRecordSize)
 	a.u32(off+0, 0)
 	a.u32(off+4, uint32(len(v)))
@@ -924,10 +930,10 @@ func (a *arena) encodeExpandedParameters(v [][]SymbolID) {
 		a.u32(p+8*i, 0)
 		a.u32(p+8*i+4, uint32(len(inner)))
 		if len(inner) > 0 {
-			q := a.pack(8 * len(inner))
+			q := a.pack(symbolRecordSize * len(inner))
 			a.u32(p+8*i, uint32(q))
-			for j, id := range inner {
-				a.u64(q+8*j, uint64(id))
+			for j, symbol := range inner {
+				a.encodeSymbolResponseAt(q+symbolRecordSize*j, symbol)
 			}
 		}
 	}

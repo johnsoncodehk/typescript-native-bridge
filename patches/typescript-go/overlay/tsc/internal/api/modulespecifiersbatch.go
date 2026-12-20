@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -25,7 +26,7 @@ type GetModuleSpecifiersBatchParams struct {
 	Snapshot      SnapshotID          `json:"snapshot"`
 	Project       project.Handle      `json:"project"`
 	File          *DocumentIdentifier `json:"file"`
-	ModuleSymbols []SymbolID          `json:"moduleSymbols"`
+	ModuleSymbols []SymbolReference   `json:"moduleSymbols"`
 	// AllModules resolves specifiers for every module in the program's export
 	// map (ModuleSymbols ignored) — the export map stays on the Go side.
 	AllModules  bool                              `json:"allModules,omitempty"`
@@ -76,7 +77,7 @@ func computeModuleSpecifiersBatch(
 	ctx context.Context,
 	program *compiler.Program,
 	importingSourceFile *ast.SourceFile,
-	moduleSymbolIDs []SymbolID,
+	moduleSymbols []*ast.Symbol,
 	preferences modulespecifiers.UserPreferences,
 	sd *snapshotData,
 	canonicalProject project.Handle,
@@ -85,19 +86,15 @@ func computeModuleSpecifiersBatch(
 	defer done()
 
 	resp := &ModuleSpecifiersBatchResponse{
-		Results: make([]*ModuleSpecifiersBatchEntry, 0, len(moduleSymbolIDs)),
+		Results: make([]*ModuleSpecifiersBatchEntry, 0, len(moduleSymbols)),
 	}
 	compilerOptions := program.Options()
 
-	unique := slices.Clone(moduleSymbolIDs)
-	slices.Sort(unique)
+	unique := slices.Clone(moduleSymbols)
+	slices.SortFunc(unique, func(a, b *ast.Symbol) int { return cmp.Compare(SymbolHandle(a), SymbolHandle(b)) })
 	unique = slices.Compact(unique)
 
-	for _, symID := range unique {
-		moduleSymbol, err := sd.resolveSymbolHandle(symID)
-		if err != nil || moduleSymbol == nil {
-			continue
-		}
+	for _, moduleSymbol := range unique {
 		result := modulespecifiers.GetModuleSpecifiersWithInfo(
 			moduleSymbol,
 			chk,

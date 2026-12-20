@@ -392,18 +392,22 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 		return s.handleGetTypeAtPosition(ctx, &GetTypeAtPositionParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24)})
 	case MethodGetModuleSymbolForSourceFile:
 		return s.handleGetModuleSymbolForSourceFile(ctx, &GetSourceFileParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}})
-	// symbol u64 @16 + handle @24 (zero record = none) + meaning u32 @40 + flags u8 @44
+	// symbol reference @16 + handle @56 (zero record = none) + meaning u32 @72 + flags u8 @76
 	case MethodGetAccessibleSymbolChain:
-		return s.handleGetAccessibleSymbolChain(ctx, &GetAccessibleSymbolChainParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16)), EnclosingDeclaration: loc(24), Meaning: r.u32(40), UseOnlyExternalAliasing: r.u32(44) != 0})
+		return s.handleGetAccessibleSymbolChain(ctx, &GetAccessibleSymbolChainParams{Snapshot: snap, Project: proj, Symbol: sym, EnclosingDeclaration: loc(16 + symbolReferenceRecordSize), Meaning: r.u32(72), UseOnlyExternalAliasing: r.u32(76) != 0})
 	// two handles @16/@32
 	case MethodGetCandidateSignaturesForStringLiteralCompletions:
 		return s.handleGetCandidateSignaturesForStringLiteralCompletions(ctx, &GetCandidateSignaturesForStringLiteralCompletionsParams{Snapshot: snap, Project: proj, Call: loc(16), EditingArgument: loc(32)})
 	// handle @16 + includeGlobalThis u8 @32 + container handle @36 (zero record = none)
 	case MethodTryGetThisTypeAt:
 		return s.handleTryGetThisTypeAt(ctx, &TryGetThisTypeAtParams{Snapshot: snap, Project: proj, Location: loc(16), IncludeGlobalThis: r.u32(32) != 0, Container: loc(36)})
-	// symbol id array (ptr,count) @16
+	// symbol reference record array (ptr,count) @16
 	case MethodGetSymbolsDeclarations:
-		return s.handleGetSymbolsDeclarations(ctx, &GetSymbolsDeclarationsParams{Snapshot: snap, Symbols: r.symbolIDs(16)})
+		refs, err := r.symbolReferences(16)
+		if err != nil {
+			return nil, err
+		}
+		return s.handleGetSymbolsDeclarations(ctx, &GetSymbolsDeclarationsParams{Symbols: refs})
 	// head only
 	case MethodGetAmbientModuleIndex:
 		return s.handleGetAmbientModuleIndex(ctx, &GetAmbientModulesParams{Snapshot: snap, Project: proj})
@@ -509,7 +513,7 @@ func (a *arena) encodeResult(res any) {
 		a.records(1, dabsRecordSize, func(int) { a.encodeDefinitionAndBoundSpanResponse(v) })
 	case []*JSDocTagInfo:
 		a.records(len(v), jsdocTagRecordSize, func(i int) { a.encodeJSDocTag(v[i]) })
-	case [][]SymbolID:
+	case [][]*SymbolResponse:
 		a.encodeExpandedParameters(v)
 	case *AmbientModulesResponse:
 		if v == nil {
@@ -564,7 +568,8 @@ func arenaSymbolRequest(method string) bool {
 		MethodGetMembersOfSymbol, MethodGetParentOfSymbol, MethodGetExportSymbolOfSymbol,
 		MethodGetGlobalExportsOfSymbol, MethodGetDocumentationComment,
 		MethodResolveExternalModuleSymbol, MethodSymbolIsValue,
-		MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias, MethodGetJSDocTags:
+		MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias, MethodGetJSDocTags,
+		MethodGetAccessibleSymbolChain:
 		return true
 	}
 	return false

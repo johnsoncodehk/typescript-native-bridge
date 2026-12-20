@@ -32,6 +32,7 @@ import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProces
 import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
+import type { SymbolReference as TsgoSymbolReference } from "../../../vendor/native-preview/dist/api/proto.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
 
 // ── JSDoc provider injection ──
@@ -3724,13 +3725,19 @@ function bridgeSymbolConfirmedLibOnlyNoHostRemap(
  * a parentReference has none and costs nothing.
  */
 function hydrateScopeSymbolParents(registry: any, symbols: readonly any[]): void {
-    const missing: number[] = [];
+    const missing: TsgoSymbolReference[] = [];
     const seen = new Set<number>();
     for (const sym of symbols) {
         const ref = isBridgeWireSymbol(sym) ? sym.parentReference : undefined;
         if (!ref || seen.has(ref.id) || registry.getCachedSymbol(ref)) continue;
+        // A file-owned symbol's parent is owned by the same file (Go's
+        // buildSymbolResponse asserts it), so its reference is the child's with
+        // the parent's id. Any other parent has no reference the client can
+        // name; its getter fetches it through the child.
+        const own: TsgoSymbolReference = sym.reference;
+        if (!own.file || ref.file !== own.file.nodeId) continue;
         seen.add(ref.id);
-        missing.push(ref.id);
+        missing.push({ ...own, id: ref.id });
     }
     if (!missing.length) return;
     try { registry.materializeSymbols(missing); }

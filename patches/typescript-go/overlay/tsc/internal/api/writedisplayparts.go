@@ -46,13 +46,13 @@ type WriteSignatureParams struct {
 // local carrying ExportValue, which a scope lookup such as the completion list
 // returns), whose handle resolves to the exported symbol; the local is written.
 type WriteSymbolParams struct {
-	Snapshot SnapshotID     `json:"snapshot"`
-	Project  project.Handle `json:"project"`
-	Symbol   SymbolID       `json:"symbol"`
-	Local    bool           `json:"local,omitempty"`
-	Meaning  int32          `json:"meaning,omitempty"`
-	Location NodeHandle     `json:"location,omitempty"`
-	Flags    int32          `json:"flags,omitempty"`
+	Snapshot SnapshotID      `json:"snapshot"`
+	Project  project.Handle  `json:"project"`
+	Symbol   SymbolReference `json:"symbol"`
+	Local    bool            `json:"local,omitempty"`
+	Meaning  int32           `json:"meaning,omitempty"`
+	Location NodeHandle      `json:"location,omitempty"`
+	Flags    int32           `json:"flags,omitempty"`
 }
 
 // WriteDisplayPartsResponse is what the writer received. The two flags are
@@ -155,7 +155,7 @@ func (s *Session) handleWriteSymbol(ctx context.Context, params *WriteSymbolPara
 		return nil, err
 	}
 	defer setup.done()
-	symbol, err := setup.resolveSymbolID(params.Symbol)
+	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return nil, err
 	}

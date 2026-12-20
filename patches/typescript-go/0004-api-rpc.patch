@@ -237,7 +237,7 @@ index 25439d5be1..4647b31a1d 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..4f07ee2245 100644
+index 04c8946d53..9618230d91 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -316,21 +316,7 @@ index 04c8946d53..4f07ee2245 100644
  }
  
  type moduleResolverRegistration struct {
-@@ -222,7 +284,13 @@ func (sd *snapshotData) newSymbolResponse(symbol *ast.Symbol, canonicalProject p
- 	if symbol == nil {
- 		return nil
- 	}
-+	// The bridge registers file-owned symbols and every symbol's parent on the
-+	// snapshot too, so a bare id resolves there (resolveSymbolHandle: getSymbolsDeclarations, getAccessibleSymbolChain, expanded parameters).
-+	if parent := symbol.Parent(); parent != nil {
-+		sd.registerSymbol(parent, canonicalProject)
-+	}
- 	if symbolOwnerFile(symbol) != nil {
-+		sd.registerSymbol(symbol, canonicalProject)
- 		return newFileSymbolResponse(symbol)
- 	}
- 	id, project := sd.registerSymbol(symbol, canonicalProject)
-@@ -270,6 +338,7 @@ func buildSymbolResponse(symbol *ast.Symbol, reference SymbolReference, owner *a
+@@ -270,6 +332,7 @@ func buildSymbolResponse(symbol *ast.Symbol, reference SymbolReference, owner *a
  	if symbol.ValueDeclaration() != nil {
  		resp.ValueDeclaration = symbolNodeHandleFrom(symbol.ValueDeclaration(), owner)
  	}
@@ -338,7 +324,7 @@ index 04c8946d53..4f07ee2245 100644
  	return resp
  }
  
-@@ -592,6 +661,40 @@ type Session struct {
+@@ -592,6 +655,40 @@ type Session struct {
  
  	languageServerUpdateMu sync.Mutex
  
@@ -379,7 +365,7 @@ index 04c8946d53..4f07ee2245 100644
  	buildOrchestrators map[BuildOrchestratorID]*build.Orchestrator
  	buildMu            sync.Mutex
  
-@@ -735,6 +838,7 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
+@@ -735,6 +832,7 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
  	sd.refCount--
  	if sd.refCount <= 0 {
  		delete(s.snapshots, handle)
@@ -387,7 +373,7 @@ index 04c8946d53..4f07ee2245 100644
  	} else {
  		sd = nil
  	}
-@@ -774,6 +878,9 @@ func (setup checkerSetup) newIndexInfoResponse(info *checker.IndexInfo) *IndexIn
+@@ -774,6 +872,9 @@ func (setup checkerSetup) newIndexInfoResponse(info *checker.IndexInfo) *IndexIn
  	}
  	if info.Declaration() != nil {
  		result.Declaration = setup.sd.nodeHandleFrom(info.Declaration())
@@ -397,7 +383,7 @@ index 04c8946d53..4f07ee2245 100644
  	}
  	return result
  }
-@@ -1317,7 +1424,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -1317,7 +1418,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  	case string(MethodFormatNodeForInsertion):
  		return s.handleFormatNodeForInsertion(ctx, parsed.(*FormatNodeForInsertionParams))
  	default:
@@ -406,7 +392,7 @@ index 04c8946d53..4f07ee2245 100644
  	}
  }
  
-@@ -1442,7 +1549,10 @@ func isSourceFileResponseMethod(method Method) bool {
+@@ -1442,7 +1543,10 @@ func isSourceFileResponseMethod(method Method) bool {
  		MethodSymbolToParameterDeclaration,
  		MethodTypeParameterToDeclaration,
  		MethodIndexInfoToIndexSignatureDeclaration,
@@ -418,7 +404,7 @@ index 04c8946d53..4f07ee2245 100644
  		return true
  	default:
  		return false
-@@ -1490,6 +1600,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
+@@ -1490,6 +1594,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
  	return &InitializeResponse{
  		CaseSensitivity:  s.caseSensitivity(),
  		CurrentDirectory: s.currentDirectory(),
@@ -426,7 +412,7 @@ index 04c8946d53..4f07ee2245 100644
  	}, nil
  }
  
-@@ -1764,6 +1875,7 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
+@@ -1764,6 +1869,7 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
  			apiRequest.EnsurePrograms.Add(program)
  		}
  	}
@@ -434,7 +420,7 @@ index 04c8946d53..4f07ee2245 100644
  	return apiRequest, nil
  }
  
-@@ -1892,6 +2004,7 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
+@@ -1892,6 +1998,7 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
  			openFiles:               *openState.openFiles.Clone(),
  			symbolRegistry:          make(map[SymbolID]*ast.Symbol),
  			symbolCanonicalProjects: make(map[SymbolID]project.Handle),
@@ -442,7 +428,7 @@ index 04c8946d53..4f07ee2245 100644
  			projectRegistries:       make(map[project.Handle]*projectRegistryData),
  		}
  		s.snapshots[handle] = sd
-@@ -1924,8 +2037,11 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
+@@ -1924,8 +2031,11 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
  	if err != nil {
  		return nil, err
  	}
@@ -455,7 +441,7 @@ index 04c8946d53..4f07ee2245 100644
  	if err != nil {
  		return nil, fmt.Errorf("%w: failed to update language server snapshot: %w", ErrClientError, err)
  	}
-@@ -1933,6 +2049,7 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
+@@ -1933,6 +2043,7 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
  	update.commit(s, snapshot)
  	response := s.createSnapshotResponse(snapshot, baseSnapshot, &changes.SnapshotRequestChangesParams)
  	s.registerSnapshot(snapshot, snapshotOpenState{openProjects: s.openProjects, openFiles: s.openFiles}, nil)
@@ -463,7 +449,7 @@ index 04c8946d53..4f07ee2245 100644
  	return response, nil
  }
  
-@@ -2601,12 +2718,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
+@@ -2601,12 +2712,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
  		return nil, nil
  	}
  
@@ -478,7 +464,7 @@ index 04c8946d53..4f07ee2245 100644
  
  	if s.useBinaryResponses {
  		return RawBinary(data), nil
-@@ -3300,7 +3416,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
+@@ -3300,7 +3410,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
  
  // @gen-proto-nullable
  func (s *Session) handleGetThisTypeOfType(ctx context.Context, params *GetTypePropertyParams) (*TypeResponse, error) {
@@ -489,7 +475,7 @@ index 04c8946d53..4f07ee2245 100644
  }
  
  // @gen-proto-nullable
-@@ -3819,7 +3937,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
+@@ -3819,7 +3931,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
  		return nil, nil
  	}
  
@@ -498,7 +484,7 @@ index 04c8946d53..4f07ee2245 100644
  	if t == nil {
  		return nil, nil
  	}
-@@ -5756,7 +5874,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5756,7 +5868,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  			var projectChanges ProjectFileChanges
  			core.DiffMaps(
  				oldFiles, newFiles,
@@ -509,7 +495,7 @@ index 04c8946d53..4f07ee2245 100644
  				func(path tspath.PathKey, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -5764,7 +5884,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5764,7 +5878,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
@@ -518,7 +504,7 @@ index 04c8946d53..4f07ee2245 100644
  				if changes.ChangedProjects == nil {
  					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
  				}
-@@ -5852,12 +5972,17 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
+@@ -5852,12 +5966,17 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
  // regardless of their ref counts.
  func (s *Session) Close() {
  	s.closeOnce.Do(func() {
@@ -536,7 +522,7 @@ index 04c8946d53..4f07ee2245 100644
  			snapshots = append(snapshots, sd.snapshot)
  		}
  		clear(s.snapshots)
-@@ -5993,8 +6118,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
+@@ -5993,8 +6112,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // @gen-proto-nullable
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -554,7 +540,7 @@ index 04c8946d53..4f07ee2245 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,7 +6178,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,7 +6172,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -562,7 +548,7 @@ index 04c8946d53..4f07ee2245 100644
  	sd, err := s.getSnapshotData(params.Snapshot)
  	if err != nil {
  		return nil, err
-@@ -6063,11 +6194,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
+@@ -6063,11 +6188,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
  	}
  
  	// Global diagnostics are accumulated lazily by the project's checker pool as
@@ -595,7 +581,7 @@ index 04c8946d53..4f07ee2245 100644
  
  	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
  		return d.File() == nil
-@@ -6174,10 +6321,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6174,10 +6315,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -614,7 +600,7 @@ index 04c8946d53..4f07ee2245 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6217,33 +6369,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6217,33 +6363,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil || result == nil {
  		return nil, err
  	}
@@ -672,32 +658,3 @@ index 66796fe730..f43082cc9c 100644
  			assert.DeepEqual(t, rebased.Changes, &SnapshotChanges{
  				ChangedProjects: map[project.ID]*ProjectFileChanges{
  					"/tsconfig.json": {ChangedFiles: []tspath.PathKey{"/index.ts"}},
-diff --git a/tsc/internal/api/session_symbolresponse_test.go b/tsc/internal/api/session_symbolresponse_test.go
-index 13b67efa54..1746a58214 100644
---- a/tsc/internal/api/session_symbolresponse_test.go
-+++ b/tsc/internal/api/session_symbolresponse_test.go
-@@ -45,15 +45,20 @@ func TestFileSymbolResponseSerializesDescriptorOnce(t *testing.T) {
- 	assert.Assert(t, !strings.Contains(string(encoded), `"project"`))
- }
- 
--func TestFileOwnedSymbolsAreNotRegisteredInSnapshot(t *testing.T) {
-+// The bridge registers a file-owned symbol and its parent on the snapshot as
-+// well (newSymbolResponse), so the bridge's methods that take a bare symbol id
-+// resolve it there; the reference still names the file as the owner.
-+func TestFileOwnedSymbolsAreRegisteredInSnapshotForBareIDs(t *testing.T) {
- 	t.Parallel()
- 	sourceFile := parseAndBind(t, "/file.ts", `export class C { property = 1 }`)
- 	sd := newTestSnapshotData()
- 
--	response := sd.newSymbolResponse(sourceFile.Statements.Nodes[0].Symbol(), 1)
-+	symbol := sourceFile.Statements.Nodes[0].Symbol()
-+	response := sd.newSymbolResponse(symbol, 1)
- 	assert.Equal(t, response.Reference.Kind, SymbolOwnerKindFile)
--	assert.Equal(t, len(sd.symbolRegistry), 0)
--	assert.Equal(t, len(sd.symbolCanonicalProjects), 0)
-+	assert.Equal(t, sd.symbolRegistry[SymbolHandle(symbol)], symbol)
-+	assert.Equal(t, sd.symbolRegistry[SymbolHandle(symbol.Parent())], symbol.Parent())
-+	assert.Equal(t, len(sd.symbolRegistry), 2)
- }
- 
- func TestTransientSymbolWithFileDeclarationIsSnapshotOwned(t *testing.T) {

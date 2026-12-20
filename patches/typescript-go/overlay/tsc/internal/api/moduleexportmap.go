@@ -77,11 +77,12 @@ func getDefaultLikeExportInfo(c *checker.Checker, moduleSymbol *ast.Symbol) (*as
 	return nil, 0, ""
 }
 
-func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *snapshotData, project project.Handle) (*ModuleExportMapResponse, error) {
+func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *snapshotData, project project.Handle) (*ModuleExportMapResponse, []*ast.Symbol, error) {
 	chk, done := program.GetTypeChecker(ctx)
 	defer done()
 
 	resp := &ModuleExportMapResponse{}
+	var moduleSymbols []*ast.Symbol
 	seenModules := make(map[*ast.Symbol]bool)
 
 	addModule := func(moduleSymbol *ast.Symbol, moduleFile *ast.SourceFile) {
@@ -148,6 +149,7 @@ func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *
 
 		if mod.DefaultExport != nil || len(mod.NamedExports) > 0 {
 			resp.Modules = append(resp.Modules, mod)
+			moduleSymbols = append(moduleSymbols, moduleSymbol)
 		}
 	}
 
@@ -184,12 +186,15 @@ func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *
 		addModule(moduleSymbol, sf)
 	}
 
-	return resp, nil
+	return resp, moduleSymbols, nil
 }
 
 type moduleExportMapMemoEntry struct {
 	resp *ModuleExportMapResponse
 	blob []byte
+	// moduleSymbols are resp.Modules' symbols, in order, for the specifiers
+	// batch's allModules form (the wire carries references, not symbols).
+	moduleSymbols []*ast.Symbol
 }
 
 // moduleExportMap returns the per-program export index with its binary codec
@@ -203,11 +208,11 @@ func (sd *snapshotData) moduleExportMap(ctx context.Context, program *compiler.P
 		return entry, nil
 	}
 
-	resp, err := computeModuleExportMap(ctx, program, sd, project)
+	resp, moduleSymbols, err := computeModuleExportMap(ctx, program, sd, project)
 	if err != nil {
 		return nil, err
 	}
-	entry = &moduleExportMapMemoEntry{resp: resp, blob: encodeModuleExportMapBlob(resp)}
+	entry = &moduleExportMapMemoEntry{resp: resp, blob: encodeModuleExportMapBlob(resp), moduleSymbols: moduleSymbols}
 
 	sd.moduleExportMapMemoMu.Lock()
 	if sd.moduleExportMapMemo == nil {

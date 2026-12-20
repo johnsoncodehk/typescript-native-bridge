@@ -1673,6 +1673,7 @@ const COVERAGE = new Map([
 	['getModuleSpecifiersBatch', 'exempt: auto-import path — IDE sims'],
 	['getMemberInModuleExports', 'exempt: auto-import path'],
 	['getSymbolsInScopeDedup', 'exempt: completions path — triage-lazy-accessor-retry, IDE sims'],
+	['getSymbolsInScope', 'exempt: getSymbolsInScopeDedup\'s resend when a fresh client registry lacks a known id'],
 	['getRecursionIdentity', 'exempt: services helper'],
 	['getWellKnownSymbols', 'exempt: services helper'],
 	['resolveName', 'exempt: services helper — sim-nav/volar path'],

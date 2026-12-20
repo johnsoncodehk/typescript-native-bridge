@@ -460,10 +460,10 @@ class ArenaClient {
                 v.setFloat64(16, Number(params.value), true);
                 break;
             case "symbolChain":
-                v.setBigUint64(16, BigInt(params.symbol), true);
-                putHandle(params.enclosingDeclaration, 24);
-                v.setUint32(40, params.meaning >>> 0, true);
-                v.setUint32(44, params.useOnlyExternalAliasing ? 1 : 0, true);
+                putSymbolReference(params.symbol, 16);
+                putHandle(params.enclosingDeclaration, 56);
+                v.setUint32(72, params.meaning >>> 0, true);
+                v.setUint32(76, params.useOnlyExternalAliasing ? 1 : 0, true);
                 break;
             case "twoHandles":
                 putHandle(params.call, 16);
@@ -475,14 +475,15 @@ class ArenaClient {
                 putHandle(params.container, 36);
                 break;
             case "symbolArray": {
-                const ids = params.symbols ?? [];
-                v.setUint32(20, ids.length, true);
-                if (ids.length) {
-                    v.setUint32(16, writeOff, true);
-                    for (const id of ids) {
-                        v.setBigUint64(writeOff, BigInt(id), true);
-                        writeOff += 8;
-                    }
+                // (ptr,count) of SymbolReference records; their descriptor
+                // strings go after the records.
+                const refs = params.symbols ?? [];
+                v.setUint32(20, refs.length, true);
+                if (refs.length) {
+                    const records = writeOff;
+                    v.setUint32(16, records, true);
+                    writeOff += 40 * refs.length;
+                    refs.forEach((ref: any, i: number) => putSymbolReference(ref, records + 40 * i));
                 } else {
                     v.setUint32(16, 0, true);
                 }
@@ -580,8 +581,8 @@ class ArenaClient {
             return this.dec.decode(this.buf.subarray(o, o + n));
         }
         if (resKind === "bool") return v.getUint8(ARENA_RESP_OFFSET + 16) !== 0;
-        // expandedParams is a scalar-shaped payload: (ptr,count) of inner u64
-        // runs at +16, no record-count slot.
+        // expandedParams is a scalar-shaped payload: (ptr,count) of inner
+        // symbol-record runs at +16, no record-count slot.
         if (resKind === "expandedParams") return this.readExpandedParams(ARENA_RESP_OFFSET + 16);
         const reader = this.arenaReaders[resKind];
         if (!reader) throw new Error(`arena: no reader for result kind ${resKind} (${method})`);
@@ -741,20 +742,18 @@ class ArenaClient {
         return d;
     }
 
-    // Outer (ptr,count) array of inner (ptr,count) u64 runs (getExpandedParameters).
+    // Outer (ptr,count) array of inner (ptr,count) runs of symbol records
+    // (getExpandedParameters).
     private readExpandedParams(off: number): any {
         const v = this.view;
         const count = v.getUint32(off + 4, true);
         const out = new Array(count);
-        let p = v.getUint32(off, true);
+        const p = v.getUint32(off, true);
         for (let i = 0; i < count; i++) {
             const n = v.getUint32(p + 8 * i + 4, true);
+            const q = v.getUint32(p + 8 * i, true);
             const inner = new Array(n);
-            let q = v.getUint32(p + 8 * i, true);
-            for (let j = 0; j < n; j++) {
-                inner[j] = Number(v.getBigUint64(q, true));
-                q += 8;
-            }
+            for (let j = 0; j < n; j++) inner[j] = this.readSymbol(q + 96 * j);
             out[i] = inner;
         }
         return out;

@@ -162,16 +162,6 @@ func symbolHasGlobalExports(symbol *ast.Symbol) bool {
 	return false
 }
 
-// canonicalProjectOf returns the canonical project recorded for an
-// already-registered symbol. Snapshot-scoped TNB batch handlers
-// (getSymbolsDeclarations) have no project parameter;
-// response symbols inherit the source symbol's canonical project.
-func (sd *snapshotData) canonicalProjectOf(symbol *ast.Symbol) project.Handle {
-	sd.symbolRegistryMu.RLock()
-	defer sd.symbolRegistryMu.RUnlock()
-	return sd.symbolCanonicalProjects[SymbolHandle(symbol)]
-}
-
 func (setup checkerSetup) resolveTypeHandles(ids []TypeID) ([]*checker.Type, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -392,9 +382,9 @@ func (s *Session) handleGetResolvedSignatureForSignatureHelp(ctx context.Context
 }
 
 // handleGetExpandedParameters expands a signature's parameters (including
-// union/rest expansion). Returns nested SymbolID groups; symbols are
-// registered so the client can materialize them via getSymbolsDeclarations.
-func (s *Session) handleGetExpandedParameters(ctx context.Context, params *GetExpandedParametersParams) ([][]SymbolID, error) {
+// union/rest expansion) into groups of full symbol payloads, each owned the way
+// newSymbolResponse classifies it.
+func (s *Session) handleGetExpandedParameters(ctx context.Context, params *GetExpandedParametersParams) ([][]*SymbolResponse, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
 		return nil, err
@@ -410,13 +400,12 @@ func (s *Session) handleGetExpandedParameters(ctx context.Context, params *GetEx
 	}
 
 	groups := setup.checker.GetExpandedParameters(sig, params.SkipUnionExpanding)
-	result := make([][]SymbolID, len(groups))
+	result := make([][]*SymbolResponse, len(groups))
 	for i, group := range groups {
-		ids := make([]SymbolID, len(group))
+		result[i] = make([]*SymbolResponse, len(group))
 		for j, sym := range group {
-			ids[j], _ = setup.sd.registerSymbol(sym, setup.projectID)
+			result[i][j] = setup.newSymbolResponse(sym)
 		}
-		result[i] = ids
 	}
 	return result, nil
 }
@@ -529,20 +518,14 @@ func (s *Session) handleGetSymbolDeclarations(_ context.Context, params *GetSymb
 
 // handleGetSymbolsDeclarations batch-resolves declaration payloads for light
 // prefetch symbols. Same registry-only path as handleGetSymbolDeclarations.
-func (s *Session) handleGetSymbolsDeclarations(_ context.Context, params *GetSymbolsDeclarationsParams) ([]*SymbolResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
+func (s *Session) handleGetSymbolsDeclarations(ctx context.Context, params *GetSymbolsDeclarationsParams) ([]*SymbolResponse, error) {
 	results := make([]*SymbolResponse, len(params.Symbols))
-	for i, symHandle := range params.Symbols {
-		symbol, err := sd.resolveSymbolHandle(symHandle)
+	for i, ref := range params.Symbols {
+		response, err := s.handleGetSymbolDeclarations(ctx, &GetSymbolPropertyParams{Symbol: ref})
 		if err != nil {
 			return nil, err
 		}
-		if symbol != nil {
-			results[i] = sd.newSymbolResponse(symbol, sd.canonicalProjectOf(symbol))
-		}
+		results[i] = response
 	}
 	return results, nil
 }
@@ -875,7 +858,7 @@ func (s *Session) handleAreValidPropertyAccessesForCompletions(ctx context.Conte
 	}
 
 	for i, id := range params.Symbols {
-		symbol, err := setup.resolveSymbolID(id)
+		symbol, err := setup.resolveSymbolHandle(id)
 		if err != nil {
 			return nil, err
 		}
@@ -953,7 +936,7 @@ func (s *Session) handleIsPropertyAccessible(ctx context.Context, params *IsProp
 		return false, err
 	}
 
-	symbol, err := setup.resolveSymbolID(params.Symbol)
+	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return false, err
 	}
@@ -973,7 +956,7 @@ func (s *Session) handleGetAccessibleSymbolChain(ctx context.Context, params *Ge
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolID(params.Symbol)
+	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -1749,22 +1732,21 @@ func (sd *snapshotData) seedFromSemanticDiagMemo(incrementalProgram *incremental
 	}
 }
 
-// newLightSymbolResponse registers a symbol and returns its reference, name
-// and flags only (no declarations). Ownership is classified exactly as
-// newSymbolResponse does, and the symbol and its parent are registered on the
-// snapshot either way, so a bare id resolves there too.
+// newLightSymbolResponse returns a symbol's reference, name and flags only (no
+// declarations). Ownership is classified exactly as newSymbolResponse does: a
+// snapshot-owned symbol is registered on the snapshot, a file-owned one is
+// resolved through its file.
 func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProject project.Handle) *LightSymbolResponse {
 	if symbol == nil {
 		return nil
 	}
-	id, project := sd.registerSymbol(symbol, canonicalProject)
-	if parent := symbol.Parent(); parent != nil {
-		sd.registerSymbol(parent, canonicalProject)
-	}
-	reference := SymbolReference{Id: id, Kind: SymbolOwnerKindSnapshot, Snapshot: sd.handle, Project: project}
+	var reference SymbolReference
 	if file := symbolOwnerFile(symbol); file != nil {
 		descriptor := newSourceFileDescriptor(file)
 		reference = SymbolReference{Id: SymbolHandle(symbol), Kind: SymbolOwnerKindFile, File: &descriptor}
+	} else {
+		id, project := sd.registerSymbol(symbol, canonicalProject)
+		reference = SymbolReference{Id: id, Kind: SymbolOwnerKindSnapshot, Snapshot: sd.handle, Project: project}
 	}
 	return &LightSymbolResponse{
 		Reference:  reference,
@@ -1998,16 +1980,22 @@ func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *Ge
 		return &ModuleSpecifiersBatchResponse{}, nil
 	}
 
-	moduleSymbols := params.ModuleSymbols
+	var moduleSymbols []*ast.Symbol
 	if params.AllModules {
 		entry, err := sd.moduleExportMap(ctx, program, params.Project)
 		if err != nil {
 			return nil, err
 		}
-		moduleSymbols = make([]SymbolID, 0, len(entry.resp.Modules))
-		for _, mod := range entry.resp.Modules {
-			if mod.ModuleSymbol != nil {
-				moduleSymbols = append(moduleSymbols, mod.ModuleSymbol.Reference.Id)
+		moduleSymbols = entry.moduleSymbols
+	} else {
+		// Resolved like a checker request's symbol parameter (a file-owned
+		// reference through its file in this program); no checker is leased
+		// here, computeModuleSpecifiersBatch takes its own.
+		resolver := checkerSetup{sd: sd, snapshot: params.Snapshot, program: program}
+		moduleSymbols = make([]*ast.Symbol, len(params.ModuleSymbols))
+		for i, ref := range params.ModuleSymbols {
+			if moduleSymbols[i], err = resolver.resolveSymbolHandle(ref); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -2239,7 +2227,7 @@ func (s *Session) handleIsSymbolAccessible(ctx context.Context, params *IsSymbol
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolID(params.Symbol)
+	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2271,7 +2259,7 @@ func (s *Session) handleGetIndexInfosOfIndexSymbol(ctx context.Context, params *
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolID(params.Symbol)
+	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2402,7 +2390,7 @@ func (s *Session) handleGetSuggestedSymbolForNonexistentModule(ctx context.Conte
 	if node == nil {
 		return nil, nil
 	}
-	mod, err := setup.resolveSymbolID(params.Symbol)
+	mod, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2441,7 +2429,7 @@ func (s *Session) handleSymbolToNode(ctx context.Context, params *SymbolToNodeBu
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolID(params.Symbol)
+	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2625,7 +2613,7 @@ func (s *Session) handleCreateSignatureFromParts(ctx context.Context, params *Cr
 
 	parameters := make([]*ast.Symbol, 0, len(params.Parameters))
 	for _, id := range params.Parameters {
-		sym, err := setup.resolveSymbolID(id)
+		sym, err := setup.resolveSymbolHandle(id)
 		if err != nil {
 			return nil, err
 		}
@@ -2642,8 +2630,8 @@ func (s *Session) handleCreateSignatureFromParts(ctx context.Context, params *Cr
 		return nil, err
 	}
 	var thisParameter *ast.Symbol
-	if params.ThisParameter != 0 {
-		thisParameter, err = setup.resolveSymbolID(params.ThisParameter)
+	if params.ThisParameter != nil {
+		thisParameter, err = setup.resolveSymbolHandle(*params.ThisParameter)
 		if err != nil {
 			return nil, err
 		}
@@ -2668,15 +2656,15 @@ func (s *Session) handleCreateAnonymousTypeFromParts(ctx context.Context, params
 	defer setup.done()
 
 	var symbol *ast.Symbol
-	if params.Symbol != 0 {
-		symbol, err = setup.resolveSymbolID(params.Symbol)
+	if params.Symbol != nil {
+		symbol, err = setup.resolveSymbolHandle(*params.Symbol)
 		if err != nil {
 			return nil, err
 		}
 	}
 	members := make([]*ast.Symbol, 0, len(params.Members))
 	for _, id := range params.Members {
-		sym, err := setup.resolveSymbolID(id)
+		sym, err := setup.resolveSymbolHandle(id)
 		if err != nil {
 			return nil, err
 		}
@@ -2742,7 +2730,7 @@ func (s *Session) handleGetMemberOverrideModifierStatus(ctx context.Context, par
 	if classLike == nil {
 		return 0, nil
 	}
-	symbol, err := setup.resolveSymbolID(params.Symbol)
+	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
 		return 0, err
 	}
@@ -3072,12 +3060,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 	default:
 		return nil, fmt.Errorf("unknown method: %s", method)
 	}
-}
-
-// resolveSymbolID resolves a bare symbol id, the form the bridge's own
-// methods take, on the setup's snapshot.
-func (setup checkerSetup) resolveSymbolID(id SymbolID) (*ast.Symbol, error) {
-	return setup.sd.resolveSymbolHandle(id)
 }
 
 // newTypeResponse registers t in the setup's project registry.

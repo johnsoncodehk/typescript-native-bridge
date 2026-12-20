@@ -171,9 +171,9 @@ function arenaCall(method, params) {
 		case 'getNumberLiteralType':
 			view.setFloat64(16, Number(params.value ?? 0), true); break;
 		case 'getAccessibleSymbolChain':
-			view.setBigUint64(16, BigInt(params.symbol ?? 0), true);
-			putHandle(params.enclosingDeclaration, 24);
-			view.setUint32(40, params.meaning >>> 0, true); view.setUint32(44, params.useOnlyExternalAliasing ? 1 : 0, true); break;
+			putSymbolReference(params.symbol, 16, w);
+			putHandle(params.enclosingDeclaration, 56);
+			view.setUint32(72, params.meaning >>> 0, true); view.setUint32(76, params.useOnlyExternalAliasing ? 1 : 0, true); break;
 		case 'getCandidateSignaturesForStringLiteralCompletions':
 			putHandle(params.call, 16); putHandle(params.editingArgument, 32); break;
 		case 'tryGetThisTypeAt':
@@ -208,11 +208,14 @@ function arenaCall(method, params) {
 			break;
 		}
 		case 'getSymbolsDeclarations': {
-			const ids = params.symbols ?? [];
-			view.setUint32(20, ids.length, true);
-			if (ids.length) {
-				view.setUint32(16, w.off, true);
-				for (const id of ids) { view.setBigUint64(w.off, BigInt(id), true); w.off += 8; }
+			// (ptr,count) of reference records; descriptor strings after them.
+			const refs = params.symbols ?? [];
+			view.setUint32(20, refs.length, true);
+			if (refs.length) {
+				const records = w.off;
+				view.setUint32(16, records, true);
+				w.off += 40 * refs.length;
+				refs.forEach((ref, i) => putSymbolReference(ref, records + 40 * i, w));
 			} else view.setUint32(16, 0, true);
 			break;
 		}
@@ -425,13 +428,13 @@ function arenaCall(method, params) {
 	};
 	const readExpandedParams = off => {
 		const count = view.getUint32(off + 4, true);
-		let p = view.getUint32(off, true);
+		const p = view.getUint32(off, true);
 		const out = new Array(count);
 		for (let i = 0; i < count; i++) {
 			const n = view.getUint32(p + 8 * i + 4, true);
-			let q = view.getUint32(p + 8 * i, true);
+			const q = view.getUint32(p + 8 * i, true);
 			const inner = new Array(n);
-			for (let j = 0; j < n; j++) { inner[j] = Number(view.getBigUint64(q, true)); q += 8; }
+			for (let j = 0; j < n; j++) inner[j] = readSymbol(q + 96 * j);
 			out[i] = inner;
 		}
 		return out;
@@ -976,11 +979,11 @@ query('getNumberLiteralType', P({ value: 42 }));
 query('getTypeAtPosition', P({ file: aTs, position: pos('add(a: number') }));
 
 // symbolChain / twoHandles / thisAt
-query('getAccessibleSymbolChain', P({ symbol: symModel.reference.id, enclosingDeclaration: req(symModel.valueDeclaration), meaning: 1 }));
+query('getAccessibleSymbolChain', P({ symbol: symModel.reference, enclosingDeclaration: req(symModel.valueDeclaration), meaning: 1 }));
 // Undefined enclosingDeclaration round-trips the arena absent-handle sentinel
 // (the zero node record) — regressed as String(undefined) → node path "undefined" (issue:
 // computed-property completion details). JSON path sends undefined.
-query('getAccessibleSymbolChain', P({ symbol: symModel.reference.id, enclosingDeclaration: undefined, meaning: 1 }), '(absent enclosing)');
+query('getAccessibleSymbolChain', P({ symbol: symModel.reference, enclosingDeclaration: undefined, meaning: 1 }), '(absent enclosing)');
 // Absent-handle sentinel round-trips for the other handle kinds: node,
 // contextual, contextualArg, symbolNode, twoHandles, thisAt. The JSON path
 // sends undefined; the arena path writes the zero node record. Both must
@@ -995,7 +998,8 @@ query('tryGetThisTypeAt', P({ location: undefined, includeGlobalThis: false }), 
 query('tryGetThisTypeAt', P({ location: req(symAdd.valueDeclaration), includeGlobalThis: true }));
 
 // batch symbol-declarations (holes decode as null) + ambient modules
-query('getSymbolsDeclarations', P({ symbols: [symAdd.reference.id, symModel.reference.id, 999999] }), '(2 valid + 1 hole)');
+query('getSymbolsDeclarations', P({ symbols: [symAdd.reference, symModel.reference] }), '(2 valid)');
+query('getSymbolsDeclarations', P({ symbols: [symAdd.reference, { ...symAdd.reference, id: 999999 }] }), '(unknown id: error on both)');
 query('getAmbientModuleIndex', P({}), '(no ambient modules in fixture)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('callResult = add') }), '(mid-expression)');
 query('getCompletionsAtPosition', P({ file: aTs, position: aSrc.length }), '(eof)');
