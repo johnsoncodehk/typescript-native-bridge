@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/checker/checker.go b/tsc/internal/checker/checker.go
-index e7f65be793..d64b75e720 100644
+index e7f65be793..bff098d821 100644
 --- a/tsc/internal/checker/checker.go
 +++ b/tsc/internal/checker/checker.go
 @@ -836,6 +836,7 @@ type Checker struct {
@@ -260,7 +260,7 @@ index e7f65be793..d64b75e720 100644
 -	return c.createArrayTypeEx(c.getUnionType(elementTypes), t.AsTupleType().readonly)
 +	readonly := false
 +	if asWritten.kind == typeKindTuple {
-+		readonly = asWritten.AsTupleType().readonly
++		readonly = asWritten.AsTupleType().readonly // asguard:exempt guarded by the kind test above; castType panics only on another kind
 +	}
 +	return c.createArrayTypeEx(c.getUnionType(elementTypes), readonly)
  }
