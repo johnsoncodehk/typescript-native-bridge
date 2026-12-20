@@ -69,18 +69,29 @@ function childMain(gens) {
     // cache): record every distinct RemoteSourceFile object per file.
     const api = require(vendorApiPath);
     const objectsByFile = new Map();
-    const origGet = api.Program.prototype.getSourceFile;
-    api.Program.prototype.getSourceFile = function (file) {
-        const sf = origGet.call(this, file);
-        const gen = globalThis.__tnbGen;
-        if (sf && gen) {
-            const key = String(file);
-            let arr = objectsByFile.get(key);
-            if (!arr) objectsByFile.set(key, arr = []);
-            if (arr[arr.length - 1] !== sf) arr.push(sf);
-        }
-        return sf;
-    };
+    // The client's methods are getters that cache a function bound to the
+    // object they are read from (cacheGeneratorMethod): wrap what the getter
+    // gives each program and cache the wrapper in its place.
+    const clientGetter = Object.getOwnPropertyDescriptor(api.Program.prototype, 'getSourceFile').get;
+    Object.defineProperty(api.Program.prototype, 'getSourceFile', {
+        configurable: true,
+        get() {
+            const clientGet = clientGetter.call(this);
+            const recorded = Object.assign(function (file) {
+                const sf = clientGet(file);
+                const gen = globalThis.__tnbGen;
+                if (sf && gen) {
+                    const key = String(file);
+                    let arr = objectsByFile.get(key);
+                    if (!arr) objectsByFile.set(key, arr = []);
+                    if (arr[arr.length - 1] !== sf) arr.push(sf);
+                }
+                return sf;
+            }, { gen: clientGet.gen });
+            Object.defineProperty(this, 'getSourceFile', { configurable: true, value: recorded });
+            return recorded;
+        },
+    });
 
     const dir = makeWorkspace();
     const configPath = path.join(dir, 'tsconfig.json');
