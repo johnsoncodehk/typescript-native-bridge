@@ -19,10 +19,9 @@
  * Box<string>'s `.target` exercises the NESTED_TYPE_SINGLE path,
  * Pair<string>'s `aliasTypeArguments` the NESTED_TYPE_ARRAY path, and its
  * `aliasSymbol` the fetchSymbol path. `exportSymbol` (convertSymbolWireShape)
- * is covered by crafting a wire symbol with a numeric exportSymbol handle off
- * the snapshot registry — tsgo sets that field on module-scope exported
- * locals, which the overlay adapter otherwise resolves before callers see
- * them (S′). The Substitution-type `constraint` alias has no reliable
+ * is covered by crafting a wire symbol whose payload carries an exportSymbol
+ * reference — tsgo sets that field on module-scope exported locals, which
+ * the overlay adapter otherwise resolves before callers see them (S′). The Substitution-type `constraint` alias has no reliable
  * source-level trigger (see triage-type-field-audit notes) and is covered by
  * code-path parity only.
  *
@@ -83,16 +82,19 @@ function declType(name) {
 
 // ── Failure injection: throw on the first RPC for the methods under test,
 //    delegate afterwards. Instance patch — the accessors resolve the method
-//    off the registry object at call time, so the wrap is picked up. ───────
+//    off the registry object at call time, so the wrap is picked up. The
+//    client's methods are accessor-cached own properties (non-writable), so
+//    the wrap is defined, not assigned. ─────────────────────────────────────
 const failures = [];
+const override = (obj, name, make) => {
+	const orig = obj[name];
+	Object.defineProperty(obj, name, { configurable: true, writable: true, value: make(orig) });
+};
 const patchedRegistries = new WeakSet();
 const methodCalls = new Map();
 function patchRegistry(reg) {
 	if (patchedRegistries.has(reg)) return;
 	patchedRegistries.add(reg);
-	const origFetchType = reg.fetchType;
-	const origFetchTypes = reg.fetchTypes;
-	const origFetchSymbol = reg.fetchSymbol;
 	// First call per method throws; later calls delegate. Returns true on
 	// the injected (throwing) call so the wrapper can raise before touching
 	// the original.
@@ -101,24 +103,24 @@ function patchRegistry(reg) {
 		methodCalls.set(method, n);
 		return n === 1;
 	};
-	reg.fetchType = function (self, method, raw, ...rest) {
+	override(reg, 'fetchType', orig => function (self, method, raw, ...rest) {
 		if (method === 'getTargetOfType' && throwOnFirst(method)) {
 			throw new Error(`simulated transient registry failure (${method})`);
 		}
-		return origFetchType.call(this, self, method, raw, ...rest);
-	};
-	reg.fetchTypes = function (self, method, raw, ...rest) {
+		return orig.call(this, self, method, raw, ...rest);
+	});
+	override(reg, 'fetchTypes', orig => function (self, method, raw, ...rest) {
 		if (method === 'getAliasTypeArgumentsOfType' && throwOnFirst(method)) {
 			throw new Error(`simulated transient registry failure (${method})`);
 		}
-		return origFetchTypes.call(this, self, method, raw, ...rest);
-	};
-	reg.fetchSymbol = function (self, method, raw, ...rest) {
+		return orig.call(this, self, method, raw, ...rest);
+	});
+	override(reg, 'fetchSymbol', orig => function (self, method, raw, ...rest) {
 		if (method === 'getAliasSymbolOfType' && throwOnFirst(method)) {
 			throw new Error(`simulated transient registry failure (${method})`);
 		}
-		return origFetchSymbol.call(this, self, method, raw, ...rest);
-	};
+		return orig.call(this, self, method, raw, ...rest);
+	});
 }
 
 // ── Scenario ─────────────────────────────────────────────────────────────
@@ -164,40 +166,47 @@ scenario('pair.aliasSymbol (fetchSymbol)', declType('pair'), 'aliasSymbol', 'get
 
 // ── exportSymbol scenario ─────────────────────────────────────────────────
 // convertSymbolWireShape installs the exportSymbol accessor on wire symbols
-// whose payload carries a numeric exportSymbol handle (tsgo sets it on a
+// whose payload carries an exportSymbol reference (tsgo sets it on a
 // module-scope exported declaration's local symbol, e.g. `export const x`).
 // The overlay adapter refines scope symbols before callers see them (S′
-// resolves the numeric handle), so the raw wire symbol must be read straight
-// from the snapshot registry: getSymbolsInScope populates it, then a fresh
-// symbol is crafted from the resolved handle ids — the same payload shape
-// getSymbolsDeclarations delivers on a real batch. The accessor RPCs through
-// `reg.fetchSymbol`; the same throw-once patch must keep it live.
-checker.getSymbolsInScope(sf, tsb.SymbolFlags.Value); // populate snapshot registry
-const snapshotReg = declType('box').objectRegistry.snapshotRegistry;
+// resolves the reference), so the raw wire symbol is read straight from the
+// snapshot's scope table: getSymbolsInScope populates it, then a fresh
+// symbol is crafted carrying the same exportSymbol reference — the payload
+// shape a full symbol response delivers. The accessor resolves through the
+// symbol's own getExportSymbol (its owner-aware fetch); the same throw-once
+// patch must keep it live.
+checker.getSymbolsInScope(sf, tsb.SymbolFlags.Value); // populate the snapshot's scope table
+const projectReg = declType('box').objectRegistry;
+const snapshotReg = projectReg.snapshotRegistry;
 const EXPORT_VALUE = 1 << 20;
 let localExported;
-for (const sym of snapshotReg.symbols.values()) {
+for (const sym of snapshotReg.scopeSymbols.values()) {
     if (sym.getName?.() === 'exportedSym' && (sym.flags & EXPORT_VALUE) !== 0) { localExported = sym; break; }
 }
-if (!localExported || typeof localExported.exportSymbol !== 'object' || typeof localExported.exportSymbol.id !== 'number') {
-    failures.push('exportSymbol: no snapshot-registry wire symbol with a resolved exportSymbol handle found (fixture/transport changed)');
+// A fresh snapshot-owned payload for an id no table holds yet.
+const craft = (id, exportSymbol) => ({
+    reference: { kind: 1, snapshot: projectReg.snapshotId, project: projectReg.project.handle, id },
+    name: 'exportedSym', flags: 2, checkFlags: 0,
+    ...(exportSymbol ? { exportSymbol } : {}),
+});
+let exportRef;
+if (!localExported || typeof localExported.exportSymbolReference?.id !== 'number') {
+    failures.push('exportSymbol: no scope wire symbol with an exportSymbol reference found (fixture/transport changed)');
 }
 else {
-    const exportId = localExported.exportSymbol.id;
-    const project = localExported.exportSymbol.canonicalProject?.id ?? localExported.canonicalProject?.id;
+    exportRef = localExported.exportSymbolReference;
+    // Intern the export symbol itself, so the crafted symbol's fetch resolves
+    // from the cache (its fresh id is unknown to Go).
+    if (!isSymbolObject(localExported.exportSymbol)) failures.push('exportSymbol: the scope symbol\'s own exportSymbol did not resolve');
     let FRESH = 0x7fffffff;
     while (snapshotReg.getSymbol(FRESH)) FRESH--;
-    const sym = snapshotReg.getOrCreateSymbol({ id: FRESH, name: 'exportedSym', flags: 2, checkFlags: 0, project, exportSymbol: exportId });
-    const reg = sym.objectRegistry;
+    const sym = projectReg.getOrCreateSymbol(craft(FRESH, exportRef));
     let calls = 0;
-    const origFetchSymbol = reg.fetchSymbol.bind(reg);
-    reg.fetchSymbol = function (source, method, handle, projectId) {
-        if (method === 'getExportSymbolOfSymbol') {
-            calls++;
-            if (calls === 1) throw new Error('simulated transient registry failure (getExportSymbolOfSymbol)');
-        }
-        return origFetchSymbol(source, method, handle, projectId);
-    };
+    override(sym, 'getExportSymbol', orig => function (...args) {
+        calls++;
+        if (calls === 1) throw new Error('simulated transient registry failure (getExportSymbolOfSymbol)');
+        return orig.apply(this, args);
+    });
     const first = sym.exportSymbol;
     const descAfterFirst = Object.getOwnPropertyDescriptor(sym, 'exportSymbol');
     const second = sym.exportSymbol;
@@ -215,49 +224,40 @@ else {
         failures.push('exportSymbol: third read must return the memoized success (identity) — success path no longer retries');
     }
     if (calls !== 2) {
-        failures.push(`exportSymbol: expected exactly 2 getExportSymbolOfSymbol RPC calls (1 injected throw + 1 retry), saw ${calls}`);
+        failures.push(`exportSymbol: expected exactly 2 getExportSymbol calls (1 injected throw + 1 retry), saw ${calls}`);
     }
 }
 
 // ── Light-first upgrade scenario (README known issue #2) ──────────────────
-// A symbol created from a LIGHT payload (no exportSymbol handle) must still
-// get the exportSymbol accessor when a later FULL payload for the same id is
-// re-applied. getOrCreateSymbol upgrades only `parent` on an existing
-// instance, so the bridge wrapper re-surfaces the new payload's exportSymbol
-// handle; convertSymbolWireShape must not be WeakSet-blocked from installing
-// the accessor. RED before the fix: the WeakSet gate early-returns on the
-// already-converted symbol, no accessor appears, .exportSymbol reads
-// undefined forever.
-if (!localExported) {
-    failures.push('light-first upgrade: no snapshot-registry wire symbol found (fixture/transport changed)');
+// A symbol created from a LIGHT payload (no exportSymbol reference) must
+// still get the exportSymbol accessor when a later FULL payload for the same
+// id completes it (applyDeclarationPayload carries the exportSymbol
+// reference): the accessor install must not be blocked on the
+// already-converted symbol. RED before the fix: no accessor appears,
+// .exportSymbol reads undefined forever.
+if (!exportRef) {
+    failures.push('light-first upgrade: no scope wire symbol found (fixture/transport changed)');
 }
 else {
-    const exportId = localExported.exportSymbol?.id;
-    const project = localExported.exportSymbol?.canonicalProject?.id ?? localExported.canonicalProject?.id;
     let FRESH = 0x7ffffffe;
     while (snapshotReg.getSymbol(FRESH)) FRESH--;
-    const light = snapshotReg.getOrCreateSymbol({ id: FRESH, name: 'exportedSym', flags: 2, checkFlags: 0, project });
+    const light = projectReg.getOrCreateLightSymbol(craft(FRESH));
     const descBefore = Object.getOwnPropertyDescriptor(light, 'exportSymbol');
-    // The upgrade: same id, now carrying the numeric exportSymbol handle.
-    const upgraded = snapshotReg.getOrCreateSymbol({ id: FRESH, name: 'exportedSym', flags: 2, checkFlags: 0, project, exportSymbol: exportId });
+    // The upgrade: same id, now carrying the exportSymbol reference.
+    const upgraded = projectReg.getOrCreateSymbol(craft(FRESH, exportRef));
     if (upgraded !== light) {
         failures.push('light-first upgrade: getOrCreateSymbol must return the same instance for the same id');
     }
     const descAfter = Object.getOwnPropertyDescriptor(upgraded, 'exportSymbol');
-    if (descBefore && typeof descBefore.value === 'number') {
-        failures.push('light-first upgrade: the light payload unexpectedly carried an exportSymbol handle (fixture/transport changed)');
+    if (descBefore) {
+        failures.push('light-first upgrade: the light payload unexpectedly installed an exportSymbol property (fixture/transport changed)');
     }
     if (!descAfter || typeof descAfter.get !== 'function') {
-        failures.push('light-first upgrade: the full payload re-apply did not install the exportSymbol accessor (WeakSet-blocked?)');
+        failures.push('light-first upgrade: the full payload re-apply did not install the exportSymbol accessor');
     }
     else {
-        const reg = upgraded.objectRegistry;
         let calls = 0;
-        const origFetchSymbol = reg.fetchSymbol.bind(reg);
-        reg.fetchSymbol = function (source, method, handle, projectId) {
-            if (method === 'getExportSymbolOfSymbol') calls++;
-            return origFetchSymbol(source, method, handle, projectId);
-        };
+        override(upgraded, 'getExportSymbol', orig => function (...args) { calls++; return orig.apply(this, args); });
         const first = upgraded.exportSymbol;
         const second = upgraded.exportSymbol;
         if (first !== second) {
@@ -270,7 +270,7 @@ else {
             failures.push(`light-first upgrade: resolved export symbol name ${first.name}, expected exportedSym`);
         }
         if (calls !== 1) {
-            failures.push(`light-first upgrade: expected exactly 1 getExportSymbolOfSymbol RPC call, saw ${calls}`);
+            failures.push(`light-first upgrade: expected exactly 1 getExportSymbol call, saw ${calls}`);
         }
     }
 }

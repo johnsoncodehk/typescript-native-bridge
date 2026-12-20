@@ -237,7 +237,7 @@ index 25439d5be1..4647b31a1d 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..798982e5c1 100644
+index 04c8946d53..a2a44cd632 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -321,7 +321,7 @@ index 04c8946d53..798982e5c1 100644
  		return nil
  	}
 +	// The bridge registers file-owned symbols and every symbol's parent on the
-+	// snapshot too, so a bare id resolves there (see snapshotSymbolReference).
++	// snapshot too, so a bare id resolves there (resolveSymbolHandle: getSymbolsDeclarations, getAccessibleSymbolChain, expanded parameters).
 +	if parent := symbol.Parent(); parent != nil {
 +		sd.registerSymbol(parent, canonicalProject)
 +	}

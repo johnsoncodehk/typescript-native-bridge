@@ -1111,7 +1111,7 @@ function ensureBridgeSession(): void {
     }
     loadBridgeDeps();
     const cwd = process.cwd();
-    _client = new BridgeClient(cwd, ts.sys.useCaseSensitiveFileNames, _bridgeFns);
+    _client = new BridgeClient(cwd, ts.sys.useCaseSensitiveFileNames, _bridgeFns, _sync.unpackSourceFileDescriptor);
     const init = _client.apiRequest("initialize", null) || {};
     if (!_tnbDebugAnnounced) {
         _tnbDebugAnnounced = true;
@@ -5834,7 +5834,7 @@ export function tsgoLsApiRequest(program: any, method: string, params: any): any
     }
     return proj.checker.client.apiRequest(method, {
         snapshot: proj.checker.snapshotId,
-        project: proj.checker.project.id,
+        project: proj.checker.project.handle,
         ...params,
         ...(params?.file != null ? { file: toTsgoFileName(params.file) } : {}),
     });
@@ -7426,7 +7426,7 @@ export function createTsgoProgram(
             const proj = liveProject();
             const result = proj.checker.client.apiRequest("resolveCompletionItem", {
                 snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+                project: proj.checker.project.handle,
                 data: { fileName: tsgoFileArg(fileName), position, name, source, ...data },
                 preferences: { unstable: { ...formatOptions, ...preferences } },
             });
@@ -7585,7 +7585,7 @@ export function createTsgoProgram(
             if (!proj?.checker) return undefined;
             const r = proj.checker.client.apiRequest("quickinfo", {
                 snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+                project: proj.checker.project.handle,
                 file: tsgoFileArg(fileName),
                 position,
                 maximumHoverLength: maximumHoverLength ?? 0,
@@ -7614,7 +7614,7 @@ export function createTsgoProgram(
             if (!proj?.checker) return undefined;
             const symbols = proj.checker.client.apiRequest("references", {
                 snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+                project: proj.checker.project.handle,
                 file: tsgoFileArg(fileName),
                 position,
             });
@@ -7634,7 +7634,7 @@ export function createTsgoProgram(
             if (!proj?.checker) return undefined;
             const r = proj.checker.client.apiRequest("definitionAndBoundSpan", {
                 snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+                project: proj.checker.project.handle,
                 file: tsgoFileArg(fileName),
                 position,
             });

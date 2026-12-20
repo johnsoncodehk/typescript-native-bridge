@@ -164,7 +164,7 @@ func symbolHasGlobalExports(symbol *ast.Symbol) bool {
 
 // canonicalProjectOf returns the canonical project recorded for an
 // already-registered symbol. Snapshot-scoped TNB batch handlers
-// (getSymbolsDeclarations / getParentsOfSymbols) have no project parameter;
+// (getSymbolsDeclarations) have no project parameter;
 // response symbols inherit the source symbol's canonical project.
 func (sd *snapshotData) canonicalProjectOf(symbol *ast.Symbol) project.Handle {
 	sd.symbolRegistryMu.RLock()
@@ -490,30 +490,6 @@ func (s *Session) handleGetContextualTypeForObjectLiteralElement(ctx context.Con
 		return nil, nil
 	}
 	return setup.newTypeResponse(t), nil
-}
-
-// handleGetParentsOfSymbols batch-resolves symbol parents (registry only —
-// identical read to handleGetParentOfSymbol). A nil entry is a confirmed
-// "no parent"; the client memoizes it the same way the lazy per-symbol RPC
-// would.
-func (s *Session) handleGetParentsOfSymbols(_ context.Context, params *GetSymbolsDeclarationsParams) ([]*SymbolResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-	results := make([]*SymbolResponse, len(params.Symbols))
-	for i, symHandle := range params.Symbols {
-		symbol, err := sd.resolveSymbolHandle(symHandle)
-		if err != nil {
-			return nil, err
-		}
-		if symbol != nil && symbol.Parent() != nil {
-			// No project in the params: inherit the source symbol's canonical
-			// project (it is always registered — the client got its id from us).
-			results[i] = sd.newSymbolResponse(symbol.Parent(), sd.canonicalProjectOf(symbol))
-		}
-	}
-	return results, nil
 }
 
 // handleGetGlobalExportsOfSymbol returns the values of the global-exports
@@ -2928,8 +2904,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ctx, parsed.(*CheckerSymbolParams))
 	case string(MethodGetContextualTypeForObjectLiteralElement):
 		return s.handleGetContextualTypeForObjectLiteralElement(ctx, parsed.(*GetContextualTypeForObjectLiteralElementParams))
-	case string(MethodGetParentsOfSymbols):
-		return s.handleGetParentsOfSymbols(ctx, parsed.(*GetSymbolsDeclarationsParams))
 	case string(MethodGetGlobalExportsOfSymbol):
 		return s.handleGetGlobalExportsOfSymbol(ctx, parsed.(*GetSymbolPropertyParams))
 	case string(MethodGetSymbolDeclarations):
@@ -3101,18 +3075,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 // methods take, on the setup's snapshot.
 func (setup checkerSetup) resolveSymbolID(id SymbolID) (*ast.Symbol, error) {
 	return setup.sd.resolveSymbolHandle(id)
-}
-
-// snapshotSymbolReference names a symbol by its bare id on a snapshot. Every
-// symbol the bridge hands out, and its parent, is registered on its snapshot,
-// file-owned ones included (newSymbolResponse), so the reference resolves
-// whatever owner upstream's response named: it is how the arena's fixed-size
-// records, which carry u64 ids, call upstream's reference-taking handlers.
-func snapshotSymbolReference(snapshot SnapshotID, projectHandle project.Handle, id SymbolID) SymbolReference {
-	return SymbolReference{
-		SymbolOwner: SymbolOwner{Kind: SymbolOwnerKindSnapshot, Snapshot: snapshot, Project: projectHandle},
-		Id:          id,
-	}
 }
 
 // newTypeResponse registers t in the setup's project registry.

@@ -803,7 +803,8 @@ function parseNestedTables() {
 		if (start < 0) throw new Error(`no ${table} table in tsgoChecker.ts`);
 		const end = src.indexOf('];', start);
 		const block = src.slice(start, end);
-		for (const m of block.matchAll(/\[\s*"([A-Za-z0-9]+)"\s*,\s*"([A-Za-z0-9]+)"\s*\]/g)) rows.push([m[1], m[2]]);
+		// [stock prop, wire id field, fetch method]
+		for (const m of block.matchAll(/\[\s*"([A-Za-z0-9]+)"\s*,\s*"[A-Za-z0-9]+"\s*,\s*"([A-Za-z0-9]+)"\s*\]/g)) rows.push([m[1], m[2]]);
 	}
 	if (rows.length === 0) throw new Error('parsed no NESTED rows from tsgoChecker.ts');
 	return rows;
@@ -1523,7 +1524,7 @@ const COVERAGE = new Map([
 	['getFreshTypeOfType', 'field:freshType'],
 	['getRegularTypeOfType', 'field:regularType'],
 	['getObjectTypeOfType', 'field:objectType'],
-	['getIndexedAccessIndexType', 'field:indexType'],
+	['getIndexTypeOfType', 'field:indexType'],
 	['getCheckTypeOfType', 'field:checkType'],
 	['getExtendsTypeOfType', 'field:extendsType'],
 	['getBaseTypeOfType', 'field:baseType'],
@@ -1576,7 +1577,6 @@ const COVERAGE = new Map([
 	['isEmptyAnonymousObjectType', 'relation-battery'],
 	['isLibType', 'exempt: services helper'],
 	['isNullableType', 'relation-battery'],
-	['isTupleType', 'relation-battery'],
 	['typeHasCallOrConstructSignatures', 'exempt: services helper'],
 	['getFalseTypeOfConditionalType', 'exempt: services helper'],
 	['getTrueTypeOfConditionalType', 'exempt: services helper'],
@@ -1628,24 +1628,25 @@ const COVERAGE = new Map([
 	['getAccessibleSymbolChain', 'exempt: completions path'],
 	['getCandidateSignaturesForStringLiteralCompletions', 'exempt: completions path'],
 	['tryGetThisTypeAt', 'exempt: services helper'],
-	['getParentsOfSymbols', 'exempt: services helper'],
-	['getAmbientModules', 'exempt: services helper'],
+	['getAmbientModuleIndex', 'exempt: services helper'],
 	['getCompletionsAtPosition', 'exempt: IDE completions path'],
 	['signatureHelp', 'exempt: IDE path'],
 	['getRenameInfo', 'exempt: IDE path'],
 	['getEditsForRename', 'exempt: IDE path'],
 	['initialize', 'exempt: session lifecycle'],
-	['updateSnapshot', 'exempt: session lifecycle'],
 	['resolveCompletionItem', 'exempt: IDE completions path'],
 ]);
 
 function coverageGate() {
-	const goPath = path.join(repoRoot, 'typescript-go', 'tsc', 'internal', 'api', 'proto.go');
+	// Upstream's methods are in proto.go, the bridge's own in proto_bridge.go.
+	const apiDir = path.join(repoRoot, 'typescript-go', 'tsc', 'internal', 'api');
+	const goPath = path.join(apiDir, 'proto.go');
 	const goMethods = new Set();
 	const notes = [];
 	if (fs.existsSync(goPath)) {
-		const goSrc = fs.readFileSync(goPath, 'utf8');
-		for (const m of goSrc.matchAll(/Method[A-Za-z0-9]+[ \t]+Method = "([A-Za-z0-9]+)"/g)) goMethods.add(m[1]);
+		for (const file of [goPath, path.join(apiDir, 'proto_bridge.go')]) {
+			for (const m of fs.readFileSync(file, 'utf8').matchAll(/Method[A-Za-z0-9]+[ \t]+Method = "([A-Za-z0-9]+)"/g)) goMethods.add(m[1]);
+		}
 	} else {
 		// The isolated tools copy (ci.yml witness job) symlinks lib/native/
 		// vendor/patches/bin but not the typescript-go submodule — the Go

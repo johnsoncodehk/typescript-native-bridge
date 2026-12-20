@@ -629,7 +629,6 @@ const (
 	MethodHasEffectiveRestParameter                           Method = "hasEffectiveRestParameter"
 	MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias Method = "getLocalTypeParametersOfClassOrInterfaceOrTypeAlias"
 	MethodGetContextualTypeForObjectLiteralElement            Method = "getContextualTypeForObjectLiteralElement"
-	MethodGetParentsOfSymbols                                 Method = "getParentsOfSymbols"
 	MethodGetGlobalExportsOfSymbol                            Method = "getGlobalExportsOfSymbol"
 	MethodGetSymbolDeclarations                               Method = "getSymbolDeclarations"
 	MethodGetSymbolsDeclarations                              Method = "getSymbolsDeclarations"
@@ -735,7 +734,6 @@ func init() {
 		MethodHasEffectiveRestParameter:                           unmarshallerFor[HasEffectiveRestParameterParams],
 		MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias: unmarshallerFor[CheckerSymbolParams],
 		MethodGetContextualTypeForObjectLiteralElement:            unmarshallerFor[GetContextualTypeForObjectLiteralElementParams],
-		MethodGetParentsOfSymbols:                                 unmarshallerFor[GetSymbolsDeclarationsParams],
 		MethodGetGlobalExportsOfSymbol:                            unmarshallerFor[GetSymbolPropertyParams],
 		MethodGetSymbolDeclarations:                               unmarshallerFor[GetSymbolPropertyParams],
 		MethodGetSymbolsDeclarations:                              unmarshallerFor[GetSymbolsDeclarationsParams],

@@ -21,8 +21,10 @@ import (
 	"unsafe"
 
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 const (
@@ -184,6 +186,33 @@ func (r arenaReq) nodeHandle(off int) NodeHandle {
 	return NodeHandle(fmt.Sprintf("%d.#%d", r.u32(off), fileID))
 }
 
+// symbolReferenceRecordSize is the request symbol reference record: id u64
+// @0, owner kind u32 @8, pad, snapshot u64 @16, project handle u64 @24,
+// owner file descriptor (off u32, len u32) @32 (packSourceFileDescriptor;
+// empty for a snapshot-owned symbol). It carries the whole SymbolReference
+// the client holds, so the arena resolves a symbol exactly as the JSON
+// transport does — a file-owned reference has no snapshot to fall back on.
+const symbolReferenceRecordSize = 40
+
+func (r arenaReq) symbolReference(off int) (SymbolReference, error) {
+	ref := SymbolReference{
+		SymbolOwner: SymbolOwner{
+			Kind:     SymbolOwnerKind(r.u32(off + 8)),
+			Snapshot: SnapshotID(r.u64(off + 16)),
+			Project:  project.Handle(r.u64(off + 24)),
+		},
+		Id: SymbolID(r.u64(off)),
+	}
+	if packed := r.str(off + 32); packed != "" {
+		file, err := unpackSourceFileDescriptor(packed)
+		if err != nil {
+			return SymbolReference{}, err
+		}
+		ref.File = file
+	}
+	return ref, nil
+}
+
 // symbolIDs decodes a (ptr,count) array of u64 symbol ids at off.
 func (r arenaReq) symbolIDs(off int) []SymbolID {
 	count := r.u32(off + 4)
@@ -324,7 +353,7 @@ func (a *arena) nodeHandleRec(off int, h NodeHandle) {
 }
 
 // count 16-byte handle records; "" elements become zero records so sparse
-// arrays keep their holes positional.
+// arrays keep their holes positional (they decode back to "").
 func (a *arena) nodeHandleArray(off int, vals []NodeHandle) {
 	a.u32(off, 0)
 	a.u32(off+4, uint32(len(vals)))
@@ -351,11 +380,11 @@ func parseNodeHandleParts(h NodeHandle) (idx uint64, kind uint64, fileID uint64,
 	return idx, kind, fileID, path
 }
 
-// encodeTypeResponse writes a TypeResponse record (156 bytes fixed).
+// encodeTypeResponse writes a TypeResponse record (typeRecordSize bytes fixed).
 // The record stride is the single source of truth for the type-record
 // layout: encodeResult's records() call and the JS arenaReaders stride
 // (tsgoChecker.ts) and the arena-parity witness mirror must match.
-const typeRecordSize = 156
+const typeRecordSize = 200
 
 func (a *arena) encodeTypeResponse(r *TypeResponse) {
 	off := a.rec(typeRecordSize)
@@ -425,6 +454,14 @@ func (a *arena) encodeTypeResponse(r *TypeResponse) {
 	a.nodeHandleArray(off+140, r.LabeledElementDeclarations)
 	a.u32(off+148, uint32(r.ThisType))
 	a.u32(off+152, a.str(r.EscapedName))
+	a.u32(off+156, uint32(r.Origin))
+	a.u32(off+160, uint32(r.TypeParameter))
+	a.u32(off+164, uint32(r.ConstraintType))
+	a.u32(off+168, uint32(r.NameType))
+	a.u32(off+172, uint32(r.TemplateType))
+	a.u32(off+176, a.str(compactSymbolFile(r.Symbol)))
+	a.u32(off+180, a.str(compactSymbolFile(r.AliasSymbol)))
+	a.nodeHandleRec(off+184, r.ConditionalRootNode)
 	// offset map (u32 unless noted):
 	//   0 id / 4 flags / 8 objectFlags / 12 target / 16 freshType / 20 regularType
 	//   24 objectType / 28 indexType / 32 checkType / 36 extendsType / 40 baseType
@@ -433,13 +470,16 @@ func (a *arena) encodeTypeResponse(r *TypeResponse) {
 	//   80 valueF64 f64 / 88 intrinsicName / 92 typeParameters / 100 outer
 	//   108 local / 116 aliasTypeArguments / 124 texts / 132 elementFlags
 	//   140 labeledElementDeclarations / 148 thisType / 152 escapedName
+	//   156 origin / 160 typeParameter / 164 constraintType / 168 nameType
+	//   172 templateType / 176 symbol file / 180 aliasSymbol file
+	//   184 conditionalRootNode handle (16)
 }
 
 // Fixed record strides for the symbol/signature record runs. Each stride is
 // mirrored in encodeResult's records() call (arena_dispatch.go) and the JS
 // arenaReaders strides (tsgoChecker.ts) and the arena-parity witness stride
 // (tools/triage-arena-parity.mjs) — a size change must land in all three.
-const symbolRecordSize = 72
+const symbolRecordSize = 96
 const signatureRecordSize = 64
 
 // encodeSymbolResponse writes a SymbolResponse record (symbolRecordSize bytes fixed).
@@ -453,7 +493,9 @@ func (a *arena) encodeSymbolResponse(r *SymbolResponse) {
 // checkFlags @20, declarations (ptr,count) @24/28, valueDeclaration handle
 // @32, parent u64 @48, exportSymbol u64 @56, globalExports flags u32 @64
 // (bit0 = HasGlobalExports), owner file descriptor str @68
-// (packSourceFileDescriptor; 0 = snapshot-owned).
+// (packSourceFileDescriptor; 0 = snapshot-owned), snapshot u64 @72 (0 for a
+// file-owned symbol), owner kind u32 @80, parent file str @84, exportSymbol
+// file str @88, pad @92.
 func (a *arena) encodeSymbolResponseAt(off int, r *SymbolResponse) {
 	a.u64(off+0, uint64(r.Reference.Id))
 	a.u32(off+8, arenaProjectHandle(r.Reference.Project))
@@ -481,6 +523,11 @@ func (a *arena) encodeSymbolResponseAt(off int, r *SymbolResponse) {
 	}
 	a.u32(off+64, gxFlags)
 	a.u32(off+68, a.str(packSourceFileDescriptor(r.Reference.File)))
+	a.u64(off+72, uint64(r.Reference.Snapshot))
+	a.u32(off+80, uint32(r.Reference.Kind))
+	a.u32(off+84, a.str(compactSymbolFile(r.Parent)))
+	a.u32(off+88, a.str(compactSymbolFile(r.ExportSymbol)))
+	a.u32(off+92, 0)
 }
 
 // encodeSignatureResponse writes a SignatureResponse record (signatureRecordSize bytes fixed).
@@ -493,15 +540,25 @@ func (a *arena) encodeSignatureResponse(r *SignatureResponse) {
 	a.u32(off+36, 0)
 	a.u32(off+40, uint32(len(r.Parameters)))
 	if len(r.Parameters) > 0 {
-		p := a.pack(8 * len(r.Parameters))
+		p := a.pack(compactSymbolReferenceRecordSize * len(r.Parameters))
 		a.u32(off+36, uint32(p))
-		for i, v := range r.Parameters {
-			a.u64(p+8*i, uint64(v.Id))
+		for i := range r.Parameters {
+			a.u64(p+compactSymbolReferenceRecordSize*i, uint64(r.Parameters[i].Id))
+			a.u32(p+compactSymbolReferenceRecordSize*i+8, a.str(r.Parameters[i].File))
 		}
 	}
 	a.u64(off+44, uint64(compactSymbolID(r.ThisParameter)))
 	a.u64(off+52, uint64(r.Target))
+	a.u32(off+60, a.str(compactSymbolFile(r.ThisParameter)))
+	// offset map: 0 id u64 / 8 flags / 12 declaration handle (16)
+	//   28 typeParameters (ptr,count) / 36 parameters (ptr,count of
+	//   compact references: id u64, file str) / 44 thisParameter id u64
+	//   52 target u64 / 60 thisParameter file
 }
+
+// compactSymbolReferenceRecordSize is a packed compact reference: id u64,
+// owner file node id str u32.
+const compactSymbolReferenceRecordSize = 12
 
 // ── LS navigation payloads (issue #12) ─────────────────────────────────────
 // The arena buffer is reused without zeroing: every defined field is written
@@ -746,7 +803,7 @@ func (a *arena) encodeJSDocTag(t *JSDocTagInfo) {
 }
 
 // zeroSymbolRecord zeroes one symbolRecordSize slot (a nil element in a symbols run
-// reads back as JS null — getSymbolsDeclarations/getParentsOfSymbols holes).
+// reads back as JS null — getSymbolsDeclarations holes).
 func (a *arena) zeroSymbolRecord(off int) {
 	for i := 0; i < symbolRecordSize; i += 4 {
 		a.u32(off+i, 0)
@@ -754,13 +811,14 @@ func (a *arena) zeroSymbolRecord(off int) {
 }
 
 // lightSymbolRecordSize is the fixed stride of an inline light symbol.
-const lightSymbolRecordSize = 40
+const lightSymbolRecordSize = 56
 
 // encodeLightSymbol writes a LightSymbolResponse record (lightSymbolRecordSize
 // bytes): id u64 @0, project handle u32 @8 (0 = file-owned), name str @12,
 // flags @16, checkFlags @20, parent id u64 @24, owner file descriptor str @32
 // (packSourceFileDescriptor; 0 = snapshot-owned), parent's owner file node id
-// str @36 (0 = snapshot-owned or none).
+// str @36 (0 = snapshot-owned or none), snapshot u64 @40 (0 = file-owned),
+// owner kind u32 @48, pad @52.
 func (a *arena) encodeLightSymbol(off int, s *LightSymbolResponse) {
 	if s == nil {
 		for i := 0; i < lightSymbolRecordSize; i += 4 {
@@ -776,6 +834,9 @@ func (a *arena) encodeLightSymbol(off int, s *LightSymbolResponse) {
 	a.u64(off+24, uint64(compactSymbolID(s.Parent)))
 	a.u32(off+32, a.str(packSourceFileDescriptor(s.Reference.File)))
 	a.u32(off+36, a.str(compactSymbolFile(s.Parent)))
+	a.u64(off+40, uint64(s.Reference.Snapshot))
+	a.u32(off+48, uint32(s.Reference.Kind))
+	a.u32(off+52, 0)
 }
 
 // packSourceFileDescriptor joins a file owner's descriptor into one string
@@ -789,6 +850,27 @@ func packSourceFileDescriptor(d *SourceFileDescriptor) string {
 	return d.NodeID + "\x00" + string(d.FileName) + "\x00" + string(d.Path) + "\x00" + d.ContentHash + "\x00" + d.ParseOptionsKey + "\x00" + strconv.Itoa(int(d.ScriptKind))
 }
 
+// unpackSourceFileDescriptor is the inverse of packSourceFileDescriptor (a
+// request's symbol reference owner).
+func unpackSourceFileDescriptor(packed string) (*SourceFileDescriptor, error) {
+	parts := strings.Split(packed, "\x00")
+	if len(parts) != 6 {
+		return nil, fmt.Errorf("%w: arena: malformed source file descriptor (%d fields)", ErrClientError, len(parts))
+	}
+	scriptKind, err := strconv.Atoi(parts[5])
+	if err != nil {
+		return nil, fmt.Errorf("%w: arena: malformed source file descriptor script kind %q", ErrClientError, parts[5])
+	}
+	return &SourceFileDescriptor{
+		NodeID:          parts[0],
+		FileName:        tspath.RootedFilePath(parts[1]),
+		Path:            tspath.PathKey(parts[2]),
+		ContentHash:     parts[3],
+		ParseOptionsKey: parts[4],
+		ScriptKind:      core.ScriptKind(scriptKind),
+	}, nil
+}
+
 func compactSymbolFile(ref *CompactSymbolReference) string {
 	if ref == nil {
 		return ""
@@ -796,8 +878,8 @@ func compactSymbolFile(ref *CompactSymbolReference) string {
 	return ref.File
 }
 
-// encodeAmbientModule writes an AmbientModuleResponse record (40 bytes:
-// moduleName strId, pad, inline 32-byte light symbol).
+// encodeAmbientModule writes an AmbientModuleResponse record
+// (ambientModuleRecordSize bytes: moduleName strId, pad, inline light symbol).
 func (a *arena) encodeAmbientModule(off int, m *AmbientModuleResponse) {
 	a.u32(off+0, a.str(m.ModuleName))
 	a.u32(off+4, 0)
@@ -1181,9 +1263,8 @@ func (a *arena) encodeRenameLocationResponse(off int, r *RenameLocationResponse)
 	a.b(off+31, 0)
 }
 
-// compactSymbolID is the id of a compact symbol reference, 0 for none. The
-// arena's u64 symbol slots carry ids only: every symbol the bridge hands out
-// is registered on its snapshot (see snapshotSymbolReference).
+// compactSymbolID is the id of a compact symbol reference, 0 for none; its
+// owner file node id crosses in a str slot beside it (compactSymbolFile).
 func compactSymbolID(ref *CompactSymbolReference) SymbolID {
 	if ref == nil {
 		return 0

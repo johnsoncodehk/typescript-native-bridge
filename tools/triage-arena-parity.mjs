@@ -70,9 +70,9 @@ const jsonCall = (method, params) => {
 	return typeof r === 'string' ? JSON.parse(r) : r;
 };
 const init = jsonCall('initialize', null);
-const snap = jsonCall('updateSnapshot', { openProjects: [path.join(dir, 'tsconfig.json')] });
-const snapshot = snap.snapshot ?? snap.id;
-const project = (snap.projects ?? [])[0]?.id;
+const snap = jsonCall('getCurrentLanguageServerSnapshot', { changes: { openProjects: [path.join(dir, 'tsconfig.json')] } });
+const snapshot = snap.snapshot;
+const project = (snap.projects ?? [])[0]?.handle;
 if (snapshot == null || !project) { console.error('updateSnapshot: no snapshot/project', JSON.stringify(snap).slice(0, 400)); process.exit(1); }
 
 // ── Arena client (hand mirror of the wire contract; production decoding is
@@ -85,19 +85,25 @@ const dec = new TextDecoder();
 const strTab = [''];
 
 const putStr = (s, off, w) => { const n = arenaBuf.write(s, w.off, 'utf8'); view.setUint32(off, w.off, true); view.setUint32(off + 4, n, true); w.off += n; };
-const putHandle = (handle, off, w) => {
-	if (handle == null) {
-		view.setUint32(off, 0, true);
-		view.setUint32(off + 4, 0, true);
-		view.setUint32(off + 8, 0, true);
-		view.setUint32(off + 12, 0, true);
-		return;
-	}
-	const d1 = handle.indexOf('.'), d2 = handle.indexOf('.', d1 + 1);
-	view.setUint32(off, Number(handle.slice(0, d1)), true);
-	view.setUint32(off + 4, Number(handle.slice(d1 + 1, d2)), true);
-	putStr(handle.slice(d2 + 1), off + 8, w);
+// Request node record: index u32, kind u32 (unused), source file node id u64,
+// from upstream's request handle "index.#sourceFileID"; absent = zero record.
+const putHandle = (handle, off) => {
+	if (handle == null) { view.setBigUint64(off, 0n, true); view.setBigUint64(off + 8, 0n, true); return; }
+	const m = /^(\d+)\.#(\d+)$/.exec(handle);
+	if (!m) throw new Error('not a request node handle: ' + handle);
+	view.setUint32(off, Number(m[1]), true); view.setUint32(off + 4, 0, true); view.setBigUint64(off + 8, BigInt(m[2]), true);
 };
+// Request symbol reference record (arena.go symbolReferenceRecordSize = 40).
+const putSymbolReference = (ref, off, w) => {
+	view.setBigUint64(off, BigInt(ref.id), true); view.setUint32(off + 8, ref.kind, true); view.setUint32(off + 12, 0, true);
+	view.setBigUint64(off + 16, BigInt(ref.snapshot ?? 0), true); view.setBigUint64(off + 24, BigInt(ref.project ?? 0), true);
+	const f = ref.file;
+	if (f) putStr([f.nodeId, f.fileName, f.path, f.contentHash, f.parseOptionsKey, f.scriptKind].join('\0'), off + 32, w);
+	else { view.setUint32(off + 32, 0, true); view.setUint32(off + 36, 0, true); }
+};
+// A response node handle "index.kind.#fileID.path" as the request handle a
+// client derives for the same node (getNodeRequestHandle).
+const req = h => { if (h == null) return undefined; const [index, , file] = h.split('.'); return `${index}.${file}`; };
 
 // ── Rename wire-contract mirror (tsgoChecker.ts filePosRename) ─────────────
 // getEditsForRename and getRenameInfo disagree on every byte slot, so they
@@ -116,39 +122,38 @@ const renameBytes = (method, params) => {
 function arenaCall(method, params) {
 	const w = { off: 256 };
 	view.setBigUint64(0, BigInt(params.snapshot ?? 0), true);
-	putStr(String(params.project ?? ''), 8, w);
+	view.setBigUint64(8, BigInt(params.project ?? 0), true);
 	const typeId = params.type ?? params.objectId ?? 0;
 	switch (method) {
 		case 'getTypeAtLocation': case 'getSymbolAtLocation': case 'getResolvedSignature':
-			putHandle(params.location, 16, w); break;
+			putHandle(params.location, 16); break;
 		case 'getContextualType':
-			putHandle(params.location, 16, w); view.setInt32(32, params.contextFlags ?? 0, true); break;
+			putHandle(params.location, 16); view.setInt32(32, params.contextFlags ?? 0, true); break;
 		case 'typeToString':
 			view.setUint32(16, typeId >>> 0, true); view.setInt32(20, params.flags ?? 0, true);
-			if (params.location != null) putHandle(String(params.location), 24, w);
-			else { view.setUint32(24, 0, true); view.setUint32(28, 0, true); view.setUint32(32, 0, true); view.setUint32(36, 0, true); }
+			putHandle(params.location, 24);
 			break;
 		case 'getSignaturesOfType':
 			view.setUint32(16, typeId >>> 0, true); view.setInt32(20, params.kind ?? 0, true); break;
 		case 'getTypeOfSymbol': case 'getDeclaredTypeOfSymbol':
-			view.setBigUint64(16, BigInt(params.symbol ?? 0), true); break;
+			putSymbolReference(params.symbol, 16, w); break;
 		case 'getTypeOfSymbolAtLocation':
-			view.setBigUint64(16, BigInt(params.symbol ?? 0), true); putHandle(params.location, 24, w); break;
+			putSymbolReference(params.symbol, 16, w); putHandle(params.location, 56); break;
 		case 'getSymbolAtPosition':
-			putStr(String(params.file ?? ''), 16, w); view.setUint32(24, params.position >>> 0, true); break;
+			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true); break;
 		case 'getTypeAtPosition': case 'getModuleSymbolForSourceFile':
-			putStr(String(params.file ?? ''), 16, w); view.setUint32(24, params.position >>> 0, true); break;
+			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true); break;
 		case 'quickinfo':
-			putStr(String(params.file ?? ''), 16, w); view.setUint32(24, params.position >>> 0, true);
+			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true);
 			view.setInt32(28, params.maximumHoverLength ?? 0, true); view.setInt32(32, params.verbosityLevel ?? -1, true); break;
 		case 'references': case 'definitionAndBoundSpan':
-			putStr(String(params.file ?? ''), 16, w); view.setUint32(24, params.position >>> 0, true); break;
+			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true); break;
 		case 'getAliasedSymbol': case 'getImmediateAliasedSymbol': case 'getRootSymbols':
 		case 'getExportsOfModule': case 'getExportsAndPropertiesOfModule': case 'getExportsOfSymbol':
 		case 'getMembersOfSymbol': case 'getParentOfSymbol': case 'getExportSymbolOfSymbol':
 		case 'getDocumentationComment': case 'resolveExternalModuleSymbol': case 'symbolIsValue':
 		case 'getLocalTypeParametersOfClassOrInterfaceOrTypeAlias': case 'getJsDocTags':
-			view.setBigUint64(16, BigInt(params.symbol ?? params.objectId ?? 0), true); break;
+			putSymbolReference(params.symbol, 16, w); break;
 		case 'containsArgumentsReference': case 'getContextualTypeForJsxAttribute':
 		case 'getTypeArgumentConstraint': case 'getTypeOfAssignmentPattern':
 		case 'isDeclarationVisible': case 'isImplementationOfOverload': case 'isOptionalParameter':
@@ -156,39 +161,40 @@ function arenaCall(method, params) {
 		case 'getJsxIntrinsicTagNamesAt': case 'getPropertySymbolOfDestructuringAssignment':
 		case 'getSignatureFromDeclaration': case 'getExportSpecifierLocalTargetSymbol':
 		case 'resolveExternalModuleName':
-			putHandle(params.location, 16, w); break;
+			putHandle(params.location, 16); break;
 		case 'getPropertyOfType': case 'getTypeOfPropertyOfType': case 'getTypeOfPropertyOfContextualType':
 			view.setUint32(16, typeId >>> 0, true); putStr(String(params.name ?? ''), 20, w); break;
-		case 'getStringLiteralType': case 'getBigIntLiteralType':
-			putStr(String(params.value ?? ''), 16, w); break;
+		case 'getStringLiteralType':
+			putStr(String(params.value), 16, w); break;
+		case 'getBigIntLiteralType':
+			putStr(String(params.base10Value), 16, w); view.setUint8(24, params.negative ? 1 : 0); break;
 		case 'getNumberLiteralType':
 			view.setFloat64(16, Number(params.value ?? 0), true); break;
 		case 'getAccessibleSymbolChain':
 			view.setBigUint64(16, BigInt(params.symbol ?? 0), true);
-			if (params.enclosingDeclaration != null) putHandle(String(params.enclosingDeclaration), 24, w);
-			else { view.setUint32(24, 0, true); view.setUint32(28, 0, true); view.setUint32(32, 0, true); view.setUint32(36, 0, true); }
+			putHandle(params.enclosingDeclaration, 24);
 			view.setUint32(40, params.meaning >>> 0, true); view.setUint32(44, params.useOnlyExternalAliasing ? 1 : 0, true); break;
 		case 'getCandidateSignaturesForStringLiteralCompletions':
-			putHandle(params.call, 16, w); putHandle(params.editingArgument, 32, w); break;
+			putHandle(params.call, 16); putHandle(params.editingArgument, 32); break;
 		case 'tryGetThisTypeAt':
-			putHandle(params.location, 16, w); view.setUint32(32, params.includeGlobalThis ? 1 : 0, true);
-			view.setUint32(36, 0, true); view.setUint32(40, 0, true); view.setUint32(44, 0, true); view.setUint32(48, 0, true); break;
+			putHandle(params.location, 16); view.setUint32(32, params.includeGlobalThis ? 1 : 0, true);
+			putHandle(params.container, 36); break;
 		case 'getExpandedParameters':
 			view.setBigUint64(16, BigInt(params.signature ?? 0), true); view.setUint32(24, params.skipUnionExpanding ? 1 : 0, true); break;
 		case 'getRenameInfo': case 'getEditsForRename': {
-			putStr(String(params.file ?? ''), 16, w); view.setUint32(24, params.position >>> 0, true);
+			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true);
 			const [b28, b29, b30] = renameBytes(method, params);
 			view.setUint8(28, b28); view.setUint8(29, b29); view.setUint8(30, b30);
 			break;
 		}
 		case 'signatureHelp': {
-			putStr(String(params.file ?? ''), 16, w); view.setUint32(24, params.position >>> 0, true);
+			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true);
 			if (params.triggerReason != null) putStr(String(params.triggerReason), 28, w);
 			else { view.setUint32(28, 0, true); view.setUint32(32, 0, true); }
 			break;
 		}
 		case 'getCompletionsAtPosition': {
-			putStr(String(params.file ?? ''), 16, w); view.setUint32(24, params.position >>> 0, true);
+			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true);
 			if (params.triggerCharacter != null) putStr(String(params.triggerCharacter), 28, w);
 			else { view.setUint32(28, 0, true); view.setUint32(32, 0, true); }
 			view.setUint32(36, params.includeSymbol ? 1 : 0, true);
@@ -201,7 +207,7 @@ function arenaCall(method, params) {
 			view.setUint8(44, tri(prefs.includeCompletionsWithObjectLiteralMethodSnippets));
 			break;
 		}
-		case 'getSymbolsDeclarations': case 'getParentsOfSymbols': {
+		case 'getSymbolsDeclarations': {
 			const ids = params.symbols ?? [];
 			view.setUint32(20, ids.length, true);
 			if (ids.length) {
@@ -242,31 +248,41 @@ function arenaCall(method, params) {
 	const u32z = off => { const x = view.getUint32(off, true); return x === 0 ? undefined : x; };
 	const u64z = off => { const x = view.getBigUint64(off, true); return x === 0n ? undefined : Number(x); };
 	const u32Arr = off => { const c = view.getUint32(off + 4, true); if (!c) return undefined; let p = view.getUint32(off, true); const out = new Array(c); for (let i = 0; i < c; i++) { out[i] = view.getUint32(p, true); p += 4; } return out; };
-	const u64Arr = off => { const c = view.getUint32(off + 4, true); if (!c) return undefined; let p = view.getUint32(off, true); const out = new Array(c); for (let i = 0; i < c; i++) { out[i] = Number(view.getBigUint64(p, true)); p += 8; } return out; };
-	const strArr = off => { const c = view.getUint32(off + 4, true); if (!c) return undefined; let p = view.getUint32(off, true); const out = new Array(c); for (let i = 0; i < c; i++) { out[i] = str(view.getUint32(p, true)); p += 4; } return out; };
+	const strArr = off => { const c = view.getUint32(off + 4, true); if (!c) return undefined; let p = view.getUint32(off, true); const out = new Array(c); for (let i = 0; i < c; i++) { out[i] = str(view.getUint32(p, true)) ?? ''; p += 4; } return out; };
 	const u8Arr = off => { const c = view.getUint32(off + 4, true); if (!c) return undefined; const p = view.getUint32(off, true); const out = new Array(c); for (let i = 0; i < c; i++) out[i] = view.getUint8(p + i); return out; };
-	const readHandle = off => `${view.getUint32(off, true)}.${view.getUint32(off + 4, true)}.${str(view.getUint32(off + 8, true)) ?? ''}`;
-	// The '0.0.' zero record is a sparse-array hole (labeledElementDeclarations
-	// is full-length with holes at unlabeled positions), kept positional.
-	const nodeHandleArr = off => { const c = view.getUint32(off + 4, true); if (!c) return undefined; let p = view.getUint32(off, true); const out = new Array(c); for (let i = 0; i < c; i++) { const h = readHandle(p); out[i] = h === '0.0.' ? null : h; p += 16; } return out; };
+	// Response node record: index u32, kind u32, path str, file node id u32 →
+	// "index.kind.#fileID.path"; file id 0 = absent.
+	const readHandle = off => { const f = view.getUint32(off + 12, true); return f === 0 ? undefined : `${view.getUint32(off, true)}.${view.getUint32(off + 4, true)}.#${f}.${str(view.getUint32(off + 8, true)) ?? ''}`; };
+	// The zero record is a sparse-array hole (labeledElementDeclarations is
+	// full-length with "" at unlabeled positions), kept positional.
+	const nodeHandleArr = off => { const c = view.getUint32(off + 4, true); if (!c) return undefined; let p = view.getUint32(off, true); const out = new Array(c); for (let i = 0; i < c; i++) { out[i] = readHandle(p) ?? ''; p += 16; } return out; };
+	const compactRef = (idOff, fileOff) => { const id = u64z(idOff); if (id === undefined) return undefined; const file = str(view.getUint32(fileOff, true)); return file === undefined ? { id } : { id, file }; };
+	const unpackDescriptor = packed => { const [nodeId, fileName, path, contentHash, parseOptionsKey, scriptKind] = packed.split('\0'); return { nodeId, fileName, path, contentHash, parseOptionsKey, scriptKind: Number(scriptKind) }; };
+	const reference = (idOff, kindOff, snapOff, projOff, fileOff) => {
+		const r = { kind: view.getUint32(kindOff, true), id: Number(view.getBigUint64(idOff, true)) };
+		const packed = str(view.getUint32(fileOff, true)); if (packed !== undefined) r.file = unpackDescriptor(packed);
+		const sn = u64z(snapOff); if (sn !== undefined) r.snapshot = sn;
+		const pr = u32z(projOff); if (pr !== undefined) r.project = pr;
+		return r;
+	};
+	// Fields JSON drops (omitzero / omitempty) are left off, as on the wire.
 	const readType = off => {
-		// go-json-experiment omitempty keeps scalar zero values (only omitzero
-		// drops them): objectFlags/isThisType cross unconditionally.
-		const d = { id: view.getUint32(off, true), flags: view.getUint32(off + 4, true), objectFlags: view.getUint32(off + 8, true) };
+		const d = { id: view.getUint32(off, true), flags: view.getUint32(off + 4, true) };
 		const set = (k, val) => { if (val !== undefined) d[k] = val; };
+		set('objectFlags', u32z(off + 8));
 		set('target', u32z(off + 12)); set('freshType', u32z(off + 16));
 		set('regularType', u32z(off + 20)); set('objectType', u32z(off + 24)); set('indexType', u32z(off + 28));
 		set('checkType', u32z(off + 32)); set('extendsType', u32z(off + 36)); set('baseType', u32z(off + 40));
-		set('substConstraint', u32z(off + 44)); set('symbol', u64z(off + 48)); set('aliasSymbol', u64z(off + 56));
+		set('substConstraint', u32z(off + 44)); set('symbol', compactRef(off + 48, off + 176)); set('aliasSymbol', compactRef(off + 56, off + 180));
 		const f2 = view.getUint8(off + 68);
-		d.isThisType = (f2 & 1) !== 0;
+		if (f2 & 1) d.isThisType = true;
+		if (f2 & 16) d.isTupleType = true;
 		if (f2 & 2) d.fixedLength = view.getInt32(off + 64, true);
 		if (f2 & 4) d.readonly = (f2 & 8) !== 0;
 		const vk = view.getUint8(off + 69);
-		if (vk === 1) d.value = str(view.getUint32(off + 72, true));
+		if (vk === 1) d.value = str(view.getUint32(off + 72, true)) ?? '';
 		else if (vk === 2) d.value = view.getFloat64(off + 80, true);
 		else if (vk === 3) d.value = view.getUint8(off + 80) !== 0;
-		else d.value = null;
 		set('intrinsicName', str(view.getUint32(off + 88, true)));
 		set('typeParameters', u32Arr(off + 92)); set('outerTypeParameters', u32Arr(off + 100));
 		set('localTypeParameters', u32Arr(off + 108)); set('aliasTypeArguments', u32Arr(off + 116));
@@ -274,29 +290,33 @@ function arenaCall(method, params) {
 		set('labeledElementDeclarations', nodeHandleArr(off + 140));
 		set('thisType', u32z(off + 148));
 		set('escapedName', str(view.getUint32(off + 152, true)));
+		set('origin', u32z(off + 156)); set('typeParameter', u32z(off + 160)); set('constraintType', u32z(off + 164));
+		set('nameType', u32z(off + 168)); set('templateType', u32z(off + 172));
+		set('conditionalRootNode', readHandle(off + 184));
 		return d;
 	};
 	const readSymbol = off => {
-		const id = Number(view.getBigUint64(off, true));
-		if (id === 0) return null; // zero slot in a symbols run = null element
-		const d = { id, project: str(view.getUint32(off + 8, true)), name: str(view.getUint32(off + 12, true)) ?? '', flags: view.getUint32(off + 16, true), checkFlags: view.getUint32(off + 20, true) };
+		if (view.getBigUint64(off, true) === 0n) return null; // zero slot in a symbols run = null element
+		const d = { reference: reference(off, off + 80, off + 72, off + 8, off + 68), name: str(view.getUint32(off + 12, true)) ?? '', flags: view.getUint32(off + 16, true) };
+		const cf = u32z(off + 20); if (cf !== undefined) d.checkFlags = cf;
 		const dc = view.getUint32(off + 28, true);
 		if (dc > 0) { let p = view.getUint32(off + 24, true); d.declarations = new Array(dc); for (let i = 0; i < dc; i++) { d.declarations[i] = readHandle(p); p += 16; } }
-		const vd = readHandle(off + 32);
-		if (vd !== '0.0.') d.valueDeclaration = vd;
-		const par = u64z(off + 48); if (par !== undefined) d.parent = par;
-		const exp = u64z(off + 56); if (exp !== undefined) d.exportSymbol = exp;
-		// go-json omitempty keeps scalar zero values, so the JSON transport
-		// always carries hasGlobalExports (true/false) — mirror unconditionally.
+		const vd = readHandle(off + 32); if (vd !== undefined) d.valueDeclaration = vd;
+		const par = compactRef(off + 48, off + 84); if (par !== undefined) d.parent = par;
+		const exp = compactRef(off + 56, off + 88); if (exp !== undefined) d.exportSymbol = exp;
+		// go-json omitempty keeps a false bool, so the JSON transport always
+		// carries hasGlobalExports — mirror unconditionally.
 		d.hasGlobalExports = (view.getUint32(off + 64, true) & 1) !== 0;
 		return d;
 	};
 	const readSignature = off => {
-		const d = { id: Number(view.getBigUint64(off, true)), flags: view.getUint32(off + 8, true) };
-		const dl = readHandle(off + 12); if (dl !== '0.0.') d.declaration = dl;
+		const d = { id: Number(view.getBigUint64(off, true)) };
+		const fl = u32z(off + 8); if (fl !== undefined) d.flags = fl;
+		const dl = readHandle(off + 12); if (dl !== undefined) d.declaration = dl;
 		const tp = u32Arr(off + 28); if (tp !== undefined) d.typeParameters = tp;
-		const ps = u64Arr(off + 36); if (ps !== undefined) d.parameters = ps;
-		const th = u64z(off + 44); if (th !== undefined) d.thisParameter = th;
+		const pc = view.getUint32(off + 40, true);
+		if (pc) { let p = view.getUint32(off + 36, true); d.parameters = new Array(pc); for (let i = 0; i < pc; i++) { d.parameters[i] = compactRef(p, p + 8); p += 12; } }
+		const th = compactRef(off + 44, off + 60); if (th !== undefined) d.thisParameter = th;
 		const tg = u64z(off + 52); if (tg !== undefined) d.target = tg;
 		return d;
 	};
@@ -388,16 +408,9 @@ function arenaCall(method, params) {
 		return d;
 	};
 	const readLightSymbol = off => {
-		const id = Number(view.getBigUint64(off, true));
-		if (id === 0) return null;
-		const d = { id };
-		const project = str(view.getUint32(off + 8, true));
-		if (project !== undefined) d.project = project;
-		d.name = strz(view.getUint32(off + 12, true));
-		d.flags = view.getUint32(off + 16, true);
-		d.checkFlags = view.getUint32(off + 20, true);
-		const parent = Number(view.getBigUint64(off + 24, true));
-		if (parent !== 0) d.parent = parent;
+		if (view.getBigUint64(off, true) === 0n) return null;
+		const d = { reference: reference(off, off + 48, off + 40, off + 8, off + 32), name: strz(view.getUint32(off + 12, true)), flags: view.getUint32(off + 16, true), checkFlags: view.getUint32(off + 20, true) };
+		const parent = compactRef(off + 24, off + 36); if (parent !== undefined) d.parent = parent;
 		return d;
 	};
 	const readAmbientModules = off => {
@@ -406,7 +419,7 @@ function arenaCall(method, params) {
 		const modules = new Array(count);
 		for (let i = 0; i < count; i++) {
 			modules[i] = { moduleName: strz(view.getUint32(p, true)), moduleSymbol: readLightSymbol(p + 8) };
-			p += 40;
+			p += 64;
 		}
 		return { modules };
 	};
@@ -623,14 +636,14 @@ function arenaCall(method, params) {
 		getAugmentedPropertiesOfType: 'symbols', getJsxIntrinsicTagNamesAt: 'symbols', getAccessibleSymbolChain: 'symbols',
 		getDocumentationComment: 'string', getJsxFragmentFactory: 'string',
 		symbolIsValue: 'bool', isEmptyAnonymousObjectType: 'bool', isLibType: 'bool', isNullableType: 'bool',
-		isTupleType: 'bool', typeHasCallOrConstructSignatures: 'bool', containsArgumentsReference: 'bool',
+		typeHasCallOrConstructSignatures: 'bool', containsArgumentsReference: 'bool',
 		isDeclarationVisible: 'bool', isImplementationOfOverload: 'bool', isOptionalParameter: 'bool',
 		requiresAddingImplicitUndefined: 'bool', hasEffectiveRestParameter: 'bool',
 		getLocalTypeParametersOfClassOrInterfaceOrTypeAlias: 'types', collectVisitedTypeParameters: 'types',
 		getTypeArgumentsForResolvedSignature: 'types', getTypeParametersOfSignature: 'types',
 		createArrayType: 'type', createPromiseType: 'type', getAwaitedType: 'type', getBaseConstraintOfType: 'type',
 		getConstraintOfTypeParameter: 'type', getDefaultFromTypeParameter: 'type', getElementTypeOfArrayType: 'type',
-		getIndexedAccessIndexType: 'type', getPromisedTypeOfPromise: 'type', getWidenedLiteralType: 'type',
+		getIndexTypeOfType: 'type', getPromisedTypeOfPromise: 'type', getWidenedLiteralType: 'type',
 		getConstraintOfType: 'type', getFalseTypeOfConditionalType: 'type', getTrueTypeOfConditionalType: 'type',
 		getContextualTypeForJsxAttribute: 'type', getTypeArgumentConstraint: 'type', getTypeOfAssignmentPattern: 'type',
 		getTypeOfPropertyOfType: 'type', getTypeOfPropertyOfContextualType: 'type', getRestTypeOfSignature: 'type',
@@ -643,7 +656,7 @@ function arenaCall(method, params) {
 		getAnyAsyncIterableType: 'type',
 		getJsDocTags: 'jsdocTags', getExpandedParameters: 'expandedParams',
 		getSignatureFromDeclaration: 'signature', getCandidateSignaturesForStringLiteralCompletions: 'signatures',
-		getSymbolsDeclarations: 'symbols', getParentsOfSymbols: 'symbols', getAmbientModules: 'ambientModules',
+		getSymbolsDeclarations: 'symbols', getAmbientModuleIndex: 'ambientModules',
 		getCompletionsAtPosition: 'completionInfo', signatureHelp: 'signatureHelpItems',
 		getRenameInfo: 'renameInfo', getEditsForRename: 'renameLocations',
 	};
@@ -668,7 +681,7 @@ function arenaCall(method, params) {
 	// completionInfoRecordSize, signatureHelpTopRecordSize,
 	// renameInfoRecordSize, renameLocationRecordSize) and tsgoChecker.ts's
 	// arenaReaders table. A size change must land in all three places.
-	const stride = recKind === 'type' ? 156 : recKind === 'symbol' ? 72 : recKind === 'quickinfo' ? 48 : recKind === 'referencedSymbols' ? 56 : recKind === 'definitionAndBoundSpan' ? 16 : recKind === 'jsdocTags' ? 8 : recKind === 'expandedParams' ? 8 : recKind === 'ambientModules' ? 8 : recKind === 'completionInfo' ? 32 : recKind === 'signatureHelpItems' ? 28 : recKind === 'renameInfo' ? 36 : recKind === 'renameLocations' ? 32 : 64;
+	const stride = recKind === 'type' ? 200 : recKind === 'symbol' ? 96 : recKind === 'quickinfo' ? 48 : recKind === 'referencedSymbols' ? 56 : recKind === 'definitionAndBoundSpan' ? 16 : recKind === 'jsdocTags' ? 8 : recKind === 'expandedParams' ? 8 : recKind === 'ambientModules' ? 8 : recKind === 'completionInfo' ? 32 : recKind === 'signatureHelpItems' ? 28 : recKind === 'renameInfo' ? 36 : recKind === 'renameLocations' ? 32 : 64;
 	const out = [];
 	for (let i = 0; i < count; i++) { out.push(read(off)); off += stride; }
 	const singular = resKind === 'type' || resKind === 'symbol' || resKind === 'signature' || resKind === 'quickinfo' || resKind === 'definitionAndBoundSpan' || resKind === 'expandedParams' || resKind === 'ambientModules' || resKind === 'completionInfo' || resKind === 'signatureHelpItems' || resKind === 'renameInfo';
@@ -693,8 +706,8 @@ function query(method, params, note = '') {
 	// Go map iteration order is nondeterministic for export tables: compare the
 	// symbol SET (id-sorted) for these two methods, not the array order.
 	if ((method === 'getExportsAndPropertiesOfModule' || method === 'getExportsOfModule') && Array.isArray(j) && Array.isArray(a)) {
-		j = [...j].sort((x, y) => x.id - y.id);
-		a = [...a].sort((x, y) => x.id - y.id);
+		j = [...j].sort((x, y) => x.reference.id - y.reference.id);
+		a = [...a].sort((x, y) => x.reference.id - y.reference.id);
 	}
 	if (norm(j) !== norm(a)) {
 		fail++;
@@ -745,24 +758,24 @@ query('definitionAndBoundSpan', P({ file: aTs, position: pos('Derived extends') 
 
 if (!symAdd || !symModel) { console.error('seed queries failed'); process.exit(1); }
 
-const addType = query('getTypeOfSymbol', P({ symbol: symAdd.id }));
-query('getDeclaredTypeOfSymbol', P({ symbol: symAdd.id }));
-query('getTypeOfSymbolAtLocation', P({ symbol: symAdd.id, location: symAdd.valueDeclaration }));
-const modelType = query('getTypeOfSymbol', P({ symbol: symModel.id }));
-const tupType = query('getTypeOfSymbol', P({ symbol: symTup.id }));
-const mtupType = query('getTypeOfSymbol', P({ symbol: symMTup.id }));
-const ltupType = query('getTypeOfSymbol', P({ symbol: symLTup.id }));
-const litType = query('getTypeOfSymbol', P({ symbol: symLit.id }));
-const maybeType = query('getTypeOfSymbol', P({ symbol: symMaybe.id }));
-const dType = query('getTypeOfSymbol', P({ symbol: symD.id }));
-const numType = query('getTypeOfSymbol', P({ symbol: symNum.id }));
-const strType = query('getTypeOfSymbol', P({ symbol: symStr.id }));
-const genType = query('getTypeOfSymbol', P({ symbol: symGen.id }));
+const addType = query('getTypeOfSymbol', P({ symbol: symAdd.reference }));
+query('getDeclaredTypeOfSymbol', P({ symbol: symAdd.reference }));
+query('getTypeOfSymbolAtLocation', P({ symbol: symAdd.reference, location: req(symAdd.valueDeclaration) }));
+const modelType = query('getTypeOfSymbol', P({ symbol: symModel.reference }));
+const tupType = query('getTypeOfSymbol', P({ symbol: symTup.reference }));
+const mtupType = query('getTypeOfSymbol', P({ symbol: symMTup.reference }));
+const ltupType = query('getTypeOfSymbol', P({ symbol: symLTup.reference }));
+const litType = query('getTypeOfSymbol', P({ symbol: symLit.reference }));
+const maybeType = query('getTypeOfSymbol', P({ symbol: symMaybe.reference }));
+const dType = query('getTypeOfSymbol', P({ symbol: symD.reference }));
+const numType = query('getTypeOfSymbol', P({ symbol: symNum.reference }));
+const strType = query('getTypeOfSymbol', P({ symbol: symStr.reference }));
+const genType = query('getTypeOfSymbol', P({ symbol: symGen.reference }));
 
 // node-handle methods (declaration handles are valid node handles)
-query('getTypeAtLocation', P({ location: symAdd.valueDeclaration }));
-query('getSymbolAtLocation', P({ location: symModel.valueDeclaration }));
-query('getContextualType', P({ location: symAdd.valueDeclaration, contextFlags: 0 }));
+query('getTypeAtLocation', P({ location: req(symAdd.valueDeclaration) }));
+query('getSymbolAtLocation', P({ location: req(symModel.valueDeclaration) }));
+query('getContextualType', P({ location: req(symAdd.valueDeclaration), contextFlags: 0 }));
 // getResolvedSignature needs a call-expression handle (not obtainable from
 // symbol declarations); its signature record decoder is covered via
 // getSignaturesOfType above. getContextualTypeForArgumentAtIndex likewise
@@ -780,25 +793,25 @@ if (addType) {
 // Relation methods are only callable on applicable types (the Go handlers
 // deref As{Interface,Conditional,…}Type() unconditionally — same on both
 // transports; stock callers guard by flags).
-const entityType = symEntity && query('getDeclaredTypeOfSymbol', P({ symbol: symEntity.id }), '(interface declared)');
+const entityType = symEntity && query('getDeclaredTypeOfSymbol', P({ symbol: symEntity.reference }), '(interface declared)');
 if (entityType) {
 	query('getTypeParametersOfType', P({ objectId: entityType.id }));
 	query('getOuterTypeParametersOfType', P({ objectId: entityType.id }));
 	query('getLocalTypeParametersOfType', P({ objectId: entityType.id }));
 }
-const condType = symCond && query('getDeclaredTypeOfSymbol', P({ symbol: symCond.id }), '(conditional declared)');
+const condType = symCond && query('getDeclaredTypeOfSymbol', P({ symbol: symCond.reference }), '(conditional declared)');
 if (condType) {
 	query('getCheckTypeOfType', P({ objectId: condType.id }));
 	query('getExtendsTypeOfType', P({ objectId: condType.id }));
 }
-const mmType = symMm && query('getTypeOfSymbol', P({ symbol: symMm.id }));
+const mmType = symMm && query('getTypeOfSymbol', P({ symbol: symMm.reference }));
 if (mmType) query('getAliasTypeArgumentsOfType', P({ objectId: mmType.id }));
 if (modelType) {
 	query('getPropertiesOfType', P({ type: modelType.id }));
 	query('getSymbolOfType', P({ objectId: modelType.id }));
 	query('getApparentType', P({ type: modelType.id }));
 	query('typeToString', P({ type: modelType.id }));
-	query('typeToString', P({ type: modelType.id, flags: 1, location: symModel.valueDeclaration }), '(flags+location)');
+	query('typeToString', P({ type: modelType.id, flags: 1, location: req(symModel.valueDeclaration) }), '(flags+location)');
 	query('isArrayType', P({ type: modelType.id }), '(false)');
 	query('getTypeArguments', P({ type: modelType.id }));
 }
@@ -848,25 +861,25 @@ const moduleSym = query('getModuleSymbolForSourceFile', P({ file: aTs }), '(modu
 // symbol u64 @16 family
 const symAlias = query('getSymbolAtPosition', P({ file: aTs, position: pos('modelAlias }') }), '(export alias)');
 if (symAlias) {
-	query('getAliasedSymbol', P({ symbol: symAlias.id }));
-	query('getImmediateAliasedSymbol', P({ symbol: symAlias.id }));
-	query('resolveExternalModuleSymbol', P({ symbol: symAlias.id }));
+	query('getAliasedSymbol', P({ symbol: symAlias.reference }));
+	query('getImmediateAliasedSymbol', P({ symbol: symAlias.reference }));
+	query('resolveExternalModuleSymbol', P({ symbol: symAlias.reference }));
 }
-query('getRootSymbols', P({ symbol: symModel.id }));
-query('getParentOfSymbol', P({ objectId: symModel.id }));
-query('getExportSymbolOfSymbol', P({ objectId: symModel.id }), '(no export symbol)');
+query('getRootSymbols', P({ symbol: symModel.reference }));
+query('getParentOfSymbol', { symbol: symModel.reference });
+query('getExportSymbolOfSymbol', { symbol: symModel.reference }, '(no export symbol)');
 if (moduleSym) {
-	query('getExportsOfModule', P({ symbol: moduleSym.id }));
-	query('getExportsAndPropertiesOfModule', P({ symbol: moduleSym.id }));
+	query('getExportsOfModule', P({ symbol: moduleSym.reference }));
+	query('getExportsAndPropertiesOfModule', P({ symbol: moduleSym.reference }));
 }
-query('getExportsOfSymbol', P({ objectId: symEntity.id }));
-query('getMembersOfSymbol', P({ objectId: symEntity.id }));
-query('getDocumentationComment', P({ symbol: symAdd.id }), '(jsdoc fn)');
-query('symbolIsValue', P({ symbol: symModel.id }), '(value)');
-query('symbolIsValue', P({ symbol: symEntity.id }), '(type)');
-query('getLocalTypeParametersOfClassOrInterfaceOrTypeAlias', P({ symbol: symEntity.id }), '(K)');
-query('getJsDocTags', P({ symbol: symAdd.id }), '(jsdoc tags)');
-query('getJsDocTags', P({ symbol: symModel.id }), '(no jsdoc)');
+query('getExportsOfSymbol', { symbol: symEntity.reference });
+query('getMembersOfSymbol', { symbol: symEntity.reference });
+query('getDocumentationComment', P({ symbol: symAdd.reference }), '(jsdoc fn)');
+query('symbolIsValue', P({ symbol: symModel.reference }), '(value)');
+query('symbolIsValue', P({ symbol: symEntity.reference }), '(type)');
+query('getLocalTypeParametersOfClassOrInterfaceOrTypeAlias', P({ symbol: symEntity.reference }), '(K)');
+query('getJsDocTags', P({ symbol: symAdd.reference }), '(jsdoc tags)');
+query('getJsDocTags', P({ symbol: symModel.reference }), '(no jsdoc)');
 
 // type u32 @16 family
 query('collectVisitedTypeParameters', P({ type: genType.id }));
@@ -875,7 +888,7 @@ query('createPromiseType', P({ type: modelType.id }));
 query('getAugmentedPropertiesOfType', P({ type: dType.id }));
 query('getAwaitedType', P({ type: addType.id }), '(non-promise)');
 if (symCallResult) {
-	const promiseType = query('getTypeOfSymbol', P({ symbol: symCallResult.id }));
+	const promiseType = query('getTypeOfSymbol', P({ symbol: symCallResult.reference }));
 	if (promiseType) {
 		query('getAwaitedType', P({ type: promiseType.id }), '(promise)');
 		query('getPromisedTypeOfPromise', P({ type: promiseType.id }));
@@ -888,16 +901,15 @@ query('getElementTypeOfArrayType', P({ type: tupType.id }), '(tuple)');
 query('getExactOptionalProperties', P({ type: modelType.id }));
 const symGetKey = query('getSymbolAtPosition', P({ file: aTs, position: pos('getKey<T') }), '(generic fn for indexed access)');
 if (symGetKey) {
-	const gkType = query('getTypeOfSymbol', P({ symbol: symGetKey.id }));
+	const gkType = query('getTypeOfSymbol', P({ symbol: symGetKey.reference }));
 	const gkSigs = gkType && query('getSignaturesOfType', P({ type: gkType.id, kind: 0 }));
 	const gkRet = gkSigs?.length && query('getReturnTypeOfSignature', P({ signature: gkSigs[0].id }), '(T[K])');
-	if (gkRet) query('getIndexedAccessIndexType', P({ objectId: gkRet.id }), '(K)');
+	if (gkRet) query('getIndexTypeOfType', P({ objectId: gkRet.id }), '(K)');
 }
 query('getWidenedLiteralType', P({ type: litType.id }));
 query('isEmptyAnonymousObjectType', P({ type: modelType.id }), '(false)');
 query('isLibType', P({ type: modelType.id }), '(false)');
 query('isNullableType', P({ type: maybeType.id }), '(true)');
-query('isTupleType', P({ type: tupType.id }), '(true)');
 query('typeHasCallOrConstructSignatures', P({ type: addType.id }), '(true)');
 // getConstraintOfType takes a substitution type (not producible from this
 // fixture's surface — same reachability convention as getResolvedSignature).
@@ -911,26 +923,26 @@ for (const m of ['getAnyType', 'getBigIntType', 'getBooleanType', 'getESSymbolTy
 }
 
 // node handle @16 family
-query('containsArgumentsReference', P({ location: symAdd.valueDeclaration }), '(false)');
-query('getContextualTypeForJsxAttribute', P({ location: symAdd.valueDeclaration }), '(not jsx)');
-query('getTypeArgumentConstraint', P({ location: symAdd.valueDeclaration }), '(not a type ref)');
-query('getTypeOfAssignmentPattern', P({ location: symAdd.valueDeclaration }), '(not a pattern)');
-query('isDeclarationVisible', P({ location: symAdd.valueDeclaration }), '(visible)');
-query('isImplementationOfOverload', P({ location: symAdd.valueDeclaration }), '(false)');
+query('containsArgumentsReference', P({ location: req(symAdd.valueDeclaration) }), '(false)');
+query('getContextualTypeForJsxAttribute', P({ location: req(symAdd.valueDeclaration) }), '(not jsx)');
+query('getTypeArgumentConstraint', P({ location: req(symAdd.valueDeclaration) }), '(not a type ref)');
+query('getTypeOfAssignmentPattern', P({ location: req(symAdd.valueDeclaration) }), '(not a pattern)');
+query('isDeclarationVisible', P({ location: req(symAdd.valueDeclaration) }), '(visible)');
+query('isImplementationOfOverload', P({ location: req(symAdd.valueDeclaration) }), '(false)');
 const symParamB = query('getSymbolAtPosition', P({ file: aTs, position: pos('b?: string') }), '(parameter)');
 if (symParamB) {
-	query('isOptionalParameter', P({ location: symParamB.valueDeclaration }), '(true)');
-	query('requiresAddingImplicitUndefined', P({ location: symParamB.valueDeclaration }), '(b?)');
+	query('isOptionalParameter', P({ location: req(symParamB.valueDeclaration) }), '(true)');
+	query('requiresAddingImplicitUndefined', P({ location: req(symParamB.valueDeclaration) }), '(b?)');
 }
-query('getJsxFragmentFactory', P({ location: symAdd.valueDeclaration }));
-query('getJsxIntrinsicTagNamesAt', P({ location: symAdd.valueDeclaration }), '(no jsx)');
+query('getJsxFragmentFactory', P({ location: req(symAdd.valueDeclaration) }));
+query('getJsxIntrinsicTagNamesAt', P({ location: req(symAdd.valueDeclaration) }), '(no jsx)');
 const symNested = query('getSymbolAtPosition', P({ file: aTs, position: pos('nested } = model') }), '(destructuring)');
-if (symNested) query('getPropertySymbolOfDestructuringAssignment', P({ location: symNested.valueDeclaration }));
-query('getSignatureFromDeclaration', P({ location: symAdd.valueDeclaration }), '(fn decl)');
+if (symNested) query('getPropertySymbolOfDestructuringAssignment', P({ location: req(symNested.valueDeclaration) }));
+query('getSignatureFromDeclaration', P({ location: req(symAdd.valueDeclaration) }), '(fn decl)');
 if (symAlias) {
-	query('getExportSpecifierLocalTargetSymbol', P({ location: symAlias.declarations?.[0] }), '(export specifier)');
+	query('getExportSpecifierLocalTargetSymbol', P({ location: req(symAlias.declarations?.[0]) }), '(export specifier)');
 }
-query('resolveExternalModuleName', P({ location: symAdd.valueDeclaration }), '(not a module specifier)');
+query('resolveExternalModuleName', P({ location: req(symAdd.valueDeclaration) }), '(not a module specifier)');
 
 // signature u64 @16 family
 if (addType) {
@@ -956,35 +968,35 @@ query('getTypeOfPropertyOfContextualType', P({ type: modelType.id, name: 'value'
 
 // literal value family
 query('getStringLiteralType', P({ value: 'hello' }));
-query('getBigIntLiteralType', P({ value: '9007199254740993' }));
+query('getBigIntLiteralType', P({ negative: false, base10Value: '9007199254740993' }));
+query('getBigIntLiteralType', P({ negative: true, base10Value: '5' }), '(negative)');
 query('getNumberLiteralType', P({ value: 42 }));
 
 // file @16 family
 query('getTypeAtPosition', P({ file: aTs, position: pos('add(a: number') }));
 
 // symbolChain / twoHandles / thisAt
-query('getAccessibleSymbolChain', P({ symbol: symModel.id, enclosingDeclaration: symModel.valueDeclaration, meaning: 1 }));
+query('getAccessibleSymbolChain', P({ symbol: symModel.reference.id, enclosingDeclaration: req(symModel.valueDeclaration), meaning: 1 }));
 // Undefined enclosingDeclaration round-trips the arena absent-handle sentinel
-// ("0.0.") — regressed as String(undefined) → node path "undefined" (issue:
+// (the zero node record) — regressed as String(undefined) → node path "undefined" (issue:
 // computed-property completion details). JSON path sends undefined.
-query('getAccessibleSymbolChain', P({ symbol: symModel.id, enclosingDeclaration: undefined, meaning: 1 }), '(absent enclosing)');
+query('getAccessibleSymbolChain', P({ symbol: symModel.reference.id, enclosingDeclaration: undefined, meaning: 1 }), '(absent enclosing)');
 // Absent-handle sentinel round-trips for the other handle kinds: node,
 // contextual, contextualArg, symbolNode, twoHandles, thisAt. The JSON path
-// sends undefined; the arena path writes the "0.0." sentinel. Both must
+// sends undefined; the arena path writes the zero node record. Both must
 // behave identically (either both error or both resolve to no-node).
 query('getTypeAtLocation', P({ location: undefined }), '(absent node)');
 query('getContextualType', P({ location: undefined }), '(absent contextual)');
 query('getContextualTypeForArgumentAtIndex', P({ location: undefined, argIndex: 0 }), '(absent contextualArg)');
-query('getTypeOfSymbolAtLocation', P({ symbol: symModel.id, location: undefined }), '(absent symbolNode)');
+query('getTypeOfSymbolAtLocation', P({ symbol: symModel.reference, location: undefined }), '(absent symbolNode)');
 query('tryGetThisTypeAt', P({ location: undefined, includeGlobalThis: false }), '(absent thisAt)');
 // getCandidateSignaturesForStringLiteralCompletions needs call-expression and
 // argument handles (not producible from the surface — reachability convention).
-query('tryGetThisTypeAt', P({ location: symAdd.valueDeclaration, includeGlobalThis: true }));
+query('tryGetThisTypeAt', P({ location: req(symAdd.valueDeclaration), includeGlobalThis: true }));
 
 // batch symbol-declarations (holes decode as null) + ambient modules
-query('getSymbolsDeclarations', P({ symbols: [symAdd.id, symModel.id, 999999] }), '(2 valid + 1 hole)');
-query('getParentsOfSymbols', P({ symbols: [symModel.id] }));
-query('getAmbientModules', P({}), '(no ambient modules in fixture)');
+query('getSymbolsDeclarations', P({ symbols: [symAdd.reference.id, symModel.reference.id, 999999] }), '(2 valid + 1 hole)');
+query('getAmbientModuleIndex', P({}), '(no ambient modules in fixture)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('callResult = add') }), '(mid-expression)');
 query('getCompletionsAtPosition', P({ file: aTs, position: aSrc.length }), '(eof)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('model: Model'), includeSymbol: true }), '(includeSymbol)');

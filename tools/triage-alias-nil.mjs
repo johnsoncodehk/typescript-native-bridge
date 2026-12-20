@@ -39,10 +39,10 @@ const call = (method, params) => {
 	return typeof r === 'string' ? JSON.parse(r) : r;
 };
 call('initialize', null);
-const snap = call('updateSnapshot', { openProjects: [path.join(dir, 'tsconfig.json')] });
-const snapshot = snap.snapshot ?? snap.id;
-const project = (snap.projects ?? [])[0]?.id;
-if (snapshot == null || !project) { console.error('updateSnapshot: no snapshot/project'); process.exit(1); }
+const snap = call('getCurrentLanguageServerSnapshot', { changes: { openProjects: [path.join(dir, 'tsconfig.json')] } });
+const snapshot = snap.snapshot;
+const project = (snap.projects ?? [])[0]?.handle;
+if (snapshot == null || !project) { console.error('getCurrentLanguageServerSnapshot: no snapshot/project'); process.exit(1); }
 
 const srcTs = path.join(dir, 'src.ts');
 const sym = call('getSymbolAtPosition', { snapshot, project, file: srcTs, position: srcText.indexOf('default') });
@@ -53,7 +53,7 @@ if (!sym || sym.name !== 'default') {
 // Pre-fix this call panicked natively ("Unexpected nil in
 // getImmediateAliasedSymbol") — the process never returns. Stock TS resolves
 // no target for a declaration-less synthetic alias and answers undefined.
-const aliased = call('getImmediateAliasedSymbol', { snapshot, project, symbol: sym.id });
+const aliased = call('getImmediateAliasedSymbol', { snapshot, project, symbol: sym.reference });
 if (aliased !== null && aliased !== undefined) {
 	console.error(`FAIL: expected null for targetless synthetic alias, got ${JSON.stringify(aliased)}`);
 	process.exit(1);
