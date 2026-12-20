@@ -64,7 +64,7 @@ type FileIncludeReasonWire struct {
 // FileIncludeReasonsForFileWire pairs one included file with its reasons.
 type FileIncludeReasonsForFileWire struct {
 	File    string                   `json:"file"`
-	Reasons []*FileIncludeReasonWire `json:"reasons"`
+	Reasons []*FileIncludeReasonWire `json:"reasons" nonnil:"true"`
 }
 
 // FileIncludeReasonsWire flattens the program's fileIncludeReasons.
@@ -226,7 +226,7 @@ type ModuleResolutionWire struct {
 // FileModuleResolutionsWire pairs one file with its module resolution cache.
 type FileModuleResolutionsWire struct {
 	File        string                  `json:"file"`
-	Resolutions []*ModuleResolutionWire `json:"resolutions"`
+	Resolutions []*ModuleResolutionWire `json:"resolutions" nonnil:"true"`
 }
 
 // TypeRefResolutionWire is one stock-shaped
@@ -245,7 +245,7 @@ type TypeRefResolutionWire struct {
 // resolution cache.
 type FileTypeRefResolutionsWire struct {
 	File        string                   `json:"file"`
-	Resolutions []*TypeRefResolutionWire `json:"resolutions"`
+	Resolutions []*TypeRefResolutionWire `json:"resolutions" nonnil:"true"`
 }
 
 // ResolutionsWire is the full program resolution state: per-file module and
@@ -253,10 +253,10 @@ type FileTypeRefResolutionsWire struct {
 // directive resolutions, which tsgo stores under the synthetic inferred-types
 // containing file.
 type ResolutionsWire struct {
-	Modules                           []*FileModuleResolutionsWire  `json:"modules"`
-	TypeReferenceDirectives           []*FileTypeRefResolutionsWire `json:"typeReferenceDirectives"`
-	AutomaticTypeDirectiveNames       []string                      `json:"automaticTypeDirectiveNames"`
-	AutomaticTypeDirectiveResolutions []*TypeRefResolutionWire      `json:"automaticTypeDirectiveResolutions"`
+	Modules                           []*FileModuleResolutionsWire  `json:"modules" nonnil:"true"`
+	TypeReferenceDirectives           []*FileTypeRefResolutionsWire `json:"typeReferenceDirectives" nonnil:"true"`
+	AutomaticTypeDirectiveNames       []string                      `json:"automaticTypeDirectiveNames" nonnil:"true"`
+	AutomaticTypeDirectiveResolutions []*TypeRefResolutionWire      `json:"automaticTypeDirectiveResolutions" nonnil:"true"`
 }
 
 func moduleResolutionWire(name string, mode core.ResolutionMode, r *module.ResolvedModule) *ModuleResolutionWire {

@@ -36,7 +36,7 @@ type ExtraFileExtensionWire struct {
 type OpenFileWithContent struct {
 	FileName   string `json:"fileName"`
 	Content    string `json:"content"`
-	ScriptKind int    `json:"scriptKind"` // core.ScriptKind (3=TS, 7=Deferred, …)
+	ScriptKind int    `json:"scriptKind"` // core.ScriptKind: 0 (infer from the name), JS, JSX, TS, TSX or JSON; any other value is rejected
 	// Edits carries an incremental update to the overlay the session already
 	// holds: instead of re-sending full content per host edit, the client
 	// forwards the tsserver change deltas (UTF-16 code units, stock

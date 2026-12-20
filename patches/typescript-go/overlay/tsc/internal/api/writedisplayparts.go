@@ -59,7 +59,7 @@ type WriteSymbolParams struct {
 // Strada's WriterContextOut, reported when the call passed a length or a
 // verbosity level.
 type WriteDisplayPartsResponse struct {
-	Parts                     []DisplayPartResponse `json:"parts"`
+	Parts                     []DisplayPartResponse `json:"parts" nonnil:"true"`
 	CanIncreaseExpansionDepth bool                  `json:"canIncreaseExpansionDepth,omitempty"`
 	Truncated                 bool                  `json:"truncated,omitempty"`
 }

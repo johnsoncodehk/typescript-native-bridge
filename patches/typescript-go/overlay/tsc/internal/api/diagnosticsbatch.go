@@ -11,8 +11,8 @@ import (
 // syntactic and semantic diagnostics.
 type FileDiagnosticsBatchEntry struct {
 	FileName  string                `json:"fileName"`
-	Syntactic []*DiagnosticResponse `json:"syntactic"`
-	Semantic  []*DiagnosticResponse `json:"semantic"`
+	Syntactic []*DiagnosticResponse `json:"syntactic" nonnil:"true"`
+	Semantic  []*DiagnosticResponse `json:"semantic" nonnil:"true"`
 }
 
 // handleGetDiagnosticsBatch returns syntactic + semantic diagnostics for every

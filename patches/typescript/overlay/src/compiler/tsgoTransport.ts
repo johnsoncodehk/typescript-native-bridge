@@ -1,10 +1,12 @@
 // NAPI transport to the in-process tsgo session: the JSON and V8-arena
-// clients, the decoded-source-file cache and RPC accounting. It knows the
+// clients and RPC accounting. It knows the
 // wire, not what the payloads mean — that is the checker adapter
 // (tsgoChecker.ts).
 
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 
+import type { APIMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
+import type { SourceFileResponseMethod } from "../../../vendor/native-preview/dist/api/proto.js";
 import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 
 // ── RPC / invalidation trace (default OFF; TNB_TRACE_RPC=1) ──
@@ -127,7 +129,7 @@ export class BridgeClient {
         this.handleBigInt = BigInt(this.handle);
     }
 
-    apiRequest(method: string, params: any): any {
+    apiRequest<K extends keyof APIMethodInfo>(method: K, params?: APIMethodInfo[K]["params"]): APIMethodInfo[K]["result"] {
         // Arena-capable hot query classes ride the binary transport (part 3);
         // everything else keeps the JSON path.
         if (ARENA_METHODS.has(method)) {
@@ -147,7 +149,7 @@ export class BridgeClient {
         return result;
     }
 
-    apiRequestBinary(method: string, params: any): Uint8Array | undefined {
+    apiRequestBinary<K extends SourceFileResponseMethod>(method: K, params?: APIMethodInfo[K]["params"]): Uint8Array | undefined {
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
         noteRpc(method);
         const paramsJson = params == null ? null : JSON.stringify(params);

@@ -20,7 +20,7 @@ type ResolveCompletionItemParams struct {
 
 type ResolvedCompletionItemResponse struct {
 	Detail      string               `json:"detail"`
-	TextChanges []TextChangeResponse `json:"textChanges"`
+	TextChanges []TextChangeResponse `json:"textChanges" nonnil:"true"`
 }
 
 type TextChangeResponse struct {
