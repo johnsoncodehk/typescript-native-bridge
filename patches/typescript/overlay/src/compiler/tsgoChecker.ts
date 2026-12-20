@@ -380,10 +380,19 @@ let _api: TsgoSync.API<true>;
 // The adapter's reaches past the client's types, each in one place:
 /** The client's per-project object registry: the adapter wraps its prototype
  * (patchRegistryWireShapes), batch-materializes through it and keys
- * per-snapshot host state on it. Client-private state, not API. */
+ * per-snapshot host state on it. Client-private state, not API.
+ * It is also where the adapter fetches what the client's Checker answers by
+ * asking the object (getSignaturesOfType → type.getCallSignatures(),
+ * getPropertiesOfType, getBaseTypes, getNonNullableType,
+ * getReturnTypeOfSignature, getDefaultFromTypeParameter): patchTypeProto and
+ * patchSignatureProto replace those object methods with calls into this
+ * adapter, so going through the client's Checker would come back here
+ * without end. */
 function objectRegistryOf(checker: TsgoSync.Checker): any {
     return (checker as any).objectRegistry;
 }
+/** Stock IndexInfo (toStockIndexInfo) → the client NodeHandle of its declaration. */
+const stockIndexInfoDeclarationHandles = new WeakMap<object, NonNullable<TsgoSync.IndexInfo["declaration"]>>();
 /** A tsgo project carrying its generation's checker facade for the prototype
  * hooks (checkerForBridgeObject). It rides on the project object because both
  * bundle copies share that object, not this module's state. */
@@ -9113,7 +9122,21 @@ export function createTsgoChecker(program: any): any {
         if (info.declarationSymbol && !resolved.symbol) {
             Object.defineProperty(resolved, "symbol", { value: info.declarationSymbol, configurable: true });
         }
-        return { ...info, type: info.valueType, declaration: resolved };
+        const stockInfo = { ...info, type: info.valueType, declaration: resolved };
+        stockIndexInfoDeclarationHandles.set(stockInfo, info.declaration!);
+        return stockInfo;
+    }
+
+    /** The client's IndexInfo for a stock one toStockIndexInfo made: the client
+     * reads `valueType` and resolves `declaration` as a NodeHandle, where the
+     * stock info carries `type` and the resolved node. */
+    function toClientIndexInfo(info: any): TsgoSync.IndexInfo {
+        return {
+            keyType: info.keyType,
+            valueType: info.type ?? info.valueType,
+            isReadonly: !!info.isReadonly,
+            declaration: stockIndexInfoDeclarationHandles.get(info),
+        };
     }
 
     function resolveTsgoModuleSymbol(moduleSymbol: any, hostFileName: string): any {
@@ -9274,7 +9297,7 @@ export function createTsgoChecker(program: any): any {
     function getPropertiesOfTypeForExportEquals(type: any): readonly any[] {
         if (!type) return [];
         ensureProject();
-        return memoGet(gen.propertiesCache, type, () => project.checker.getPropertiesOfType(type) ?? []);
+        return memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
     }
 
     function forEachExportEqualsProperties(moduleSymbol: any, cb: (symbol: any, key: string) => void): void {
@@ -9999,7 +10022,7 @@ export function createTsgoChecker(program: any): any {
         // One getPropertiesOfType RPC per type replaces many getPropertyOfType RPCs.
         if (!gen.propertyBulkLoaded.has(type)) {
             gen.propertyBulkLoaded.add(type);
-            const props = memoGet(gen.propertiesCache, type, () => proj.checker.getPropertiesOfType(type) ?? []);
+            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(proj.checker).fetchPropertiesOfType(type));
             for (const p of props) {
                 if (p?.name) byName.set(p.name, p);
             }
@@ -10017,7 +10040,7 @@ export function createTsgoChecker(program: any): any {
         if (!byKind) { byKind = new Map(); gen.signaturesByKindCache.set(type, byKind); }
         const hit = byKind.get(kind);
         if (hit !== undefined) return hit;
-        const r = proj.checker.getSignaturesOfType(type, kind) ?? [];
+        const r = objectRegistryOf(proj.checker).fetchSignaturesOfType(type, kind);
         byKind.set(kind, r);
         return r;
     };
@@ -10025,7 +10048,7 @@ export function createTsgoChecker(program: any): any {
     const getBaseTypesCached = (type: any): readonly any[] => {
         const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
         if (!proj) return [];
-        return memoGet(gen.baseTypesCache, type, () => proj.checker.getBaseTypes(type) ?? []);
+        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(proj.checker).fetchBaseTypes(type));
     };
 
     // Faithful forward: tsgo GetTypeAtLocation (checker getTypeOfNode) handles
@@ -11127,7 +11150,7 @@ export function createTsgoChecker(program: any): any {
         getPropertiesOfType(type: any): readonly any[] {
             ensureProject();
             if (!type) return [];
-            return memoGet(gen.propertiesCache, type, () => project.checker.getPropertiesOfType(type) ?? []);
+            return memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
         },
         getPropertyOfType(type: any, name: string): any {
             ensureProject();
@@ -11140,7 +11163,7 @@ export function createTsgoChecker(program: any): any {
         },
         getNonNullableType(type: any): any {
             ensureProject();
-            const t = project.checker.getNonNullableType(type);
+            const t = objectRegistryOf(project.checker).fetchType(type, "getNonNullableType", false);
             if (t) fixupType(t);
             return t;
         },
@@ -11244,7 +11267,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             if (!signature) return undefined;
             try {
-                const t = project.checker.getReturnTypeOfSignature(signature);
+                const t = objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false);
                 if (t) {
                     fixupType(t);
                     // Some tsgo return types omit `.symbol`; definitionFromType
@@ -11310,7 +11333,7 @@ export function createTsgoChecker(program: any): any {
         getDefaultFromTypeParameter(type: any): any {
             ensureProject();
             if (!type) return undefined;
-            const t = project.checker.getDefaultFromTypeParameter(type);
+            const t = objectRegistryOf(project.checker).fetchOptionalType(type, "getDefaultFromTypeParameter", false);
             if (t) fixupType(t);
             return t;
         },
@@ -11481,7 +11504,7 @@ export function createTsgoChecker(program: any): any {
         getIndexTypeOfType(type: any, kind: number): any {
             ensureProject();
             if (!type) return undefined;
-            const t = project.checker.getIndexTypeOfType(type, kind);
+            const t = project.checker.getIndexInfoOfType(type, kind)?.valueType;
             if (t) fixupType(t);
             return t;
         },
@@ -11849,13 +11872,12 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             try {
-                // Pass IndexInfo shape through; sync API reconstructs from key/value/readonly/declaration.
                 const keyId = info.keyType?.id;
                 const valId = (info.type ?? info.valueType)?.id;
                 if (typeof keyId !== "number" || typeof valId !== "number") {
                     return undefined;
                 }
-                const node = project.checker.indexInfoToIndexSignatureDeclaration(info, tsgoLocation, flags);
+                const node = project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoLocation, flags);
                 if (!node) {
                     return undefined;
                 }
