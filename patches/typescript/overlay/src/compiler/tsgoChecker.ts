@@ -4945,12 +4945,17 @@ function shouldSendHostOverlay(fileName: string, hostText: string): boolean {
     const disk = readDiskTextForOverlayCompare(fileName);
     return disk !== hostText;
 }
+// A relation error's elaboration crosses as `messageChain`: the head's
+// messageText becomes stock's DiagnosticMessageChain with the chain as `next`.
+function convertTsgoMessageChain(d: any): any {
+    return { messageText: d.text, category: d.category, code: d.code, next: d.messageChain?.length ? d.messageChain.map(convertTsgoMessageChain) : undefined };
+}
 function convertTsgoDiagnostic(d: any, getSourceFile: (fileName: string) => any): any {
     return {
         file: d.fileName ? getSourceFile(wireFileNameToHost(d.fileName)) : undefined,
         start: d.pos,
         length: (d.end ?? d.pos) - d.pos,
-        messageText: d.text,
+        messageText: d.messageChain?.length ? convertTsgoMessageChain(d) : d.text,
         category: d.category,
         code: d.code,
         reportsUnnecessary: d.reportsUnnecessary,
