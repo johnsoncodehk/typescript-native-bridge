@@ -71,8 +71,9 @@ overrides:
 Use the alias **and** the `$typescript` override reference as shown — putting
 `npm:typescript-native-bridge@…` directly inside `overrides` is rejected or mis-resolved
 by some npm versions (issue #8). `<version>` is an exact version
-(e.g. `7.1.2-bridge.0` — `<TypeScript 7 version>-bridge.<N>`; pin exactly, caret ranges
-don't match prerelease versions) or the `latest` dist-tag.
+(e.g. `6.0.3-tsgo.7.1.2.bridge.0` — `<stock TypeScript>-tsgo.<TypeScript 7>.bridge.<N>`:
+the stock JS API in front, the tsgo checker behind it, the bridge's release last; pin
+exactly, caret ranges don't match prerelease versions) or the `latest` dist-tag.
 
 ### yarn
 
@@ -372,8 +373,8 @@ No source changes required.
 `typescript`; one override covers them.
 
 **Is this the same as TypeScript 7 / tsgo?** Same engine, different package. TNB pins
-tsgo 7.x as its checker (the version starts with its TypeScript 7 version, e.g.
-`7.1.2-bridge.0`), but keeps the classic `typescript` API and `tsserver` in front of it. `typescript@7` gives you the new tsgo
+tsgo 7.x as its checker (the version names both, e.g. `6.0.3-tsgo.7.1.2.bridge.0`:
+stock 6.0.3's API in front of TypeScript 7.1.2's checker), but keeps the classic `typescript` API and `tsserver` in front of it. `typescript@7` gives you the new tsgo
 API and its own LSP instead — see [Why not just use TypeScript 7?](#why-not-just-use-typescript-7-tsgo)
 
 **How much faster is it?** See [Performance](#performance) — biggest on `vue-tsc`-style
