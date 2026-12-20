@@ -14,7 +14,7 @@ import (
 
 // OverlayContent returns the session's current overlay text for path —
 // the base a delta push (openFilesWithContent edits) splices into.
-func (s *Session) OverlayContent(path tspath.Path) (string, bool) {
+func (s *Session) OverlayContent(path tspath.PathKey) (string, bool) {
 	s.fs.mu.RLock()
 	defer s.fs.mu.RUnlock()
 	if o, ok := s.fs.overlays[path]; ok {
@@ -51,29 +51,19 @@ func (s *Session) EnqueueOpenFiles(changes []FileChange) {
 // file's default project so the caller can wrap the snapshot host (e.g.
 // per-request preferences) before constructing a LanguageService of its own.
 func (s *Session) GetSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri) (*Snapshot, *Project, error) {
-	change := SnapshotChange{
-		reason: UpdateReasonRequestedLanguageServiceWithAutoImports,
-		ResourceRequest: ResourceRequest{
-			Documents:   []lsproto.DocumentUri{uri},
-			AutoImports: uri,
-		},
-	}
-	newSnapshot := baseSnapshot.Clone(ctx, change, baseSnapshot.fs.overlays, s)
-
+	newSnapshot := s.CloneSnapshotWithAutoImports(ctx, baseSnapshot, uri, s.logger)
 	project := newSnapshot.GetDefaultProject(uri)
 	if project == nil {
 		// Clone's initial ref (1) is released since we won't use this snapshot.
-		newSnapshot.Deref(s)
+		newSnapshot.Deref()
 		return nil, nil, fmt.Errorf("no project found for URI %s", uri)
 	}
 
 	// The caller derefs after its synchronous use; without this extra ref the
-	// background adopt below could dispose the clone mid-use when the session
-	// has already moved on (adopt owns the clone's initial ref).
+	// background adopt could dispose the clone mid-use when the session has
+	// already moved on (adopt owns the clone's initial ref).
 	newSnapshot.tryRef()
-	s.backgroundQueue.Enqueue(s.backgroundCtx, func(ctx context.Context) {
-		s.adoptSnapshotChange(baseSnapshot, newSnapshot)
-	})
+	s.tryAdoptSnapshotChangeInBackground(baseSnapshot, newSnapshot)
 
 	return newSnapshot, project, nil
 }

@@ -18,33 +18,35 @@ import (
 // tool or an editor outside the session — leaves no Changed entry behind, so
 // without this probe the cached read and everything built on it (the
 // auto-import registry above all) stays stale forever (volar #5847).
-// node_modules and the bundled lib are skipped: both are stable on disk.
-func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.Path]time.Time, bundledLibRoot string) []tspath.Path {
-	var stale []tspath.Path
-	for path, cached := range s.diskFiles {
-		if cached == nil {
+// node_modules and the bundled lib are skipped: both are stable on disk. An
+// entry already marked for reload is re-read on its next use anyway.
+func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]time.Time, bundledLibRoot tspath.RootedDirectoryPath) []tspath.RootedFilePath {
+	var stale []tspath.RootedFilePath
+	for path, cached := range s.cacheFiles {
+		if cached == nil || cached.needsReload {
 			continue
 		}
-		if strings.Contains(string(path), "/node_modules/") || strings.HasPrefix(string(path), bundledLibRoot) {
+		fileName := cached.FileName()
+		if strings.Contains(string(path), "/node_modules/") || strings.HasPrefix(fileName.AsString(), string(bundledLibRoot)) {
 			continue
 		}
 		var mtime time.Time
-		if info := fs.Stat(string(path)); info != nil {
+		if info := fs.Stat(fileName.AsPath()); info != nil {
 			mtime = info.ModTime()
 		}
 		if prev, ok := memo[path]; ok && !mtime.After(prev) {
 			continue
 		}
-		contents, ok := fs.ReadFile(string(path))
+		contents, ok := fs.ReadFile(fileName)
 		if !ok {
 			// Vanished from disk: feed it into Changed so consumers re-resolve
 			// (the change feed has no Deleted path for this probe).
-			stale = append(stale, path)
+			stale = append(stale, fileName)
 			memo[path] = mtime
 			continue
 		}
-		if xxh3.HashString128(contents) != cached.hash {
-			stale = append(stale, path)
+		if xxh3.HashString128(contents) != cached.Hash() {
+			stale = append(stale, fileName)
 		}
 		memo[path] = mtime
 	}

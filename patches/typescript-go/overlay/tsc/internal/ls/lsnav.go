@@ -57,7 +57,7 @@ type QuickInfoPayload struct {
 // DocumentSpanPayload mirrors Strada's DocumentSpan: absolute UTF-8 span in a file,
 // converted to UTF-16 by the API layer.
 type DocumentSpanPayload struct {
-	FileName       string
+	FileName       tspath.RootedFilePath
 	TextSpan       core.TextRange
 	ContextSpan    core.TextRange
 	HasContextSpan bool
@@ -237,7 +237,7 @@ func (l *LanguageService) documentationCommentParts(c *checker.Checker, symbol *
 			continue
 		}
 		seen[decl] = true
-		if doc := l.getDocumentationFromDeclaration(c, symbol, decl, decl, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" && !slicesContains(docs, doc) {
+		if doc := getDocumentationFromDeclaration(noMappedLocation, c, symbol, decl, decl, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" && !slicesContains(docs, doc) {
 			docs = append(docs, doc)
 		}
 	}
@@ -369,14 +369,14 @@ func (l *LanguageService) quickInfoDocumentation(c *checker.Checker, symbol *ast
 		if call := getCallOrNewExpression(node); call != nil {
 			if sig := c.GetResolvedSignature(call); sig != nil && sig.Declaration() != nil &&
 				(ast.IsCallSignatureDeclaration(sig.Declaration()) || ast.IsConstructSignatureDeclaration(sig.Declaration())) {
-				if doc := l.getDocumentationFromDeclaration(c, symbol, sig.Declaration(), node, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+				if doc := getDocumentationFromDeclaration(noMappedLocation, c, symbol, sig.Declaration(), node, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 					return []DisplayPart{{Text: doc, Kind: "text"}}
 				}
 			}
 		}
 	}
 	if declaration != nil {
-		if doc := l.getDocumentationFromDeclaration(c, symbol, declaration, node, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+		if doc := getDocumentationFromDeclaration(noMappedLocation, c, symbol, declaration, node, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 			return []DisplayPart{{Text: doc, Kind: "text"}}
 		}
 	}
@@ -391,7 +391,7 @@ func (l *LanguageService) quickInfoDocumentation(c *checker.Checker, symbol *ast
 				if decl == nil {
 					continue
 				}
-				if doc := l.getDocumentationFromDeclaration(c, candidate, decl, node, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+				if doc := getDocumentationFromDeclaration(noMappedLocation, c, candidate, decl, node, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 					return []DisplayPart{{Text: doc, Kind: "text"}}
 				}
 			}
@@ -782,7 +782,7 @@ func (l *LanguageService) FindReferencesForAPI(ctx context.Context, file *ast.So
 func referenceEntryForAPI(entry *ReferenceEntry, symbol *ast.Symbol) *ReferenceEntryPayload {
 	var span DocumentSpanPayload
 	if entry.kind == entryKindRange {
-		span = DocumentSpanPayload{FileName: entry.fileName, TextSpan: *entry.textRange}
+		span = DocumentSpanPayload{FileName: entry.sourceFile.FileName(), TextSpan: *entry.textRange}
 	} else {
 		span = documentSpanOfNode(entry.node, entry.context)
 	}
@@ -834,7 +834,7 @@ func (l *LanguageService) GetDefinitionAndBoundSpanForAPI(ctx context.Context, f
 			DocumentSpanPayload: DocumentSpanPayload{FileName: reference.fileName, TextSpan: core.NewTextRange(0, 0)},
 			Kind:                "script",
 			Name:                name,
-			IsAmbient:           boolPtr(tspath.IsDeclarationFileName(reference.fileName)),
+			IsAmbient:           boolPtr(reference.fileName.IsDeclarationFile()),
 			Unverified:          boolPtr(!reference.unverified),
 		}}
 	} else {
@@ -960,7 +960,7 @@ func definitionSymbolAt(c *checker.Checker, node *ast.Node) *ast.Symbol {
 		return nil
 	}
 	if symbol.Flags()&ast.SymbolFlagsClass != 0 && symbol.Flags()&(ast.SymbolFlagsFunction|ast.SymbolFlagsVariable) == 0 && node.Kind == ast.KindConstructorKeyword {
-		if constructor := symbol.Members()[ast.InternalSymbolNameConstructor]; constructor != nil {
+		if constructor := symbol.Members().Get(ast.InternalSymbolNameConstructor); constructor != nil {
 			symbol = constructor
 		}
 	}
@@ -1004,7 +1004,7 @@ func (l *LanguageService) createDefinitionInfoFromName(c *checker.Checker, decla
 		Kind:                  kind,
 		Name:                  name,
 		ContainerName:         containerName,
-		IsLocal:               boolPtr(!isDefinitionVisible(c.GetEmitResolver(), declaration)),
+		IsLocal:               boolPtr(!isDefinitionVisible(c.NewEmitResolver(printer.NewEmitContext()), declaration)),
 		IsAmbient:             boolPtr(declaration.Flags&ast.NodeFlagsAmbient != 0),
 		Unverified:            unverified,
 		FailedAliasResolution: failedAliasResolution,
@@ -1137,10 +1137,10 @@ func (l *LanguageService) signatureHelpParameterForParam(param *ast.Symbol, encl
 		// Stock asks checker.isOptionalParameter of the declaration: a
 		// declared `b?` is optional, a tuple element's `b?` (no parameter
 		// declaration) is not.
-		IsOptional: param.ValueDeclaration() != nil && c.GetEmitResolver().IsOptionalParameter(param.ValueDeclaration()),
+		IsOptional: param.ValueDeclaration() != nil && c.IsOptionalParameter(param.ValueDeclaration()),
 	}
 	if param.ValueDeclaration() != nil {
-		if doc := l.getDocumentationFromDeclaration(c, nil, param.ValueDeclaration(), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+		if doc := getDocumentationFromDeclaration(noMappedLocation, c, nil, param.ValueDeclaration(), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 			payload.Documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 		}
 	}
@@ -1160,7 +1160,7 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 	var documentation []DisplayPart
 	var tags []JSDocTagPayload
 	if declaration := candidate.Declaration(); declaration != nil {
-		if doc := l.getDocumentationFromDeclaration(c, nil, declaration, nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+		if doc := getDocumentationFromDeclaration(noMappedLocation, c, nil, declaration, nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 			documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 		}
 		if sym := declaration.Symbol(); sym != nil {
@@ -1179,7 +1179,7 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 		if len(expanded) == 1 {
 			return true
 		}
-		return len(parameterList) != 0 && parameterList[len(parameterList)-1] != nil && parameterList[len(parameterList)-1].CheckFlags&ast.CheckFlagsRestParameter != 0
+		return len(parameterList) != 0 && parameterList[len(parameterList)-1] != nil && parameterList[len(parameterList)-1].CheckFlags()&ast.CheckFlagsRestParameter != 0
 	}
 
 	out := make([]*SignatureHelpItemPayload, 0, len(expanded))
@@ -1193,8 +1193,8 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 			for _, tp := range typeParameters {
 				param := &SignatureHelpParameterPayload{IsOptional: false, IsRest: false, Documentation: []DisplayPart{}}
 				if sym := tp.Symbol(); sym != nil {
-					param.Name() = sym.Name()
-					if doc := l.getDocumentationFromDeclaration(c, nil, core.FirstOrNil(sym.Declarations()), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+					param.Name = sym.Name()
+					if doc := getDocumentationFromDeclaration(noMappedLocation, c, nil, core.FirstOrNil(sym.Declarations()), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 						param.Documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 					}
 				}
@@ -1483,7 +1483,7 @@ func getPrefixAndSuffixForRename(originalNode *ast.Node, entry *ReferenceEntry, 
 			originalSymbol = c.GetSymbolAtLocation(originalNode)
 		}
 		if originalSymbol != nil {
-			for _, d := range originalSymbol.Declarations {
+			for _, d := range originalSymbol.Declarations() {
 				if d == parent {
 					return name + " as ", ""
 				}
@@ -1522,7 +1522,7 @@ func (l *LanguageService) FindRenameLocationsForAPI(ctx context.Context, file *a
 	// Stock excludes default-library files from rename searches.
 	var sourceFiles []*ast.SourceFile
 	for _, sf := range l.program.GetSourceFiles() {
-		if !l.program.IsSourceFileDefaultLibrary(l.toPath(sf.FileName())) {
+		if !l.program.IsSourceFileDefaultLibrary(sf.PathKey()) {
 			sourceFiles = append(sourceFiles, sf)
 		}
 	}
@@ -1539,7 +1539,7 @@ func (l *LanguageService) FindRenameLocationsForAPI(ctx context.Context, file *a
 		for _, entry := range s.References() {
 			var span DocumentSpanPayload
 			if entry.kind == entryKindRange {
-				span = DocumentSpanPayload{FileName: entry.fileName, TextSpan: *entry.textRange}
+				span = DocumentSpanPayload{FileName: entry.sourceFile.FileName(), TextSpan: *entry.textRange}
 			} else {
 				span = documentSpanOfNode(entry.node, entry.context)
 			}

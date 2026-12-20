@@ -663,7 +663,7 @@ index 393e6eda39..4d8df61f7f 100644
  			p.commandLineWithTypingsFiles = p.CommandLine.WithFileNames(newRootNames)
  		}
 diff --git a/tsc/internal/project/projectcollection.go b/tsc/internal/project/projectcollection.go
-index 609985e2c8..531315b15b 100644
+index 609985e2c8..c6629079a0 100644
 --- a/tsc/internal/project/projectcollection.go
 +++ b/tsc/internal/project/projectcollection.go
 @@ -54,17 +54,50 @@ type APIState struct {
@@ -683,9 +683,9 @@ index 609985e2c8..531315b15b 100644
  }
  
  func (s APIState) clone() APIState {
-+	var additionalFiles map[tspath.Path][]string
++	var additionalFiles map[tspath.PathKey][]tspath.RootedFilePath
 +	if s.additionalFiles != nil {
-+		additionalFiles = make(map[tspath.Path][]string, len(s.additionalFiles))
++		additionalFiles = make(map[tspath.PathKey][]tspath.RootedFilePath, len(s.additionalFiles))
 +		for k, v := range s.additionalFiles {
 +			additionalFiles[k] = slices.Clone(v)
 +		}
@@ -721,7 +721,7 @@ index 609985e2c8..531315b15b 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..4eb5e59064 100644
+index 60c59b19a4..4d9dd28922 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
@@ -757,12 +757,12 @@ index 60c59b19a4..4eb5e59064 100644
 +	// AdditionalFiles: refresh the extra-root mapping for any API-opened
 +	// project named by the request (new ref or already held).
 +	for configFileName, extra := range apiRequest.AdditionalFiles {
-+		configPath := b.toPath(configFileName)
++		configPath := b.toPathKey(configFileName)
 +		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 +			continue
 +		}
 +		if b.apiState.additionalFiles == nil {
-+			b.apiState.additionalFiles = make(map[tspath.Path][]string)
++			b.apiState.additionalFiles = make(map[tspath.PathKey][]tspath.RootedFilePath)
 +		}
 +		b.apiState.additionalFiles[configPath] = extra
 +	}
@@ -774,7 +774,7 @@ index 60c59b19a4..4eb5e59064 100644
 +	// keep the prior pointer while the values are unchanged so updateProgram's
 +	// wrap memo and apiState.equals (both pointer-keyed) stay stable.
 +	for configFileName, options := range apiRequest.ProjectOptions {
-+		configPath := b.toPath(configFileName)
++		configPath := b.toPathKey(configFileName)
 +		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 +			continue
 +		}
@@ -783,7 +783,7 @@ index 60c59b19a4..4eb5e59064 100644
 +			continue
 +		}
 +		if b.apiState.projectOptions == nil {
-+			b.apiState.projectOptions = make(map[tspath.Path]*core.CompilerOptions)
++			b.apiState.projectOptions = make(map[tspath.PathKey]*core.CompilerOptions)
 +		}
 +		b.apiState.projectOptions[configPath] = options
 +	}
@@ -879,7 +879,7 @@ index 60c59b19a4..4eb5e59064 100644
 +					// A clone keeps the old program's resolutions, so the directories
 +					// they found missing are still what an install must dirty.
 +					project.host.sourceFS.missingDirectories = oldHost.sourceFS.missingDirectories
-+					project.host.sourceFS.spellings = oldHost.sourceFS.spellings
++					project.host.sourceFS.missingSpellings = oldHost.sourceFS.missingSpellings
  				}
  				if result.UpdateKind == ProgramUpdateKindNewFiles {
  					filesChanged = true

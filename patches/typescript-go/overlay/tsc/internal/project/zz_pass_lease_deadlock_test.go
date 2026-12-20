@@ -9,6 +9,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/vfstest"
 )
 
@@ -28,17 +29,23 @@ func newPassTestProgram(t *testing.T, create func(*compiler.Program) compiler.Ch
 		"/src/a.ts": "export const a: number = 1;",
 		"/src/b.ts": "export const b: string = 'b';",
 	}
-	return compiler.NewProgram(compiler.ProgramOptions{
-		Config: &tsoptions.ParsedCommandLine{
-			ParsedConfig: &core.ParsedOptions{
-				FileNames:       []string{"/src/a.ts", "/src/b.ts"},
-				CompilerOptions: &core.CompilerOptions{NoLib: core.TSTrue},
-			},
-		},
-		Host:              compiler.NewCompilerHost("/src", bundled.WrapFS(vfstest.FromMap(files, false)), bundled.LibPath(), nil, nil),
+	fs := bundled.WrapFS(vfstest.FromMap(files, tspath.CaseInsensitive))
+	program, err := compiler.NewProgram(t.Context(), compiler.ProgramOptions{
+		Config: tsoptions.NewParsedCommandLine(
+			&core.CompilerOptions{NoLib: core.TSTrue},
+			[]tspath.RootedFilePath{"/src/a.ts", "/src/b.ts"},
+			nil,
+			"/src",
+			fs.CaseSensitivity(),
+		),
+		Host:              compiler.NewCompilerHost(fs, bundled.LibPath(), nil, nil, nil),
 		SingleThreaded:    core.TSTrue,
 		CreateCheckerPool: create,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return program
 }
 
 func TestWholeProgramPassesOnOnePoolDoNotDeadlock(t *testing.T) {
@@ -57,7 +64,7 @@ func TestWholeProgramPassesOnOnePoolDoNotDeadlock(t *testing.T) {
 		_, releaseSecond := pool.GetChecker(ctx, nil)
 
 		pass := func(done chan<- struct{}) {
-			program.GetSemanticDiagnosticsWithoutNoEmitFiltering(ctx, files)
+			program.GetSemanticDiagnosticsForIncremental(ctx, files)
 			close(done)
 		}
 		doneA, doneB := make(chan struct{}), make(chan struct{})

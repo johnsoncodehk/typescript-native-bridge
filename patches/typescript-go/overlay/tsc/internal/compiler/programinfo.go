@@ -169,16 +169,31 @@ func (p *Program) AggregateUsesUriStyleNodeCoreModules() core.Tristate {
 	return result
 }
 
-// ClassifiableNamesUnion is stock's Program.getClassifiableNames: the names
-// stock's binder records for every declaration of a class, enum, type alias,
-// interface, type parameter, namespace or alias, and every named class
-// expression, over all program files. tsgo 7.1 no longer records them in its
-// binder, so they are read off the bound declarations. Lib files live outside
-// p.files in tsgo but contribute to stock's set, so they are folded in from
-// filesByPath.
+// ClassifiableNamesUnion is stock's Program.getClassifiableNames over all
+// program files. Lib files live outside p.files in tsgo but contribute to
+// stock's set, so they are folded in from filesByPath.
 func (p *Program) ClassifiableNamesUnion() []string {
-	const classifiable = ast.SymbolFlagsClass | ast.SymbolFlagsEnum | ast.SymbolFlagsTypeAlias | ast.SymbolFlagsInterface | ast.SymbolFlagsTypeParameter | ast.SymbolFlagsModule | ast.SymbolFlagsAlias
 	var set collections.Set[string]
+	for _, file := range p.files {
+		addClassifiableNames(&set, file)
+	}
+	for _, file := range p.filesByPath {
+		addClassifiableNames(&set, file)
+	}
+	out := make([]string, 0, set.Len())
+	for name := range set.Keys() {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// addClassifiableNames adds the names stock's binder records for a file: every
+// declaration of a class, enum, type alias, interface, type parameter,
+// namespace or alias, and every named class expression. tsgo 7.1 no longer
+// records them in its binder, so they are read off the bound declarations.
+func addClassifiableNames(set *collections.Set[string], file *ast.SourceFile) {
+	const classifiable = ast.SymbolFlagsClass | ast.SymbolFlagsEnum | ast.SymbolFlagsTypeAlias | ast.SymbolFlagsInterface | ast.SymbolFlagsTypeParameter | ast.SymbolFlagsModule | ast.SymbolFlagsAlias
 	var visit func(node *ast.Node) bool
 	visit = func(node *ast.Node) bool {
 		if node.Kind == ast.KindClassExpression {
@@ -191,21 +206,7 @@ func (p *Program) ClassifiableNamesUnion() []string {
 		node.ForEachChild(visit)
 		return false
 	}
-	add := func(file *ast.SourceFile) {
-		file.AsNode().ForEachChild(visit)
-	}
-	for _, file := range p.files {
-		add(file)
-	}
-	for _, file := range p.filesByPath {
-		add(file)
-	}
-	out := make([]string, 0, set.Len())
-	for name := range set.Keys() {
-		out = append(out, name)
-	}
-	slices.Sort(out)
-	return out
+	file.AsNode().ForEachChild(visit)
 }
 
 // ModuleResolutionWire is one stock-shaped ResolvedModuleWithFailedLookupLocations

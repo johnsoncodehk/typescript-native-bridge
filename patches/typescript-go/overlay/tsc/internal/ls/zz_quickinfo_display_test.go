@@ -9,6 +9,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/testutil/projecttestutil"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"gotest.tools/v3/assert"
 	"gotest.tools/v3/assert/cmp"
 )
@@ -48,7 +49,9 @@ const a: Box = fn(1); cst; new Cls(); const b: Alias = { a: "" }; En.A; Ns.x; re
 `
 
 type quickInfoCell struct {
-	name, file, at, word string
+	name     string
+	file     tspath.RootedFilePath
+	at, word string
 	display              string
 	parts                []string // nil: not compared (tsgo's own alias display)
 	tags                 []string

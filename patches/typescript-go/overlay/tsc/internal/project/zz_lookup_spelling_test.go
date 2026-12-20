@@ -33,7 +33,7 @@ func TestLookupLocationsKeepSpelling(t *testing.T) {
 	_, err := session.GetLanguageService(context.Background(), uri)
 	assert.NilError(t, err)
 
-	project := session.Snapshot().ProjectCollection.ConfiguredProject(tspath.Path("/home/projects/ts/app/tsconfig.json"))
+	project := session.Snapshot().ProjectCollection.ConfiguredProject(tspath.PathKey("/home/projects/ts/app/tsconfig.json"))
 	assert.Assert(t, project != nil)
 	locations := project.LookupLocations()
 	assert.Assert(t, slices.Contains(locations.Files, "/home/projects/TS/Lib/o.ts"), "files: %v", locations.Files)

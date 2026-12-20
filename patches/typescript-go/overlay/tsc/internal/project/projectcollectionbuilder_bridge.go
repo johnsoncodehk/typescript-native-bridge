@@ -20,34 +20,40 @@ import (
 // output is already absolute and passes through unchanged. Field list mirrors
 // the IsFilePath declarations in tsoptions (scalar + list-element paths);
 // mapRoot/sourceRoot stay verbatim, as in both parsers.
-func resolveWireOptionPaths(options *core.CompilerOptions, configFileName string) *core.CompilerOptions {
-	configDir := tspath.GetDirectoryPath(configFileName)
-	abs := func(value string) string {
+func resolveWireOptionPaths(options *core.CompilerOptions, configFileName tspath.RootedFilePath) *core.CompilerOptions {
+	configDir := configFileName.Directory()
+	dir := func(value tspath.RootedDirectoryPath) tspath.RootedDirectoryPath {
 		if value == "" {
 			return value
 		}
-		return tspath.GetNormalizedAbsolutePath(value, configDir)
+		return configDir.ResolveDirectory(string(value))
 	}
-	absAll := func(values []string) []string {
+	file := func(value tspath.RootedFilePath) tspath.RootedFilePath {
+		if value == "" {
+			return value
+		}
+		return configDir.ResolveFile(string(value))
+	}
+	dirs := func(values []tspath.RootedDirectoryPath) []tspath.RootedDirectoryPath {
 		if values == nil {
 			return nil
 		}
-		out := make([]string, len(values))
+		out := make([]tspath.RootedDirectoryPath, len(values))
 		for i, v := range values {
-			out[i] = abs(v)
+			out[i] = dir(v)
 		}
 		return out
 	}
-	options.ConfigFilePath = tspath.GetNormalizedAbsolutePath(configFileName, configDir)
-	options.OutDir = abs(options.OutDir)
-	options.RootDir = abs(options.RootDir)
-	options.DeclarationDir = abs(options.DeclarationDir)
-	options.OutFile = abs(options.OutFile)
-	options.TsBuildInfoFile = abs(options.TsBuildInfoFile)
-	options.BaseUrl = abs(options.BaseUrl)
-	options.PathsBasePath = abs(options.PathsBasePath)
-	options.TypeRoots = absAll(options.TypeRoots)
-	options.RootDirs = absAll(options.RootDirs)
+	options.ConfigFilePath = configFileName
+	options.OutDir = dir(options.OutDir)
+	options.RootDir = dir(options.RootDir)
+	options.DeclarationDir = dir(options.DeclarationDir)
+	options.OutFile = file(options.OutFile)
+	options.TsBuildInfoFile = file(options.TsBuildInfoFile)
+	options.BaseUrl = dir(options.BaseUrl)
+	options.PathsBasePath = dir(options.PathsBasePath)
+	options.TypeRoots = dirs(options.TypeRoots)
+	options.RootDirs = dirs(options.RootDirs)
 	return options
 }
 
@@ -60,7 +66,7 @@ func resolveWireOptionPaths(options *core.CompilerOptions, configFileName string
 // the file stays API-open so the set is stable across snapshots; closing the
 // file removes it.
 func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
-	desired := make(map[tspath.Path][]string)
+	desired := make(map[tspath.PathKey][]tspath.RootedFilePath)
 	// API-supplied extra roots (additionalFiles): host-computed root files the
 	// tsconfig expansion misses (e.g. LanguageService getScriptFileNames shim
 	// d.ts). Added regardless of the default-project search's node_modules
@@ -69,7 +75,7 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 			continue
 		}
-		entry, ok := b.configuredProjects.Load(configPath)
+		entry, ok := b.configuredProjects.Load(ConfiguredProjectIDFromPathKey(configPath))
 		if !ok || entry.Value() == nil {
 			continue
 		}
@@ -83,7 +89,7 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 			// on the very next snapshot (svelte2tsx shim d.ts, #5847). Skip
 			// only when the program covers the file without an extra root
 			// (tsconfig expansion or a normal dependency edge).
-			if project.containsFile(b.toPath(f)) && !slices.Contains(project.apiRootFiles, f) {
+			if project.containsFile(b.toPathKey(f)) && !slices.Contains(project.apiRootFiles, f) {
 				continue
 			}
 			desired[configPath] = append(desired[configPath], f)
@@ -95,11 +101,11 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 			if configFileName == "" {
 				continue
 			}
-			configPath := b.toPath(configFileName)
+			configPath := b.toPathKey(configFileName)
 			if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 				continue
 			}
-			entry, ok := b.configuredProjects.Load(configPath)
+			entry, ok := b.configuredProjects.Load(ConfiguredProjectIDFromPathKey(configPath))
 			if !ok || entry.Value() == nil {
 				continue
 			}
@@ -112,8 +118,8 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 			}
 		}
 	}
-	b.configuredProjects.Range(func(entry *dirty.SyncMapEntry[tspath.Path, *Project]) bool {
-		want := desired[entry.Key()]
+	b.configuredProjects.Range(func(entry *dirty.SyncMapEntry[ConfiguredProjectID, *Project]) bool {
+		want := desired[entry.Key().PathKey()]
 		slices.Sort(want)
 		if slices.Equal(entry.Value().apiRootFiles, want) {
 			return true

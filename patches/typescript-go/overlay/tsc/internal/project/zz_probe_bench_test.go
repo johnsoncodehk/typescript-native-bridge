@@ -21,7 +21,8 @@ func TestDiskStalenessProbeStatScanCost(t *testing.T) {
 	dir := t.TempDir()
 	n := 1000
 	sfs := &SnapshotFS{
-		diskFiles: make(map[tspath.Path]*diskFile, n),
+		caseSensitivity: tspath.CaseSensitive,
+		cacheFiles:      make(map[tspath.PathKey]*cachedFile, n),
 	}
 	for i := 0; i < n; i++ {
 		name := filepath.Join(dir, fmt.Sprintf("f%04d.ts", i))
@@ -29,10 +30,10 @@ func TestDiskStalenessProbeStatScanCost(t *testing.T) {
 		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		p := tspath.Path(name)
-		sfs.diskFiles[p] = newDiskFile(name, content)
+		fileName := tspath.RootedFilePathFromAbsolute(name)
+		sfs.cacheFiles[sfs.caseSensitivity.PathKey(fileName.AsPath())] = newCachedFile(fileName, content)
 	}
-	memo := make(map[tspath.Path]time.Time)
+	memo := make(map[tspath.PathKey]time.Time)
 	fs := osvfs.FS()
 
 	// First pass: full validation (re-read every file once).

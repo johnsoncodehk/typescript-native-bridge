@@ -10,19 +10,19 @@ import (
 type AutoImportModule struct {
 	// FileName is the module file stock's export map keys the export by
 	// (CompletionEntryData.fileName); "" for an ambient module.
-	FileName string
+	FileName tspath.RootedFilePath
 	// AmbientName names the ambient module when FileName is ""
 	// (CompletionEntryData.ambientModuleName).
 	AmbientName string
 	// DeclaringPath is the file stock's package.json filter and program
 	// coverage judge the candidate by: the module file, or the file that
 	// declares the ambient module.
-	DeclaringPath tspath.Path
+	DeclaringPath tspath.PathKey
 }
 
 func (l *LanguageService) autoImportModule(e *autoimport.Export) AutoImportModule {
 	if fileName := l.stockModuleFileName(e); fileName != "" {
-		return AutoImportModule{FileName: fileName, DeclaringPath: l.toPath(fileName)}
+		return AutoImportModule{FileName: fileName, DeclaringPath: l.CaseSensitivity().PathKey(fileName.AsPath())}
 	}
 	return AutoImportModule{AmbientName: e.AmbientModuleName(), DeclaringPath: e.Path}
 }
@@ -34,7 +34,7 @@ func (l *LanguageService) autoImportModule(e *autoimport.Export) AutoImportModul
 // merges them into the augmented module, so its entry names the file the
 // augmentation resolves to. Without that file the entry is not resolvable by
 // stock's completion-details path (issue #85).
-func (l *LanguageService) stockModuleFileName(e *autoimport.Export) string {
+func (l *LanguageService) stockModuleFileName(e *autoimport.Export) tspath.RootedFilePath {
 	name := e.AmbientModuleName()
 	if e.ModuleFileName != "" || name == "" {
 		return e.ModuleFileName
