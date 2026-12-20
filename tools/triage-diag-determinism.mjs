@@ -29,10 +29,18 @@
  * grouping at every program size.
  *
  * Both scenarios run `lib/_tsc.js --noEmit` on a self-contained fixture in
- * fresh processes and require byte-identical error output containing
- * exactly both expected TS2430 sites — the surviving-site mode varies
- * (either augmentation can be the one dropped), so a bare count would not
- * catch a stably-wrong output.
+ * fresh processes and require byte-identical error output equal to exactly
+ * the expected sites — the surviving-site mode varies (either declaration can
+ * be the one dropped), so a bare count would not catch a stably-wrong output.
+ *
+ * TypeScript 7.1 reports TS2430 once, at the interface's first declaration,
+ * like stock (7.0.2 reported it at every declaration that triggered the check).
+ * For `Window` the first declaration is lib.dom.d.ts, which skipLibCheck
+ * silences: stock 6.0.3 and pristine `tsc` 7.1.2 both print no TS2430 for
+ * these files. The two cross-file sites now come from TS2428 (`TnbBox` with
+ * different type parameters), which every engine reports at each declaration
+ * under the same per-symbol, checker-local gate (typeParametersChecked); the
+ * Window augmentations stay so the TS2430 rule is pinned too (zero sites).
  *
  * Exit: 0 = PASS, 1 = FAIL.
  */
@@ -52,19 +60,23 @@ const WINDOW_FILES = {
 		`interface GTM { dataLayer: string }
 declare global {
 	interface Window extends GTM {}
+	interface TnbBox<T> { a: T }
 }
 export {};
 `,
 	'b-conflict.ts':
 		`declare global {
 	interface Window { dataLayer: number }
+	interface TnbBox<T, U> { b: U }
 }
 export {};
 `,
 };
+// The whole error output, in order: stock 6.0.3 and pristine tsc 7.1.2 print
+// exactly these two lines for both scenarios.
 const EXPECTED_SITES = [
-	`a-base.ts(3,12): error TS2430: Interface 'Window' incorrectly extends interface 'GTM'.`,
-	`b-conflict.ts(2,12): error TS2430: Interface 'Window' incorrectly extends interface 'GTM'.`,
+	`a-base.ts(4,12): error TS2428: All declarations of 'TnbBox' must have identical type parameters.`,
+	`b-conflict.ts(3,12): error TS2428: All declarations of 'TnbBox' must have identical type parameters.`,
 ];
 
 function runScenario(name, padNames) {
@@ -108,14 +120,11 @@ function runScenario(name, padNames) {
 		process.exit(1);
 	}
 	const body = [...outputs.keys()][0];
-	const bodyLines = body.split('\n');
-	const ts2430Sites = bodyLines.filter(l => l.includes('TS2430')).length;
-	const missing = EXPECTED_SITES.filter(l => !bodyLines.includes(l));
-	if (missing.length > 0 || ts2430Sites !== EXPECTED_SITES.length) {
-		console.error(`FAIL[${name}]: expected exactly these ${EXPECTED_SITES.length} TS2430 sites:\n${EXPECTED_SITES.join('\n')}\n── got (${ts2430Sites} sites):\n${body}`);
+	if (body !== EXPECTED_SITES.join('\n')) {
+		console.error(`FAIL[${name}]: expected exactly these ${EXPECTED_SITES.length} sites:\n${EXPECTED_SITES.join('\n')}\n── got:\n${body}`);
 		process.exit(1);
 	}
-	console.log(`PASS[${name}]: byte-identical diagnostics over ${RUNS} fresh runs (${NATURAL_RUNS} natural + ${FORCED_RUNS} GOMAXPROCS=1, ${ts2430Sites} TS2430 sites)`);
+	console.log(`PASS[${name}]: byte-identical diagnostics over ${RUNS} fresh runs (${NATURAL_RUNS} natural + ${FORCED_RUNS} GOMAXPROCS=1, ${EXPECTED_SITES.length} sites)`);
 }
 
 runScenario('stride5', ['c', 'd', 'e']);
