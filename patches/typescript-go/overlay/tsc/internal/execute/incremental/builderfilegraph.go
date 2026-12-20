@@ -37,12 +37,12 @@ func (p *Program) BuilderFileGraph() []BuilderFileGraphEntry {
 	}
 	entries := make([]BuilderFileGraphEntry, len(files))
 	for i, file := range files {
-		info, ok := p.snapshot.fileInfos.Load(file.Path())
+		info, ok := p.snapshot.fileInfos.Load(file.PathKey())
 		if !ok {
 			return nil
 		}
 		var refNames []string
-		if refs, ok := p.snapshot.referencedMap.getReferences(file.Path()); ok && refs != nil {
+		if refs, ok := p.snapshot.referencedMap.getReferences(file.PathKey()); ok && refs != nil {
 			refNames = make([]string, 0, refs.Len())
 			for refPath := range refs.Keys() {
 				refNames = append(refNames, string(refPath))
@@ -69,7 +69,7 @@ func (p *Program) BuilderFileGraph() []BuilderFileGraphEntry {
 func ComputeBuilderFileGraph(program *compiler.Program) []BuilderFileGraphEntry {
 	files := program.GetSourceFiles()
 	entries := make([]BuilderFileGraphEntry, len(files))
-	wg := core.NewWorkGroup(program.SingleThreaded())
+	wg := core.NewWorkGroup(core.WorkGroupConcurrency(program.SingleThreaded()))
 	for i, file := range files {
 		wg.Queue(func() {
 			var refNames []string
@@ -86,7 +86,7 @@ func ComputeBuilderFileGraph(program *compiler.Program) []BuilderFileGraphEntry 
 				File:               file,
 				Version:            ComputeHash(file.Text(), false),
 				AffectsGlobalScope: fileAffectsGlobalScope(file),
-				ImpliedNodeFormat:  program.GetSourceFileMetaData(file.Path()).ImpliedNodeFormat,
+				ImpliedNodeFormat:  program.GetSourceFileMetaData(file.PathKey()).ImpliedNodeFormat,
 				ReferencedFiles:    refNames,
 			}
 		})

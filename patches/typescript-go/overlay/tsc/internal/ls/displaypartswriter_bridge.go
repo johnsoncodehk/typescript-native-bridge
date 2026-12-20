@@ -109,7 +109,7 @@ func stockSymbolPartKind(symbol *ast.Symbol) string {
 	case checker.StockParameterNameSymbol:
 		return "parameterName"
 	}
-	flags := symbol.Flags
+	flags := symbol.Flags()
 	switch {
 	case flags&ast.SymbolFlagsVariable != 0:
 		if isFirstDeclarationOfSymbolParameterStock(symbol) {
@@ -144,10 +144,10 @@ func stockSymbolPartKind(symbol *ast.Symbol) string {
 // isFirstDeclarationOfSymbolParameterStock mirrors Strada's: the first declaration
 // sits in a parameter, through binding patterns.
 func isFirstDeclarationOfSymbolParameterStock(symbol *ast.Symbol) bool {
-	if len(symbol.Declarations) == 0 {
+	if len(symbol.Declarations()) == 0 {
 		return false
 	}
-	for n := symbol.Declarations[0]; n != nil; n = n.Parent {
+	for n := symbol.Declarations()[0]; n != nil; n = n.Parent {
 		switch {
 		case ast.IsParameterDeclaration(n):
 			return true

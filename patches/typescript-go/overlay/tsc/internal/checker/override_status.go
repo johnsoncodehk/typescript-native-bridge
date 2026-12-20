@@ -5,20 +5,11 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 )
 
-// MemberOverrideStatus mirrors stock MemberOverrideStatus (types.ts).
-type MemberOverrideStatus int32
-
-const (
-	MemberOverrideStatusOk MemberOverrideStatus = iota
-	MemberOverrideStatusNeedsOverride
-	MemberOverrideStatusHasInvalidOverride
-)
-
-// GetMemberOverrideModifierStatus is a speculative API for completions.
+// GetMemberOverrideModifierStatusOfFlags is a speculative API for completions.
 // ClassElement is synthetic in completions; pass modifier flags from the JS adapter.
 // Mirrors stock getMemberOverrideModifierStatus (checker.ts) with errorNode=nil
 // (status only; does not report diagnostics).
-func (c *Checker) GetMemberOverrideModifierStatus(
+func (c *Checker) GetMemberOverrideModifierStatusOfFlags(
 	node *ast.Node, // ClassLike
 	memberSymbol *ast.Symbol,
 	memberHasOverrideModifier bool,
@@ -27,7 +18,7 @@ func (c *Checker) GetMemberOverrideModifierStatus(
 	memberHasName bool,
 ) MemberOverrideStatus {
 	if !memberHasName {
-		return MemberOverrideStatusOk
+		return MemberOverrideStatusNone
 	}
 
 	classSymbol := c.getSymbolOfDeclaration(node)
@@ -36,7 +27,7 @@ func (c *Checker) GetMemberOverrideModifierStatus(
 	staticType := c.getTypeOfSymbol(classSymbol)
 
 	var baseWithThis *Type
-	baseTypeNode := ast.GetExtendsHeritageClauseElement(node)
+	baseTypeNode := ast.GetClassExtendsHeritageElement(node)
 	if baseTypeNode != nil {
 		baseTypes := c.getBaseTypes(t)
 		if len(baseTypes) > 0 {
@@ -74,9 +65,9 @@ func (c *Checker) memberOverrideModifierStatus(
 	member *ast.Symbol,
 ) MemberOverrideStatus {
 	// 1. override on class element with non-bindable dynamic name
-	if memberHasOverrideModifier && member != nil && member.ValueDeclaration != nil &&
-		ast.IsClassElement(member.ValueDeclaration) && member.ValueDeclaration.Name() != nil &&
-		c.isNonBindableDynamicName(member.ValueDeclaration.Name()) {
+	if memberHasOverrideModifier && member != nil && member.ValueDeclaration() != nil &&
+		ast.IsClassElement(member.ValueDeclaration()) && member.ValueDeclaration().Name() != nil &&
+		c.isNonBindableDynamicName(member.ValueDeclaration().Name()) {
 		return MemberOverrideStatusHasInvalidOverride
 	}
 
@@ -84,8 +75,8 @@ func (c *Checker) memberOverrideModifierStatus(
 	if baseWithThis != nil && member != nil && (memberHasOverrideModifier || c.compilerOptions.NoImplicitOverride.IsTrue()) {
 		thisType := core.IfElse(memberIsStatic, staticType, typeWithThis)
 		baseType := core.IfElse(memberIsStatic, baseStaticType, baseWithThis)
-		prop := c.getPropertyOfType(thisType, member.Name)
-		baseProp := c.getPropertyOfType(baseType, member.Name)
+		prop := c.getPropertyOfType(thisType, member.Name())
+		baseProp := c.getPropertyOfType(baseType, member.Name())
 
 		// 2b. prop && !baseProp && override
 		if prop != nil && baseProp == nil && memberHasOverrideModifier {
@@ -93,11 +84,11 @@ func (c *Checker) memberOverrideModifierStatus(
 		}
 
 		// 2c. prop && baseProp.declarations && noImplicitOverride && !ambient
-		if prop != nil && baseProp != nil && len(baseProp.Declarations) != 0 &&
+		if prop != nil && baseProp != nil && len(baseProp.Declarations()) != 0 &&
 			c.compilerOptions.NoImplicitOverride.IsTrue() && node.Flags&ast.NodeFlagsAmbient == 0 {
-			baseHasAbstract := core.Some(baseProp.Declarations, ast.HasAbstractModifier)
+			baseHasAbstract := core.Some(baseProp.Declarations(), ast.HasAbstractModifier)
 			if memberHasOverrideModifier {
-				return MemberOverrideStatusOk
+				return MemberOverrideStatusNone
 			}
 			if !baseHasAbstract {
 				return MemberOverrideStatusNeedsOverride
@@ -112,5 +103,5 @@ func (c *Checker) memberOverrideModifierStatus(
 	}
 
 	// 4. else Ok
-	return MemberOverrideStatusOk
+	return MemberOverrideStatusNone
 }

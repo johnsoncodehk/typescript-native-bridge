@@ -7,57 +7,14 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/debug"
-	"github.com/microsoft/TypeScript/tsc/internal/jsnum"
 )
-
-func (c *Checker) GetNonPrimitiveType() *Type {
-	return c.nonPrimitiveType
-}
-
-func (c *Checker) GetStringLiteralType(value string) *Type {
-	return c.getStringLiteralType(value)
-}
-
-func (c *Checker) GetNumberLiteralType(value jsnum.Number) *Type {
-	return c.getNumberLiteralType(value)
-}
-
-func (c *Checker) GetBigIntLiteralType(value jsnum.PseudoBigInt) *Type {
-	return c.getBigIntLiteralType(value)
-}
 
 func (c *Checker) LookupSymbolForPrivateIdentifierDeclaration(propName string, location *ast.Node) *ast.Symbol {
 	return c.lookupSymbolForPrivateIdentifierDeclaration(propName, location)
 }
 
-// GetTypeArgumentsForResolvedSignature mirrors stock: undefined when the
-// signature has no mapper, else the (target ?? signature)'s type parameters
-// instantiated by the mapper.
-func (c *Checker) GetTypeArgumentsForResolvedSignature(sig *Signature) []*Type {
-	if sig.mapper == nil {
-		return nil
-	}
-	source := sig
-	if sig.target != nil {
-		source = sig.target
-	}
-	return c.instantiateTypes(source.typeParameters, sig.mapper)
-}
-
-func (c *Checker) GetFullyQualifiedName(symbol *ast.Symbol, containingLocation *ast.Node) string {
-	return c.getFullyQualifiedName(symbol, containingLocation)
-}
-
 func (c *Checker) GetRecursionIdentity(t *Type) RecursionId {
 	return getRecursionIdentity(t)
-}
-
-// GetSymbolOfDeclaration returns the symbol bound to a declaration node.
-func (c *Checker) GetSymbolOfDeclaration(node *ast.Node) *ast.Symbol {
-	if node == nil {
-		return nil
-	}
-	return c.getSymbolOfDeclaration(node)
 }
 
 // GetIndexInfosAtLocation mirrors stock getIndexInfosAtLocation.
@@ -77,24 +34,6 @@ func (c *Checker) GetIndexInfosAtLocation(node *ast.Node) ([]*IndexInfo, bool) {
 		return result, true
 	}
 	return nil, false
-}
-
-// IsImplementationOfOverload reports whether a signature declaration is the
-// implementation body of an overload set (stock TypeChecker.isImplementationOfOverload).
-// Logic lives on EmitResolver; thin Checker wrapper matches isOptionalParameter shape.
-func (c *Checker) IsImplementationOfOverload(node *ast.Node) bool {
-	if node == nil {
-		return false
-	}
-	return c.GetEmitResolver().IsImplementationOfOverload(node)
-}
-
-func (c *Checker) GetAwaitedType(t *Type) *Type {
-	return c.getAwaitedType(t)
-}
-
-func (c *Checker) GetNullableType(t *Type, flags TypeFlags) *Type {
-	return c.getNullableType(t, flags)
 }
 
 func (c *Checker) GetIndexInfoOfTypeByKind(t *Type, kind int32) *IndexInfo {
@@ -119,10 +58,6 @@ func (c *Checker) GetUnmatchedProperties(source, target *Type, requireOptionalPr
 
 func (c *Checker) SymbolIsValue(symbol *ast.Symbol) bool {
 	return c.symbolIsValue(symbol)
-}
-
-func (c *Checker) GetIndexInfosOfIndexSymbol(indexSymbol *ast.Symbol, siblingSymbols []*ast.Symbol) []*IndexInfo {
-	return c.getIndexInfosOfIndexSymbol(indexSymbol, siblingSymbols)
 }
 
 func (c *Checker) ContainsArgumentsReference(node *ast.Node) bool {
@@ -211,7 +146,7 @@ func (c *Checker) GetParameterIdentifierInfoAtPosition(signature *Signature, pos
 		}
 		return &ParameterIdentifierInfo{
 			Parameter:       paramId,
-			ParameterName:   param.Name,
+			ParameterName:   param.Name(),
 			IsRestParameter: false,
 		}
 	}
@@ -257,7 +192,7 @@ func (c *Checker) GetParameterIdentifierInfoAtPosition(signature *Signature, pos
 	if pos == paramCount {
 		return &ParameterIdentifierInfo{
 			Parameter:       restId,
-			ParameterName:   restParameter.Name,
+			ParameterName:   restParameter.Name(),
 			IsRestParameter: true,
 		}
 	}
@@ -265,8 +200,8 @@ func (c *Checker) GetParameterIdentifierInfoAtPosition(signature *Signature, pos
 }
 
 func getParameterDeclarationIdentifier(symbol *ast.Symbol) *ast.IdentifierNode {
-	if symbol.ValueDeclaration != nil && ast.IsParameterDeclaration(symbol.ValueDeclaration) && ast.IsIdentifier(symbol.ValueDeclaration.Name()) {
-		return symbol.ValueDeclaration.Name()
+	if symbol.ValueDeclaration() != nil && ast.IsParameterDeclaration(symbol.ValueDeclaration()) && ast.IsIdentifier(symbol.ValueDeclaration().Name()) {
+		return symbol.ValueDeclaration().Name()
 	}
 	return nil
 }
@@ -323,12 +258,12 @@ func (c *Checker) CreateAnonymousTypeFromParts(
 	constructSignatures []*Signature,
 	indexInfos []IndexInfoPart,
 ) *Type {
-	table := make(ast.SymbolTable, len(members))
+	table := ast.NewSymbolTableWithCapacity(len(members))
 	for _, member := range members {
 		if member == nil {
 			continue
 		}
-		table[member.Name] = member
+		table.Set(member.Name(), member)
 	}
 	infos := make([]*IndexInfo, 0, len(indexInfos))
 	for _, part := range indexInfos {
@@ -339,18 +274,4 @@ func (c *Checker) CreateAnonymousTypeFromParts(
 
 func (c *Checker) GetOptionalType() *Type {
 	return c.optionalType
-}
-
-func (c *Checker) GetTypeOfAssignmentPattern(node *ast.Node) *Type {
-	// Stock asserts the node is an object/array literal expression; a wrong-kind
-	// node would walk parents to the file root and panic there — guard instead
-	// (a JS Debug.assert is catchable, a Go panic is not).
-	if !ast.IsObjectLiteralExpression(node) && !ast.IsArrayLiteralExpression(node) {
-		return nil
-	}
-	return c.getTypeOfAssignmentPattern(node)
-}
-
-func (c *Checker) GetPrivateIdentifierPropertyOfType(leftType *Type, lexicallyScopedIdentifier *ast.Symbol) *ast.Symbol {
-	return c.getPrivateIdentifierPropertyOfType(leftType, lexicallyScopedIdentifier)
 }

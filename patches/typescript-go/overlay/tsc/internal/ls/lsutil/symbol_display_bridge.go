@@ -31,23 +31,23 @@ func GetSymbolModifiersText(typeChecker *checker.Checker, symbol *ast.Symbol) st
 		}
 	}
 	add(getNormalizedSymbolModifiersText(typeChecker, symbol))
-	if symbol.Flags&ast.SymbolFlagsAlias != 0 && typeChecker != nil {
+	if symbol.Flags()&ast.SymbolFlagsAlias != 0 && typeChecker != nil {
 		if resolvedSymbol := typeChecker.GetAliasedSymbol(symbol); resolvedSymbol != symbol {
 			add(getNormalizedSymbolModifiersText(typeChecker, resolvedSymbol))
 		}
 	}
-	if symbol.Flags&ast.SymbolFlagsOptional != 0 {
+	if symbol.Flags()&ast.SymbolFlagsOptional != 0 {
 		add([]string{"optional"})
 	}
 	return strings.Join(out, ",")
 }
 
 func getNormalizedSymbolModifiersText(typeChecker *checker.Checker, symbol *ast.Symbol) []string {
-	if len(symbol.Declarations) == 0 {
+	if len(symbol.Declarations()) == 0 {
 		return nil
 	}
-	declaration := symbol.Declarations[0]
-	declarations := symbol.Declarations[1:]
+	declaration := symbol.Declarations()[0]
+	declarations := symbol.Declarations()[1:]
 	// omit deprecated flag if some declarations are not deprecated
 	var excludeFlags ast.ModifierFlags
 	if len(declarations) > 0 &&

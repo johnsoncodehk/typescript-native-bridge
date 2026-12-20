@@ -109,7 +109,7 @@ func (w *symbolWalker) visitSignature(signature *Signature) {
 	if typePredicate := w.c.getTypePredicateOfSignature(signature); typePredicate != nil {
 		w.visitType(typePredicate.t)
 	}
-	for _, tp := range signature.typeParameters {
+	for _, tp := range signature.TypeParameters() {
 		w.visitType(tp)
 	}
 	for _, parameter := range signature.parameters {
@@ -139,7 +139,7 @@ func (w *symbolWalker) visitInterfaceType(t *Type) {
 
 func (w *symbolWalker) visitObjectType(t *Type) {
 	resolved := w.c.resolveStructuredTypeMembers(t)
-	for _, info := range resolved.indexInfos {
+	for _, info := range resolved.getIndexInfos() {
 		w.visitType(info.keyType)
 		w.visitType(info.valueType)
 	}
@@ -164,12 +164,12 @@ func (w *symbolWalker) visitSymbol(symbol *ast.Symbol) {
 	}
 	w.visitedSymbols[symbolId] = true
 	w.visitType(w.c.getTypeOfSymbol(symbol))
-	if symbol.Exports != nil {
-		for _, exported := range symbol.Exports {
+	if exports := symbol.Exports(); exports != nil {
+		for exported := range exports.Values() {
 			w.visitSymbol(exported)
 		}
 	}
-	for _, d := range symbol.Declarations {
+	for _, d := range symbol.Declarations() {
 		if d != nil && d.Type() != nil && d.Type().Kind == ast.KindTypeQuery {
 			query := d.Type().AsTypeQueryNode()
 			entity := w.c.GetResolvedSymbol(ast.GetFirstIdentifier(query.ExprName))

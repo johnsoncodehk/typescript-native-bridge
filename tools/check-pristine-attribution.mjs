@@ -45,14 +45,6 @@ const GO_MODULE = 'tsc';
 // against stock typescript.js + pristine tsgo, 2026-07-27.)
 const DUAL = [
 	{
-		key: 'getTypeFromTypeNodeWorker',
-		branch: 'repro/type-position-entity-reads-any',
-		file: 'internal/checker/zz_repro_type_position_entity_test.go',
-		pkg: './internal/checker/',
-		test: 'TestTypePositionEntityInIndexedAccess',
-		signature: /resolved to any/,
-	},
-	{
 		key: 'tsgo-tuple-base-type-target',
 		// No repro branch to point at: the case is committed at
 		// tools/pristine-attribution/<file> instead, which is what the
@@ -62,14 +54,6 @@ const DUAL = [
 		pkg: './internal/checker/',
 		test: 'TestEmptyTupleLiteralBaseTypes',
 		signature: /nil pointer dereference/,
-	},
-	{
-		key: 'tsgo-relater-recursion-identity',
-		branch: 'tools/pristine-attribution/zz_repro_very_deep_relations_test.go',
-		file: 'internal/checker/zz_repro_very_deep_relations_test.go',
-		pkg: './internal/checker/',
-		test: 'TestVeryDeepRelationsNoStackDepthError',
-		signature: /TS2321/,
 	},
 ];
 

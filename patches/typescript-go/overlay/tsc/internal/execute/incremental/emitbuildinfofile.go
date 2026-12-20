@@ -46,7 +46,7 @@ func (p *Program) MarkBuildInfoEmitPending() {
 func (p *Program) SeedSemanticDiagnostics(diagnosticsPerFile map[*ast.SourceFile][]*ast.Diagnostic) {
 	p.panicIfNoProgram("SeedSemanticDiagnostics")
 	for file, diagnostics := range diagnosticsPerFile {
-		p.snapshot.semanticDiagnosticsPerFile.Store(file.Path(), &DiagnosticsOrBuildInfoDiagnosticsWithFileName{diagnostics: diagnostics})
+		p.snapshot.semanticDiagnosticsPerFile.Store(file.PathKey(), &DiagnosticsOrBuildInfoDiagnosticsWithFileName{diagnostics: diagnostics})
 	}
 	if p.snapshot.semanticDiagnosticsPerFile.Size() == len(p.program.GetSourceFiles()) && p.snapshot.checkPending && !p.snapshot.options.NoCheck.IsTrue() {
 		p.snapshot.checkPending = false

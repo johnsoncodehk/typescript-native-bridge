@@ -51,24 +51,16 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.Path]time.T
 	return stale
 }
 
-// trackSpelling keeps the name a tracked path was looked up under when the
-// path is not that name — on a case-insensitive host the path is folded.
+// missingSpelling is the name a missing directory was first probed under.
 // LookupLocations answers names, not paths: the host watches them with
 // stock's directory rule, which takes the directory's name from them, and a
 // watch host matches the directories it was given as spelled (stock gives
-// the spelled name; a folded one is a directory no spelled event is under).
-// A path equal to its name costs nothing, so a case-sensitive host keeps no
-// entry for it.
-func (fs *sourceFS) trackSpelling(path tspath.Path, name string) {
-	if string(path) != name {
-		fs.spellings.LoadOrStore(path, name)
-	}
-}
-
-// spelling is the name path was first looked up under (trackSpelling).
-func (fs *sourceFS) spelling(path tspath.Path) string {
-	if name, ok := fs.spellings.Load(path); ok {
-		return name
+// the spelled name; on a case-insensitive host the path is folded, a
+// directory no spelled event is under). Seen files keep their names upstream
+// (sourceFS.seenFiles); missing directories are a set of paths there.
+func (fs *sourceFS) missingSpelling(path tspath.PathKey) string {
+	if name, ok := fs.missingSpellings.Load(path); ok {
+		return name.AsString()
 	}
 	return string(path)
 }

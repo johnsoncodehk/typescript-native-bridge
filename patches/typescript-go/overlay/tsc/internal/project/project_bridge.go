@@ -12,6 +12,8 @@ import (
 	"weak"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
@@ -36,7 +38,8 @@ type LookupLocations struct {
 // missing-directories stopgap), so every program of a chain of clones answers
 // from the same pair.
 type lookupSets struct {
-	seen, missing weak.Pointer[collections.SyncSet[tspath.Path]]
+	seen    weak.Pointer[collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]]
+	missing weak.Pointer[collections.SyncSet[tspath.PathKey]]
 }
 
 type lookupLocationsEntry struct {
@@ -68,14 +71,14 @@ func (p *Project) LookupLocations() *LookupLocations {
 		}
 	}
 	var files, missingDirectories []string
-	seen.Range(func(path tspath.Path) bool {
+	seen.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
 		if p.Program == nil || p.Program.GetSourceFileByPath(path) == nil {
-			files = append(files, p.host.sourceFS.spelling(path))
+			files = append(files, fileName.AsString())
 		}
 		return true
 	})
-	missing.Range(func(path tspath.Path) bool {
-		missingDirectories = append(missingDirectories, p.host.sourceFS.spelling(path))
+	missing.Range(func(path tspath.PathKey) bool {
+		missingDirectories = append(missingDirectories, p.host.sourceFS.missingSpelling(path))
 		return true
 	})
 	slices.Sort(files)
@@ -103,4 +106,26 @@ func newLookupLocations(files, missingDirectories []string) *LookupLocations {
 		Files:              files,
 		MissingDirectories: missingDirectories,
 	}
+}
+
+// apiOptionsWrapMemo keys a ParsedCommandLine.WithCompilerOptions result by
+// the exact (registry command line, client options) pointer pair it was
+// built from. Both pointers are stable while their sources are unchanged:
+// the registry reparses on tsconfig change, and HandleAPIRequest dedups the
+// client options by value.
+type apiOptionsWrapMemo struct {
+	source  *tsoptions.ParsedCommandLine
+	options *core.CompilerOptions
+	wrapped *tsoptions.ParsedCommandLine
+}
+
+// setAPIRootFiles replaces the API-added root file set and invalidates the
+// memoized augmented command line so the next program update rebuilds with the
+// new roots. Must be called within a dirty entry Change().
+func (p *Project) setAPIRootFiles(fileNames []tspath.RootedFilePath) {
+	p.apiRootFiles = fileNames
+	p.commandLineWithTypingsFiles = nil
+	p.commandLineWithTypingsFilesOnce = sync.Once{}
+	p.dirty = true
+	p.dirtyFilePath = ""
 }

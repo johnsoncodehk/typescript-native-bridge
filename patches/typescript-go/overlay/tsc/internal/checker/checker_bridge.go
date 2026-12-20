@@ -47,7 +47,7 @@ func (m *ResolvedPropertiesCache) storeIfShareable(key CacheHashKey, props []*as
 // per-checker valueSymbolLinks.
 func resolvedPropertiesShareable(props []*ast.Symbol) bool {
 	for _, prop := range props {
-		if prop.Flags&ast.SymbolFlagsTransient != 0 {
+		if prop.Flags()&ast.SymbolFlagsTransient != 0 {
 			return false
 		}
 	}
@@ -78,7 +78,7 @@ func (c *Checker) resolvedPropertiesProgramKey(t *Type) (CacheHashKey, bool) {
 		b.writeByte('|')
 	}
 	for _, current := range d.types {
-		if current.symbol == nil || current.symbol.Flags&ast.SymbolFlagsTransient != 0 {
+		if current.symbol == nil || current.symbol.Flags()&ast.SymbolFlagsTransient != 0 {
 			return CacheHashKey{}, false
 		}
 		// A constituent whose identity is not fully captured by its declaration
@@ -97,21 +97,49 @@ func (c *Checker) resolvedPropertiesProgramKey(t *Type) (CacheHashKey, bool) {
 func (c *Checker) computePropertiesOfUnionOrIntersectionType(t *Type, d *UnionOrIntersectionType) []*ast.Symbol {
 	var checked collections.Set[string]
 	props := []*ast.Symbol{}
-	for _, current := range d.types {
+	types := d.types
+	if t.flags&TypeFlagsUnion != 0 {
+		// Find the constituent type of the union with the fewest properties and no index signature. This type will be used
+		// as the representative for checking properties of the union, as all properties must be present in all constituent types.
+		var smallestType *Type
+		var smallestPropertyCount int
+		for _, current := range d.types {
+			if len(c.getIndexInfosOfType(current)) == 0 {
+				if count := c.getPropertyCountOfType(current); smallestType == nil || count < smallestPropertyCount {
+					smallestType = current
+					smallestPropertyCount = count
+					if count == 0 {
+						break
+					}
+				}
+			}
+		}
+		if smallestType != nil {
+			types = []*Type{smallestType}
+		}
+	}
+	for _, current := range types {
 		for _, prop := range c.getPropertiesOfType(current) {
-			if !checked.Has(prop.Name) {
-				checked.Add(prop.Name)
-				combinedProp := c.getPropertyOfUnionOrIntersectionType(t, prop.Name, t.flags&TypeFlagsIntersection != 0 /*skipObjectFunctionPropertyAugment*/)
+			if !checked.Has(prop.Name()) {
+				checked.Add(prop.Name())
+				combinedProp := c.getPropertyOfUnionOrIntersectionType(t, prop.Name(), t.flags&TypeFlagsIntersection != 0 /*skipObjectFunctionPropertyAugment*/)
 				if combinedProp != nil {
 					props = append(props, combinedProp)
 				}
 			}
 		}
-		// The properties of a union type are those that are present in all constituent types, so
-		// we only need to check the properties of the first type without index signature
-		if t.flags&TypeFlagsUnion != 0 && len(c.getIndexInfosOfType(current)) == 0 {
-			break
-		}
 	}
 	return props
+}
+
+// ThisType returns the polymorphic this-type of a class/interface or tuple
+// target (stock InterfaceType.thisType); nil for other type kinds. Gate on
+// the type kind (its data shape), not objectFlags: a reference re-created from a tuple's
+// objectFlags carries the Tuple flag while its data stays *TypeReference
+// (issues #69/#70), and stock keeps such references field-less.
+func (t *Type) ThisType() *Type {
+	if iface := t.AsInterfaceType(); iface != nil {
+		return iface.thisType
+	}
+	return nil
 }

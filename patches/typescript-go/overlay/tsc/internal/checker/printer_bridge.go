@@ -10,40 +10,10 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/printer"
 )
 
-func (c *Checker) TypeParameterToDeclaration(t *Type, enclosingDeclaration *ast.Node, flags nodebuilder.Flags) *ast.Node {
-	nodeBuilder, release := c.getNodeBuilder()
-	defer release()
-	return nodeBuilder.TypeParameterToDeclaration(t, enclosingDeclaration, flags, nodebuilder.InternalFlagsNone, nil)
-}
-
-func (c *Checker) SymbolToTypeParameterDeclarations(symbol *ast.Symbol, enclosingDeclaration *ast.Node, flags nodebuilder.Flags) []*ast.Node {
-	nodeBuilder, release := c.getNodeBuilder()
-	defer release()
-	return nodeBuilder.SymbolToTypeParameterDeclarations(symbol, enclosingDeclaration, flags, nodebuilder.InternalFlagsNone, nil)
-}
-
-func (c *Checker) SymbolToParameterDeclaration(symbol *ast.Symbol, enclosingDeclaration *ast.Node, flags nodebuilder.Flags) *ast.Node {
-	nodeBuilder, release := c.getNodeBuilder()
-	defer release()
-	return nodeBuilder.SymbolToParameterDeclaration(symbol, enclosingDeclaration, flags, nodebuilder.InternalFlagsNone, nil)
-}
-
-func (c *Checker) SymbolToExpression(symbol *ast.Symbol, meaning ast.SymbolFlags, enclosingDeclaration *ast.Node, flags nodebuilder.Flags, internalFlags nodebuilder.InternalFlags) *ast.Node {
-	nodeBuilder, release := c.getNodeBuilder()
-	defer release()
-	return nodeBuilder.SymbolToExpression(symbol, meaning, enclosingDeclaration, flags, internalFlags, nil)
-}
-
 func (c *Checker) SymbolToNode(symbol *ast.Symbol, meaning ast.SymbolFlags, enclosingDeclaration *ast.Node, flags nodebuilder.Flags, internalFlags nodebuilder.InternalFlags) *ast.Node {
 	nodeBuilder, release := c.getNodeBuilder()
 	defer release()
 	return nodeBuilder.SymbolToNode(symbol, meaning, enclosingDeclaration, flags, internalFlags, nil)
-}
-
-func (c *Checker) SymbolToEntityName(symbol *ast.Symbol, meaning ast.SymbolFlags, enclosingDeclaration *ast.Node, flags nodebuilder.Flags, internalFlags nodebuilder.InternalFlags) *ast.Node {
-	nodeBuilder, release := c.getNodeBuilder()
-	defer release()
-	return nodeBuilder.SymbolToEntityName(symbol, meaning, enclosingDeclaration, flags, internalFlags, nil)
 }
 
 // TypePredicateToTypePredicateNodeFromParts reconstructs a TypePredicate from
@@ -55,9 +25,9 @@ func (c *Checker) TypePredicateToTypePredicateNodeFromParts(kind TypePredicateKi
 	return nodeBuilder.TypePredicateToTypePredicateNode(pred, enclosingDeclaration, flags, nodebuilder.InternalFlagsNone, nil)
 }
 
-// IndexInfoToIndexSignatureDeclaration reconstructs IndexInfo from wire fields
+// IndexInfoToIndexSignatureDeclarationFromParts reconstructs IndexInfo from wire fields
 // (key/value/readonly/declaration; no IndexInfo handle) and builds the AST.
-func (c *Checker) IndexInfoToIndexSignatureDeclaration(keyType, valueType *Type, isReadonly bool, declaration, enclosingDeclaration *ast.Node, flags nodebuilder.Flags) *ast.Node {
+func (c *Checker) IndexInfoToIndexSignatureDeclarationFromParts(keyType, valueType *Type, isReadonly bool, declaration, enclosingDeclaration *ast.Node, flags nodebuilder.Flags) *ast.Node {
 	info := c.newIndexInfo(keyType, valueType, isReadonly, declaration, nil)
 	nodeBuilder, release := c.getNodeBuilder()
 	defer release()
@@ -104,11 +74,11 @@ func (c *Checker) WriteSignature(signature *Signature, enclosingDeclaration *ast
 	default:
 		sigOutput = ast.KindCallSignature
 	}
-	nodeBuilder, p, done := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: true})
+	nodeBuilder, p, done := c.symbolPrintingNodeBuilder(vc, printer.PrinterOptions{RemoveComments: true, OmitTrailingSemicolon: true})
 	defer done()
 	sig := nodeBuilder.SignatureToSignatureDeclaration(signature, sigOutput, enclosingDeclaration, toNodeBuilderFlags(flags)|nodebuilder.FlagsIgnoreErrors|nodebuilder.FlagsWriteTypeParametersInQualifiedName, nodebuilder.InternalFlagsNone, nil)
 	StockDisplayNameSymbols(sig, p.IdToSymbol)
-	p.Write(sig, sourceFileOfEnclosing(enclosingDeclaration), getTrailingSemicolonDeferringWriter(writer), nil)
+	p.Write(sig, sourceFileOfEnclosing(enclosingDeclaration), writer, nil)
 }
 
 func (c *Checker) WriteSymbol(symbol *ast.Symbol, enclosingDeclaration *ast.Node, meaning ast.SymbolFlags, flags SymbolFormatFlags, writer printer.EmitTextWriter) {
@@ -193,9 +163,15 @@ func StockDisplayNameSymbols(node *ast.Node, idToSymbol map[*ast.IdentifierNode]
 // Marker symbols of StockDisplayNameSymbols: a stock-shaped display-part
 // writer classifies a name written with one as that kind.
 var (
-	StockTextNameSymbol      = &ast.Symbol{Name: "__stockTextName"}
-	StockParameterNameSymbol = &ast.Symbol{Name: "__stockParameterName"}
+	StockTextNameSymbol      = newMarkerSymbol("__stockTextName")
+	StockParameterNameSymbol = newMarkerSymbol("__stockParameterName")
 )
+
+func newMarkerSymbol(name string) *ast.Symbol {
+	symbol := ast.NewSymbol()
+	symbol.SetName(name)
+	return symbol
+}
 
 // symbolPrintingNodeBuilder returns the checker's reused node builder (the
 // one typeToString takes, so its allocations and module specifier cache carry

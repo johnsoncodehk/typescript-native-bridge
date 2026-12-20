@@ -232,7 +232,7 @@ func (l *LanguageService) documentationCommentParts(c *checker.Checker, symbol *
 	}
 	var docs []string
 	seen := map[*ast.Node]bool{}
-	for _, decl := range symbol.Declarations {
+	for _, decl := range symbol.Declarations() {
 		if decl == nil || seen[decl] {
 			continue
 		}
@@ -262,7 +262,7 @@ func (l *LanguageService) jsDocTagPayloads(symbol *ast.Symbol) []JSDocTagPayload
 	}
 	var out []JSDocTagPayload
 	seen := map[*ast.Node]bool{}
-	for _, decl := range symbol.Declarations {
+	for _, decl := range symbol.Declarations() {
 		if decl == nil || seen[decl] {
 			continue
 		}
@@ -380,14 +380,14 @@ func (l *LanguageService) quickInfoDocumentation(c *checker.Checker, symbol *ast
 			return []DisplayPart{{Text: doc, Kind: "text"}}
 		}
 	}
-	if symbol != nil && symbol.Flags&ast.SymbolFlagsAlias != 0 {
+	if symbol != nil && symbol.Flags()&ast.SymbolFlagsAlias != 0 {
 		if aliased := c.GetAliasedSymbol(symbol); aliased != nil && aliased != c.GetUnknownSymbol() {
 			candidates := []*ast.Symbol{aliased}
-			if aliased.ExportSymbol != nil {
-				candidates = append(candidates, aliased.ExportSymbol)
+			if aliased.ExportSymbol() != nil {
+				candidates = append(candidates, aliased.ExportSymbol())
 			}
 			for _, candidate := range candidates {
-				decl := core.OrElse(candidate.ValueDeclaration, core.FirstOrNil(candidate.Declarations))
+				decl := core.OrElse(candidate.ValueDeclaration(), core.FirstOrNil(candidate.Declarations()))
 				if decl == nil {
 					continue
 				}
@@ -486,8 +486,8 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 // tags, else an alias takes its target's (tagsFromAlias).
 func (l *LanguageService) quickInfoTags(c *checker.Checker, symbol *ast.Symbol) []JSDocTagPayload {
 	tags := l.jsDocTagPayloads(symbol)
-	if len(tags) == 0 && symbol.Flags&ast.SymbolFlagsAlias != 0 {
-		if aliased := c.GetAliasedSymbol(symbol); aliased != symbol && aliased != c.GetUnknownSymbol() && len(aliased.Declarations) > 0 {
+	if len(tags) == 0 && symbol.Flags()&ast.SymbolFlagsAlias != 0 {
+		if aliased := c.GetAliasedSymbol(symbol); aliased != symbol && aliased != c.GetUnknownSymbol() && len(aliased.Declarations()) > 0 {
 			return l.jsDocTagPayloads(aliased)
 		}
 	}
@@ -620,8 +620,8 @@ func (l *LanguageService) definitionInfoForFAR(ctx context.Context, c *checker.C
 		}
 		var node *ast.Node
 		var declaration *ast.Node
-		if len(symbol.Declarations) > 0 {
-			declaration = symbol.Declarations[0]
+		if len(symbol.Declarations()) > 0 {
+			declaration = symbol.Declarations()[0]
 			node = core.OrElse(ast.GetNameOfDeclaration(declaration), declaration)
 		} else {
 			node = originalNode
@@ -866,7 +866,7 @@ func (l *LanguageService) GetDefinitionAndBoundSpanForAPI(ctx context.Context, f
 func (l *LanguageService) definitionInfosAt(ctx context.Context, c *checker.Checker, file *ast.SourceFile, node *ast.Node) []*DefinitionInfoPayload {
 	if node.Kind == ast.KindOverrideKeyword {
 		if sym := getSymbolForOverriddenMember(c, node); sym != nil {
-			return mapDecls(sym.Declarations, func(decl *ast.Node) *DefinitionInfoPayload {
+			return mapDecls(sym.Declarations(), func(decl *ast.Node) *DefinitionInfoPayload {
 				return l.createDefinitionInfo(c, decl, decl.Symbol(), node, nil, nil)
 			})
 		}
@@ -959,12 +959,12 @@ func definitionSymbolAt(c *checker.Checker, node *ast.Node) *ast.Symbol {
 	if symbol == nil {
 		return nil
 	}
-	if symbol.Flags&ast.SymbolFlagsClass != 0 && symbol.Flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsVariable) == 0 && node.Kind == ast.KindConstructorKeyword {
-		if constructor := symbol.Members[ast.InternalSymbolNameConstructor]; constructor != nil {
+	if symbol.Flags()&ast.SymbolFlagsClass != 0 && symbol.Flags()&(ast.SymbolFlagsFunction|ast.SymbolFlagsVariable) == 0 && node.Kind == ast.KindConstructorKeyword {
+		if constructor := symbol.Members()[ast.InternalSymbolNameConstructor]; constructor != nil {
 			symbol = constructor
 		}
 	}
-	if symbol.Flags&ast.SymbolFlagsAlias != 0 {
+	if symbol.Flags()&ast.SymbolFlagsAlias != 0 {
 		if resolved, ok := c.ResolveAlias(symbol); ok {
 			symbol = resolved
 		}
@@ -980,8 +980,8 @@ func (l *LanguageService) createDefinitionInfo(c *checker.Checker, declaration *
 	if symbol != nil {
 		name = c.SymbolToString(symbol)
 		kind = symbolKindString(c, symbol, node)
-		if symbol.Parent != nil {
-			containerName = c.SymbolToStringEx(symbol.Parent, node, ast.SymbolFlagsAll, checker.SymbolFormatFlagsAllowAnyNodeKind)
+		if symbol.Parent() != nil {
+			containerName = c.SymbolToStringEx(symbol.Parent(), node, ast.SymbolFlagsAll, checker.SymbolFormatFlagsAllowAnyNodeKind)
 		}
 	}
 	return l.createDefinitionInfoFromName(c, declaration, kind, name, strPtr(containerName), unverified, failedAliasResolution, core.TextRange{})
@@ -1131,16 +1131,16 @@ func returnTypeStockParts(candidate *checker.Signature, c *checker.Checker, encl
 // signatureHelpParameterForParam mirrors stock's createSignatureHelpParameterForParameter.
 func (l *LanguageService) signatureHelpParameterForParam(param *ast.Symbol, enclosing *ast.Node, sourceFile *ast.SourceFile, c *checker.Checker) *SignatureHelpParameterPayload {
 	payload := &SignatureHelpParameterPayload{
-		Name:         param.Name,
+		Name:         param.Name(),
 		DisplayParts: l.parameterDisplayParts(param, enclosing, sourceFile, c),
-		IsRest:       param.CheckFlags&ast.CheckFlagsRestParameter != 0,
+		IsRest:       param.CheckFlags()&ast.CheckFlagsRestParameter != 0,
 		// Stock asks checker.isOptionalParameter of the declaration: a
 		// declared `b?` is optional, a tuple element's `b?` (no parameter
 		// declaration) is not.
-		IsOptional: param.ValueDeclaration != nil && c.GetEmitResolver().IsOptionalParameter(param.ValueDeclaration),
+		IsOptional: param.ValueDeclaration() != nil && c.GetEmitResolver().IsOptionalParameter(param.ValueDeclaration()),
 	}
-	if param.ValueDeclaration != nil {
-		if doc := l.getDocumentationFromDeclaration(c, nil, param.ValueDeclaration, nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+	if param.ValueDeclaration() != nil {
+		if doc := l.getDocumentationFromDeclaration(c, nil, param.ValueDeclaration(), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 			payload.Documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 		}
 	}
@@ -1193,8 +1193,8 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 			for _, tp := range typeParameters {
 				param := &SignatureHelpParameterPayload{IsOptional: false, IsRest: false, Documentation: []DisplayPart{}}
 				if sym := tp.Symbol(); sym != nil {
-					param.Name = sym.Name
-					if doc := l.getDocumentationFromDeclaration(c, nil, core.FirstOrNil(sym.Declarations), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+					param.Name() = sym.Name()
+					if doc := l.getDocumentationFromDeclaration(c, nil, core.FirstOrNil(sym.Declarations()), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 						param.Documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 					}
 				}
@@ -1401,7 +1401,7 @@ func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.Sou
 		}
 		return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename this element."}
 	}
-	if len(symbol.Declarations) == 0 {
+	if len(symbol.Declarations()) == 0 {
 		return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename this element."}
 	}
 	if msg := l.renameBlockedReason(file, node, symbol, c, l.program); msg != nil {
@@ -1416,7 +1416,7 @@ func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.Sou
 			return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename a module via a global import."}
 		}
 		var moduleSourceFile *ast.SourceFile
-		for _, d := range symbol.Declarations {
+		for _, d := range symbol.Declarations() {
 			if ast.IsSourceFile(d) {
 				moduleSourceFile = d.AsSourceFile()
 				break
@@ -1437,7 +1437,7 @@ func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.Sou
 	}
 	fullDisplayName := specifierName
 	if fullDisplayName == "" {
-		fullDisplayName = c.GetFullyQualifiedName(symbol, nil)
+		fullDisplayName = c.GetFullyQualifiedName(symbol)
 	}
 	return &RenameInfoPayload{
 		CanRename:      true,

@@ -67,7 +67,7 @@ type FileIncludeReasonsForFileWire struct {
 	Reasons []*FileIncludeReasonWire `json:"reasons"`
 }
 
-// FileIncludeReasonsWire flattens includeProcessor.fileIncludeReasons.
+// FileIncludeReasonsWire flattens the program's fileIncludeReasons.
 // Synthetic import reasons (index < 0: importHelpers / jsx-runtime factories)
 // are dropped — their index does not address file.imports on the JS side
 // (stock appends synthetic literals to file.imports during program creation;
@@ -75,15 +75,15 @@ type FileIncludeReasonsForFileWire struct {
 // stock reason consumers (explainFiles, FAR getReferencesForNonModule) could
 // not locate them anyway.
 func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
-	out := make([]*FileIncludeReasonsForFileWire, 0, len(p.includeProcessor.fileIncludeReasons))
-	for path, reasons := range p.includeProcessor.fileIncludeReasons {
+	out := make([]*FileIncludeReasonsForFileWire, 0, len(p.fileIncludeReasons))
+	for path, reasons := range p.fileIncludeReasons {
 		entry := &FileIncludeReasonsForFileWire{File: string(path)}
 		for _, r := range reasons {
 			w := &FileIncludeReasonWire{}
 			switch r.kind {
 			case fileIncludeKindImport:
 				d := r.asReferencedFileData()
-				if d.synthetic != nil {
+				if d.synthetic != syntheticImportNone {
 					continue
 				}
 				w.Kind = wireFileIncludeKindImport
@@ -137,7 +137,10 @@ func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
 // creation but not found — the watch layer installs file watchers on these so
 // a later-created file invalidates the program (stock updateMissingFilePathsWatch).
 func (p *Program) MissingFilePaths() []string {
-	out := slices.Clone(p.missingFiles)
+	out := make([]string, 0, p.missingFiles.Len())
+	for path := range p.missingFiles.Keys() {
+		out = append(out, string(path))
+	}
 	slices.Sort(out)
 	return out
 }
@@ -153,7 +156,7 @@ func (p *Program) MissingFilePaths() []string {
 func (p *Program) AggregateUsesUriStyleNodeCoreModules() core.Tristate {
 	result := core.TSUnknown
 	for _, file := range p.files {
-		if file.IsDeclarationFile || p.sourceFilesFoundSearchingNodeModules.Has(file.Path()) {
+		if file.IsDeclarationFile || p.sourceFilesFoundSearchingNodeModules.Has(file.PathKey()) {
 			continue
 		}
 		switch file.UsesUriStyleNodeCoreModules {
@@ -166,16 +169,30 @@ func (p *Program) AggregateUsesUriStyleNodeCoreModules() core.Tristate {
 	return result
 }
 
-// ClassifiableNamesUnion is the union of every program file's binder-collected
-// classifiable names (stock Program.getClassifiableNames). Lib files live
-// outside p.files in tsgo but contribute to stock's set, so they are folded in
-// from filesByPath.
+// ClassifiableNamesUnion is stock's Program.getClassifiableNames: the names
+// stock's binder records for every declaration of a class, enum, type alias,
+// interface, type parameter, namespace or alias, and every named class
+// expression, over all program files. tsgo 7.1 no longer records them in its
+// binder, so they are read off the bound declarations. Lib files live outside
+// p.files in tsgo but contribute to stock's set, so they are folded in from
+// filesByPath.
 func (p *Program) ClassifiableNamesUnion() []string {
+	const classifiable = ast.SymbolFlagsClass | ast.SymbolFlagsEnum | ast.SymbolFlagsTypeAlias | ast.SymbolFlagsInterface | ast.SymbolFlagsTypeParameter | ast.SymbolFlagsModule | ast.SymbolFlagsAlias
 	var set collections.Set[string]
-	add := func(file *ast.SourceFile) {
-		for name := range file.ClassifiableNames.Keys() {
-			set.Add(name)
+	var visit func(node *ast.Node) bool
+	visit = func(node *ast.Node) bool {
+		if node.Kind == ast.KindClassExpression {
+			if name := node.Name(); name != nil {
+				set.Add(name.Text())
+			}
+		} else if symbol := node.Symbol(); symbol != nil && symbol.Flags()&classifiable != 0 && ast.IsDeclaration(node) {
+			set.Add(symbol.Name())
 		}
+		node.ForEachChild(visit)
+		return false
+	}
+	add := func(file *ast.SourceFile) {
+		file.AsNode().ForEachChild(visit)
 	}
 	for _, file := range p.files {
 		add(file)
@@ -246,13 +263,13 @@ func moduleResolutionWire(name string, mode core.ResolutionMode, r *module.Resol
 	if r == nil {
 		return w
 	}
-	w.ResolvedFileName = r.ResolvedFileName
-	w.OriginalPath = r.OriginalPath
+	w.ResolvedFileName = r.ResolvedFileName.AsString()
+	w.OriginalPath = r.OriginalPath.AsString()
 	w.Extension = r.Extension
 	w.IsExternalLibraryImport = r.IsExternalLibraryImport
 	w.PackageId = packageIdWire(r.PackageId)
 	w.ResolvedUsingTsExtension = r.ResolvedUsingTsExtension
-	w.AlternateResult = r.AlternateResult
+	w.AlternateResult = r.AlternateResult.AsString()
 	return w
 }
 
@@ -261,8 +278,8 @@ func typeRefResolutionWire(name string, mode core.ResolutionMode, r *module.Reso
 	if r == nil {
 		return w
 	}
-	w.ResolvedFileName = r.ResolvedFileName
-	w.OriginalPath = r.OriginalPath
+	w.ResolvedFileName = r.ResolvedFileName.AsString()
+	w.OriginalPath = r.OriginalPath.AsString()
 	w.Primary = r.Primary
 	w.IsExternalLibraryImport = r.IsExternalLibraryImport
 	w.PackageId = packageIdWire(r.PackageId)
@@ -331,4 +348,11 @@ func (p *Program) ResolutionsWire() *ResolutionsWire {
 	}
 	slices.Sort(wire.AutomaticTypeDirectiveNames)
 	return wire
+}
+
+// GetCompilerOptionsForFile answers the options a file is checked under: its
+// referenced project's when it is a project-reference source, else the
+// program's.
+func (p *Program) GetCompilerOptionsForFile(file ast.HasFileName) *core.CompilerOptions {
+	return p.projectReferenceFileMapper.getCompilerOptionsForFile(file)
 }
