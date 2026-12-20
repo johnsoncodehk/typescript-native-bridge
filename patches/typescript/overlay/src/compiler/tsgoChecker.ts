@@ -19,7 +19,7 @@
 import * as ts from "./_namespaces/ts.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
+import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall } from "./utilities.js";
@@ -874,15 +874,14 @@ function projectEpoch(configFilePath: string): number | undefined {
 // openProject entry sends them; forgetting to bridge a flag is impossible by
 // construction.
 //
-// tsgo numbers three compiler-option enums differently from the fork (the
-// remaining option enums — ModuleKind, ModuleResolutionKind, ScriptTarget —
-// are identical and pass through). Guarded by tools/check-enum-remap.mjs,
-// which diffs both enum sources and fails when these tables go stale:
-//   jsx (JsxEmit):                       fork React=2/ReactNative=3  ↔ tsgo ReactNative=2/React=3
+// tsgo numbers two compiler-option enums differently from the fork (the
+// remaining option enums — JsxEmit (renumbered to stock's in TypeScript 7.1),
+// ModuleKind, ModuleResolutionKind, ScriptTarget — are identical and pass
+// through). Guarded by tools/check-enum-remap.mjs, which diffs both enum
+// sources and fails when these tables go stale:
 //   newLine (NewLineKind):               fork CRLF=0/LF=1 (no None)  → tsgo None=0/CRLF=1/LF=2
 //   moduleDetection (ModuleDetectionKind): fork Legacy=1/Auto=2      ↔ tsgo Auto=1/Legacy=2
 const _wireOptionEnumRemap: Record<string, Record<number, number>> = {
-    jsx: { 2: 3, 3: 2 },
     newLine: { 0: 1, 1: 2 },
     moduleDetection: { 1: 2, 2: 1 },
 };
@@ -2949,7 +2948,7 @@ function patchSymbolProto(s: any): void {
 
     // Stock TransientSymbol carries `links.checkFlags`; getCheckFlags reads
     // it whenever SymbolFlags.Transient is set. tsgo symbols expose raw
-    // `checkFlags` (bit layout audited identical) but no `links` object, so
+    // `checkFlags` (tsgo's bit layout, remapped here) but no `links` object, so
     // a Transient-flagged tsgo symbol flowing into stock services
     // (find-all-refs fromRoot, SymbolDisplay getSymbolKind) would crash on
     // `links.checkFlags`. Satisfy the contract at the prototype.
@@ -2961,7 +2960,7 @@ function patchSymbolProto(s: any): void {
             get() {
                 if (this.__tnbLinks) return this.__tnbLinks;
                 const self = this;
-                const links: any = { checkFlags: this.checkFlags ?? 0 };
+                const links: any = { checkFlags: remapCheckFlags(this.checkFlags ?? 0) };
                 Object.defineProperty(links, "type", {
                     configurable: true,
                     enumerable: true,
@@ -3836,10 +3835,6 @@ function hydrateScopeSymbolParents(symbols: readonly any[]): void {
  * `createPropertyAccessExpression(enumExpr, symbolToString(member))` in
  * fixAddMissingMember does not become an illegal Identifier.
  */
-// CheckFlags.Late — late-bound symbol for a computed property with a dynamic
-// name. Identical bit (1<<12) in the fork and tsgo enums (ast/checkflags.go),
-// so the raw bridge `symbol.checkFlags` can be tested directly.
-const CHECKFLAGS_LATE_BIT = 1 << 12;
 
 // Stock getNameOfSymbolAsWritten (checker.ts:11293-11310): for a symbol whose
 // first named declaration has a ComputedPropertyName, the display name is the
@@ -3854,7 +3849,7 @@ function symbolDisplayNameWithComputedDecl(symbol: any, getHostSf?: (fileName: s
     const fallback = symbolDisplayNameOf(symbol);
     if (!fallback || !getHostSf) return fallback;
     const rawName = String(symbol?.escapedName ?? symbol?.name ?? "");
-    const lateLike = ((symbol?.checkFlags ?? 0) & CHECKFLAGS_LATE_BIT) !== 0 || rawName === "__computed";
+    const lateLike = (remapCheckFlags(symbol?.checkFlags ?? 0) & CheckFlags.Late) !== 0 || rawName === "__computed";
     let decls: readonly any[];
     try {
         decls = symbol?.declarations;
@@ -5204,21 +5199,22 @@ function canonicalSourceFilePath(filePath: string): string {
 //   • fork enums — the runtime enum objects on the `ts` namespace. The fork
 //     compiles with preserveConstEnums, so SyntaxKind/NodeFlags/ObjectFlags
 //     exist as name→value objects (the same objects Debug.format* reads);
-//   • tsgo enums — the native-preview generated enum modules (dist/enums/*).
+//   • tsgo enums — the client package's generated enum modules (enums/*).
 
-// Lazily-required tsgo enum objects (native-preview dist). Resolved from the
+// Lazily-required tsgo enum objects (the client package's enums/). Resolved from the
 // vendored copy under vendor/native-preview/.
-let _tsgoEnums: { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any } | undefined;
-function loadTsgoEnums(): { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any } {
+let _tsgoEnums: { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } | undefined;
+function loadTsgoEnums(): { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } {
     if (_tsgoEnums) return _tsgoEnums;
     const path = require("path") as typeof import("path");
-    const enumsDir = path.join(getNativePreviewDir(), "dist", "enums");
+    const enumsDir = path.join(getNativePreviewDir(), "enums");
     const load = (file: string, name: string) => require(path.join(enumsDir, file))[name];
     _tsgoEnums = {
         SyntaxKind: load("syntaxKind.js", "SyntaxKind"),
         NodeFlags: load("nodeFlags.js", "NodeFlags"),
         ObjectFlags: load("objectFlags.js", "ObjectFlags"),
         SignatureFlags: load("signatureFlags.js", "SignatureFlags"),
+        CheckFlags: load("checkFlags.js", "CheckFlags"),
     };
     return _tsgoEnums;
 }
@@ -5372,6 +5368,22 @@ function signatureFlagsPairs(): ReadonlyArray<readonly [number, number]> {
         _signatureFlagsPairs = buildFlagPairsByName(tsgo.SignatureFlags, (ts as any).SignatureFlags);
     }
     return _signatureFlagsPairs;
+}
+
+// CheckFlags: TypeScript 7.1 inserted ContainsWrite{Public,Protected,Private}
+// at bits 11-13 and shifted every later bit by three (Late, ReverseMapped,
+// Mapped, RestParameter, …), so a bridge symbol's raw checkFlags no longer
+// reads right against the fork's CheckFlags (stock getCheckFlags via links).
+let _checkFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
+const _checkFlagsRemapCache = new Map<number, number>();
+function remapCheckFlags(tsgoFlags: number): number {
+    if (!tsgoFlags) return 0;
+    const cached = _checkFlagsRemapCache.get(tsgoFlags);
+    if (cached !== undefined) return cached;
+    _checkFlagsPairs ??= buildFlagPairsByName(loadTsgoEnums().CheckFlags, (ts as any).CheckFlags);
+    const out = remapFlagsByPairs(tsgoFlags, _checkFlagsPairs);
+    _checkFlagsRemapCache.set(tsgoFlags, out);
+    return out;
 }
 
 function remapSignatureFlags(tsgoFlags: number): number {
