@@ -261,9 +261,14 @@ jobs:
         # the lookup locations are the names looked up, not folded paths
         # (zz_lookup_spelling_test.go; the bridge watches directories named
         # from them).
+        # TestHostFedContentOfDiskFileIsPlaced: a host-fed file that exists on
+        # disk (Volar's virtual TS for a .vue file) is placed in its configured
+        # project by the snapshot request that feeds it
+        # (tsc/internal/api/zz_hostfed_open_test.go).
         run: |
           go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling)' ./internal/project/
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
+          go test -count=1 -run '^TestHostFedContentOfDiskFileIsPlaced$' ./internal/api/
         working-directory: typescript-go/tsc
 
   volar-test:
