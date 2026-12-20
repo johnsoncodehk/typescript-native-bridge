@@ -114,8 +114,10 @@
  *       stderr tail), the walk continues, and the final VERDICT is FAIL.
  *       The stock side stays one child (stock field reads are plain JS).
  * Full-walk also gates RPC-method coverage mechanically: every method the
- * JS side can call (ARENA_METHODS in tsgoTransport.ts + the JSON-path
- * literals in tsgoChecker.ts, cross-checked against the Go surface in proto.go) must
+ * JS side can call (ARENA_METHODS in tsgoTransport.ts, the JSON-path
+ * literals in tsgoChecker.ts, and the RPCs the adapter reaches through the
+ * TypeScript 7.1 client's methods, cross-checked against the Go surface in
+ * proto.go + proto_bridge.go) must
  * have a COVERAGE entry (battery / field:<prop> / symbol-battery /
  * spec-battery / module-battery / exempt: <reason>) — a new RPC method
  * shipping unwalked turns the gate red.
@@ -1490,9 +1492,11 @@ function parentMain() {
 // ── RPC-method coverage gate (--full-walk) ─────────────────────────────────
 // A new RPC method must not ship unwalked: every method the JS side can call
 // needs a COVERAGE entry naming the battery that exercises it (or an exempt
-// reason). The two parse sources are the Go method set (proto.go constants)
-// and the JS-callable surface (ARENA_METHODS keys in tsgoTransport.ts + the
-// JSON-path literals in tsgoChecker.ts). Session lifecycle and IDE paths are exempt
+// reason). The parse sources are the Go method set (proto.go and
+// proto_bridge.go constants) and the JS-callable surface: ARENA_METHODS keys
+// in tsgoTransport.ts, the JSON-path literals in tsgoChecker.ts, and the RPCs
+// the adapter reaches through the built client (clientReachableMethods).
+// Session lifecycle and IDE paths are exempt
 // by the documented tradeoffs (AGENTS.md) — the gate's job is the decision
 // being explicit, not the walk covering the whole surface.
 const COVERAGE = new Map([
@@ -1635,29 +1639,186 @@ const COVERAGE = new Map([
 	['getEditsForRename', 'exempt: IDE path'],
 	['initialize', 'exempt: session lifecycle'],
 	['resolveCompletionItem', 'exempt: IDE completions path'],
+	// Reached through the TypeScript 7.1 client's methods (clientReachableMethods).
+	['signatureToString', 'battery'], // canonSig
+	['isTypeAssignableTo', 'relation-battery'],
+	['isArrayLikeType', 'relation-battery'],
+	['getTypeAtLocations', 'exempt: array form inside the client\'s getTypeAtLocation — the walk calls the single form'],
+	['getSymbolsAtLocations', 'exempt: array form inside the client\'s getSymbolAtLocation — the walk calls the single form'],
+	['getSymbolsAtPositions', 'exempt: array form of getSymbolAtPosition — position API, IDE sims'],
+	['getTypesOfSymbols', 'exempt: array form of getTypeOfSymbol — host-fast services path'],
+	['getApparentPropertiesOfType', 'exempt: the client\'s own Type.getApparentProperties fetch; the adapter answers Type.getApparentProperties through getAugmentedPropertiesOfType (battery)'],
+	['getCurrentLanguageServerSnapshot', 'exempt: session lifecycle'],
+	['updateSnapshot', 'exempt: session lifecycle'],
+	['release', 'exempt: session lifecycle'],
+	['disposeBuildOrchestrator', 'exempt: session lifecycle (tsc -b)'],
+	['releaseModuleResolver', 'exempt: session lifecycle'],
+	['getSourceFile', 'exempt: source-file transport, not a checker query — every witness that reads a file runs it'],
+	['getCachedSourceFile', 'exempt: source-file transport, not a checker query'],
+	['createSourceFile', 'exempt: source-file transport, not a checker query'],
+	['releaseSourceFile', 'exempt: source-file transport, not a checker query'],
+	['getSourceFileMetadata', 'exempt: source-file transport, not a checker query'],
+	['getFileIncludeReasons', 'exempt: program-info API — triage-program-info'],
+	['getMissingFilePaths', 'exempt: program-info API — triage-program-info'],
+	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
+	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],
+	['getDefaultResolutionModeForFile', 'exempt: program-info API'],
+	['getUsesUriStyleNodeCoreModules', 'exempt: program-info API (auto-import module specifiers)'],
+	['getProgramDiagnostics', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
+	['getDiagnosticsBatch', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
+	['getBuilderFileGraph', 'exempt: builder path — triage-incremental-emit, triage-build-info-version'],
+	['emitBuildInfo', 'exempt: builder path — triage-build-info-version, triage-exit-codes'],
+	['getLookupLocations', 'exempt: watch path — triage-external-edits (watchreuse, tsslookup)'],
+	['getModuleExportMap', 'exempt: auto-import path — IDE sims'],
+	['getModuleSpecifiersBatch', 'exempt: auto-import path — IDE sims'],
+	['getMemberInModuleExports', 'exempt: auto-import path'],
+	['getSymbolsInScopeDedup', 'exempt: completions path — triage-lazy-accessor-retry, IDE sims'],
+	['getRecursionIdentity', 'exempt: services helper'],
+	['getWellKnownSymbols', 'exempt: services helper'],
+	['resolveName', 'exempt: services helper — sim-nav/volar path'],
+	['getReferencesToSymbolInFile', 'exempt: IDE references path'],
+	['getSymbolOfDeclaration', 'exempt: services helper'],
+	['getSymbolOfExpando', 'exempt: services helper'],
+	['getSymbolsOfParameterPropertyDeclaration', 'exempt: services helper'],
+	['getShorthandAssignmentValueSymbol', 'exempt: services helper'],
+	['getTypeOnlyAliasDeclaration', 'exempt: services helper'],
+	['isSymbolAccessible', 'exempt: services helper (declaration emit, codefixes)'],
+	['isPropertyAccessible', 'exempt: completions path'],
+	['areValidPropertyAccesses', 'exempt: completions path'],
+	['areValidPropertyAccessesForCompletions', 'exempt: completions path'],
+	['getPropertiesForObjectExpression', 'exempt: completions path'],
+	['getAllPossiblePropertiesOfTypes', 'exempt: completions path'],
+	['getContextualTypeForArgument', 'exempt: contextual typing — sim-nav/volar path'],
+	['getContextualTypeForObjectLiteralElement', 'exempt: contextual typing — sim-nav/volar path'],
+	['getResolvedSignatureForSignatureHelp', 'exempt: IDE signature-help path'],
+	['getParameterIdentifierInfoAtPosition', 'exempt: inlay-hints path'],
+	['getMemberOverrideModifierStatus', 'exempt: codefix path'],
+	['getUnmatchedProperties', 'exempt: codefix path'],
+	['getSuggestedSymbolForNonexistentSymbol', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentModule', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentProperty', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentClassMember', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentJSXAttribute', 'exempt: JSX path — framework-checks'],
+	['getJsxNamespace', 'exempt: JSX path'],
+	['isTypeInvalidDueToUnionDiscriminant', 'exempt: completions path'],
+	['getConstantValue', 'exempt: services helper (enum member values)'],
+	['getIndexInfoOfType', 'exempt: services helper'],
+	['getIndexInfosOfType', 'exempt: services helper'],
+	['getIndexInfosAtLocation', 'exempt: services helper'],
+	['getIndexInfosOfIndexSymbol', 'exempt: services helper'],
+	['getNonOptionalType', 'exempt: services helper'],
+	['getNullableType', 'exempt: services helper'],
+	['getPrivateIdentifierPropertyOfType', 'exempt: services helper'],
+	['getTypeFromTypeNode', 'exempt: services helper'],
+	['getUnionType', 'exempt: type factory'],
+	['getWidenedType', 'exempt: services helper'],
+	['fillMissingTypeArguments', 'exempt: services helper'],
+	['createAnonymousTypeFromParts', 'exempt: type factory'],
+	['createSignatureFromParts', 'exempt: type factory'],
+	['createTransientSymbolWithType', 'exempt: type factory'],
+	['typeToTypeNode', 'exempt: node builder — codefix/declaration paths, sim-nav/volar'],
+	['signatureToSignatureDeclaration', 'exempt: node builder — codefix paths'],
+	['symbolToEntityName', 'exempt: node builder — codefix paths'],
+	['symbolToExpression', 'exempt: node builder — codefix paths'],
+	['symbolToNode', 'exempt: node builder — codefix paths'],
+	['symbolToParameterDeclaration', 'exempt: node builder — codefix paths'],
+	['symbolToTypeParameterDeclarations', 'exempt: node builder — codefix paths'],
+	['typeParameterToDeclaration', 'exempt: node builder — codefix paths'],
+	['typePredicateToTypePredicateNode', 'exempt: node builder — codefix paths'],
+	['indexInfoToIndexSignatureDeclaration', 'exempt: node builder — codefix paths'],
+	['writeType', 'exempt: display-parts path — quickinfo, IDE sims'],
+	['writeSymbol', 'exempt: display-parts path — quickinfo, IDE sims'],
+	['writeSignature', 'exempt: display-parts path — quickinfo, IDE sims'],
 ]);
 
-function coverageGate() {
+// What the adapter reaches through the TypeScript 7.1 client: most calls go
+// through the client's methods (vendor sync api.js), which name the RPC
+// inside. Reach = the RPC literals of every client member the adapter calls,
+// closed over the members those members call, plus the RPC names the adapter
+// passes to a member (`proj.request("quickinfo", …)`). Members are matched by
+// name, so a name two client classes share counts for both: the set
+// over-approximates and never drops a literal. Not counted: the facade
+// proxy's dynamic forward (any client Checker member by stock name) —
+// nothing in the source names those calls.
+function clientReachableMethods({ clientInfo, clientApi, adapterSrc }) {
+	const infoStart = clientInfo.indexOf('export interface APIMethodInfo {');
+	if (infoStart < 0) throw new Error('no APIMethodInfo in the client\'s proto.generated.d.ts');
+	const rpc = new Set([...clientInfo.slice(infoStart, clientInfo.indexOf('\n}', infoStart)).matchAll(/^    ([A-Za-z0-9]+): APIMethod</gm)].map(m => m[1]));
+	if (rpc.size === 0) throw new Error('parsed no RPC methods from APIMethodInfo');
+	const members = new Map();
+	let cur;
+	for (const line of clientApi.split('\n')) {
+		const head = /^    (?:static )?(?:async )?(?:get |set )?\*?([A-Za-z_$][\w$]*)\s*\(.*\{$/.exec(line);
+		if (head) {
+			cur = members.get(head[1]) ?? { rpc: new Set(), calls: new Set() };
+			members.set(head[1], cur);
+			continue;
+		}
+		if (/^    \}$/.test(line) || /^\}/.test(line)) {
+			cur = undefined;
+			continue;
+		}
+		const requested = [...line.matchAll(/apiRequest(?:Binary)?\(\s*"([A-Za-z0-9]+)"/g)];
+		if (!cur) {
+			// A request outside every member means the layout parse drifted.
+			if (requested.length) throw new Error(`client request outside a class member: ${line.trim()}`);
+			continue;
+		}
+		for (const m of line.matchAll(/"([A-Za-z0-9]+)"/g)) if (rpc.has(m[1])) cur.rpc.add(m[1]);
+		for (const m of line.matchAll(/\.([A-Za-z_$][\w$]*)\(/g)) cur.calls.add(m[1]);
+	}
+	const reach = new Set();
+	for (const m of adapterSrc.matchAll(/\.([A-Za-z_$][\w$]*)\(\s*"([A-Za-z0-9]+)"/g)) {
+		if (members.has(m[1]) && rpc.has(m[2])) reach.add(m[2]);
+	}
+	const stack = [...adapterSrc.matchAll(/\.([A-Za-z_$][\w$]*)\(/g)].map(m => m[1]).filter(n => members.has(n));
+	const seen = new Set();
+	while (stack.length) {
+		const name = stack.pop();
+		if (seen.has(name)) continue;
+		seen.add(name);
+		const member = members.get(name);
+		for (const r of member.rpc) reach.add(r);
+		for (const c of member.calls) if (members.has(c)) stack.push(c);
+	}
+	return reach;
+}
+
+function readCoverageSources() {
 	// Upstream's methods are in proto.go, the bridge's own in proto_bridge.go.
 	const apiDir = path.join(repoRoot, 'typescript-go', 'tsc', 'internal', 'api');
 	const goPath = path.join(apiDir, 'proto.go');
+	// The isolated tools copy (ci.yml witness job) symlinks lib/native/
+	// vendor/patches/bin but not the typescript-go submodule — the Go
+	// surface cross-check cannot run there.
+	const goSources = fs.existsSync(goPath) ? [goPath, path.join(apiDir, 'proto_bridge.go')].map(f => fs.readFileSync(f, 'utf8')) : null;
+	const compilerDir = path.join(repoRoot, 'patches', 'typescript', 'overlay', 'src', 'compiler');
+	const read = f => fs.readFileSync(path.join(compilerDir, f), 'utf8');
+	const clientDir = path.join(repoRoot, 'vendor', 'native-preview', 'dist', 'api');
+	return {
+		goSources,
+		tsSrc: read('tsgoChecker.ts'),
+		transportSrc: read('tsgoTransport.ts'),
+		backedSrc: read('tsgoBackedSourceFile.ts'),
+		clientInfo: fs.readFileSync(path.join(clientDir, 'proto.generated.d.ts'), 'utf8'),
+		clientApi: fs.readFileSync(path.join(clientDir, 'sync', 'api.js'), 'utf8'),
+	};
+}
+
+function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 	const goMethods = new Set();
 	const notes = [];
-	if (fs.existsSync(goPath)) {
-		for (const file of [goPath, path.join(apiDir, 'proto_bridge.go')]) {
-			for (const m of fs.readFileSync(file, 'utf8').matchAll(/Method[A-Za-z0-9]+[ \t]+Method = "([A-Za-z0-9]+)"/g)) goMethods.add(m[1]);
+	if (src.goSources) {
+		for (const text of src.goSources) {
+			for (const m of text.matchAll(/Method[A-Za-z0-9]+[ \t]+Method = "([A-Za-z0-9]+)"/g)) goMethods.add(m[1]);
 		}
 	} else {
-		// The isolated tools copy (ci.yml witness job) symlinks lib/native/
-		// vendor/patches/bin but not the typescript-go submodule — the Go
-		// surface cross-check cannot run there. Said, not silent: every hard
-		// FAIL below parses tsgoChecker.ts, which is present in both layouts.
+		// Said, not silent: every hard FAIL below parses the adapter and the
+		// built client, which are present in both layouts.
 		notes.push('go-surface cross-check skipped: typescript-go/tsc/internal/api/proto.go not present (isolated tools copy)');
 	}
 
-	const compilerDir = path.join(repoRoot, 'patches', 'typescript', 'overlay', 'src', 'compiler');
-	const tsSrc = fs.readFileSync(path.join(compilerDir, 'tsgoChecker.ts'), 'utf8');
-	const transportSrc = fs.readFileSync(path.join(compilerDir, 'tsgoTransport.ts'), 'utf8');
+	const { tsSrc, transportSrc } = src;
 	const arenaStart = transportSrc.indexOf('const ARENA_METHODS');
 	if (arenaStart < 0) throw new Error('no ARENA_METHODS table in tsgoTransport.ts');
 	const arenaBlock = transportSrc.slice(arenaStart, transportSrc.indexOf(']);', arenaStart));
@@ -1668,37 +1829,38 @@ function coverageGate() {
 	const jsonMethods = new Set();
 	for (const m of tsSrc.matchAll(/apiRequest\(\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
 	for (const m of tsSrc.matchAll(/tsgoLsApiRequest\([^,]+,\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
+	const clientMethods = clientReachableMethods({ ...src, adapterSrc: [tsSrc, transportSrc, src.backedSrc].join('\n') });
 
 	const nested = parseNestedTables();
 	const nestedProps = new Set(nested.map(([prop]) => prop));
 	const nestedFetch = new Map(nested.map(([prop, method]) => [method, prop]));
 
 	const errors = [];
-	const surface = new Set([...arenaMethods, ...jsonMethods]);
+	const surface = new Set([...arenaMethods, ...jsonMethods, ...clientMethods]);
 	if (goMethods.size > 0) {
 		for (const m of surface) {
 			if (!goMethods.has(m)) errors.push(`${m}: JS-callable but missing from the Go method set (proto.go) — the bridge could not dispatch it`);
 		}
 	}
 	for (const m of surface) {
-		if (!COVERAGE.has(m)) errors.push(`${m}: JS-callable method with no COVERAGE entry — walk it or exempt it`);
+		if (!coverage.has(m)) errors.push(`${m}: JS-callable method with no COVERAGE entry — walk it or exempt it`);
 	}
-	for (const m of COVERAGE.keys()) {
+	for (const m of coverage.keys()) {
 		if (!surface.has(m)) errors.push(`${m}: stale COVERAGE entry — method no longer JS-callable`);
 	}
 	for (const [method, prop] of nestedFetch) {
 		if (!surface.has(method)) errors.push(`field:${prop}: NESTED fetch method ${method} is not JS-callable`);
-		if (COVERAGE.get(method) !== `field:${prop}`) errors.push(`field:${prop}: COVERAGE must map ${method} → field:${prop} (NESTED tables are the single source of truth)`);
+		if (coverage.get(method) !== `field:${prop}`) errors.push(`field:${prop}: COVERAGE must map ${method} → field:${prop} (NESTED tables are the single source of truth)`);
 	}
 	for (const p of nestedProps) {
-		if (![...COVERAGE.values()].includes(`field:${p}`)) errors.push(`field:${p}: NESTED prop has no field: coverage entry — the closure must read every NESTED prop`);
+		if (![...coverage.values()].includes(`field:${p}`)) errors.push(`field:${p}: NESTED prop has no field: coverage entry — the closure must read every NESTED prop`);
 	}
-	for (const [m, v] of COVERAGE) {
+	for (const [m, v] of coverage) {
 		if (!/^(battery|symbol-battery|spec-battery|module-battery|relation-battery|field:[A-Za-z0-9]+|exempt: .+)$/.test(v)) errors.push(`${m}: bad COVERAGE value ${JSON.stringify(v)}`);
 	}
 	let exempt = 0;
-	for (const v of COVERAGE.values()) if (v.startsWith('exempt:')) exempt++;
-	const summary = `coverage: ${surface.size} JS-callable methods (${arenaMethods.size} arena + ${jsonMethods.size} json-path; ${goMethods.size} in the Go surface), ${COVERAGE.size} coverage entries (${exempt} exempt)${notes.length ? ` — ${notes[0]}` : ''}`;
+	for (const v of coverage.values()) if (v.startsWith('exempt:')) exempt++;
+	const summary = `coverage: ${surface.size} JS-callable methods (${arenaMethods.size} arena + ${jsonMethods.size} json-path + ${clientMethods.size} through the client; ${goMethods.size} in the Go surface), ${coverage.size} coverage entries (${exempt} exempt)${notes.length ? ` — ${notes[0]}` : ''}`;
 	return { errors, summary };
 }
 
@@ -1938,6 +2100,28 @@ function selfTest() {
 		{ f: [1, 2, 4], of: [1, 2] }, { f: [1, 2, 4], of: [1, 2] });
 	check('census: all expected bits on both sides pass with an N/M summary',
 		g.errors.length === 0 && g.summary === 'census: 3/3 type-flag bits, 2/2 object-flag bits, both sides');
+
+	// Coverage gate: the tree passes; a method reached only through the
+	// client fails it once its entry is gone, and so does a new client member
+	// the adapter calls whose RPC has no entry.
+	const covSrc = readCoverageSources();
+	let cov = coverageGate(covSrc);
+	check('coverage gate passes on the tree', cov.errors.length === 0, cov.errors.join('; '));
+	const withoutExportMap = new Map(COVERAGE);
+	withoutExportMap.delete('getModuleExportMap');
+	cov = coverageGate(covSrc, withoutExportMap);
+	check('coverage gate fails on a client-routed method without an entry',
+		cov.errors.length === 1 && cov.errors[0].startsWith('getModuleExportMap: JS-callable method with no COVERAGE entry'), cov.errors.join('; '));
+	const probe = {
+		...covSrc,
+		clientInfo: covSrc.clientInfo.replace('export interface APIMethodInfo {', 'export interface APIMethodInfo {\n    tnbUncoveredProbe: APIMethod<unknown, unknown>;'),
+		clientApi: `${covSrc.clientApi}\nclass Probe {\n    probeUncovered() {\n        return this.client.apiRequest("tnbUncoveredProbe", {});\n    }\n}\n`,
+		tsSrc: `${covSrc.tsSrc}\nproject.checker.probeUncovered();\n`,
+		goSources: null,
+	};
+	cov = coverageGate(probe);
+	check('coverage gate fails on a new client member the adapter calls without an entry',
+		cov.errors.length === 1 && cov.errors[0].startsWith('tnbUncoveredProbe: JS-callable method with no COVERAGE entry'), cov.errors.join('; '));
 
 	console.log(failed === 0 ? '\nSELF-TEST: PASS' : `\nSELF-TEST: FAIL (${failed} assertions)`);
 	process.exit(failed === 0 ? 0 : 1);
