@@ -34,9 +34,9 @@ type GetModuleSpecifiersBatchParams struct {
 
 // ModuleSpecifiersBatchEntry is one module's auto-import specifier candidates.
 type ModuleSpecifiersBatchEntry struct {
-	ModuleSymbol     SymbolID `json:"moduleSymbol"`
-	Kind             string   `json:"kind,omitempty"`
-	ModuleSpecifiers []string `json:"moduleSpecifiers"`
+	ModuleSymbol     *LightSymbolResponse `json:"moduleSymbol"`
+	Kind             string               `json:"kind,omitempty"`
+	ModuleSpecifiers []string             `json:"moduleSpecifiers"`
 }
 
 // ModuleSpecifiersBatchResponse is the batch auto-import specifier result.
@@ -79,6 +79,7 @@ func computeModuleSpecifiersBatch(
 	moduleSymbolIDs []SymbolID,
 	preferences modulespecifiers.UserPreferences,
 	sd *snapshotData,
+	canonicalProject project.Handle,
 ) (*ModuleSpecifiersBatchResponse, error) {
 	chk, done := program.GetTypeChecker(ctx)
 	defer done()
@@ -108,7 +109,7 @@ func computeModuleSpecifiersBatch(
 			true, /* forAutoImport */
 		)
 		resp.Results = append(resp.Results, &ModuleSpecifiersBatchEntry{
-			ModuleSymbol:     symID,
+			ModuleSymbol:     sd.newLightSymbolResponse(moduleSymbol, canonicalProject),
 			Kind:             resultKindWire(result.Kind),
 			ModuleSpecifiers: core.Map(result.Specifiers, func(s tspath.ModuleSpecifier) string { return string(s) }),
 		})

@@ -49,14 +49,16 @@ type OpenFileWithContent struct {
 	BaseVersion *int `json:"baseVersion,omitempty"`
 }
 
-// LightSymbolResponse is a symbol wire shape without declarations (cheap to serialize).
+// LightSymbolResponse is a symbol wire shape without declarations (cheap to
+// serialize). It carries the same owner a SymbolResponse would: the client
+// interns a symbol in its owner's table (a file-owned symbol in its source
+// file's), so a symbol first seen light and later in full is one object.
 type LightSymbolResponse struct {
-	Id         SymbolID       `json:"id"`
-	Project    project.Handle `json:"project,omitzero"`
-	Name       string         `json:"name"`
-	Flags      uint32         `json:"flags"`
-	CheckFlags uint32         `json:"checkFlags"`
-	Parent     SymbolID       `json:"parent,omitzero"`
+	Reference  SymbolReference         `json:"reference"`
+	Name       string                  `json:"name"`
+	Flags      uint32                  `json:"flags"`
+	CheckFlags uint32                  `json:"checkFlags"`
+	Parent     *CompactSymbolReference `json:"parent,omitempty"`
 }
 
 // GetBuilderFileGraphParams are parameters for the getBuilderFileGraph method,

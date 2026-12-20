@@ -452,7 +452,8 @@ func (a *arena) encodeSymbolResponse(r *SymbolResponse) {
 // symbol), name str @12, flags @16,
 // checkFlags @20, declarations (ptr,count) @24/28, valueDeclaration handle
 // @32, parent u64 @48, exportSymbol u64 @56, globalExports flags u32 @64
-// (bit0 = HasGlobalExports; bytes 68-71 stay pad).
+// (bit0 = HasGlobalExports), owner file descriptor str @68
+// (packSourceFileDescriptor; 0 = snapshot-owned).
 func (a *arena) encodeSymbolResponseAt(off int, r *SymbolResponse) {
 	a.u64(off+0, uint64(r.Reference.Id))
 	a.u32(off+8, arenaProjectHandle(r.Reference.Project))
@@ -479,6 +480,7 @@ func (a *arena) encodeSymbolResponseAt(off int, r *SymbolResponse) {
 		gxFlags = 1
 	}
 	a.u32(off+64, gxFlags)
+	a.u32(off+68, a.str(packSourceFileDescriptor(r.Reference.File)))
 }
 
 // encodeSignatureResponse writes a SignatureResponse record (signatureRecordSize bytes fixed).
@@ -728,9 +730,9 @@ func (a *arena) encodeDefinitionAndBoundSpanResponse(r *DefinitionAndBoundSpanRe
 
 const jsdocTagRecordSize = 8
 
-// ambientModuleRecordSize is the inner 40-byte AmbientModuleResponse record
-// (moduleName strId, pad, inline 32-byte light symbol).
-const ambientModuleRecordSize = 40
+// ambientModuleRecordSize is the inner AmbientModuleResponse record
+// (moduleName strId, pad, inline light symbol).
+const ambientModuleRecordSize = 8 + lightSymbolRecordSize
 
 // ambientModulesRecordSize is the outer 8-byte AmbientModulesResponse record
 // ({modules ptr, modules count}); same three-way mirror as symbolRecordSize.
@@ -751,20 +753,47 @@ func (a *arena) zeroSymbolRecord(off int) {
 	}
 }
 
-// encodeLightSymbol writes a LightSymbolResponse record (32 bytes fixed).
+// lightSymbolRecordSize is the fixed stride of an inline light symbol.
+const lightSymbolRecordSize = 40
+
+// encodeLightSymbol writes a LightSymbolResponse record (lightSymbolRecordSize
+// bytes): id u64 @0, project handle u32 @8 (0 = file-owned), name str @12,
+// flags @16, checkFlags @20, parent id u64 @24, owner file descriptor str @32
+// (packSourceFileDescriptor; 0 = snapshot-owned), parent's owner file node id
+// str @36 (0 = snapshot-owned or none).
 func (a *arena) encodeLightSymbol(off int, s *LightSymbolResponse) {
 	if s == nil {
-		for i := 0; i < 32; i += 4 {
+		for i := 0; i < lightSymbolRecordSize; i += 4 {
 			a.u32(off+i, 0)
 		}
 		return
 	}
-	a.u64(off+0, uint64(s.Id))
-	a.u32(off+8, arenaProjectHandle(s.Project))
+	a.u64(off+0, uint64(s.Reference.Id))
+	a.u32(off+8, arenaProjectHandle(s.Reference.Project))
 	a.u32(off+12, a.str(s.Name))
 	a.u32(off+16, s.Flags)
 	a.u32(off+20, s.CheckFlags)
-	a.u64(off+24, uint64(s.Parent))
+	a.u64(off+24, uint64(compactSymbolID(s.Parent)))
+	a.u32(off+32, a.str(packSourceFileDescriptor(s.Reference.File)))
+	a.u32(off+36, a.str(compactSymbolFile(s.Parent)))
+}
+
+// packSourceFileDescriptor joins a file owner's descriptor into one string
+// (nodeId, fileName, path, contentHash, parseOptionsKey, scriptKind, NUL
+// separated) so a binary record carries it in one interned string slot: every
+// symbol of one file shares the entry. "" for a snapshot-owned symbol.
+func packSourceFileDescriptor(d *SourceFileDescriptor) string {
+	if d == nil {
+		return ""
+	}
+	return d.NodeID + "\x00" + string(d.FileName) + "\x00" + string(d.Path) + "\x00" + d.ContentHash + "\x00" + d.ParseOptionsKey + "\x00" + strconv.Itoa(int(d.ScriptKind))
+}
+
+func compactSymbolFile(ref *CompactSymbolReference) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.File
 }
 
 // encodeAmbientModule writes an AmbientModuleResponse record (40 bytes:

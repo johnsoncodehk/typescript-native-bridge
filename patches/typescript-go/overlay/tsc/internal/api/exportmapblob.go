@@ -14,7 +14,7 @@ import "encoding/binary"
 //	modules: 48B head + optional 44B defaultExport + namedCount × 40B
 //	symbol:  u64 id | u32 name | u32 flags | u32 checkFlags | u64 parent | u32 project
 //	strings: strCount × (u32 len + bytes)
-const exportMapBlobVersion = 2
+const exportMapBlobVersion = 3
 
 type exportMapBlobWriter struct {
 	buf    []byte
@@ -39,9 +39,9 @@ func (w *exportMapBlobWriter) u32(v uint32) { w.buf = binary.LittleEndian.Append
 func (w *exportMapBlobWriter) u64(v uint64) { w.buf = binary.LittleEndian.AppendUint64(w.buf, v) }
 
 // symbol: u64 id | u32 name | u32 flags | u32 checkFlags | u64 parent | u32 project
-// (32B; absent fields are zero). project/parent keep the wire identical to the JSON
-// LightSymbolResponse — symbols materialized from the blob need a canonical
-// project for follow-up .exports/.parent lookups.
+// | u32 owner file descriptor (packSourceFileDescriptor) | u32 parent's file node id
+// (40B; absent fields are zero). The owner keeps the wire equal to the JSON
+// LightSymbolResponse: the client interns each symbol in its owner's table.
 func (w *exportMapBlobWriter) symbol(s *LightSymbolResponse) {
 	if s == nil {
 		w.u64(0)
@@ -50,14 +50,18 @@ func (w *exportMapBlobWriter) symbol(s *LightSymbolResponse) {
 		w.u32(0)
 		w.u64(0)
 		w.u32(0)
+		w.u32(0)
+		w.u32(0)
 		return
 	}
-	w.u64(uint64(s.Id))
+	w.u64(uint64(s.Reference.Id))
 	w.u32(w.strId(s.Name))
 	w.u32(s.Flags)
 	w.u32(s.CheckFlags)
-	w.u64(uint64(s.Parent))
-	w.u32(arenaProjectHandle(s.Project))
+	w.u64(uint64(compactSymbolID(s.Parent)))
+	w.u32(arenaProjectHandle(s.Reference.Project))
+	w.u32(w.strId(packSourceFileDescriptor(s.Reference.File)))
+	w.u32(w.strId(compactSymbolFile(s.Parent)))
 }
 
 func encodeModuleExportMapBlob(resp *ModuleExportMapResponse) []byte {

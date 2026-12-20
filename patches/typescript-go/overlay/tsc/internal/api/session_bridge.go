@@ -1770,24 +1770,30 @@ func (sd *snapshotData) seedFromSemanticDiagMemo(incrementalProgram *incremental
 	}
 }
 
-// newLightSymbolResponse registers a symbol and returns id/name/flags only (no declarations).
+// newLightSymbolResponse registers a symbol and returns its reference, name
+// and flags only (no declarations). Ownership is classified exactly as
+// newSymbolResponse does, and the symbol and its parent are registered on the
+// snapshot either way, so a bare id resolves there too.
 func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProject project.Handle) *LightSymbolResponse {
 	if symbol == nil {
 		return nil
 	}
 	id, project := sd.registerSymbol(symbol, canonicalProject)
-	resp := &LightSymbolResponse{
-		Id:         id,
-		Project:    project,
+	if parent := symbol.Parent(); parent != nil {
+		sd.registerSymbol(parent, canonicalProject)
+	}
+	reference := SymbolReference{Id: id, Kind: SymbolOwnerKindSnapshot, Snapshot: sd.handle, Project: project}
+	if file := symbolOwnerFile(symbol); file != nil {
+		descriptor := newSourceFileDescriptor(file)
+		reference = SymbolReference{Id: SymbolHandle(symbol), Kind: SymbolOwnerKindFile, File: &descriptor}
+	}
+	return &LightSymbolResponse{
+		Reference:  reference,
 		Name:       ast.EscapeSymbolName(symbol.Name()),
 		Flags:      uint32(symbol.Flags()),
 		CheckFlags: uint32(symbol.CheckFlags()),
+		Parent:     newSymbolReference(symbol.Parent()),
 	}
-	if symbol.Parent() != nil {
-		resp.Parent = SymbolHandle(symbol.Parent())
-		sd.registerSymbol(symbol.Parent(), canonicalProject)
-	}
-	return resp
 }
 
 // handleGetBuilderFileGraph returns builder-state metadata for every program
@@ -1964,6 +1970,8 @@ func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAm
 // (getDefaultLikeExportInfo + forEachExportAndPropertyOfModule +
 // isImportableSymbol). Memoized per program identity on the snapshot, served
 // as the self-contained binary codec on the binary transport.
+//
+// @gen-proto-result: SourceFileResponse
 func (s *Session) handleGetModuleExportMap(ctx context.Context, params *GetModuleExportMapParams) (any, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -1979,10 +1987,12 @@ func (s *Session) handleGetModuleExportMap(ctx context.Context, params *GetModul
 	if err != nil {
 		return nil, err
 	}
+	// The blob is the one wire form; a JSON transport carries it base64 like a
+	// source file, so both clients decode one codec.
 	if s.useBinaryResponses {
 		return RawBinary(entry.blob), nil
 	}
-	return entry.resp, nil
+	return &SourceFileResponse{Data: base64.StdEncoding.EncodeToString(entry.blob)}, nil
 }
 
 // handleGetModuleSpecifiersBatch resolves auto-import module specifiers for
@@ -2018,13 +2028,13 @@ func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *Ge
 		moduleSymbols = make([]SymbolID, 0, len(entry.resp.Modules))
 		for _, mod := range entry.resp.Modules {
 			if mod.ModuleSymbol != nil {
-				moduleSymbols = append(moduleSymbols, mod.ModuleSymbol.Id)
+				moduleSymbols = append(moduleSymbols, mod.ModuleSymbol.Reference.Id)
 			}
 		}
 	}
 
 	preferences := toModuleSpecifiersUserPreferences(params.Preferences)
-	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, moduleSymbols, preferences, sd)
+	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, moduleSymbols, preferences, sd, params.Project)
 }
 
 func resolutionModeResponse(mode core.ResolutionMode) *ResolutionModeResponse {
@@ -2197,24 +2207,24 @@ func (s *Session) handleRequiresAddingImplicitUndefined(ctx context.Context, par
 }
 
 // handleGetTypeOnlyAliasDeclaration returns the type-only alias declaration for a symbol.
-func (s *Session) handleGetTypeOnlyAliasDeclaration(ctx context.Context, params *CheckerSymbolParams) (any, error) {
+func (s *Session) handleGetTypeOnlyAliasDeclaration(ctx context.Context, params *CheckerSymbolParams) (NodeHandle, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer setup.done()
 
 	symbol, err := setup.resolveSymbolHandle(params.Symbol)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if symbol == nil {
-		return nil, nil
+		return "", nil
 	}
 
 	node := setup.checker.GetTypeOnlyAliasDeclaration(symbol)
 	if node == nil {
-		return nil, nil
+		return "", nil
 	}
 	return nodeHandleFrom(node), nil
 }
@@ -2443,6 +2453,8 @@ func (s *Session) encodeBuiltNode(node *ast.Node, what string) (any, error) {
 	}, nil
 }
 
+// @gen-proto-result: SourceFileResponse
+// @gen-proto-nullable
 func (s *Session) handleSymbolToNode(ctx context.Context, params *SymbolToNodeBuilderParams) (any, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
@@ -2465,6 +2477,8 @@ func (s *Session) handleSymbolToNode(ctx context.Context, params *SymbolToNodeBu
 	return s.encodeBuiltNode(node, "symbolToNode")
 }
 
+// @gen-proto-result: SourceFileResponse
+// @gen-proto-nullable
 func (s *Session) handleTypePredicateToTypePredicateNode(ctx context.Context, params *TypePredicateToTypePredicateNodeParams) (any, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
@@ -2812,7 +2826,7 @@ func (s *Session) handleCollectVisitedTypeParameters(ctx context.Context, params
 // handleGetIndexInfosAtLocation returns index infos applicable at a property-
 // access name (stock getIndexInfosAtLocation). Non-PA-name → null (undefined);
 // PA-name with no matches → empty array.
-func (s *Session) handleGetIndexInfosAtLocation(ctx context.Context, params *CheckerNodeParams) (any, error) {
+func (s *Session) handleGetIndexInfosAtLocation(ctx context.Context, params *CheckerNodeParams) ([]*IndexInfoResponse, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
 		return nil, err
