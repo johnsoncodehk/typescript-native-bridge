@@ -916,7 +916,9 @@ function internNameString(s: string): string {
 const _projectEpochByConfig = new Map<string, { epoch: number; optionsJson: string | undefined }>();
 let _projectEpochSeq = 0;
 function noteProjectEpochs(snapshot: TsgoSync.Snapshot): void {
-    // No change report (no live base): every project may have changed.
+    // No change report (no live base): every project may have changed. A
+    // dirty project (a change reached it, its program is not rebuilt until a
+    // request opens it) is not in the report either, and has changed.
     const changedProjects = snapshot.changes ? snapshot.changes.changedProjects ?? {} : undefined;
     for (const project of snapshot.getProjects()) {
         const cfg = project.configFileName;
@@ -929,7 +931,7 @@ function noteProjectEpochs(snapshot: TsgoSync.Snapshot): void {
         const key = canonicalSourceFilePath(cfg);
         const optionsJson = JSON.stringify(project.parsedCommandLine?.options);
         const prev = _projectEpochByConfig.get(key);
-        if (!prev || prev.optionsJson !== optionsJson || !changedProjects || project.id in changedProjects) {
+        if (!prev || prev.optionsJson !== optionsJson || !changedProjects || project.dirty || project.id in changedProjects) {
             _projectEpochByConfig.set(key, { epoch: ++_projectEpochSeq, optionsJson });
             _stubVersionInputsSeq++;
         }
