@@ -786,7 +786,7 @@ if (addType) {
 	const sigs = query('getSignaturesOfType', P({ type: addType.id, kind: 0 }));
 	if (sigs?.length) {
 		const sig = sigs[0];
-		query('getReturnTypeOfSignature', P({ signature: sig.id }));
+		query('getReturnTypeOfSignature', P({ objectId: sig.id }));
 		query('getParametersOfSignature', P({ objectId: sig.id }));
 	}
 }
@@ -809,7 +809,7 @@ if (mmType) query('getAliasTypeArgumentsOfType', P({ objectId: mmType.id }));
 if (modelType) {
 	query('getPropertiesOfType', P({ type: modelType.id }));
 	query('getSymbolOfType', P({ objectId: modelType.id }));
-	query('getApparentType', P({ type: modelType.id }));
+	query('getApparentType', P({ objectId: modelType.id }));
 	query('typeToString', P({ type: modelType.id }));
 	query('typeToString', P({ type: modelType.id, flags: 1, location: req(symModel.valueDeclaration) }), '(flags+location)');
 	query('isArrayType', P({ type: modelType.id }), '(false)');
@@ -835,11 +835,11 @@ if (numType) {
 	query('getRegularTypeOfType', P({ objectId: numType.id }));
 }
 if (strType) query('getBaseTypeOfLiteralType', P({ type: strType.id }), '("hello")');
-if (maybeType) query('getNonNullableType', P({ type: maybeType.id }));
+if (maybeType) query('getNonNullableType', P({ objectId: maybeType.id }));
 if (dType) {
 	query('getBaseTypes', P({ type: dType.id }));
 	query('getPropertiesOfType', P({ type: dType.id }), '(inherited members)');
-	query('getApparentType', P({ type: dType.id }));
+	query('getApparentType', P({ objectId: dType.id }));
 }
 if (genType) {
 	const sigs = query('getSignaturesOfType', P({ type: genType.id, kind: 0 }), '(generic)');
@@ -895,15 +895,15 @@ if (symCallResult) {
 	}
 }
 query('getBaseConstraintOfType', P({ type: litType.id }));
-query('getConstraintOfTypeParameter', P({ type: entityType.id }));
-query('getDefaultFromTypeParameter', P({ type: entityType.id }), '(no default)');
+query('getConstraintOfTypeParameter', P({ objectId: entityType.id }));
+query('getDefaultFromTypeParameter', P({ objectId: entityType.id }), '(no default)');
 query('getElementTypeOfArrayType', P({ type: tupType.id }), '(tuple)');
 query('getExactOptionalProperties', P({ type: modelType.id }));
 const symGetKey = query('getSymbolAtPosition', P({ file: aTs, position: pos('getKey<T') }), '(generic fn for indexed access)');
 if (symGetKey) {
 	const gkType = query('getTypeOfSymbol', P({ symbol: symGetKey.reference }));
 	const gkSigs = gkType && query('getSignaturesOfType', P({ type: gkType.id, kind: 0 }));
-	const gkRet = gkSigs?.length && query('getReturnTypeOfSignature', P({ signature: gkSigs[0].id }), '(T[K])');
+	const gkRet = gkSigs?.length && query('getReturnTypeOfSignature', P({ objectId: gkSigs[0].id }), '(T[K])');
 	if (gkRet) query('getIndexTypeOfType', P({ objectId: gkRet.id }), '(K)');
 }
 query('getWidenedLiteralType', P({ type: litType.id }));
@@ -950,7 +950,7 @@ if (addType) {
 	if (sigs?.length) {
 		const sig = sigs[0];
 		query('getRestTypeOfSignature', P({ signature: sig.id }), '(no rest)');
-		query('getTypeArgumentsForResolvedSignature', P({ signature: sig.id }), '(no type args)');
+		query('getTypeArgumentsForResolvedSignature', P({ objectId: sig.id }), '(no type args)');
 		query('getTargetOfSignature', P({ objectId: sig.id }), '(no target)');
 		query('getThisParameterOfSignature', P({ objectId: sig.id }), '(no this param)');
 		query('getTypeParametersOfSignature', P({ objectId: sig.id }), '(none)');
