@@ -2398,10 +2398,18 @@ index 5b6f19f839..1a07932db1 100644
  
  /**
 diff --git a/packages/typescript/src/api/node/node.generated.ts b/packages/typescript/src/api/node/node.generated.ts
-index 57b74942ce..2232fb026c 100644
+index 57b74942ce..fc01f76cfc 100644
 --- a/packages/typescript/src/api/node/node.generated.ts
 +++ b/packages/typescript/src/api/node/node.generated.ts
-@@ -244,7 +244,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -7,7 +7,6 @@ import {
+     getFirstToken,
+     getLastToken,
+     getTokenPosOfNode,
+-    isJSDoc,
+     type JSDoc,
+     type Modifier,
+     ModifierFlags,
+@@ -244,7 +243,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
      protected _sourceFile: SourceFileInfo;
      get id(): string {
@@ -2410,7 +2418,7 @@ index 57b74942ce..2232fb026c 100644
      }
  
      constructor(view: DataView, index: number, parent: RemoteNode, sourceFile: SourceFileInfo, offsetNodes: number) {
-@@ -253,7 +253,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -253,7 +252,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
  
      forEachChild<T>(visitNode: (node: Node) => T, visitList?: (list: NodeArray<Node>) => T): T | undefined {
@@ -2419,7 +2427,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.JSDocParameterTag:
                  return forEachChildOfJSDocParameterTag(this, visitNode, visitList);
              case SyntaxKind.JSDocPropertyTag:
-@@ -277,7 +277,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -277,7 +276,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
                          }
                      }
                  }
@@ -2428,7 +2436,7 @@ index 57b74942ce..2232fb026c 100644
                      const result = visitNode(child);
                      if (result) {
                          return result;
-@@ -290,7 +290,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -290,7 +289,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
  
      *childrenIter<TNext = void>(): Generator<Node, TNext | undefined, TNext> {
@@ -2437,7 +2445,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.JSDocParameterTag:
                  return yield* yieldEachChildOfJSDocParameterTag<TNext>(this);
              case SyntaxKind.JSDocPropertyTag:
-@@ -313,7 +313,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -313,7 +312,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
                          }
                      }
                  }
@@ -2446,7 +2454,18 @@ index 57b74942ce..2232fb026c 100644
                      const result = yield child;
                      if (result) {
                          return result;
-@@ -432,7 +432,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -333,8 +332,8 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+         let next = this.index + 1;
+         do {
+             const child = this.getOrCreateChildAtNodeIndex(next);
+-            if (!(child instanceof RemoteNodeList) && isJSDoc(child)) {
+-                (result ??= []).push(child);
++            if (!(child instanceof RemoteNodeList) && child._rawKind === SyntaxKind.JSDoc) {
++                (result ??= []).push(child as unknown as JSDoc);
+             }
+             next = child.next;
+         }
+@@ -432,7 +431,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
  
      private getNamedChild(propertyName: string): RemoteNode | RemoteNodeList | undefined {
@@ -2455,7 +2474,7 @@ index 57b74942ce..2232fb026c 100644
          const propertyNames = childProperties[kind];
          if (!propertyNames) {
              return undefined;
-@@ -494,7 +494,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -494,7 +493,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
          const result = [];
          result.push(`index: ${this.index}`);
          result.push(`byteIndex: ${this._byteIndex}`);
@@ -2464,7 +2483,7 @@ index 57b74942ce..2232fb026c 100644
          result.push(`pos: ${this.pos}`);
          result.push(`end: ${this.end}`);
          result.push(`next: ${this.next}`);
-@@ -506,7 +506,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -506,7 +505,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
          result.push(`dataType: ${dataType}`);
          if (this.dataType === NODE_DATA_TYPE_CHILDREN) {
              result.push(`childMask: ${this.childMask.toString(2).padStart(8, "0")}`);
@@ -2473,7 +2492,7 @@ index 57b74942ce..2232fb026c 100644
          }
          return result.join("\n");
      }
-@@ -570,21 +570,21 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -570,21 +569,21 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      // ═══ Generated SyntaxKind union property getters ═══
  
      get keyword(): SyntaxKind | undefined {
@@ -2498,7 +2517,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.PrefixUnaryExpression: {
                  const idx = (this.data >> 24) & 0x7;
                  if (idx === 1) return SyntaxKind.MinusToken;
-@@ -606,7 +606,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -606,7 +605,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
  
      get phaseModifier(): SyntaxKind | undefined {
@@ -2507,7 +2526,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.ImportClause: {
                  const idx = (this.data >> 24) & 0x3;
                  if (idx === 0) return undefined;
-@@ -616,7 +616,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -616,7 +615,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
  
      get token(): SyntaxKind | undefined {
@@ -2516,7 +2535,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.HeritageClause:
                  return (this.data >> 24) & 0x1 ? SyntaxKind.ImplementsKeyword : SyntaxKind.ExtendsKeyword;
              case SyntaxKind.ImportAttributes:
-@@ -625,7 +625,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -625,7 +624,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
  
      get templateFlags(): number | undefined {
@@ -2525,7 +2544,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.TemplateHead:
              case SyntaxKind.TemplateMiddle:
              case SyntaxKind.TemplateTail:
-@@ -635,7 +635,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -635,7 +634,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      }
  
      get tokenFlags(): number {
@@ -2534,7 +2553,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.StringLiteral:
              case SyntaxKind.NumericLiteral:
              case SyntaxKind.BigIntLiteral:
-@@ -941,7 +941,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -941,7 +940,7 @@ export class RemoteNode extends RemoteNodeBase implements Node {
      // ═══ Generated string property getters ═══
  
      get text(): string | undefined {
@@ -2543,7 +2562,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.Identifier:
              case SyntaxKind.PrivateIdentifier:
              case SyntaxKind.JsxText:
-@@ -968,8 +968,27 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -968,8 +967,27 @@ export class RemoteNode extends RemoteNodeBase implements Node {
          }
      }
  
@@ -2572,7 +2591,7 @@ index 57b74942ce..2232fb026c 100644
              case SyntaxKind.TemplateHead:
              case SyntaxKind.TemplateMiddle:
              case SyntaxKind.TemplateTail:
-@@ -991,12 +1010,19 @@ export class RemoteNode extends RemoteNodeBase implements Node {
+@@ -991,12 +1009,19 @@ export class RemoteNode extends RemoteNodeBase implements Node {
          return this.view.getUint32(this._byteIndex + NODE_OFFSET_FLAGS, true);
      }
  
