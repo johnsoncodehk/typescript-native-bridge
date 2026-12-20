@@ -20,7 +20,6 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { libOnlyGlobalNames } from './lib-location.mjs';
 import { resolveVolarRoot } from './volar-root.mjs';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
@@ -555,25 +554,11 @@ const KNOWN_DIVERGENCES = new Map([
 		[19, 'T-PARSE: tsgo parser error recovery in broken JSDoc (1161 vs stock 1003; pristine tsgo reference)'],
 ]);
 
-// TypeScript 7.1.2's lib text declares globals stock 6.0.3's does not
-// (lib-location.mjs); a completion list that offers globals (any but a
-// member list) offers them on TNB's side only. A scope name that collides with
-// one is dropped from TNB's side only too, which fails, never passes.
-const libOnlyGlobals = libOnlyGlobalNames(path.dirname(tnbPath), path.dirname(stockPath));
-function withoutLibOnlyGlobals(id, result) {
-	const body = result?.cmd === 'ci' ? result.normalized?.body : undefined;
-	if (!body || body.isMemberCompletion) return result;
-	const dropped = body.entries.filter((e) => libOnlyGlobals.has(e.name)).map((e) => e.name);
-	if (!dropped.length) return result;
-	console.log(`LIB id=${id}: TNB-only lib globals of TypeScript 7.1.2 dropped (${dropped.length}): ${dropped.join(' ')}`);
-	return { ...result, normalized: { ...result.normalized, body: { ...body, entries: body.entries.filter((e) => !libOnlyGlobals.has(e.name)) } } };
-}
-
 let matched = 0, known = 0, stale = 0;
 const diffs = [];
 const seenKnown = new Set();
 for (const mk of allMarkers) {
-	const a = withoutLibOnlyGlobals(mk.id, tnb[mk.id]);
+	const a = tnb[mk.id];
 	const b = stock[mk.id];
 	if (deepEqual(a, b)) {
 		if (KNOWN_DIVERGENCES.has(mk.id)) {

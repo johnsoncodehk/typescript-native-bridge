@@ -17,14 +17,18 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stockWithTnbLibs } from './stock-with-tnb-libs.mjs';
 import { resolveVolarRoot } from './volar-root.mjs';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
 const toolsDir = path.dirname(fileURLToPath(import.meta.url));
 
 const volarRoot = resolveVolarRoot();
-const stockPath = process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/lib/tsserver.js';
+
 const tnbPath = path.join(volarRoot, 'node_modules/typescript/lib/tsserver.js');
+// Stock over the lib files of the TNB under test (stock-with-tnb-libs.mjs): a
+// lib-text difference is not a navigation divergence.
+const stockPath = stockWithTnbLibs(process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/lib/tsserver.js', path.dirname(fs.realpathSync(tnbPath)));
 const pluginProbe = path.join(volarRoot, 'packages/language-server');
 const testWorkspacePath = path.join(volarRoot, 'test-workspace');
 // Compare keys use test-workspace-relative paths so committed baselines stay

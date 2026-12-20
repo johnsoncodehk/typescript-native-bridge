@@ -7,7 +7,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isLibFile, libLineKey } from './lib-location.mjs';
 import { resolveVolarRoot } from './volar-root.mjs';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
@@ -40,8 +39,7 @@ function norm(k) {
 	else if (file.includes('/node_modules/')) {
 		const j = file.lastIndexOf('/node_modules/');
 		file = 'NM:' + file.slice(j + '/node_modules/'.length).replace(/^\.pnpm\/[^/]+\/node_modules\//, '');
-	} else if (isLibFile(file)) return `LIB:${libLineKey(file, Number(l))}|${o}`;
-	else file = 'ABS:' + file.split('/').slice(-2).join('/');
+	} else file = 'ABS:' + file.split('/').slice(-2).join('/');
 	return `${file}|${l}|${o}`;
 }
 
