@@ -7,7 +7,10 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/json"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/testutil/projecttestutil"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/vfstest"
 	"gotest.tools/v3/assert"
 )
 
@@ -50,5 +53,43 @@ func TestHostFedContentOfDiskFileIsPlaced(t *testing.T) {
 	assert.Equal(t, string(project.ConfigFileName()), configFileName)
 	sf := project.GetProgram().GetSourceFile(vueFileName)
 	assert.Assert(t, sf != nil, "the configured program does not contain the .vue file")
+	assert.Equal(t, sf.Text(), fed)
+}
+
+// A host-fed file under no tsconfig (Volar's win32 drive-letter overlay) goes
+// to the inferred project like a didOpen'ed file; that it is "supported in an
+// inferred project" does not mean it is in one.
+func TestHostFedContentWithoutConfigIsInferred(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const configFileName = "/home/projects/w/tsconfig.json"
+	const fileName = "D:/tnb-win-drive/component.ts"
+	files := map[string]any{
+		configFileName: `{ "compilerOptions": { "noEmit": true }, "include": ["**/*"] }`,
+	}
+	// A case-sensitive host (Linux), where the drive letter's spelling is kept.
+	init, _ := projecttestutil.GetSessionInitOptions(files, nil, nil)
+	init.FS = bundled.WrapFS(vfstest.FromMap(files, tspath.CaseSensitive))
+	projectSession := project.NewSession(init)
+	defer projectSession.Close()
+	session := NewLSPSession(projectSession, nil)
+	defer session.Close()
+
+	const fed = "export const Foo = 1;\n"
+	payload := `{"changes":{"openProjects":["` + configFileName + `"]},` +
+		`"openFilesWithContent":[{"fileName":"` + fileName + `","content":"export const Foo = 1;\n","scriptKind":3}]}`
+	parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(payload))
+	assert.NilError(t, err)
+	_, err = session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
+	assert.NilError(t, err)
+
+	uri := lsconv.FileNameToDocumentURI(fileName)
+	project := projectSession.Snapshot().GetDefaultProject(uri)
+	assert.Assert(t, project != nil, "the host-fed file has no default project")
+	// Filed under the URI's spelling of the name (drive letter in lower case).
+	sf := project.GetProgram().GetSourceFile(uri.FileName())
+	assert.Assert(t, sf != nil, "the default program does not contain the host-fed file")
 	assert.Equal(t, sf.Text(), fed)
 }

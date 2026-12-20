@@ -1588,9 +1588,12 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 
 	var openChanges []project.FileChange
 	for _, f := range changes.OpenFilesWithContent {
-		fileName := tspath.ToRootedFilePath(f.FileName, s.currentDirectory())
+		// The overlay is filed under its URI's file name, and a URI spells a
+		// drive letter in lower case: key the request by that same name, or on a
+		// case-sensitive host "D:/x.ts" is opened while the overlay is "d:/x.ts".
+		uri := lsconv.FileNameToDocumentURI(tspath.ToRootedFilePath(f.FileName, s.currentDirectory()))
+		fileName := uri.FileName()
 		path := s.pathKey(fileName)
-		uri := lsconv.FileNameToDocumentURI(fileName)
 		languageKind, err := scriptKindToLanguageKind(f.FileName, f.ScriptKind)
 		if err != nil {
 			return err
