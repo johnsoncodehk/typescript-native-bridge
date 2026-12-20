@@ -24,11 +24,14 @@ func (s *Session) OverlayContent(path tspath.PathKey) (string, bool) {
 }
 
 func (s *Session) SetAPIExtraFileExtensions(extras []tsoptions.FileExtensionInfo) {
-	s.apiExtraFileExtensions = extras
+	s.apiExtraFileExtensions.Store(&extras)
 }
 
-func (s *Session) APIExtraFileExtensions() []tsoptions.FileExtensionInfo {
-	return s.apiExtraFileExtensions
+func (h *SnapshotHost) APIExtraFileExtensions() []tsoptions.FileExtensionInfo {
+	if extras := h.apiExtraFileExtensions.Load(); extras != nil {
+		return *extras
+	}
+	return nil
 }
 
 // EnqueueOpenFiles adds open-file overlays to the pending changes queue

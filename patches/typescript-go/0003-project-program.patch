@@ -932,7 +932,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..0989023302 100644
+index e51e9c79c8..086b11ec2b 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -943,10 +943,22 @@ index e51e9c79c8..0989023302 100644
  	"github.com/microsoft/TypeScript/tsc/internal/collections"
  	"github.com/microsoft/TypeScript/tsc/internal/contentmapper"
  	"github.com/microsoft/TypeScript/tsc/internal/core"
-@@ -347,6 +348,17 @@ type APISnapshotRequest struct {
- 	CloseProjects       *collections.Set[tspath.PathKey]
- 	OpenFiles           map[tspath.PathKey]tspath.RootedFilePath
- 	CloseFiles          *collections.Set[tspath.PathKey]
+@@ -341,12 +342,23 @@ type APIReconfigureProgramRequest struct {
+ }
+ 
+ type APISnapshotRequest struct {
+-	UserPreferences     *lsutil.UserPreferences
+-	PrepareAutoImports  lsproto.DocumentUri
+-	OpenProjects        *collections.Set[tspath.RootedFilePath]
+-	CloseProjects       *collections.Set[tspath.PathKey]
+-	OpenFiles           map[tspath.PathKey]tspath.RootedFilePath
+-	CloseFiles          *collections.Set[tspath.PathKey]
++	UserPreferences    *lsutil.UserPreferences
++	PrepareAutoImports lsproto.DocumentUri
++	OpenProjects       *collections.Set[tspath.RootedFilePath]
++	CloseProjects      *collections.Set[tspath.PathKey]
++	OpenFiles          map[tspath.PathKey]tspath.RootedFilePath
++	CloseFiles         *collections.Set[tspath.PathKey]
 +	// AdditionalFiles maps an opened project's config file name to extra files
 +	// to add as program roots (host-computed roots the tsconfig expansion
 +	// misses — e.g. LanguageService getScriptFileNames shim d.ts). Applied
@@ -957,7 +969,7 @@ index e51e9c79c8..0989023302 100644
 +	// replace the project's disk-parsed options; file expansion still comes
 +	// from the disk config. Fork-added: CLI-only flags never reach the on-disk
 +	// tsconfig, so the disk parse alone diverges from the client's program.
-+	ProjectOptions map[tspath.RootedFilePath]*core.CompilerOptions
++	ProjectOptions      map[tspath.RootedFilePath]*core.CompilerOptions
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
@@ -993,7 +1005,7 @@ index e51e9c79c8..0989023302 100644
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
-+		store.apiExtraFileExtensions,
++		store.APIExtraFileExtensions(),
  		store.parseCache,
  		store.contentMappedParseCache,
  		store.extendedConfigCache,
@@ -1009,7 +1021,7 @@ index e51e9c79c8..0989023302 100644
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanFileCache {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..602a926842 100644
+index 6553749c90..7cc4e5de38 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -789,17 +789,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
@@ -1038,16 +1050,20 @@ index 6553749c90..602a926842 100644
  			}
  			s.deleteCacheEntry(entry)
  		}
-@@ -827,6 +831,9 @@ type sourceFS struct {
+@@ -827,8 +831,11 @@ type sourceFS struct {
  	tracking           bool
  	missingDirectories *collections.SyncSet[tspath.PathKey]
  	seenFiles          *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]
+-	source             FileSource
+-	caseSensitivity    tspath.CaseSensitivity
 +	// missingSpellings keeps the name a missing directory was probed under
 +	// (snapshotfs_bridge.go).
 +	missingSpellings *collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]
- 	source             FileSource
- 	caseSensitivity    tspath.CaseSensitivity
++	source           FileSource
++	caseSensitivity  tspath.CaseSensitivity
  }
+ 
+ func newSourceFS(tracking bool, source FileSource) *sourceFS {
 @@ -840,6 +847,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
@@ -1068,7 +1084,7 @@ index 6553749c90..602a926842 100644
  	return exists
  }
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..a969f582e8 100644
+index 7ca6e02444..309ace0813 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -5,6 +5,7 @@ import (
@@ -1087,14 +1103,17 @@ index 7ca6e02444..a969f582e8 100644
  	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
-@@ -29,6 +31,17 @@ type SnapshotHost struct {
+@@ -29,6 +31,20 @@ type SnapshotHost struct {
  	contentMapperHost       contentmapper.Host
  
  	snapshotID atomic.Uint64
 +
 +	// Host-provided extra file extensions (vue-tsc / Volar). Applied when
-+	// parsing tsconfigs for API snapshots.
-+	apiExtraFileExtensions []tsoptions.FileExtensionInfo
++	// parsing tsconfigs for API snapshots. Atomic: an API request sets it
++	// under the API session's lock, while snapshot clones read it under
++	// snapshotUpdateMu — including the scheduled-update and idle-clean timer
++	// goroutines, which run beside API requests.
++	apiExtraFileExtensions atomic.Pointer[[]tsoptions.FileExtensionInfo]
 +	// diskContentMtimes records the last-validated mtime per cached disk file
 +	// for the snapshot-build staleness probe: a disk write that produces no
 +	// host event (plain fs write from a CLI tool or an editor outside the
