@@ -237,7 +237,7 @@ index 25439d5be1..4647b31a1d 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..a2a44cd632 100644
+index 04c8946d53..4f07ee2245 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -595,21 +595,18 @@ index 04c8946d53..a2a44cd632 100644
  
  	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
  		return d.File() == nil
-@@ -6174,10 +6321,17 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6174,10 +6321,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
 -		langSvc, setupErr := s.setupLanguageService(snapshot, program, params.Project, sourceFile.FileName().AsString())
 -		if setupErr != nil {
 -			return nil, setupErr
--		}
 +		proj := snapshot.ProjectCollection.GetProjectByHandle(params.Project)
 +		if proj == nil {
 +			return nil, fmt.Errorf("%w: project %d not found", ErrClientError, params.Project)
-+		}
-+		// Always wrap the snapshot host: mergeCompletionsPreferences normalizes
-+		// the unset includeCompletionsForModuleExports tri-state to stock's off
-+		// default, and per-request tri-states override it when present.
+ 		}
++		// Per-request tri-states override the snapshot's preferences when present.
 +		langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{
 +			Host:  snapshot,
 +			prefs: mergeCompletionsPreferences(snapshot.GetPreferences(sourceFile.FileName().AsString()), params.Preferences),
@@ -617,7 +614,7 @@ index 04c8946d53..a2a44cd632 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6217,33 +6371,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6217,33 +6369,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil || result == nil {
  		return nil, err
  	}
@@ -653,3 +650,54 @@ index 04c8946d53..a2a44cd632 100644
  }
  
  // handleGetReferencedSymbolsForNode returns node handles for all references found at a node.
+diff --git a/tsc/internal/api/session_snapshot_filesystem_changes_test.go b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
+index 66796fe730..f43082cc9c 100644
+--- a/tsc/internal/api/session_snapshot_filesystem_changes_test.go
++++ b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
+@@ -295,6 +295,17 @@ func TestSnapshotFileSystemGeneratedFilesAreRelativeToTarget(t *testing.T) {
+ 			assert.Equal(t, len(proj.GetProgram().SourceFiles()), count+1)
+ 			assert.Equal(t, proj.GetProgram().GetSourceFile("/index.ts").Text(), "export const value = 3;")
+ 			assert.Assert(t, snapshot.ProjectCollection.GetProject(project.ID("/other/tsconfig.json")).GetProgram() == unrelated)
++			// The bridge's AddedFiles: the generated files are new to the
++			// program when the target did not have them.
++			var expectedAdded []tspath.PathKey
++			if !targetHasGeneratedFiles {
++				for i := range count {
++					expectedAdded = append(expectedAdded, tspath.PathKey(fmt.Sprintf("/file%d.ngtypecheck.ts", i)))
++				}
++			}
++			projectChanges := rebased.Changes.ChangedProjects["/tsconfig.json"]
++			assert.DeepEqual(t, projectChanges.AddedFiles, expectedAdded, cmpopts.SortSlices(func(a, b tspath.PathKey) bool { return a < b }))
++			projectChanges.AddedFiles = nil
+ 			assert.DeepEqual(t, rebased.Changes, &SnapshotChanges{
+ 				ChangedProjects: map[project.ID]*ProjectFileChanges{
+ 					"/tsconfig.json": {ChangedFiles: []tspath.PathKey{"/index.ts"}},
+diff --git a/tsc/internal/api/session_symbolresponse_test.go b/tsc/internal/api/session_symbolresponse_test.go
+index 13b67efa54..1746a58214 100644
+--- a/tsc/internal/api/session_symbolresponse_test.go
++++ b/tsc/internal/api/session_symbolresponse_test.go
+@@ -45,15 +45,20 @@ func TestFileSymbolResponseSerializesDescriptorOnce(t *testing.T) {
+ 	assert.Assert(t, !strings.Contains(string(encoded), `"project"`))
+ }
+ 
+-func TestFileOwnedSymbolsAreNotRegisteredInSnapshot(t *testing.T) {
++// The bridge registers a file-owned symbol and its parent on the snapshot as
++// well (newSymbolResponse), so the bridge's methods that take a bare symbol id
++// resolve it there; the reference still names the file as the owner.
++func TestFileOwnedSymbolsAreRegisteredInSnapshotForBareIDs(t *testing.T) {
+ 	t.Parallel()
+ 	sourceFile := parseAndBind(t, "/file.ts", `export class C { property = 1 }`)
+ 	sd := newTestSnapshotData()
+ 
+-	response := sd.newSymbolResponse(sourceFile.Statements.Nodes[0].Symbol(), 1)
++	symbol := sourceFile.Statements.Nodes[0].Symbol()
++	response := sd.newSymbolResponse(symbol, 1)
+ 	assert.Equal(t, response.Reference.Kind, SymbolOwnerKindFile)
+-	assert.Equal(t, len(sd.symbolRegistry), 0)
+-	assert.Equal(t, len(sd.symbolCanonicalProjects), 0)
++	assert.Equal(t, sd.symbolRegistry[SymbolHandle(symbol)], symbol)
++	assert.Equal(t, sd.symbolRegistry[SymbolHandle(symbol.Parent())], symbol.Parent())
++	assert.Equal(t, len(sd.symbolRegistry), 2)
+ }
+ 
+ func TestTransientSymbolWithFileDeclarationIsSnapshotOwned(t *testing.T) {

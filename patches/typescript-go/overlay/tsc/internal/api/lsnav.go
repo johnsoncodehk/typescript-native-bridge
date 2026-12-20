@@ -363,15 +363,6 @@ func mergeCompletionsPreferences(base lsutil.UserPreferences, p *CompletionsPref
 		set(&base.IncludeCompletionsWithClassMemberSnippets, p.IncludeCompletionsWithClassMemberSnippets)
 		set(&base.IncludeCompletionsWithObjectLiteralMethodSnippets, p.IncludeCompletionsWithObjectLiteralMethodSnippets)
 	}
-	// Stock's tsserver session defaults includeCompletionsForModuleExports to
-	// off (falsy check in shouldOfferImportCompletions); tsgo's LSP default
-	// (NewDefaultUserPreferences) is on, and the bridge's project session is
-	// never re-configured — session-configured state only ever arrives
-	// per-request. So "request didn't set it" must mean stock's off, not the
-	// LSP default's on.
-	if p == nil || p.IncludeCompletionsForModuleExports == nil {
-		base.IncludeCompletionsForModuleExports = core.TSFalse
-	}
 	return base
 }
 

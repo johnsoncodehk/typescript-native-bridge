@@ -5909,7 +5909,10 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
         ...(options?.triggerCharacter != null ? { triggerCharacter: options.triggerCharacter } : {}),
         ...(options?.includeSymbol ? { includeSymbol: true } : {}),
         preferences: {
-            includeCompletionsForModuleExports: options?.includeCompletionsForModuleExports ?? options?.includeExternalModuleExports,
+            // Always sent: stock reads an absent value as off (services.ts
+            // `options.includeCompletionsForModuleExports || …`), where Go
+            // falls back to the session's preference, on by default.
+            includeCompletionsForModuleExports: !!(options?.includeCompletionsForModuleExports || options?.includeExternalModuleExports),
             includeCompletionsForImportStatements: options?.includeCompletionsForImportStatements,
             includeAutomaticOptionalChainCompletions: options?.includeAutomaticOptionalChainCompletions,
             includeCompletionsWithClassMemberSnippets: options?.includeCompletionsWithClassMemberSnippets,
