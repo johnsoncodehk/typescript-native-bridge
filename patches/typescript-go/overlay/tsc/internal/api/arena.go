@@ -16,10 +16,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"unsafe"
 
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 )
 
 const (
@@ -169,13 +172,16 @@ func (r arenaReq) str(off int) string {
 	return string(r.a.buf[o : o+n : o+n])
 }
 
-// nodeHandle decodes (index u32, kind u32, path str) into the "index.kind.path"
-// handle string resolveNodeHandle expects.
-func (r arenaReq) nodeHandle(off int) string {
-	idx := r.u32(off)
-	kind := r.u32(off + 4)
-	path := r.str(off + 8)
-	return fmt.Sprintf("%d.%d.%s", idx, kind, path)
+// nodeHandle decodes a request node record (index u32 @0, kind u32 @4,
+// source file node id u64 @8) into upstream's request handle
+// "index.#sourceFileID"; an all-zero record (file id 0) is absent and
+// decodes to "".
+func (r arenaReq) nodeHandle(off int) NodeHandle {
+	fileID := r.u64(off + 8)
+	if fileID == 0 {
+		return ""
+	}
+	return NodeHandle(fmt.Sprintf("%d.#%d", r.u32(off), fileID))
 }
 
 // symbolIDs decodes a (ptr,count) array of u64 symbol ids at off.
@@ -300,24 +306,26 @@ func (a *arena) u8Array(off int, vals []checker.ElementFlags) {
 }
 
 func (a *arena) nodeHandleRec(off int, h NodeHandle) {
-	if h == "" { // absent → the zero record JS reads as the "0.0." sentinel
+	if h == "" { // absent → the zero record (source file id 0)
 		a.u32(off, 0)
 		a.u32(off+4, 0)
 		a.u32(off+8, 0)
 		a.u32(off+12, 0)
 		return
 	}
-	idx, kind, path := parseNodeHandleParts(h)
+	idx, kind, fileID, path := parseNodeHandleParts(h)
+	if fileID > math.MaxUint32 {
+		panic(fmt.Sprintf("arena node record: source file node id %d exceeds u32", fileID))
+	}
 	a.u32(off, uint32(idx))
 	a.u32(off+4, uint32(kind))
 	a.u32(off+8, a.str(path))
-	a.u32(off+12, 0)
+	a.u32(off+12, uint32(fileID))
 }
 
-// nodeHandleArray writes a (ptr u32, count u32) descriptor at off and packs
-// count 16-byte handle records; nil elements become zero records (the JS
-// "0.0." null sentinel) so sparse arrays keep their holes positional.
-func (a *arena) nodeHandleArray(off int, vals []*NodeHandle) {
+// count 16-byte handle records; "" elements become zero records so sparse
+// arrays keep their holes positional.
+func (a *arena) nodeHandleArray(off int, vals []NodeHandle) {
 	a.u32(off, 0)
 	a.u32(off+4, uint32(len(vals)))
 	if len(vals) == 0 {
@@ -325,30 +333,22 @@ func (a *arena) nodeHandleArray(off int, vals []*NodeHandle) {
 	}
 	p := a.pack(16 * len(vals))
 	a.u32(off, uint32(p))
-	for i, v := range vals {
-		var h NodeHandle
-		if v != nil {
-			h = *v
-		}
+	for i, h := range vals {
 		a.nodeHandleRec(p+16*i, h)
 	}
 }
 
-// parseNodeHandleParts splits "index.kind.path" without the error path (the
-// encoder wrote it, so it is well-formed).
-func parseNodeHandleParts(h NodeHandle) (uint64, uint64, string) {
+// parseNodeHandleParts splits a response handle "index.kind.#fileID.path"
+// without the error path (the encoder wrote it, so it is well-formed).
+func parseNodeHandleParts(h NodeHandle) (idx uint64, kind uint64, fileID uint64, path string) {
 	s := string(h)
-	i := 0
-	var idx, kind uint64
-	j := 0
-	for ; i < len(s) && s[i] != '.'; i++ {
-		idx = idx*10 + uint64(s[i]-'0')
-	}
-	i++
-	for j = i; j < len(s) && s[j] != '.'; j++ {
-		kind = kind*10 + uint64(s[j]-'0')
-	}
-	return idx, kind, s[j+1:]
+	idxText, s, _ := strings.Cut(s, ".")
+	kindText, s, _ := strings.Cut(s, ".")
+	fileText, path, _ := strings.Cut(strings.TrimPrefix(s, "#"), ".")
+	idx, _ = strconv.ParseUint(idxText, 10, 64)
+	kind, _ = strconv.ParseUint(kindText, 10, 64)
+	fileID, _ = strconv.ParseUint(fileText, 10, 64)
+	return idx, kind, fileID, path
 }
 
 // encodeTypeResponse writes a TypeResponse record (156 bytes fixed).
@@ -371,11 +371,14 @@ func (a *arena) encodeTypeResponse(r *TypeResponse) {
 	a.u32(off+36, uint32(r.ExtendsType))
 	a.u32(off+40, uint32(r.BaseType))
 	a.u32(off+44, uint32(r.SubstConstraint))
-	a.u64(off+48, uint64(r.Symbol))
-	a.u64(off+56, uint64(r.AliasSymbol))
+	a.u64(off+48, uint64(compactSymbolID(r.Symbol)))
+	a.u64(off+56, uint64(compactSymbolID(r.AliasSymbol)))
 	var f2 byte
 	if r.IsThisType {
 		f2 |= 1
+	}
+	if r.IsTupleType {
+		f2 |= 16
 	}
 	if r.FixedLength != nil {
 		f2 |= 2
@@ -426,7 +429,7 @@ func (a *arena) encodeTypeResponse(r *TypeResponse) {
 	//   0 id / 4 flags / 8 objectFlags / 12 target / 16 freshType / 20 regularType
 	//   24 objectType / 28 indexType / 32 checkType / 36 extendsType / 40 baseType
 	//   44 substConstraint / 48 symbol u64 / 56 aliasSymbol u64 / 64 fixedLength i32
-	//   68 flags2 / 69 valueKind / 70-71 pad / 72 valueStr u32 / 76 pad
+	//   68 flags2 (1 thisType, 2 fixedLength, 4|8 readonly, 16 isTupleType) / 69 valueKind / 70-71 pad / 72 valueStr u32 / 76 pad
 	//   80 valueF64 f64 / 88 intrinsicName / 92 typeParameters / 100 outer
 	//   108 local / 116 aliasTypeArguments / 124 texts / 132 elementFlags
 	//   140 labeledElementDeclarations / 148 thisType / 152 escapedName
@@ -445,13 +448,14 @@ func (a *arena) encodeSymbolResponse(r *SymbolResponse) {
 }
 
 // encodeSymbolResponseAt writes a SymbolResponse record at off (pack region).
-// Fixed layout: id u64 @0, project str @8, name str @12, flags @16,
+// Fixed layout: id u64 @0, project handle u32 @8 (0 for a file-owned
+// symbol), name str @12, flags @16,
 // checkFlags @20, declarations (ptr,count) @24/28, valueDeclaration handle
 // @32, parent u64 @48, exportSymbol u64 @56, globalExports flags u32 @64
 // (bit0 = HasGlobalExports; bytes 68-71 stay pad).
 func (a *arena) encodeSymbolResponseAt(off int, r *SymbolResponse) {
-	a.u64(off+0, uint64(r.Id))
-	a.u32(off+8, a.str(string(r.Project)))
+	a.u64(off+0, uint64(r.Reference.Id))
+	a.u32(off+8, arenaProjectHandle(r.Reference.Project))
 	a.u32(off+12, a.str(r.Name))
 	a.u32(off+16, r.Flags)
 	a.u32(off+20, r.CheckFlags)
@@ -465,8 +469,8 @@ func (a *arena) encodeSymbolResponseAt(off int, r *SymbolResponse) {
 		}
 	}
 	a.nodeHandleRec(off+32, r.ValueDeclaration)
-	a.u64(off+48, uint64(r.Parent))
-	a.u64(off+56, uint64(r.ExportSymbol))
+	a.u64(off+48, uint64(compactSymbolID(r.Parent)))
+	a.u64(off+56, uint64(compactSymbolID(r.ExportSymbol)))
 	// The arena buffer is reused without zeroing: write the flag byte
 	// unconditionally or a `false` reads back a stale 1 (same discipline as
 	// the type record's flags2/value-kind bytes).
@@ -490,10 +494,10 @@ func (a *arena) encodeSignatureResponse(r *SignatureResponse) {
 		p := a.pack(8 * len(r.Parameters))
 		a.u32(off+36, uint32(p))
 		for i, v := range r.Parameters {
-			a.u64(p+8*i, uint64(v))
+			a.u64(p+8*i, uint64(v.Id))
 		}
 	}
-	a.u64(off+44, uint64(r.ThisParameter))
+	a.u64(off+44, uint64(compactSymbolID(r.ThisParameter)))
 	a.u64(off+52, uint64(r.Target))
 }
 
@@ -756,7 +760,7 @@ func (a *arena) encodeLightSymbol(off int, s *LightSymbolResponse) {
 		return
 	}
 	a.u64(off+0, uint64(s.Id))
-	a.u32(off+8, a.str(string(s.Project)))
+	a.u32(off+8, arenaProjectHandle(s.Project))
 	a.u32(off+12, a.str(s.Name))
 	a.u32(off+16, s.Flags)
 	a.u32(off+20, s.CheckFlags)
@@ -1146,4 +1150,24 @@ func (a *arena) encodeRenameLocationResponse(off int, r *RenameLocationResponse)
 	a.b(off+29, 0)
 	a.b(off+30, 0)
 	a.b(off+31, 0)
+}
+
+// compactSymbolID is the id of a compact symbol reference, 0 for none. The
+// arena's u64 symbol slots carry ids only: every symbol the bridge hands out
+// is registered on its snapshot (see snapshotSymbolReference).
+func compactSymbolID(ref *CompactSymbolReference) SymbolID {
+	if ref == nil {
+		return 0
+	}
+	return ref.Id
+}
+
+// arenaProjectHandle narrows a project handle to the record's u32 slot.
+// Handles count up from 1 per process; one past u32 fails loudly rather than
+// aliasing another project.
+func arenaProjectHandle(h project.Handle) uint32 {
+	if h > math.MaxUint32 {
+		panic(fmt.Sprintf("arena symbol record: project handle %d exceeds u32", h))
+	}
+	return uint32(h)
 }

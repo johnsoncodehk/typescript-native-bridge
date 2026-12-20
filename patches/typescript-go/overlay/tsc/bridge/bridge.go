@@ -61,6 +61,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/json"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/osvfs"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/wrapvfs"
 )
@@ -236,9 +237,12 @@ func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
 
 	cwdStr := C.GoString(cwd)
 
-	caseSensitive := useCaseSensitiveFileNames != 0
+	caseSensitivity := tspath.CaseInsensitive
+	if useCaseSensitiveFileNames != 0 {
+		caseSensitivity = tspath.CaseSensitive
+	}
 	fs := bundled.WrapFS(wrapvfs.Wrap(osvfs.FS(), wrapvfs.Replacements{
-		UseCaseSensitiveFileNames: func() bool { return caseSensitive },
+		CaseSensitivity: func() tspath.CaseSensitivity { return caseSensitivity },
 	}))
 
 	parseCache := project.NewParseCache(project.RefCountCacheOptions{})
@@ -249,7 +253,7 @@ func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
 		FS:            fs,
 		ParseCache:    parseCache,
 		Options: &project.SessionOptions{
-			CurrentDirectory:   cwdStr,
+			CurrentDirectory:   tspath.RootedDirectoryPathFromAbsolute(cwdStr),
 			DefaultLibraryPath: bundled.LibPath(),
 			PositionEncoding:   lsproto.PositionEncodingKindUTF8,
 			CheckerPoolOptions: bridgeCheckerPoolOptions(),
@@ -260,7 +264,7 @@ func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
 	// (raw bytes) instead of a base64 JSON object, so BridgeCallBinary can
 	// hand the bytes straight to JS with no base64 round-trip. Other handlers
 	// are unaffected by this flag.
-	as := api.NewSession(ps, &api.SessionOptions{
+	as := api.NewLSPSession(ps, &api.SessionOptions{
 		UseBinaryResponses: true,
 	})
 

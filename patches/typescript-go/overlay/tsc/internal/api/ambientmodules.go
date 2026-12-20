@@ -1,17 +1,19 @@
 package api
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 )
 
 // GetAmbientModulesParams are parameters for the getAmbientModules method.
 type GetAmbientModulesParams struct {
-	Snapshot SnapshotID `json:"snapshot"`
-	Project  ProjectID  `json:"project"`
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
 }
 
 // AmbientModulesResponse is the lightweight ambient-module index for a program.
@@ -30,7 +32,7 @@ type AmbientModuleResponse struct {
 // type checker. Builder/referenced-files callers only need merged declaration
 // sets (to detect cross-file ambient edges); paying NewChecker here dominated
 // Elk cold builds (~700ms) even after stripping export-map work.
-func computeAmbientModules(program *compiler.Program, sd *snapshotData, project ProjectID) (*AmbientModulesResponse, error) {
+func computeAmbientModules(program *compiler.Program, sd *snapshotData, project project.Handle) (*AmbientModulesResponse, error) {
 	program.BindSourceFiles()
 
 	byName := make(map[string]*ast.Symbol)
@@ -38,11 +40,11 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 		if file == nil || ast.IsExternalOrCommonJSModule(file) {
 			continue
 		}
-		for _, symbol := range file.Locals {
-			if symbol == nil || symbol.Name == "" || !ast.IsAmbientModuleSymbolName(symbol.Name) {
+		for _, symbol := range file.Locals.All() {
+			if symbol == nil || symbol.Name() == "" || !ast.IsAmbientModuleSymbolName(symbol.Name()) {
 				continue
 			}
-			if containsWildcard(symbol.Name) {
+			if containsWildcard(symbol.Name()) {
 				continue
 			}
 			mergeAmbientModule(byName, symbol)
@@ -52,12 +54,12 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 	resp := &AmbientModulesResponse{}
 	seen := make(map[*ast.Symbol]bool)
 	addModule := func(moduleSymbol *ast.Symbol) {
-		if moduleSymbol == nil || moduleSymbol.Name == "" || seen[moduleSymbol] {
+		if moduleSymbol == nil || moduleSymbol.Name() == "" || seen[moduleSymbol] {
 			return
 		}
 		seen[moduleSymbol] = true
 		resp.Modules = append(resp.Modules, &AmbientModuleResponse{
-			ModuleName:   moduleSymbol.Name,
+			ModuleName:   moduleSymbol.Name(),
 			ModuleSymbol: sd.newLightSymbolResponse(moduleSymbol, project),
 		})
 	}
@@ -69,7 +71,7 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 		ambients = append(ambients, ambient)
 	}
 	slices.SortStableFunc(ambients, func(a, b *ast.Symbol) int {
-		return strings.Compare(a.Name, b.Name)
+		return strings.Compare(a.Name(), b.Name())
 	})
 
 	for _, ambient := range ambients {
@@ -77,7 +79,7 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 
 		// Preserve the node: alias coverage of the previous export-map-backed
 		// ambient index without computing any exports.
-		raw := strings.Trim(ambient.Name, `"`)
+		raw := strings.Trim(ambient.Name(), `"`)
 		var altName string
 		if strings.HasPrefix(raw, "node:") {
 			altName = `"` + strings.TrimPrefix(raw, "node:") + `"`
@@ -91,9 +93,9 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 }
 
 func mergeAmbientModule(byName map[string]*ast.Symbol, symbol *ast.Symbol) {
-	existing := byName[symbol.Name]
+	existing := byName[symbol.Name()]
 	if existing == nil {
-		byName[symbol.Name] = symbol
+		byName[symbol.Name()] = symbol
 		return
 	}
 	if existing == symbol {
@@ -102,28 +104,22 @@ func mergeAmbientModule(byName map[string]*ast.Symbol, symbol *ast.Symbol) {
 
 	// Never mutate binder symbols: synthesize a transient merge for the ambient
 	// index so later NewChecker can merge originals independently.
-	if existing.Flags&ast.SymbolFlagsTransient == 0 {
-		merged := &ast.Symbol{
-			Flags:            existing.Flags | ast.SymbolFlagsTransient | symbol.Flags,
-			Name:             existing.Name,
-			Declarations:     append([]*ast.Node{}, existing.Declarations...),
-			ValueDeclaration: existing.ValueDeclaration,
-			Members:          existing.Members,
-			Exports:          existing.Exports,
-			Parent:           existing.Parent,
-			ExportSymbol:     existing.ExportSymbol,
-		}
-		merged.Declarations = append(merged.Declarations, symbol.Declarations...)
-		if merged.ValueDeclaration == nil {
-			merged.ValueDeclaration = symbol.ValueDeclaration
-		}
-		byName[symbol.Name] = merged
+	if existing.Flags()&ast.SymbolFlagsTransient == 0 {
+		merged := ast.NewSymbol()
+		merged.SetFlags(existing.Flags() | ast.SymbolFlagsTransient | symbol.Flags())
+		merged.SetName(existing.Name())
+		merged.SetDeclarations(append(slices.Clone(existing.Declarations()), symbol.Declarations()...))
+		merged.SetValueDeclaration(cmp.Or(existing.ValueDeclaration(), symbol.ValueDeclaration()))
+		var extra ast.SymbolExtraArena
+		merged.SetMembers(existing.Members(), &extra)
+		merged.SetExports(existing.Exports(), &extra)
+		merged.SetParent(existing.Parent())
+		merged.SetExportSymbol(existing.ExportSymbol(), &extra)
+		byName[symbol.Name()] = merged
 		return
 	}
 
-	existing.Flags |= symbol.Flags
-	existing.Declarations = append(existing.Declarations, symbol.Declarations...)
-	if existing.ValueDeclaration == nil {
-		existing.ValueDeclaration = symbol.ValueDeclaration
-	}
+	existing.SetFlags(existing.Flags() | symbol.Flags())
+	existing.SetDeclarations(append(existing.Declarations(), symbol.Declarations()...))
+	existing.SetValueDeclaration(cmp.Or(existing.ValueDeclaration(), symbol.ValueDeclaration()))
 }

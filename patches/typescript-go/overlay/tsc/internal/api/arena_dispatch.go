@@ -9,9 +9,11 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/json"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 )
 
 // arenaCapable reports whether a method rides the arena transport.
@@ -47,7 +49,7 @@ func arenaCapable(method string) bool {
 		MethodGetElementTypeOfArrayType, MethodGetExactOptionalProperties,
 		MethodGetIndexTypeOfType, MethodGetPromisedTypeOfPromise, MethodGetWidenedLiteralType,
 		MethodIsEmptyAnonymousObjectType, MethodIsLibType, MethodIsNullableType,
-		MethodIsTupleType, MethodTypeHasCallOrConstructSignatures,
+		MethodTypeHasCallOrConstructSignatures,
 		MethodGetConstraintOfType, MethodGetFalseTypeOfConditionalType,
 		MethodGetTrueTypeOfConditionalType, MethodGetAliasSymbolOfType,
 		MethodGetThisTypeOfType,
@@ -117,22 +119,17 @@ func (s *Session) HandleArenaRequest(method string) string {
 // Request record layout (little-endian):
 //
 //	+0  snapshot u64
-//	+8  project string (off u32, len u32) — bytes after the head
+//	+8  project handle u64
 //	+16 per-method args
 //
 // Node location: index u32, kind u32, path (off u32, len u32).
-// typeToString: type u32 @16, flags i32 @20, location handle @24 ("0.0." = none).
+// typeToString: type u32 @16, flags i32 @20, location handle @24 (zero record = none).
 func (s *Session) handleArenaRequest(method string) (any, error) {
 	r := arenaReq{s.arena}
 	ctx := context.Background()
 	snap := SnapshotID(r.u64(0))
-	proj := ProjectID(r.str(8))
-	loc := func(off int) NodeHandle {
-		if h := r.nodeHandle(off); h != "0.0." { // absent-handle sentinel (index 0, kind 0, empty path)
-			return NodeHandle(h)
-		}
-		return NodeHandle("")
-	}
+	proj := project.Handle(r.u64(8))
+	loc := r.nodeHandle
 
 	switch Method(method) {
 	case MethodGetTypeAtLocation:
@@ -142,13 +139,13 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	case MethodGetContextualTypeForArgumentAtIndex:
 		return s.handleGetContextualTypeForArgumentAtIndex(ctx, &GetContextualTypeForArgumentAtIndexParams{Snapshot: snap, Project: proj, Location: loc(16), ArgIndex: r.i32(32)})
 	case MethodGetApparentType:
-		return s.handleGetApparentType(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
+		return s.handleGetApparentType(ctx, &GetTypePropertyParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetTypeOfSymbolAtLocation:
-		return s.handleGetTypeOfSymbolAtLocation(ctx, &GetTypeOfSymbolAtLocationParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16)), Location: loc(24)})
+		return s.handleGetTypeOfSymbolAtLocation(ctx, &GetTypeOfSymbolAtLocationParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16))), Location: loc(24)})
 	case MethodGetTypeOfSymbol:
-		return s.handleGetTypeOfSymbol(ctx, &GetTypeOfSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetTypeOfSymbol(ctx, &GetTypeOfSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetDeclaredTypeOfSymbol:
-		return s.handleGetDeclaredTypeOfSymbol(ctx, &GetTypeOfSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetDeclaredTypeOfSymbol(ctx, &GetTypeOfSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetSymbolAtPosition:
 		return s.handleGetSymbolAtPosition(ctx, &GetSymbolAtPositionParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24)})
 	case MethodGetSymbolAtLocation:
@@ -158,13 +155,13 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	case MethodGetSignaturesOfType:
 		return s.handleGetSignaturesOfType(ctx, &GetSignaturesOfTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16)), Kind: r.i32(20)})
 	case MethodGetReturnTypeOfSignature:
-		return s.handleGetReturnTypeOfSignature(ctx, &CheckerSignatureParams{Snapshot: snap, Project: proj, Signature: SignatureID(r.u64(16))})
+		return s.handleGetReturnTypeOfSignature(ctx, &GetSignaturePropertyParams{Snapshot: snap, Project: proj, Signature: SignatureID(r.u64(16))})
 	case MethodGetSymbolOfType:
 		return s.handleGetSymbolOfType(ctx, &GetTypePropertyParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetBaseTypeOfLiteralType:
 		return s.handleGetBaseTypeOfLiteralType(ctx, &GetBaseTypeOfLiteralTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetNonNullableType:
-		return s.handleGetNonNullableType(ctx, &GetNonNullableTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
+		return s.handleGetNonNullableType(ctx, &GetTypePropertyParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetTypeArguments:
 		return s.handleGetTypeArguments(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetBaseTypes:
@@ -200,11 +197,7 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	case MethodGetResolvedSignature:
 		return s.handleGetResolvedSignature(ctx, &GetResolvedSignatureParams{Snapshot: snap, Project: proj, Location: loc(16)})
 	case MethodTypeToString:
-		loc := r.nodeHandle(24)
-		if loc == "0.0." { // absent-handle sentinel
-			loc = ""
-		}
-		return s.handleTypeToString(ctx, &TypeToTypeNodeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16)), Location: NodeHandle(loc), Flags: r.i32(20)})
+		return s.handleTypeToString(ctx, &TypeToTypeNodeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16)), Location: loc(24), Flags: r.i32(20)})
 	case MethodIsArrayType:
 		return s.handleIsArrayType(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodQuickinfo:
@@ -221,35 +214,35 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	// ── issue #12 candidate 2: record-shaped query classes ──
 	// symbol u64 @16 (CheckerSymbolParams / GetSymbolPropertyParams family)
 	case MethodGetAliasedSymbol:
-		return s.handleGetAliasedSymbol(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetAliasedSymbol(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetImmediateAliasedSymbol:
-		return s.handleGetImmediateAliasedSymbol(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetImmediateAliasedSymbol(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetRootSymbols:
-		return s.handleGetRootSymbols(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetRootSymbols(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetExportsOfModule:
-		return s.handleGetExportsOfModule(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetExportsOfModule(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetExportsAndPropertiesOfModule:
-		return s.handleGetExportsAndPropertiesOfModule(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetExportsAndPropertiesOfModule(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetExportsOfSymbol:
-		return s.handleGetExportsOfSymbol(ctx, &GetSymbolPropertyParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetExportsOfSymbol(ctx, &GetSymbolPropertyParams{Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetMembersOfSymbol:
-		return s.handleGetMembersOfSymbol(ctx, &GetSymbolPropertyParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetMembersOfSymbol(ctx, &GetSymbolPropertyParams{Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetParentOfSymbol:
-		return s.handleGetParentOfSymbol(ctx, &GetSymbolPropertyParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetParentOfSymbol(ctx, &GetSymbolPropertyParams{Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetExportSymbolOfSymbol:
-		return s.handleGetExportSymbolOfSymbol(ctx, &GetSymbolPropertyParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetExportSymbolOfSymbol(ctx, &GetSymbolPropertyParams{Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetGlobalExportsOfSymbol:
-		return s.handleGetGlobalExportsOfSymbol(ctx, &GetSymbolPropertyParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetGlobalExportsOfSymbol(ctx, &GetSymbolPropertyParams{Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetDocumentationComment:
-		return s.handleGetDocumentationComment(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetDocumentationComment(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodResolveExternalModuleSymbol:
-		return s.handleResolveExternalModuleSymbol(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleResolveExternalModuleSymbol(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodSymbolIsValue:
-		return s.handleSymbolIsValue(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleSymbolIsValue(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias:
-		return s.handleGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	case MethodGetJSDocTags:
-		return s.handleGetJSDocTags(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16))})
+		return s.handleGetJSDocTags(ctx, &CheckerSymbolParams{Snapshot: snap, Project: proj, Symbol: snapshotSymbolReference(snap, proj, SymbolID(r.u64(16)))})
 	// type u32 @16 (CheckerTypeParams / GetTypePropertyParams family)
 	case MethodCollectVisitedTypeParameters:
 		return s.handleCollectVisitedTypeParameters(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
@@ -264,9 +257,9 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	case MethodGetBaseConstraintOfType:
 		return s.handleGetBaseConstraintOfType(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetConstraintOfTypeParameter:
-		return s.handleGetConstraintOfTypeParameter(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
+		return s.handleGetConstraintOfTypeParameter(ctx, &GetTypePropertyParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetDefaultFromTypeParameter:
-		return s.handleGetDefaultFromTypeParameter(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
+		return s.handleGetDefaultFromTypeParameter(ctx, &GetTypePropertyParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetElementTypeOfArrayType:
 		return s.handleGetElementTypeOfArrayType(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetExactOptionalProperties:
@@ -283,8 +276,6 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 		return s.handleIsLibType(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodIsNullableType:
 		return s.handleIsNullableType(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
-	case MethodIsTupleType:
-		return s.handleIsTupleType(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodTypeHasCallOrConstructSignatures:
 		return s.handleTypeHasCallOrConstructSignatures(ctx, &CheckerTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16))})
 	case MethodGetConstraintOfType:
@@ -363,7 +354,7 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	case MethodGetRestTypeOfSignature:
 		return s.handleGetRestTypeOfSignature(ctx, &CheckerSignatureParams{Snapshot: snap, Project: proj, Signature: SignatureID(r.u64(16))})
 	case MethodGetTypeArgumentsForResolvedSignature:
-		return s.handleGetTypeArgumentsForResolvedSignature(ctx, &CheckerSignatureParams{Snapshot: snap, Project: proj, Signature: SignatureID(r.u64(16))})
+		return s.handleGetTypeArgumentsForResolvedSignature(ctx, &GetSignaturePropertyParams{Snapshot: snap, Project: proj, Signature: SignatureID(r.u64(16))})
 	case MethodGetTargetOfSignature:
 		return s.handleGetTargetOfSignature(ctx, &GetSignaturePropertyParams{Snapshot: snap, Project: proj, Signature: SignatureID(r.u64(16))})
 	case MethodGetThisParameterOfSignature:
@@ -383,23 +374,23 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 		return s.handleGetTypeOfPropertyOfContextualType(ctx, &GetPropertyOfTypeParams{Snapshot: snap, Project: proj, Type: TypeID(r.u32(16)), Name: r.str(20)})
 	// literal value @16
 	case MethodGetStringLiteralType:
-		return s.handleGetStringLiteralType(ctx, &GetLiteralTypeParams{Snapshot: snap, Project: proj, Value: r.str(16)})
+		return s.handleGetStringLiteralType(ctx, &GetStringLiteralTypeParams{Snapshot: snap, Project: proj, Value: r.str(16)})
 	case MethodGetBigIntLiteralType:
-		return s.handleGetBigIntLiteralType(ctx, &GetLiteralTypeParams{Snapshot: snap, Project: proj, Value: r.str(16)})
+		return s.handleGetBigIntLiteralType(ctx, bigIntLiteralTypeParams(snap, proj, r.str(16)))
 	case MethodGetNumberLiteralType:
-		return s.handleGetNumberLiteralType(ctx, &GetLiteralTypeParams{Snapshot: snap, Project: proj, Value: math.Float64frombits(r.u64(16))})
+		return s.handleGetNumberLiteralType(ctx, &GetNumberLiteralTypeParams{Snapshot: snap, Project: proj, Value: math.Float64frombits(r.u64(16))})
 	// file @16 (+ position @24)
 	case MethodGetTypeAtPosition:
 		return s.handleGetTypeAtPosition(ctx, &GetTypeAtPositionParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24)})
 	case MethodGetModuleSymbolForSourceFile:
 		return s.handleGetModuleSymbolForSourceFile(ctx, &GetSourceFileParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}})
-	// symbol u64 @16 + handle @24 ("0.0." = none) + meaning u32 @40 + flags u8 @44
+	// symbol u64 @16 + handle @24 (zero record = none) + meaning u32 @40 + flags u8 @44
 	case MethodGetAccessibleSymbolChain:
 		return s.handleGetAccessibleSymbolChain(ctx, &GetAccessibleSymbolChainParams{Snapshot: snap, Project: proj, Symbol: SymbolID(r.u64(16)), EnclosingDeclaration: loc(24), Meaning: r.u32(40), UseOnlyExternalAliasing: r.u32(44) != 0})
 	// two handles @16/@32
 	case MethodGetCandidateSignaturesForStringLiteralCompletions:
 		return s.handleGetCandidateSignaturesForStringLiteralCompletions(ctx, &GetCandidateSignaturesForStringLiteralCompletionsParams{Snapshot: snap, Project: proj, Call: loc(16), EditingArgument: loc(32)})
-	// handle @16 + includeGlobalThis u8 @32 + container handle @36 ("0.0." = none)
+	// handle @16 + includeGlobalThis u8 @32 + container handle @36 (zero record = none)
 	case MethodTryGetThisTypeAt:
 		return s.handleTryGetThisTypeAt(ctx, &TryGetThisTypeAtParams{Snapshot: snap, Project: proj, Location: loc(16), IncludeGlobalThis: r.u32(32) != 0, Container: loc(36)})
 	// symbol id array (ptr,count) @16
@@ -409,7 +400,7 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 		return s.handleGetParentsOfSymbols(ctx, &GetSymbolsDeclarationsParams{Snapshot: snap, Symbols: r.symbolIDs(16)})
 	// head only
 	case MethodGetAmbientModules:
-		return s.handleGetAmbientModules(ctx, &GetAmbientModulesParams{Snapshot: snap, Project: proj})
+		return s.handleGetAmbientModuleIndex(ctx, &GetAmbientModulesParams{Snapshot: snap, Project: proj})
 	// file str @16, position u32 @24, triggerReason str @28
 	case MethodSignatureHelp:
 		var reason *string
@@ -555,4 +546,11 @@ func (a *arena) records(count int, size int, encode func(i int)) {
 		encode(i)
 	}
 	a.finish(arenaKindRecord)
+}
+
+// bigIntLiteralTypeParams decodes the arena's bigint literal, the signed
+// base-10 text ("-123"), into upstream's {negative, base10Value} shape.
+func bigIntLiteralTypeParams(snap SnapshotID, proj project.Handle, text string) *GetBigIntLiteralTypeParams {
+	digits, negative := strings.CutPrefix(text, "-")
+	return &GetBigIntLiteralTypeParams{Snapshot: snap, Project: proj, Negative: negative, Base10Value: digits}
 }

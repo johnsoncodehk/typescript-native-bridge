@@ -7,21 +7,25 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/api/encoder"
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
+	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/execute/incremental"
-	"github.com/microsoft/TypeScript/tsc/internal/jsnum"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/nodebuilder"
+	"github.com/microsoft/TypeScript/tsc/internal/printer"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
+	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
@@ -58,7 +62,7 @@ func (sd *snapshotData) getIncrementalProgram(program *compiler.Program) *increm
 	entry.once.Do(func() {
 		host := program.Host()
 		oldProgram := incremental.ReadBuildInfoProgram(program.CommandLine(), incremental.NewBuildInfoReader(host), host)
-		entry.program = incremental.NewProgram(program, oldProgram, incremental.CreateHost(host), false)
+		entry.program = incremental.NewProgram(program, oldProgram, incremental.CreateHost(host), time.Now, false)
 	})
 	return entry.program
 }
@@ -123,7 +127,7 @@ func (sd *snapshotData) fullSemanticPass(ctx context.Context, program *compiler.
 		sd.semanticDiagInflight[program] = done
 		sd.semanticDiagMemoMu.Unlock()
 
-		result := program.GetSemanticDiagnosticsWithoutNoEmitFiltering(ctx, program.GetSourceFiles())
+		result := program.GetSemanticDiagnosticsForIncremental(ctx, program.GetSourceFiles())
 		sd.semanticDiagMemoMu.Lock()
 		if ctx.Err() == nil {
 			if sd.semanticDiagMemo == nil {
@@ -149,9 +153,9 @@ func (sd *snapshotData) fullSemanticPass(ctx context.Context, program *compiler.
 // wire flag has to be derived here — the JS side installs the globalExports
 // accessor exactly when this is true.
 func symbolHasGlobalExports(symbol *ast.Symbol) bool {
-	for _, decl := range symbol.Declarations {
+	for _, decl := range symbol.Declarations() {
 		sf := ast.GetSourceFileOfNode(decl)
-		if sf != nil && sf.Symbol == symbol && len(sf.GlobalExports) > 0 {
+		if sf != nil && sf.Symbol == symbol && sf.GlobalExports.Len() > 0 {
 			return true
 		}
 	}
@@ -162,7 +166,7 @@ func symbolHasGlobalExports(symbol *ast.Symbol) bool {
 // already-registered symbol. Snapshot-scoped TNB batch handlers
 // (getSymbolsDeclarations / getParentsOfSymbols) have no project parameter;
 // response symbols inherit the source symbol's canonical project.
-func (sd *snapshotData) canonicalProjectOf(symbol *ast.Symbol) ProjectID {
+func (sd *snapshotData) canonicalProjectOf(symbol *ast.Symbol) project.Handle {
 	sd.symbolRegistryMu.RLock()
 	defer sd.symbolRegistryMu.RUnlock()
 	return sd.symbolCanonicalProjects[SymbolHandle(symbol)]
@@ -188,12 +192,12 @@ func (setup checkerSetup) resolveTypeHandles(ids []TypeID) ([]*checker.Type, err
 // the session's count of delta pushes already applied to the file — a
 // mismatch means the client and the bridge disagree on the base text, and
 // splicing forward would corrupt it silently, so it is an error.
-func (s *Session) applyOverlayEdits(path tspath.Path, fileName string, f OpenFileWithContent) (string, error) {
+func (s *Session) applyOverlayEdits(path tspath.PathKey, fileName string, f OpenFileWithContent) (string, error) {
 	if f.BaseVersion == nil {
 		return "", fmt.Errorf("%w: openFilesWithContent edits for %s missing baseVersion", ErrClientError, fileName)
 	}
 	if s.overlayVersions == nil {
-		s.overlayVersions = make(map[tspath.Path]int)
+		s.overlayVersions = make(map[tspath.PathKey]int)
 	}
 	version, ok := s.overlayVersions[path]
 	if !ok {
@@ -270,18 +274,20 @@ func utf16UnitOffsetToByteOffset(s string, units int) (int, bool) {
 // builds, LibPath() files on disk in noembed builds). The parse and encode
 // caches key off this single predicate — a changed file re-parses into a
 // new AST and misses both caches under its new identity.
-func IsDiskStableDeclarationFileName(fileName string) bool {
-	if !tspath.IsDeclarationFileName(fileName) {
+func IsDiskStableDeclarationFileName(fileName tspath.RootedFilePath) bool {
+	name := fileName.AsString()
+	if !tspath.IsDeclarationFileName(name) {
 		return false
 	}
-	if strings.Contains(fileName, "/node_modules/") || strings.HasPrefix(fileName, "bundled://") {
+	if strings.Contains(name, "/node_modules/") || strings.HasPrefix(name, "bundled://") {
 		return true
 	}
-	return strings.HasPrefix(fileName, bundled.LibPath()+"/")
+	return strings.HasPrefix(name, bundled.LibPath().AsString()+"/")
 }
 
-// encodeSourceFileCached encodes a source file AST into the binary wire format,
-// memoizing the result for disk-stable declaration files (see encodedSourceFiles).
+// encodeSourceFileCached encodes a source file AST into the binary wire format
+// with its source file ID set, memoizing the result for disk-stable
+// declaration files (see encodedSourceFiles).
 func (s *Session) encodeSourceFileCached(sourceFile *ast.SourceFile) ([]byte, error) {
 	fileName := sourceFile.FileName()
 	cacheable := IsDiskStableDeclarationFileName(fileName)
@@ -294,42 +300,36 @@ func (s *Session) encodeSourceFileCached(sourceFile *ast.SourceFile) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
+	// The ID is the AST's node id, fixed for the cache key's lifetime: set it
+	// before the bytes are shared.
+	encoder.SetSourceFileID(data, sourceFileNodeID(sourceFile))
 	if cacheable {
 		s.encodedSourceFiles.Store(sourceFile, data)
 	}
 	return data, nil
 }
 
-// handleGetSymbolsInScope returns all symbols visible in scope at a node
-// location, filtered by the given SymbolFlags meaning. With params.Dedup it
-// returns the GetSymbolsInScopeResponse split shape: full payloads only for
-// symbols not previously delivered by a dedup response on this snapshot.
-// Scope results are dominated by globals shared across every query location,
-// so after the first call per project the response is mostly bare ids.
-func (s *Session) handleGetSymbolsInScope(ctx context.Context, params *GetSymbolsInScopeParams) (any, error) {
+// handleGetSymbolsInScopeDedup is getSymbolsInScope in the
+// GetSymbolsInScopeResponse split shape: full payloads only for symbols not
+// previously delivered by a dedup response on this snapshot. Scope results
+// are dominated by globals shared across every query location, so after the
+// first call per project the response is mostly bare ids.
+func (s *Session) handleGetSymbolsInScopeDedup(ctx context.Context, params *GetSymbolsInScopeParams) (*GetSymbolsInScopeResponse, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
 		return nil, err
 	}
 	defer setup.done()
 
-	location, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
+	location, err := setup.resolveLocation(params.Location, params.File, params.Position)
 	if err != nil {
 		return nil, err
 	}
 	if location == nil {
-		return nil, nil
+		return nil, fmt.Errorf("%w: getSymbolsInScopeDedup requires a location", ErrClientError)
 	}
 
 	symbols := setup.checker.GetSymbolsInScope(location, ast.SymbolFlags(params.Meaning))
-	if !params.Dedup {
-		results := make([]*SymbolResponse, len(symbols))
-		for i, symbol := range symbols {
-			results[i] = setup.newSymbolResponse(symbol)
-		}
-		return results, nil
-	}
-
 	sd := setup.sd
 	resp := &GetSymbolsInScopeResponse{}
 	// Partition under one lock pass: ids already sent go to Known; the rest
@@ -350,7 +350,7 @@ func (s *Session) handleGetSymbolsInScope(ctx context.Context, params *GetSymbol
 	if len(fresh) > 0 {
 		resp.Symbols = make([]*SymbolResponse, len(fresh))
 		for i, symbol := range fresh {
-			resp.Symbols[i] = sd.newSymbolResponse(symbol, params.Project)
+			resp.Symbols[i] = setup.newSymbolResponse(symbol)
 		}
 	}
 	return resp, nil
@@ -492,47 +492,6 @@ func (s *Session) handleGetContextualTypeForObjectLiteralElement(ctx context.Con
 	return setup.newTypeResponse(t), nil
 }
 
-// handleIsOptionalParameter reports whether a parameter declaration is optional
-// (TypeChecker.isOptionalParameter in Strada). Logic lives on EmitResolver;
-// call through GetEmitResolver like isDeclarationVisible.
-func (s *Session) handleIsOptionalParameter(ctx context.Context, params *CheckerNodeParams) (bool, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return false, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return false, err
-	}
-	if node == nil {
-		return false, nil
-	}
-
-	return setup.checker.GetEmitResolver().IsOptionalParameter(node), nil
-}
-
-// handleIsImplementationOfOverload reports whether a signature declaration is
-// the implementation body of an overload set (TypeChecker.isImplementationOfOverload).
-func (s *Session) handleIsImplementationOfOverload(ctx context.Context, params *CheckerNodeParams) (bool, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return false, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return false, err
-	}
-	if node == nil {
-		return false, nil
-	}
-
-	return setup.checker.IsImplementationOfOverload(node), nil
-}
-
 // handleGetParentsOfSymbols batch-resolves symbol parents (registry only —
 // identical read to handleGetParentOfSymbol). A nil entry is a confirmed
 // "no parent"; the client memoizes it the same way the lazy per-symbol RPC
@@ -548,10 +507,10 @@ func (s *Session) handleGetParentsOfSymbols(_ context.Context, params *GetSymbol
 		if err != nil {
 			return nil, err
 		}
-		if symbol != nil && symbol.Parent != nil {
+		if symbol != nil && symbol.Parent() != nil {
 			// No project in the params: inherit the source symbol's canonical
 			// project (it is always registered — the client got its id from us).
-			results[i] = sd.newSymbolResponse(symbol.Parent, sd.canonicalProjectOf(symbol))
+			results[i] = sd.newSymbolResponse(symbol.Parent(), sd.canonicalProjectOf(symbol))
 		}
 	}
 	return results, nil
@@ -560,47 +519,18 @@ func (s *Session) handleGetParentsOfSymbols(_ context.Context, params *GetSymbol
 // handleGetGlobalExportsOfSymbol returns the values of the global-exports
 // table of the source file whose module symbol is params.Symbol — the
 // `export as namespace` (UMD) case, where stock surfaces the table as
-// file.symbol.globalExports. The wire symbol carries no file handle, so the
-// source file is recovered from the symbol's declarations. Results are
-// name-sorted for run stability: Go map iteration order is randomized
-// (issue #42), and the table is keyed by escaped name, so name order is the
-// canonical key order.
-func (s *Session) handleGetGlobalExportsOfSymbol(_ context.Context, params *GetSymbolPropertyParams) ([]*SymbolResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-
-	symbol, err := sd.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-
-	var globalExports ast.SymbolTable
-	for _, decl := range symbol.Declarations {
-		sf := ast.GetSourceFileOfNode(decl)
-		if sf != nil && sf.Symbol == symbol && len(sf.GlobalExports) > 0 {
-			globalExports = sf.GlobalExports
-			break
+// file.symbol.globalExports. The source file is recovered from the symbol's
+// declarations. The table keeps insertion order (TypeScript 7.1's ordered
+// symbol tables), so the wire order is run-stable (issue #42).
+func (s *Session) handleGetGlobalExportsOfSymbol(ctx context.Context, params *GetSymbolPropertyParams) ([]*SymbolResponse, error) {
+	return s.resolveSymbolTablePropertyOfSymbol(ctx, params, func(symbol *ast.Symbol) ast.SymbolTable {
+		for _, decl := range symbol.Declarations() {
+			if sf := ast.GetSourceFileOfNode(decl); sf != nil && sf.Symbol == symbol && sf.GlobalExports.Len() > 0 {
+				return sf.GlobalExports
+			}
 		}
-	}
-	if len(globalExports) == 0 {
-		return nil, nil
-	}
-
-	symbols := make([]*ast.Symbol, 0, len(globalExports))
-	for _, sub := range globalExports {
-		symbols = append(symbols, sub)
-	}
-	slices.SortFunc(symbols, func(a, b *ast.Symbol) int {
-		return strings.Compare(a.Name, b.Name)
+		return nil
 	})
-
-	results := make([]*SymbolResponse, len(symbols))
-	for i, sub := range symbols {
-		results[i] = sd.newSymbolResponse(sub, params.Project)
-	}
-	return results, nil
 }
 
 // handleGetSymbolDeclarations resolves a symbol by id and returns its full
@@ -610,15 +540,15 @@ func (s *Session) handleGetGlobalExportsOfSymbol(_ context.Context, params *GetS
 // already registered in the snapshot registry (newLightSymbolResponse called
 // registerSymbol), so no checker/project acquisition is required.
 func (s *Session) handleGetSymbolDeclarations(_ context.Context, params *GetSymbolPropertyParams) (*SymbolResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
+	symbol, sd, projectHandle, release, err := s.resolveSymbolReference(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
-	symbol, err := sd.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return nil, err
+	defer release()
+	if sd == nil {
+		return newFileSymbolResponse(symbol), nil
 	}
-	return sd.newSymbolResponse(symbol, sd.canonicalProjectOf(symbol)), nil
+	return sd.newSymbolResponse(symbol, projectHandle), nil
 }
 
 // handleGetSymbolsDeclarations batch-resolves declaration payloads for light
@@ -639,10 +569,6 @@ func (s *Session) handleGetSymbolsDeclarations(_ context.Context, params *GetSym
 		}
 	}
 	return results, nil
-}
-
-func (s *Session) handleGetThisTypeOfType(_ context.Context, params *GetTypePropertyParams) (*TypeResponse, error) {
-	return s.resolveTypePropertyOfType(params, (*checker.Type).ThisType)
 }
 
 // handleGetNonOptionalType returns the type with the optional-type marker removed
@@ -896,151 +822,6 @@ func (s *Session) handleGetPropertiesForObjectExpression(ctx context.Context, pa
 	return resp, nil
 }
 
-// handleTypeParameterToDeclaration converts a type parameter Type to its
-// TypeParameterDeclaration AST (stock checker typeParameterToDeclaration,
-// used by SymbolDisplay to render e.g. "Row extends BaseRow").
-func (s *Session) handleTypeParameterToDeclaration(ctx context.Context, params *TypeToTypeNodeParams) (any, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	var enclosingDeclaration *ast.Node
-	if params.Location != "" {
-		enclosingDeclaration, err = setup.sd.resolveNodeHandle(setup.program, params.Location)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	node := setup.checker.TypeParameterToDeclaration(t, enclosingDeclaration, nodebuilder.Flags(params.Flags))
-	if node == nil {
-		return nil, nil
-	}
-
-	data, _, err := encoder.EncodeNode(node, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode type parameter declaration: %w", err)
-	}
-
-	if s.useBinaryResponses {
-		return RawBinary(data), nil
-	}
-	return &SourceFileResponse{
-		Data: base64.StdEncoding.EncodeToString(data),
-	}, nil
-}
-
-// handleSymbolToTypeParameterDeclarations builds the TypeParameterDeclaration
-// nodes of a class/interface/type-alias symbol (stock checker
-// symbolToTypeParameterDeclarations, used by SymbolDisplay to render e.g.
-// "interface Wrap<W>"). Returns one base64-encoded node per type parameter;
-// JSON response regardless of transport since the binary channel carries a
-// single blob only.
-func (s *Session) handleSymbolToTypeParameterDeclarations(ctx context.Context, params *SymbolToTypeParameterDeclarationsParams) (any, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	symbol, err := setup.sd.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-
-	var enclosingDeclaration *ast.Node
-	if params.Location != "" {
-		enclosingDeclaration, err = setup.sd.resolveNodeHandle(setup.program, params.Location)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	nodes := setup.checker.SymbolToTypeParameterDeclarations(symbol, enclosingDeclaration, nodebuilder.Flags(params.Flags))
-	encoded := make([]string, 0, len(nodes))
-	for _, node := range nodes {
-		data, _, err := encoder.EncodeNode(node, nil)
-		if err != nil {
-			return nil, fmt.Errorf("failed to encode type parameter declaration: %w", err)
-		}
-		encoded = append(encoded, base64.StdEncoding.EncodeToString(data))
-	}
-	return encoded, nil
-}
-
-// handleSymbolToParameterDeclaration builds a ParameterDeclaration AST node
-// from a parameter symbol (stock checker symbolToParameterDeclaration, used by
-// signatureHelp itemInfoForParameters).
-func (s *Session) handleSymbolToParameterDeclaration(ctx context.Context, params *SymbolToParameterDeclarationParams) (any, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	symbol, err := setup.sd.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-
-	var enclosingDeclaration *ast.Node
-	if params.Location != "" {
-		enclosingDeclaration, err = setup.sd.resolveNodeHandle(setup.program, params.Location)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	node := setup.checker.SymbolToParameterDeclaration(symbol, enclosingDeclaration, nodebuilder.Flags(params.Flags))
-	if node == nil {
-		return nil, nil
-	}
-
-	data, _, err := encoder.EncodeNode(node, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode parameter declaration: %w", err)
-	}
-
-	if s.useBinaryResponses {
-		return RawBinary(data), nil
-	}
-	return &SourceFileResponse{
-		Data: base64.StdEncoding.EncodeToString(data),
-	}, nil
-}
-
-// handleSignatureToString converts a Signature to its string representation
-// (stock checker signatureToString / signatureToStringEx).
-func (s *Session) handleSignatureToString(ctx context.Context, params *SignatureToStringParams) (string, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return "", err
-	}
-	defer setup.done()
-
-	sig, err := setup.resolveSignatureHandle(params.Signature)
-	if err != nil {
-		return "", err
-	}
-
-	var enclosingDeclaration *ast.Node
-	if params.Location != "" {
-		enclosingDeclaration, err = setup.sd.resolveNodeHandle(setup.program, params.Location)
-		if err != nil {
-			return "", err
-		}
-	}
-
-	return setup.checker.SignatureToStringEx(sig, enclosingDeclaration, checker.TypeFormatFlags(params.Flags), nil), nil
-}
-
 // handleIsDeclarationVisible reports whether a declaration node is visible for
 // declaration-emit purposes (TypeChecker.isDeclarationVisible in Strada).
 func (s *Session) handleIsDeclarationVisible(ctx context.Context, params *CheckerNodeParams) (bool, error) {
@@ -1058,7 +839,7 @@ func (s *Session) handleIsDeclarationVisible(ctx context.Context, params *Checke
 		return false, nil
 	}
 
-	return setup.checker.GetEmitResolver().IsDeclarationVisible(node), nil
+	return setup.checker.NewEmitResolver(printer.NewEmitContext()).IsDeclarationVisible(node), nil
 }
 
 // handleTryGetThisTypeAt returns the type of `this` at a node location, if any.
@@ -1118,7 +899,7 @@ func (s *Session) handleAreValidPropertyAccessesForCompletions(ctx context.Conte
 	}
 
 	for i, id := range params.Symbols {
-		symbol, err := setup.resolveSymbolHandle(id)
+		symbol, err := setup.resolveSymbolID(id)
 		if err != nil {
 			return nil, err
 		}
@@ -1175,30 +956,6 @@ func (s *Session) handleGetExportsAndPropertiesOfModule(ctx context.Context, par
 	return results, nil
 }
 
-// handleGetJsxIntrinsicTagNamesAt returns JSX.IntrinsicElements properties at a location.
-func (s *Session) handleGetJsxIntrinsicTagNamesAt(ctx context.Context, params *CheckerNodeParams) ([]*SymbolResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return nil, err
-	}
-	if node == nil {
-		return nil, nil
-	}
-
-	syms := setup.checker.GetJsxIntrinsicTagNamesAt(node)
-	results := make([]*SymbolResponse, len(syms))
-	for i, sym := range syms {
-		results[i] = setup.newSymbolResponse(sym)
-	}
-	return results, nil
-}
-
 // handleIsPropertyAccessible reports whether a property is accessible from a node.
 func (s *Session) handleIsPropertyAccessible(ctx context.Context, params *IsPropertyAccessibleParams) (bool, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
@@ -1220,7 +977,7 @@ func (s *Session) handleIsPropertyAccessible(ctx context.Context, params *IsProp
 		return false, err
 	}
 
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
+	symbol, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return false, err
 	}
@@ -1240,7 +997,7 @@ func (s *Session) handleGetAccessibleSymbolChain(ctx context.Context, params *Ge
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
+	symbol, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -1375,88 +1132,6 @@ func (s *Session) handleGetCandidateSignaturesForStringLiteralCompletions(ctx co
 	return results, nil
 }
 
-// handleGetSymbolsOfParameterPropertyDeclaration returns the parameter and
-// property symbols for a parameter-property declaration (length-2 array).
-func (s *Session) handleGetSymbolsOfParameterPropertyDeclaration(ctx context.Context, params *GetSymbolsOfParameterPropertyDeclarationParams) ([]*SymbolResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return nil, err
-	}
-	if node == nil {
-		return nil, nil
-	}
-
-	paramSym, propSym := setup.checker.GetSymbolsOfParameterPropertyDeclaration(node, params.ParameterName)
-	return []*SymbolResponse{
-		setup.newSymbolResponse(paramSym),
-		setup.newSymbolResponse(propSym),
-	}, nil
-}
-
-func materializeIndexInfo(setup checkerSetup, info *checker.IndexInfo) *IndexInfoResponse {
-	if info == nil {
-		return nil
-	}
-	resp := &IndexInfoResponse{
-		KeyType:    *setup.newTypeResponse(info.KeyType()),
-		ValueType:  *setup.newTypeResponse(info.ValueType()),
-		IsReadonly: info.IsReadonly(),
-	}
-	if info.Declaration() != nil {
-		resp.Declaration = nodeHandleFrom(info.Declaration())
-		if sym := setup.checker.GetSymbolOfDeclaration(info.Declaration()); sym != nil {
-			resp.Symbol = setup.newSymbolResponse(sym)
-		}
-	}
-	return resp
-}
-
-// handleGetAwaitedType returns the awaited type of a promise-like type.
-func (s *Session) handleGetAwaitedType(ctx context.Context, params *CheckerTypeParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	result := setup.checker.GetAwaitedType(t)
-	if result == nil {
-		return nil, nil
-	}
-	return setup.newTypeResponse(result), nil
-}
-
-// handleGetNullableType returns type with null/undefined flags added.
-func (s *Session) handleGetNullableType(ctx context.Context, params *GetNullableTypeParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	result := setup.checker.GetNullableType(t, checker.TypeFlags(params.Flags))
-	if result == nil {
-		return nil, nil
-	}
-	return setup.newTypeResponse(result), nil
-}
-
 // handleIsNullableType reports whether a type is nullable.
 func (s *Session) handleIsNullableType(ctx context.Context, params *CheckerTypeParams) (bool, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
@@ -1486,62 +1161,6 @@ func (s *Session) handleGetElementTypeOfArrayType(ctx context.Context, params *C
 	}
 
 	result := setup.checker.GetElementTypeOfArrayType(t)
-	if result == nil {
-		return nil, nil
-	}
-	return setup.newTypeResponse(result), nil
-}
-
-// handleGetIndexInfoOfType returns the index info for a type by IndexKind.
-func (s *Session) handleGetIndexInfoOfType(ctx context.Context, params *GetIndexKindParams) (*IndexInfoResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	return materializeIndexInfo(setup, setup.checker.GetIndexInfoOfTypeByKind(t, params.Kind)), nil
-}
-
-// handleGetIndexTypeOfTypeForKind returns the index type for a type by IndexKind.
-func (s *Session) handleGetIndexTypeOfTypeForKind(ctx context.Context, params *GetIndexKindParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	result := setup.checker.GetIndexTypeOfTypeByKind(t, params.Kind)
-	if result == nil {
-		return nil, nil
-	}
-	return setup.newTypeResponse(result), nil
-}
-
-// handleGetTypeOfPropertyOfType returns the type of a named property on a type.
-func (s *Session) handleGetTypeOfPropertyOfType(ctx context.Context, params *GetPropertyOfTypeParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	result := setup.checker.GetTypeOfPropertyOfType(t, params.Name)
 	if result == nil {
 		return nil, nil
 	}
@@ -1697,38 +1316,12 @@ func (s *Session) handleGetModuleSymbolForSourceFile(ctx context.Context, params
 	}
 	defer setup.done()
 
-	sourceFile := setup.program.GetSourceFile(params.File.ToFileName())
+	sourceFile := setup.program.GetSourceFile(params.File.ToFileName(setup.program.BaseDirectory()))
 	if sourceFile == nil || sourceFile.Symbol == nil {
 		return nil, nil
 	}
 
 	return setup.newSymbolResponse(sourceFile.Symbol), nil
-}
-
-// handleGetRootSymbols returns the root symbols of a symbol (unwrapping
-// synthetic union/intersection properties, spreads, and instantiation targets).
-func (s *Session) handleGetRootSymbols(ctx context.Context, params *CheckerSymbolParams) ([]*SymbolResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-	if symbol == nil {
-		return nil, nil
-	}
-
-	roots := setup.checker.GetRootSymbols(symbol)
-	results := make([]*SymbolResponse, len(roots))
-	for i, root := range roots {
-		results[i] = setup.newSymbolResponse(root)
-	}
-
-	return results, nil
 }
 
 // handleResolveExternalModuleSymbol resolves a module symbol to its export= target
@@ -1759,7 +1352,7 @@ func (s *Session) handleResolveExternalModuleSymbol(ctx context.Context, params 
 // handleEmit runs the program emitter and returns the produced files for the JS
 // host to write — keeping --noEmit, Volar output redirection, and build-mode
 // writeFile wrapping under the host's control rather than writing from Go.
-func (s *Session) handleEmit(ctx context.Context, params *EmitParams) (*EmitResponse, error) {
+func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams) (*EmitToHostResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -1780,37 +1373,49 @@ func (s *Session) handleEmit(ctx context.Context, params *EmitParams) (*EmitResp
 	// EmitOnly to declarations.
 	options := program.Options()
 	if options.NoEmit.IsTrue() && !params.ForceDtsEmit {
-		return &EmitResponse{EmitSkipped: true}, nil
+		return &EmitToHostResponse{EmitSkipped: true}, nil
 	}
 
 	emitOnly := compiler.EmitAll
 	if params.ForceDtsEmit {
-		emitOnly = compiler.EmitOnlyForcedDts
+		// Forced declaration emit: TypeScript 7.1 spells 7.0's
+		// EmitOnlyForcedDts as declarations plus ForceEmit.
+		emitOnly = compiler.EmitOnlyDts
 	} else if params.EmitOnly != nil {
-		emitOnly = compiler.EmitOnly(*params.EmitOnly)
+		switch only := compiler.EmitOnly(*params.EmitOnly); only {
+		case compiler.EmitAll, compiler.EmitOnlyJs, compiler.EmitOnlyDts:
+			emitOnly = only
+		default:
+			return nil, fmt.Errorf("%w: emitOnly %d", ErrClientError, *params.EmitOnly)
+		}
 	} else if options.EmitDeclarationOnly.IsTrue() {
 		emitOnly = compiler.EmitOnlyDts
 	}
+	var targetSourceFiles []*ast.SourceFile
+	if sourceFile != nil {
+		targetSourceFiles = []*ast.SourceFile{sourceFile}
+	}
 
 	var mu sync.Mutex
-	var outputs []*EmitOutputFile
+	var outputs []*EmitToHostOutputFile
 	result := program.Emit(ctx, compiler.EmitOptions{
-		TargetSourceFile: sourceFile,
-		EmitOnly:         emitOnly,
-		WriteFile: func(fileName string, text string, data *compiler.WriteFileData) error {
+		TargetSourceFiles: targetSourceFiles,
+		EmitOnly:          emitOnly,
+		ForceEmit:         params.ForceDtsEmit,
+		WriteFile: func(fileName tspath.RootedFilePath, text string, data *compiler.WriteFileData) error {
 			mu.Lock()
-			outputs = append(outputs, &EmitOutputFile{FileName: fileName, Text: text, SourceFile: data.SourceFile.FileName()})
+			outputs = append(outputs, &EmitToHostOutputFile{FileName: string(fileName), Text: text, SourceFile: string(data.SourceFile.FileName())})
 			mu.Unlock()
 			return nil
 		},
 	})
 	if result == nil {
-		return &EmitResponse{EmitSkipped: true}, nil
+		return &EmitToHostResponse{EmitSkipped: true}, nil
 	}
-	return &EmitResponse{
+	return &EmitToHostResponse{
 		EmitSkipped:  result.EmitSkipped,
 		Diagnostics:  NewDiagnosticResponses(result.Diagnostics),
-		EmittedFiles: result.EmittedFiles,
+		EmittedFiles: core.Map(result.EmittedFiles, tspath.RootedFilePath.AsString),
 		OutputFiles:  outputs,
 	}, nil
 }
@@ -1823,7 +1428,7 @@ func (s *Session) handleEmit(ctx context.Context, params *EmitParams) (*EmitResp
 // `tsgo --build`), the snapshot's semantic-diagnostics cache is populated via
 // the incremental affected-files path, and snapshotToBuildInfo does the
 // serialization. No buildinfo logic is duplicated here.
-func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfoParams) (*EmitResponse, error) {
+func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfoParams) (*EmitToHostResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -1874,46 +1479,281 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 	incrementalProgram.MarkBuildInfoEmitPending()
 
 	var mu sync.Mutex
-	var outputs []*EmitOutputFile
+	var outputs []*EmitToHostOutputFile
 	result := incrementalProgram.EmitBuildInfoFile(ctx, compiler.EmitOptions{
-		WriteFile: func(fileName string, text string, _ *compiler.WriteFileData) error {
+		WriteFile: func(fileName tspath.RootedFilePath, text string, _ *compiler.WriteFileData) error {
 			mu.Lock()
-			outputs = append(outputs, &EmitOutputFile{FileName: fileName, Text: text})
+			outputs = append(outputs, &EmitToHostOutputFile{FileName: string(fileName), Text: text})
 			mu.Unlock()
 			return nil
 		},
 	})
 	if result == nil {
 		// Nothing pending: prior buildinfo on disk is already current.
-		return &EmitResponse{EmitSkipped: true}, nil
+		return &EmitToHostResponse{EmitSkipped: true}, nil
 	}
-	return &EmitResponse{
+	return &EmitToHostResponse{
 		EmitSkipped:  result.EmitSkipped,
 		Diagnostics:  NewDiagnosticResponses(result.Diagnostics),
-		EmittedFiles: result.EmittedFiles,
+		EmittedFiles: core.Map(result.EmittedFiles, tspath.RootedFilePath.AsString),
 		OutputFiles:  outputs,
 	}, nil
 }
 
-// scriptKindToLanguageKind maps TypeScript ScriptKind values (from the fork
-// overlay) to lsproto LanguageKind for host-fed content overrides. When the
-// host sends virtual TS for a .vue path, ScriptKind must be honoured — the
-// file extension alone is not enough.
-func scriptKindToLanguageKind(scriptKind int) lsproto.LanguageKind {
+// scriptKindToLanguageKind decodes an openFilesWithContent entry's script
+// kind (a core.ScriptKind value) to the overlay's LanguageKind. When the host
+// sends virtual TS for a .vue path the kind must be honoured — the file
+// extension alone is not enough. Unknown (0) leaves the kind to the file
+// name. No host serves content as 7 (stock's Deferred, reserved by
+// TypeScript 7.1) or External: those and any other value are an error.
+func scriptKindToLanguageKind(fileName string, scriptKind int) (lsproto.LanguageKind, error) {
 	switch core.ScriptKind(scriptKind) {
+	case core.ScriptKindUnknown:
+		return "", nil
 	case core.ScriptKindTS:
-		return lsproto.LanguageKindTypeScript
+		return lsproto.LanguageKindTypeScript, nil
 	case core.ScriptKindJS:
-		return lsproto.LanguageKindJavaScript
+		return lsproto.LanguageKindJavaScript, nil
 	case core.ScriptKindJSX:
-		return lsproto.LanguageKindJavaScriptReact
+		return lsproto.LanguageKindJavaScriptReact, nil
 	case core.ScriptKindTSX:
-		return lsproto.LanguageKindTypeScriptReact
+		return lsproto.LanguageKindTypeScriptReact, nil
 	case core.ScriptKindJSON:
-		return lsproto.LanguageKindJSON
+		return lsproto.LanguageKindJSON, nil
 	default:
-		return ""
+		return "", fmt.Errorf("%w: openFilesWithContent %s: unsupported script kind %d", ErrClientError, fileName, scriptKind)
 	}
+}
+
+// scriptKindDeferredWire is stock's ScriptKind.Deferred, the kind Volar
+// registers its extensions with. TypeScript 7.1 removed the kind and keeps
+// the value reserved; the bridge serves such files as TS.
+const scriptKindDeferredWire = 7
+
+// decodeExtraFileExtensions is the one decode point of the host's extension
+// registration (stock's extraFileExtensions). Extensions are normalized to a
+// leading dot: Volar's registration carries "vue", the root-name scan ".vue".
+func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileExtensionInfo, error) {
+	extras := make([]tsoptions.FileExtensionInfo, 0, len(wire))
+	for _, e := range wire {
+		kind := core.ScriptKind(e.ScriptKind)
+		switch kind {
+		case core.ScriptKindJS, core.ScriptKindJSX, core.ScriptKindTS, core.ScriptKindTSX:
+		case scriptKindDeferredWire:
+			kind = core.ScriptKindTS
+		default:
+			return nil, fmt.Errorf("%w: extraFileExtensions %q: unsupported script kind %d", ErrClientError, e.Extension, e.ScriptKind)
+		}
+		extension := e.Extension
+		if !strings.HasPrefix(extension, ".") {
+			extension = "." + extension
+		}
+		extras = append(extras, tsoptions.FileExtensionInfo{Extension: extension, ScriptKind: kind})
+	}
+	return extras, nil
+}
+
+// addBridgeSnapshotRequest adds what the bridge's requests carry beyond
+// upstream's: the client's effective compiler options per project, and
+// host-computed root files for every project this request keeps open (new
+// ref or already held).
+func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) {
+	for _, p := range changes.ProjectOptions {
+		if p.CompilerOptions == nil {
+			continue
+		}
+		if apiRequest.ProjectOptions == nil {
+			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*core.CompilerOptions, len(changes.ProjectOptions))
+		}
+		apiRequest.ProjectOptions[p.ToFileName(s.currentDirectory())] = p.CompilerOptions
+	}
+	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
+		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))
+		for _, f := range changes.AdditionalFiles {
+			files = append(files, f.ToFileName(s.currentDirectory()))
+		}
+		apiRequest.AdditionalFiles = make(map[tspath.RootedFilePath][]tspath.RootedFilePath, len(changes.OpenProjects))
+		for _, p := range changes.OpenProjects {
+			apiRequest.AdditionalFiles[p.ToFileName(s.currentDirectory())] = files
+		}
+	}
+}
+
+// applyLanguageServerBridgeChanges applies the session-state part of a
+// language-server snapshot request before the update builds the snapshot:
+// the host's extension registration, and host-fed file content as overlays
+// enqueued on the project session, so the update flushes them all at once
+// and builds ONE snapshot (not one per DidOpenFile). This makes the client
+// host the single source of truth for file content (no disk double-read, and
+// Volar's virtual TS for .vue/.mdx can be injected). ContentOverride replaces
+// on-disk content for files the tsconfig already lists instead of treating
+// them as separate LSP opens. Runs under languageServerUpdateMu, after the
+// request's opens and closes were reconciled with the session's.
+func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageServerSnapshotParams, update *languageServerSnapshotUpdate) error {
+	if len(changes.ExtraFileExtensions) > 0 {
+		extras, err := decodeExtraFileExtensions(changes.ExtraFileExtensions)
+		if err != nil {
+			return err
+		}
+		s.projectSession.SetAPIExtraFileExtensions(extras)
+	}
+
+	apiRequest := update.request
+	// A file this session fed content for that the request closes: enqueue an
+	// LSP-style close so the overlay goes with this snapshot.
+	var closeChanges []project.FileChange
+	for path := range apiRequest.CloseFiles.Keys() {
+		if uri, ok := s.overlayOpenFiles[path]; ok {
+			closeChanges = append(closeChanges, project.FileChange{Kind: project.FileChangeKindClose, URI: uri})
+			delete(s.overlayOpenFiles, path)
+			delete(s.overlayVersions, path)
+		}
+	}
+
+	var openChanges []project.FileChange
+	for _, f := range changes.OpenFilesWithContent {
+		fileName := tspath.ToRootedFilePath(f.FileName, s.currentDirectory())
+		path := s.pathKey(fileName)
+		uri := lsconv.FileNameToDocumentURI(fileName)
+		languageKind, err := scriptKindToLanguageKind(f.FileName, f.ScriptKind)
+		if err != nil {
+			return err
+		}
+		content := f.Content
+		if len(f.Edits) > 0 {
+			content, err = s.applyOverlayEdits(path, string(fileName), f)
+			if err != nil {
+				return err
+			}
+		} else {
+			if s.overlayVersions == nil {
+				s.overlayVersions = make(map[tspath.PathKey]int)
+			}
+			s.overlayVersions[path] = 0
+		}
+		// API-open the file so it is assigned to a configured project (as
+		// textDocument/didOpen does): an overlay alone does not add root
+		// files such as .vue that tsconfig discovery skips.
+		if !update.openState.openFiles.Has(path) {
+			if apiRequest.OpenFiles == nil {
+				apiRequest.OpenFiles = make(map[tspath.PathKey]tspath.RootedFilePath, len(changes.OpenFilesWithContent))
+				apiRequest.EnsureFiles = make(map[tspath.PathKey]tspath.RootedFilePath, len(changes.OpenFilesWithContent))
+			}
+			apiRequest.OpenFiles[path] = fileName
+			apiRequest.EnsureFiles[path] = fileName
+			update.openState.openFiles.Add(path)
+		}
+		openChanges = append(openChanges, project.FileChange{
+			Kind:            project.FileChangeKindOpen,
+			URI:             uri,
+			Version:         1,
+			Content:         content,
+			ContentOverride: s.FS().FileExists(fileName),
+			LanguageKind:    languageKind,
+		})
+		if s.overlayOpenFiles == nil {
+			s.overlayOpenFiles = make(map[tspath.PathKey]lsproto.DocumentUri)
+		}
+		s.overlayOpenFiles[path] = uri
+	}
+	// Closes first: a file closed (previous project) and reopened (current
+	// project) in the same request must be processed close-then-open.
+	s.projectSession.EnqueueOpenFiles(closeChanges)
+	s.projectSession.EnqueueOpenFiles(openChanges)
+	return nil
+}
+
+// prefetchDiagnostics starts, for a build-mode client (prefetchDiagnostics),
+// the whole-program semantic pass of the affected projects in the
+// background, so it overlaps with the client's work between this response
+// and its getGlobalDiagnostics RPC (which then joins the in-flight pass via
+// fullSemanticPass's singleflight). Non-incremental projects only:
+// incremental ones are served through the buildinfo-backed wrapper, which is
+// not safe to run concurrently.
+//
+// A project qualifies when this request opened it, or when its program was
+// rebuilt since the base snapshot: a host that learns new file membership
+// from the first snapshot's own responses (TNB's tsc -b overlay discovering
+// node_modules .vue files via getSourceFileNames) pushes a follow-up edit
+// snapshot before the first diagnostics producer arrives — prefetching only
+// on project-open would leave that pass to run synchronously inside
+// getGlobalDiagnostics.
+//
+// The previous language-server snapshot's program is dead once this one
+// supersedes it: its in-flight prefetches are cancelled so they stop holding
+// checker slots (an orphaned prefetch stretched elk's live build pass
+// ~1.3s -> ~2.1s). Runs under languageServerUpdateMu.
+func (s *Session) prefetchDiagnostics(ctx context.Context, changes *GetCurrentLanguageServerSnapshotParams, update *languageServerSnapshotUpdate, snapshot *project.Snapshot, base *project.Snapshot) {
+	handle := snapshotHandle(snapshot)
+	s.snapshotsMu.Lock()
+	if prev := s.snapshots[s.languageServerSnapshot]; prev != nil && s.languageServerSnapshot != handle {
+		prev.cancelPrefetches()
+	}
+	sd := s.snapshots[handle]
+	s.snapshotsMu.Unlock()
+	s.languageServerSnapshot = handle
+	if !changes.PrefetchDiagnostics || sd == nil {
+		return
+	}
+
+	opened := collections.NewSetWithSizeHint[tspath.PathKey](update.request.OpenProjects.Len())
+	for configFileName := range update.request.OpenProjects.Keys() {
+		opened.Add(s.pathKey(configFileName))
+	}
+	for _, proj := range snapshot.ProjectCollection.Projects() {
+		// Only configured projects have a config path; the collection holds
+		// inferred ones whenever open files fell outside every configured
+		// project.
+		if proj.Kind != project.KindConfigured {
+			continue
+		}
+		program := proj.GetProgram()
+		if program == nil || program.Options().IsIncremental() {
+			continue
+		}
+		configPath := proj.ConfigFilePath()
+		if !opened.Has(configPath) {
+			if base == nil {
+				continue
+			}
+			if prevProj := base.ProjectCollection.ConfiguredProject(configPath); prevProj != nil && prevProj.GetProgram() == program {
+				continue
+			}
+		}
+		pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		s.snapshotsMu.Lock()
+		if sd.prefetchDead {
+			s.snapshotsMu.Unlock()
+			cancel()
+			continue
+		}
+		sd.prefetchCancels = append(sd.prefetchCancels, cancel)
+		s.snapshotsMu.Unlock()
+		go sd.fullSemanticPass(pctx, program)
+	}
+}
+
+// semanticDiagnostics answers semantic diagnostics on the program's query
+// checkers (not one diagnostics-lifetime checker: the bridge pool runs the
+// pass in parallel). Incremental-capable projects answer from the
+// buildinfo-backed wrapper: unchanged files return their cached per-file
+// diagnostics and only affected files hit the checker — the same path
+// `tsgo --incremental` serves diagnostics from.
+func (sd *snapshotData) semanticDiagnostics(program *compiler.Program, ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
+	if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
+		return incrementalProgram.GetSemanticDiagnostics(ctx, file)
+	}
+	return program.GetSemanticDiagnostics(ctx, file)
+}
+
+// cancelPrefetches stops the snapshot's build-mode prefetches and makes
+// later launches exit instead of starting. Caller holds s.snapshotsMu.
+func (sd *snapshotData) cancelPrefetches() {
+	sd.prefetchDead = true
+	for _, cancel := range sd.prefetchCancels {
+		cancel()
+	}
+	sd.prefetchCancels = nil
 }
 
 // seedFromSemanticDiagMemo seeds an incremental program wrapper's per-file
@@ -1931,7 +1771,7 @@ func (sd *snapshotData) seedFromSemanticDiagMemo(incrementalProgram *incremental
 }
 
 // newLightSymbolResponse registers a symbol and returns id/name/flags only (no declarations).
-func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProject ProjectID) *LightSymbolResponse {
+func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProject project.Handle) *LightSymbolResponse {
 	if symbol == nil {
 		return nil
 	}
@@ -1939,13 +1779,13 @@ func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProj
 	resp := &LightSymbolResponse{
 		Id:         id,
 		Project:    project,
-		Name:       symbol.Name,
-		Flags:      uint32(symbol.Flags),
-		CheckFlags: uint32(symbol.CheckFlags),
+		Name:       ast.EscapeSymbolName(symbol.Name()),
+		Flags:      uint32(symbol.Flags()),
+		CheckFlags: uint32(symbol.CheckFlags()),
 	}
-	if symbol.Parent != nil {
-		resp.Parent = SymbolHandle(symbol.Parent)
-		sd.registerSymbol(symbol.Parent, canonicalProject)
+	if symbol.Parent() != nil {
+		resp.Parent = SymbolHandle(symbol.Parent())
+		sd.registerSymbol(symbol.Parent(), canonicalProject)
 	}
 	return resp
 }
@@ -1973,7 +1813,7 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 	for i := range entries {
 		e := &entries[i]
 		result[i] = &BuilderFileGraphEntry{
-			FileName:           e.File.FileName(),
+			FileName:           string(e.File.FileName()),
 			Version:            e.Version,
 			AffectsGlobalScope: e.AffectsGlobalScope,
 			ImpliedNodeFormat:  int32(e.ImpliedNodeFormat),
@@ -2105,7 +1945,7 @@ func (s *Session) handleGetUsesUriStyleNodeCoreModules(ctx context.Context, para
 // handleGetAmbientModules returns only ambient module names and light symbols.
 // It intentionally avoids the named/default export and importability work done
 // by handleGetModuleExportMap.
-func (s *Session) handleGetAmbientModules(ctx context.Context, params *GetAmbientModulesParams) (*AmbientModulesResponse, error) {
+func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAmbientModulesParams) (*AmbientModulesResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2210,7 +2050,7 @@ func stringLiteralLikeAtPosition(sourceFile *ast.SourceFile, position int) *ast.
 
 // handleGetCompilerOptionsForFile returns effective compiler options for a file,
 // including project-reference redirect overrides.
-func (s *Session) handleGetCompilerOptionsForFile(ctx context.Context, params *GetDiagnosticsParams) (*core.CompilerOptions, error) {
+func (s *Session) handleGetCompilerOptionsForFile(ctx context.Context, params *FileQueryParams) (*core.CompilerOptions, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2229,7 +2069,7 @@ func (s *Session) handleGetCompilerOptionsForFile(ctx context.Context, params *G
 	return program.GetCompilerOptionsForFile(sourceFile), nil
 }
 
-func (s *Session) handleGetImpliedNodeFormatForEmit(ctx context.Context, params *GetDiagnosticsParams) (*ResolutionModeResponse, error) {
+func (s *Session) handleGetImpliedNodeFormatForEmit(ctx context.Context, params *FileQueryParams) (*ResolutionModeResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2245,7 +2085,7 @@ func (s *Session) handleGetImpliedNodeFormatForEmit(ctx context.Context, params 
 	return resolutionModeResponse(program.GetImpliedNodeFormatForEmit(sourceFile)), nil
 }
 
-func (s *Session) handleGetDefaultResolutionModeForFile(ctx context.Context, params *GetDiagnosticsParams) (*ResolutionModeResponse, error) {
+func (s *Session) handleGetDefaultResolutionModeForFile(ctx context.Context, params *FileQueryParams) (*ResolutionModeResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2261,7 +2101,7 @@ func (s *Session) handleGetDefaultResolutionModeForFile(ctx context.Context, par
 	return resolutionModeResponse(program.GetDefaultResolutionModeForFile(sourceFile)), nil
 }
 
-func (s *Session) handleGetEmitModuleFormatOfFile(ctx context.Context, params *GetDiagnosticsParams) (*ModuleKindResponse, error) {
+func (s *Session) handleGetEmitModuleFormatOfFile(ctx context.Context, params *FileQueryParams) (*ModuleKindResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2277,7 +2117,7 @@ func (s *Session) handleGetEmitModuleFormatOfFile(ctx context.Context, params *G
 	return &ModuleKindResponse{Kind: int32(program.GetEmitModuleFormatOfFile(sourceFile))}, nil
 }
 
-func (s *Session) handleGetModeForUsageLocation(ctx context.Context, params *GetModeForUsageLocationParams) (*ResolutionModeResponse, error) {
+func (s *Session) handleGetModeForUsageLocationAtPosition(ctx context.Context, params *GetModeForUsageLocationAtPositionParams) (*ResolutionModeResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2286,7 +2126,7 @@ func (s *Session) handleGetModeForUsageLocation(ctx context.Context, params *Get
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, fmt.Errorf("%w: source file not found: %v", ErrClientError, params.File)
 	}
@@ -2297,7 +2137,7 @@ func (s *Session) handleGetModeForUsageLocation(ctx context.Context, params *Get
 	return resolutionModeResponse(program.GetModeForUsageLocation(sourceFile, usage)), nil
 }
 
-func (s *Session) handleGetEmitSyntaxForUsageLocation(ctx context.Context, params *GetModeForUsageLocationParams) (*ResolutionModeResponse, error) {
+func (s *Session) handleGetEmitSyntaxForUsageLocation(ctx context.Context, params *GetModeForUsageLocationAtPositionParams) (*ResolutionModeResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2306,7 +2146,7 @@ func (s *Session) handleGetEmitSyntaxForUsageLocation(ctx context.Context, param
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, fmt.Errorf("%w: source file not found: %v", ErrClientError, params.File)
 	}
@@ -2317,7 +2157,7 @@ func (s *Session) handleGetEmitSyntaxForUsageLocation(ctx context.Context, param
 	return resolutionModeResponse(program.GetEmitSyntaxForUsageLocation(sourceFile, usage)), nil
 }
 
-func (s *Session) handleGetRedirectTargets(ctx context.Context, params *GetDiagnosticsParams) (*RedirectTargetsResponse, error) {
+func (s *Session) handleGetRedirectTargets(ctx context.Context, params *FileQueryParams) (*RedirectTargetsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -2330,10 +2170,10 @@ func (s *Session) handleGetRedirectTargets(ctx context.Context, params *GetDiagn
 	if err != nil || sourceFile == nil {
 		return nil, err
 	}
-	targets := program.GetRedirectTargets(sourceFile.Path())
+	targets := program.GetRedirectTargets(sourceFile.PathKey())
 	result := make([]string, len(targets))
 	for i, t := range targets {
-		result[i] = t
+		result[i] = string(t)
 	}
 	return &RedirectTargetsResponse{Targets: result}, nil
 }
@@ -2395,30 +2235,7 @@ func (s *Session) handleResolveExternalModuleName(ctx context.Context, params *C
 		return nil, nil
 	}
 
-	symbol := setup.checker.ResolveExternalModuleName(node)
-	if symbol == nil {
-		return nil, nil
-	}
-	return setup.newSymbolResponse(symbol), nil
-}
-
-// handleGetPropertySymbolOfDestructuringAssignment returns the property symbol at a destructuring assignment location.
-func (s *Session) handleGetPropertySymbolOfDestructuringAssignment(ctx context.Context, params *CheckerNodeParams) (*SymbolResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return nil, err
-	}
-	if node == nil {
-		return nil, nil
-	}
-
-	symbol := setup.checker.GetPropertySymbolOfDestructuringAssignment(node)
+	symbol := setup.checker.ResolveExternalModuleName(node, nil)
 	if symbol == nil {
 		return nil, nil
 	}
@@ -2433,7 +2250,7 @@ func (s *Session) handleIsSymbolAccessible(ctx context.Context, params *IsSymbol
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
+	symbol, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2465,7 +2282,7 @@ func (s *Session) handleGetIndexInfosOfIndexSymbol(ctx context.Context, params *
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
+	symbol, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2473,22 +2290,11 @@ func (s *Session) handleGetIndexInfosOfIndexSymbol(ctx context.Context, params *
 		return nil, nil
 	}
 
-	var siblings []*ast.Symbol
-	if len(params.SiblingSymbols) > 0 {
-		siblings = make([]*ast.Symbol, len(params.SiblingSymbols))
-		for i, id := range params.SiblingSymbols {
-			sym, err := setup.resolveSymbolHandle(id)
-			if err != nil {
-				return nil, err
-			}
-			siblings[i] = sym
-		}
-	}
-
-	infos := setup.checker.GetIndexInfosOfIndexSymbol(symbol, siblings)
+	// The checker finds the index symbol's sibling declarations itself.
+	infos := setup.checker.GetIndexInfosOfIndexSymbol(symbol)
 	results := make([]*IndexInfoResponse, len(infos))
 	for i, info := range infos {
-		results[i] = materializeIndexInfo(setup, info)
+		results[i] = setup.newIndexInfoResponse(info)
 	}
 	return results, nil
 }
@@ -2607,7 +2413,7 @@ func (s *Session) handleGetSuggestedSymbolForNonexistentModule(ctx context.Conte
 	if node == nil {
 		return nil, nil
 	}
-	mod, err := setup.resolveSymbolHandle(params.Symbol)
+	mod, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2637,28 +2443,6 @@ func (s *Session) encodeBuiltNode(node *ast.Node, what string) (any, error) {
 	}, nil
 }
 
-func (s *Session) handleSymbolToExpression(ctx context.Context, params *SymbolToNodeBuilderParams) (any, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-	var enclosing *ast.Node
-	if params.Location != "" {
-		enclosing, err = setup.sd.resolveNodeHandle(setup.program, params.Location)
-		if err != nil {
-			return nil, err
-		}
-	}
-	node := setup.checker.SymbolToExpression(symbol, ast.SymbolFlags(params.Meaning), enclosing, nodebuilder.Flags(params.Flags), nodebuilder.InternalFlags(params.InternalFlags))
-	return s.encodeBuiltNode(node, "symbolToExpression")
-}
-
 func (s *Session) handleSymbolToNode(ctx context.Context, params *SymbolToNodeBuilderParams) (any, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
@@ -2666,7 +2450,7 @@ func (s *Session) handleSymbolToNode(ctx context.Context, params *SymbolToNodeBu
 	}
 	defer setup.done()
 
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
+	symbol, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2679,28 +2463,6 @@ func (s *Session) handleSymbolToNode(ctx context.Context, params *SymbolToNodeBu
 	}
 	node := setup.checker.SymbolToNode(symbol, ast.SymbolFlags(params.Meaning), enclosing, nodebuilder.Flags(params.Flags), nodebuilder.InternalFlags(params.InternalFlags))
 	return s.encodeBuiltNode(node, "symbolToNode")
-}
-
-func (s *Session) handleSymbolToEntityName(ctx context.Context, params *SymbolToNodeBuilderParams) (any, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-	var enclosing *ast.Node
-	if params.Location != "" {
-		enclosing, err = setup.sd.resolveNodeHandle(setup.program, params.Location)
-		if err != nil {
-			return nil, err
-		}
-	}
-	node := setup.checker.SymbolToEntityName(symbol, ast.SymbolFlags(params.Meaning), enclosing, nodebuilder.Flags(params.Flags), nodebuilder.InternalFlags(params.InternalFlags))
-	return s.encodeBuiltNode(node, "symbolToEntityName")
 }
 
 func (s *Session) handleTypePredicateToTypePredicateNode(ctx context.Context, params *TypePredicateToTypePredicateNodeParams) (any, error) {
@@ -2733,41 +2495,6 @@ func (s *Session) handleTypePredicateToTypePredicateNode(ctx context.Context, pa
 		nodebuilder.Flags(params.Flags),
 	)
 	return s.encodeBuiltNode(node, "typePredicateToTypePredicateNode")
-}
-
-func (s *Session) handleIndexInfoToIndexSignatureDeclaration(ctx context.Context, params *IndexInfoToIndexSignatureDeclarationParams) (any, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	keyType, err := setup.resolveTypeHandle(params.KeyType)
-	if err != nil {
-		return nil, err
-	}
-	valueType, err := setup.resolveTypeHandle(params.ValueType)
-	if err != nil {
-		return nil, err
-	}
-	var declaration *ast.Node
-	if params.Declaration != "" {
-		declaration, err = setup.sd.resolveNodeHandle(setup.program, params.Declaration)
-		if err != nil {
-			return nil, err
-		}
-	}
-	var enclosing *ast.Node
-	if params.Location != "" {
-		enclosing, err = setup.sd.resolveNodeHandle(setup.program, params.Location)
-		if err != nil {
-			return nil, err
-		}
-	}
-	node := setup.checker.IndexInfoToIndexSignatureDeclaration(
-		keyType, valueType, params.IsReadonly, declaration, enclosing, nodebuilder.Flags(params.Flags),
-	)
-	return s.encodeBuiltNode(node, "indexInfoToIndexSignatureDeclaration")
 }
 
 // handleGetExactOptionalProperties returns optional properties that contain the missing type.
@@ -2905,7 +2632,7 @@ func (s *Session) handleCreateSignatureFromParts(ctx context.Context, params *Cr
 
 	parameters := make([]*ast.Symbol, 0, len(params.Parameters))
 	for _, id := range params.Parameters {
-		sym, err := setup.resolveSymbolHandle(id)
+		sym, err := setup.resolveSymbolID(id)
 		if err != nil {
 			return nil, err
 		}
@@ -2923,7 +2650,7 @@ func (s *Session) handleCreateSignatureFromParts(ctx context.Context, params *Cr
 	}
 	var thisParameter *ast.Symbol
 	if params.ThisParameter != 0 {
-		thisParameter, err = setup.resolveSymbolHandle(params.ThisParameter)
+		thisParameter, err = setup.resolveSymbolID(params.ThisParameter)
 		if err != nil {
 			return nil, err
 		}
@@ -2949,14 +2676,14 @@ func (s *Session) handleCreateAnonymousTypeFromParts(ctx context.Context, params
 
 	var symbol *ast.Symbol
 	if params.Symbol != 0 {
-		symbol, err = setup.resolveSymbolHandle(params.Symbol)
+		symbol, err = setup.resolveSymbolID(params.Symbol)
 		if err != nil {
 			return nil, err
 		}
 	}
 	members := make([]*ast.Symbol, 0, len(params.Members))
 	for _, id := range params.Members {
-		sym, err := setup.resolveSymbolHandle(id)
+		sym, err := setup.resolveSymbolID(id)
 		if err != nil {
 			return nil, err
 		}
@@ -3022,11 +2749,11 @@ func (s *Session) handleGetMemberOverrideModifierStatus(ctx context.Context, par
 	if classLike == nil {
 		return 0, nil
 	}
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
+	symbol, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return 0, err
 	}
-	status := setup.checker.GetMemberOverrideModifierStatus(
+	status := setup.checker.GetMemberOverrideModifierStatusOfFlags(
 		classLike,
 		symbol,
 		params.MemberHasOverride,
@@ -3124,63 +2851,6 @@ func (s *Session) handleGetIndexInfosAtLocation(ctx context.Context, params *Che
 	return results, nil
 }
 
-// handleGetDefaultFromTypeParameter returns the default type of a type
-// parameter (undefined when the type is not a type parameter or has no
-// default) — stock's checker surface wrapper.
-func (s *Session) handleGetDefaultFromTypeParameter(ctx context.Context, params *CheckerTypeParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	defaultType := setup.checker.GetDefaultFromTypeParameter(t)
-	if defaultType == nil {
-		return nil, nil
-	}
-
-	return setup.newTypeResponse(defaultType), nil
-}
-
-// handleGetPrivateIdentifierPropertyOfType resolves a private identifier in
-// the lexical scope of the given location, then reads it as a property of the
-// left-hand type — stock's (type, name, location) surface.
-func (s *Session) handleGetPrivateIdentifierPropertyOfType(ctx context.Context, params *GetPrivateIdentifierPropertyOfTypeParams) (*SymbolResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return nil, err
-	}
-	if node == nil {
-		return nil, nil
-	}
-	t, err := setup.resolveTypeHandle(params.Type)
-	if err != nil {
-		return nil, err
-	}
-
-	scoped := setup.checker.LookupSymbolForPrivateIdentifierDeclaration(params.Name, node)
-	if scoped == nil {
-		return nil, nil
-	}
-	prop := setup.checker.GetPrivateIdentifierPropertyOfType(t, scoped)
-	if prop == nil {
-		return nil, nil
-	}
-
-	return setup.newSymbolResponse(prop), nil
-}
-
 // handleGetRecursionIdentity returns a stable string identity for stock's
 // getRecursionIdentity(type) — consumers only ever use it as a Set/Map key,
 // so a pointer-stable encoding of the underlying node/symbol/type is enough.
@@ -3200,77 +2870,286 @@ func (s *Session) handleGetRecursionIdentity(ctx context.Context, params *Checke
 	return fmt.Sprintf("%p", id), nil
 }
 
-// handleGetTypeArgumentsForResolvedSignature mirrors stock:
-// undefined when the signature has no mapper, else the
-// (target ?? signature)'s type parameters instantiated by the mapper.
-// The result is a pointer so a nil result (stock's "signature has no mapper"
-// → undefined) crosses as JSON null instead of the json v2 nil-slice "[]" —
-// a mapper with zero type parameters legitimately returns an empty list.
-func (s *Session) handleGetTypeArgumentsForResolvedSignature(ctx context.Context, params *CheckerSignatureParams) (*[]*TypeResponse, error) {
+// handleBridgeRequest dispatches TNB's RPC methods; HandleRequest's switch
+// falls through to it for every method upstream does not define.
+func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed any) (any, error) {
+	switch method {
+	case string(MethodGetBuilderFileGraph):
+		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
+	case string(MethodGetMissingFilePaths):
+		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetLookupLocations):
+		return s.handleGetLookupLocations(ctx, parsed.(*GetLookupLocationsParams))
+	case string(MethodGetFileIncludeReasons):
+		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetProgramResolutionInfo):
+		return s.handleGetProgramResolutionInfo(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetClassifiableNames):
+		return s.handleGetClassifiableNames(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetUsesUriStyleNodeCoreModules):
+		return s.handleGetUsesUriStyleNodeCoreModules(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetModuleExportMap):
+		return s.handleGetModuleExportMap(ctx, parsed.(*GetModuleExportMapParams))
+	case string(MethodGetModuleSpecifiersBatch):
+		return s.handleGetModuleSpecifiersBatch(ctx, parsed.(*GetModuleSpecifiersBatchParams))
+	case string(MethodGetCompilerOptionsForFile):
+		return s.handleGetCompilerOptionsForFile(ctx, parsed.(*FileQueryParams))
+	case string(MethodGetImpliedNodeFormatForEmit):
+		return s.handleGetImpliedNodeFormatForEmit(ctx, parsed.(*FileQueryParams))
+	case string(MethodGetDefaultResolutionModeForFile):
+		return s.handleGetDefaultResolutionModeForFile(ctx, parsed.(*FileQueryParams))
+	case string(MethodGetEmitModuleFormatOfFile):
+		return s.handleGetEmitModuleFormatOfFile(ctx, parsed.(*FileQueryParams))
+	case string(MethodGetEmitSyntaxForUsageLocation):
+		return s.handleGetEmitSyntaxForUsageLocation(ctx, parsed.(*GetModeForUsageLocationAtPositionParams))
+	case string(MethodGetRedirectTargets):
+		return s.handleGetRedirectTargets(ctx, parsed.(*FileQueryParams))
+	case string(MethodGetResolvedSignatureForSignatureHelp):
+		return s.handleGetResolvedSignatureForSignatureHelp(ctx, parsed.(*GetResolvedSignatureForSignatureHelpParams))
+	case string(MethodGetExpandedParameters):
+		return s.handleGetExpandedParameters(ctx, parsed.(*GetExpandedParametersParams))
+	case string(MethodHasEffectiveRestParameter):
+		return s.handleHasEffectiveRestParameter(ctx, parsed.(*HasEffectiveRestParameterParams))
+	case string(MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias):
+		return s.handleGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias(ctx, parsed.(*CheckerSymbolParams))
+	case string(MethodGetContextualTypeForObjectLiteralElement):
+		return s.handleGetContextualTypeForObjectLiteralElement(ctx, parsed.(*GetContextualTypeForObjectLiteralElementParams))
+	case string(MethodGetParentsOfSymbols):
+		return s.handleGetParentsOfSymbols(ctx, parsed.(*GetSymbolsDeclarationsParams))
+	case string(MethodGetGlobalExportsOfSymbol):
+		return s.handleGetGlobalExportsOfSymbol(ctx, parsed.(*GetSymbolPropertyParams))
+	case string(MethodGetSymbolDeclarations):
+		return s.handleGetSymbolDeclarations(ctx, parsed.(*GetSymbolPropertyParams))
+	case string(MethodGetSymbolsDeclarations):
+		return s.handleGetSymbolsDeclarations(ctx, parsed.(*GetSymbolsDeclarationsParams))
+	case string(MethodGetNonOptionalType):
+		return s.handleGetNonOptionalType(ctx, parsed.(*GetNonOptionalTypeParams))
+	case string(MethodGetUnionType):
+		return s.handleGetUnionType(ctx, parsed.(*GetUnionTypeParams))
+	case string(MethodGetPromisedTypeOfPromise):
+		return s.handleGetPromisedTypeOfPromise(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetAllPossiblePropertiesOfTypes):
+		return s.handleGetAllPossiblePropertiesOfTypes(ctx, parsed.(*CheckerTypesParams))
+	case string(MethodIsTypeInvalidDueToUnionDiscriminant):
+		return s.handleIsTypeInvalidDueToUnionDiscriminant(ctx, parsed.(*IsTypeInvalidDueToUnionDiscriminantParams))
+	case string(MethodTypeHasCallOrConstructSignatures):
+		return s.handleTypeHasCallOrConstructSignatures(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetPropertiesForObjectExpression):
+		return s.handleGetPropertiesForObjectExpression(ctx, parsed.(*GetPropertiesForObjectExpressionParams))
+	case string(MethodWriteType):
+		return s.handleWriteType(ctx, parsed.(*WriteTypeParams))
+	case string(MethodWriteSignature):
+		return s.handleWriteSignature(ctx, parsed.(*WriteSignatureParams))
+	case string(MethodWriteSymbol):
+		return s.handleWriteSymbol(ctx, parsed.(*WriteSymbolParams))
+	case string(MethodGetIndexInfosAtLocation):
+		return s.handleGetIndexInfosAtLocation(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodGetRecursionIdentity):
+		return s.handleGetRecursionIdentity(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetModuleSymbolForSourceFile):
+		return s.handleGetModuleSymbolForSourceFile(ctx, parsed.(*GetSourceFileParams))
+	case string(MethodResolveExternalModuleSymbol):
+		return s.handleResolveExternalModuleSymbol(ctx, parsed.(*CheckerSymbolParams))
+	case string(MethodIsDeclarationVisible):
+		return s.handleIsDeclarationVisible(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodTryGetThisTypeAt):
+		return s.handleTryGetThisTypeAt(ctx, parsed.(*TryGetThisTypeAtParams))
+	case string(MethodAreValidPropertyAccessesForCompletions):
+		return s.handleAreValidPropertyAccessesForCompletions(ctx, parsed.(*AreValidPropertyAccessesForCompletionsParams))
+	case string(MethodGetTypeArgumentConstraint):
+		return s.handleGetTypeArgumentConstraint(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodGetExportsAndPropertiesOfModule):
+		return s.handleGetExportsAndPropertiesOfModule(ctx, parsed.(*CheckerSymbolParams))
+	case string(MethodIsPropertyAccessible):
+		return s.handleIsPropertyAccessible(ctx, parsed.(*IsPropertyAccessibleParams))
+	case string(MethodGetAccessibleSymbolChain):
+		return s.handleGetAccessibleSymbolChain(ctx, parsed.(*GetAccessibleSymbolChainParams))
+	case string(MethodGetContextualTypeForArgumentAtIndex):
+		return s.handleGetContextualTypeForArgumentAtIndex(ctx, parsed.(*GetContextualTypeForArgumentAtIndexParams))
+	case string(MethodGetContextualTypeForJsxAttribute):
+		return s.handleGetContextualTypeForJsxAttribute(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodAreValidPropertyAccesses):
+		return s.handleAreValidPropertyAccesses(ctx, parsed.(*AreValidPropertyAccessesParams))
+	case string(MethodGetCandidateSignaturesForStringLiteralCompletions):
+		return s.handleGetCandidateSignaturesForStringLiteralCompletions(ctx, parsed.(*GetCandidateSignaturesForStringLiteralCompletionsParams))
+	case string(MethodIsNullableType):
+		return s.handleIsNullableType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetElementTypeOfArrayType):
+		return s.handleGetElementTypeOfArrayType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetTypeOfPropertyOfContextualType):
+		return s.handleGetTypeOfPropertyOfContextualType(ctx, parsed.(*GetPropertyOfTypeParams))
+	case string(MethodFillMissingTypeArguments):
+		return s.handleFillMissingTypeArguments(ctx, parsed.(*FillMissingTypeArgumentsParams))
+	case string(MethodGetWidenedLiteralType):
+		return s.handleGetWidenedLiteralType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetUnmatchedProperties):
+		return s.handleGetUnmatchedProperties(ctx, parsed.(*GetUnmatchedPropertiesParams))
+	case string(MethodIsEmptyAnonymousObjectType):
+		return s.handleIsEmptyAnonymousObjectType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodIsLibType):
+		return s.handleIsLibType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodSymbolIsValue):
+		return s.handleSymbolIsValue(ctx, parsed.(*CheckerSymbolParams))
+	case string(MethodRequiresAddingImplicitUndefined):
+		return s.handleRequiresAddingImplicitUndefined(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodGetTypeOnlyAliasDeclaration):
+		return s.handleGetTypeOnlyAliasDeclaration(ctx, parsed.(*CheckerSymbolParams))
+	case string(MethodResolveExternalModuleName):
+		return s.handleResolveExternalModuleName(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodIsSymbolAccessible):
+		return s.handleIsSymbolAccessible(ctx, parsed.(*IsSymbolAccessibleParams))
+	case string(MethodGetIndexInfosOfIndexSymbol):
+		return s.handleGetIndexInfosOfIndexSymbol(ctx, parsed.(*GetIndexInfosOfIndexSymbolParams))
+	case string(MethodContainsArgumentsReference):
+		return s.handleContainsArgumentsReference(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodGetAugmentedPropertiesOfType):
+		return s.handleGetAugmentedPropertiesOfType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetSuggestedSymbolForNonexistentProperty):
+		return s.handleGetSuggestedSymbolForNonexistentProperty(ctx, parsed.(*GetSuggestedSymbolForNonexistentPropertyParams))
+	case string(MethodGetSuggestedSymbolForNonexistentClassMember):
+		return s.handleGetSuggestedSymbolForNonexistentClassMember(ctx, parsed.(*GetSuggestedSymbolForNonexistentClassMemberParams))
+	case string(MethodGetSuggestedSymbolForNonexistentJSXAttribute):
+		return s.handleGetSuggestedSymbolForNonexistentJSXAttribute(ctx, parsed.(*GetSuggestedSymbolForNonexistentJSXAttributeParams))
+	case string(MethodGetSuggestedSymbolForNonexistentModule):
+		return s.handleGetSuggestedSymbolForNonexistentModule(ctx, parsed.(*GetSuggestedSymbolForNonexistentModuleParams))
+	case string(MethodGetSuggestedSymbolForNonexistentSymbol):
+		return s.handleGetSuggestedSymbolForNonexistentSymbol(ctx, parsed.(*GetSuggestedSymbolForNonexistentSymbolParams))
+	case string(MethodSymbolToNode):
+		return s.handleSymbolToNode(ctx, parsed.(*SymbolToNodeBuilderParams))
+	case string(MethodTypePredicateToTypePredicateNode):
+		return s.handleTypePredicateToTypePredicateNode(ctx, parsed.(*TypePredicateToTypePredicateNodeParams))
+	case string(MethodGetPromiseType):
+		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetPromiseType)
+	case string(MethodGetPromiseLikeType):
+		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetPromiseLikeType)
+	case string(MethodGetAnyAsyncIterableType):
+		return s.handleGetAnyAsyncIterableType(ctx, parsed.(*GetIntrinsicTypeParams))
+	case string(MethodGetExactOptionalProperties):
+		return s.handleGetExactOptionalProperties(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodGetJsxNamespace):
+		return s.handleGetJsxNamespace(ctx, parsed.(*CheckerNodeOptionalParams))
+	case string(MethodGetJsxFragmentFactory):
+		return s.handleGetJsxFragmentFactory(ctx, parsed.(*CheckerNodeParams))
+	case string(MethodGetParameterIdentifierInfoAtPosition):
+		return s.handleGetParameterIdentifierInfoAtPosition(ctx, parsed.(*GetParameterIdentifierInfoAtPositionParams))
+	case string(MethodCreateArrayType):
+		return s.handleCreateArrayType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodCreatePromiseType):
+		return s.handleCreatePromiseType(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodCreateTransientSymbolWithType):
+		return s.handleCreateTransientSymbolWithType(ctx, parsed.(*CreateTransientSymbolWithTypeParams))
+	case string(MethodCreateSignatureFromParts):
+		return s.handleCreateSignatureFromParts(ctx, parsed.(*CreateSignatureFromPartsParams))
+	case string(MethodCreateAnonymousTypeFromParts):
+		return s.handleCreateAnonymousTypeFromParts(ctx, parsed.(*CreateAnonymousTypeFromPartsParams))
+	case string(MethodGetMemberOverrideModifierStatus):
+		return s.handleGetMemberOverrideModifierStatus(ctx, parsed.(*GetMemberOverrideModifierStatusParams))
+	case string(MethodGetSymbolOfExpando):
+		return s.handleGetSymbolOfExpando(ctx, parsed.(*GetSymbolOfExpandoParams))
+	case string(MethodCollectVisitedTypeParameters):
+		return s.handleCollectVisitedTypeParameters(ctx, parsed.(*CheckerTypeParams))
+	case string(MethodResolveCompletionItem):
+		return s.handleResolveCompletionItem(ctx, parsed.(*ResolveCompletionItemParams))
+	case string(MethodQuickinfo):
+		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
+	case string(MethodReferences):
+		return s.handleReferences(ctx, parsed.(*ReferencesParams))
+	case string(MethodDefinitionAndBoundSpan):
+		return s.handleDefinitionAndBoundSpan(ctx, parsed.(*DefinitionAndBoundSpanParams))
+	case string(MethodSignatureHelp):
+		return s.handleSignatureHelp(ctx, parsed.(*SignatureHelpParams))
+	case string(MethodGetRenameInfo):
+		return s.handleGetRenameInfo(ctx, parsed.(*RenameInfoParams))
+	case string(MethodGetEditsForRename):
+		return s.handleGetEditsForRename(ctx, parsed.(*EditsForRenameParams))
+	case string(MethodGetDiagnosticsBatch):
+		return s.handleGetDiagnosticsBatch(ctx, parsed.(*GetProjectDiagnosticsParams))
+	case string(MethodEmitBuildInfo):
+		return s.handleEmitBuildInfo(ctx, parsed.(*EmitBuildInfoParams))
+	case string(MethodGetErrorType):
+		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetErrorType)
+	case string(MethodGetOptionalType):
+		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetOptionalType)
+	case string(MethodEmitToHost):
+		return s.handleEmitToHost(ctx, parsed.(*EmitToHostParams))
+	case string(MethodGetAmbientModuleIndex):
+		return s.handleGetAmbientModuleIndex(ctx, parsed.(*GetAmbientModulesParams))
+	case string(MethodGetModeForUsageLocationAtPosition):
+		return s.handleGetModeForUsageLocationAtPosition(ctx, parsed.(*GetModeForUsageLocationAtPositionParams))
+	case string(MethodGetSymbolsInScopeDedup):
+		return s.handleGetSymbolsInScopeDedup(ctx, parsed.(*GetSymbolsInScopeParams))
+	default:
+		return nil, fmt.Errorf("unknown method: %s", method)
+	}
+}
+
+// resolveSymbolID resolves a bare symbol id, the form the bridge's own
+// methods take, on the setup's snapshot.
+func (setup checkerSetup) resolveSymbolID(id SymbolID) (*ast.Symbol, error) {
+	return setup.sd.resolveSymbolHandle(id)
+}
+
+// snapshotSymbolReference names a symbol by its bare id on a snapshot. Every
+// symbol the bridge hands out, and its parent, is registered on its snapshot,
+// file-owned ones included (newSymbolResponse), so the reference resolves
+// whatever owner upstream's response named: it is how the arena's fixed-size
+// records, which carry u64 ids, call upstream's reference-taking handlers.
+func snapshotSymbolReference(snapshot SnapshotID, projectHandle project.Handle, id SymbolID) SymbolReference {
+	return SymbolReference{
+		SymbolOwner: SymbolOwner{Kind: SymbolOwnerKindSnapshot, Snapshot: snapshot, Project: projectHandle},
+		Id:          id,
+	}
+}
+
+// newTypeResponse registers t in the setup's project registry.
+func (setup checkerSetup) newTypeResponse(t *checker.Type) *TypeResponse {
+	return setup.sd.newTypeResponse(setup.projectID, t, setup.checker)
+}
+
+func (s *Session) handleGetSuggestedSymbolForNonexistentSymbol(ctx context.Context, params *GetSuggestedSymbolForNonexistentSymbolParams) (*SymbolResponse, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
 		return nil, err
 	}
 	defer setup.done()
 
-	sig, err := setup.resolveSignatureHandle(params.Signature)
-	if err != nil {
+	node, err := setup.resolveLocation(params.Location, nil, nil)
+	if err != nil || node == nil {
 		return nil, err
 	}
-
-	typeArgs := setup.checker.GetTypeArgumentsForResolvedSignature(sig)
-	if typeArgs == nil {
+	symbol := setup.checker.GetSuggestedSymbolForNonexistentSymbol(node, params.Name, ast.SymbolFlags(params.Meaning))
+	if symbol == nil {
 		return nil, nil
 	}
-	results := make([]*TypeResponse, len(typeArgs))
-	for i, t := range typeArgs {
-		results[i] = setup.newTypeResponse(t)
-	}
-	return &results, nil
+	return setup.newSymbolResponse(symbol), nil
 }
 
-// handleGetStringLiteralType returns the interned string-literal type for a value.
-func (s *Session) handleGetStringLiteralType(ctx context.Context, params *GetLiteralTypeParams) (*TypeResponse, error) {
+// handleGetAnyAsyncIterableType returns AsyncIterable<any,any,any> or nil.
+func (s *Session) handleGetAnyAsyncIterableType(ctx context.Context, params *GetIntrinsicTypeParams) (*TypeResponse, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
 		return nil, err
 	}
 	defer setup.done()
 
-	value, ok := params.Value.(string)
-	if !ok {
-		return nil, fmt.Errorf("%w: getStringLiteralType expects a string value", ErrClientError)
+	t := setup.checker.GetAnyAsyncIterableType()
+	if t == nil {
+		return nil, nil
 	}
-	return setup.newTypeResponse(setup.checker.GetStringLiteralType(value)), nil
+	return setup.newTypeResponse(t), nil
 }
 
-// handleGetNumberLiteralType returns the interned number-literal type for a value.
-func (s *Session) handleGetNumberLiteralType(ctx context.Context, params *GetLiteralTypeParams) (*TypeResponse, error) {
+// handleCreateArrayType returns T[] for element type T.
+func (s *Session) handleCreateArrayType(ctx context.Context, params *CheckerTypeParams) (*TypeResponse, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
 	if err != nil {
 		return nil, err
 	}
 	defer setup.done()
 
-	value, ok := params.Value.(float64)
-	if !ok {
-		return nil, fmt.Errorf("%w: getNumberLiteralType expects a number value", ErrClientError)
-	}
-	return setup.newTypeResponse(setup.checker.GetNumberLiteralType(jsnum.Number(value))), nil
-}
-
-// handleGetBigIntLiteralType returns the interned bigint-literal type for a
-// signed decimal string (mirrors literalValueToJSON on the way out).
-func (s *Session) handleGetBigIntLiteralType(ctx context.Context, params *GetLiteralTypeParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
+	t, err := setup.resolveTypeHandle(params.Type)
 	if err != nil {
 		return nil, err
 	}
-	defer setup.done()
-
-	value, ok := params.Value.(string)
-	if !ok {
-		return nil, fmt.Errorf("%w: getBigIntLiteralType expects a decimal string value", ErrClientError)
-	}
-	return setup.newTypeResponse(setup.checker.GetBigIntLiteralType(jsnum.ParseValidBigInt(value))), nil
+	return setup.newTypeResponse(setup.checker.CreateArrayType(t)), nil
 }

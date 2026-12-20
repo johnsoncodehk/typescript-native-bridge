@@ -7,11 +7,13 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ls"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 type ResolveCompletionItemParams struct {
 	Snapshot    SnapshotID                 `json:"snapshot"`
-	Project     ProjectID                  `json:"project"`
+	Project     project.Handle             `json:"project"`
 	Data        lsproto.CompletionItemData `json:"data"`
 	Preferences lsutil.UserPreferences     `json:"preferences"`
 }
@@ -36,13 +38,13 @@ func (s *Session) handleResolveCompletionItem(ctx context.Context, params *Resol
 	if err != nil {
 		return nil, err
 	}
-	projectName := parseProjectHandle(params.Project)
-	proj := sd.snapshot.ProjectCollection.GetProjectByPath(projectName)
+	proj := sd.snapshot.ProjectCollection.GetProjectByHandle(params.Project)
 	if proj == nil {
-		return nil, fmt.Errorf("%w: project %s not found", ErrClientError, projectName)
+		return nil, fmt.Errorf("%w: project %d not found", ErrClientError, params.Project)
 	}
+	fileName := tspath.RootedFilePath(params.Data.FileName)
 	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: sd.snapshot, prefs: params.Preferences}, "")
-	item, err := langSvc.ResolveCompletionItem(ctx, &lsproto.CompletionItem{Label: params.Data.Name}, &params.Data)
+	item, err := langSvc.ResolveCompletionItem(ctx, &lsproto.CompletionItem{Label: params.Data.Name}, &params.Data, fileName)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +53,7 @@ func (s *Session) handleResolveCompletionItem(ctx context.Context, params *Resol
 		response.Detail = *item.Detail
 	}
 	if item.AdditionalTextEdits != nil {
-		sourceFile := program.GetSourceFile(params.Data.FileName)
+		sourceFile := program.GetSourceFile(fileName)
 		response.TextChanges = make([]TextChangeResponse, len(*item.AdditionalTextEdits))
 		for i, edit := range *item.AdditionalTextEdits {
 			start, length := lspRangeToSpan(sourceFile, edit.Range)

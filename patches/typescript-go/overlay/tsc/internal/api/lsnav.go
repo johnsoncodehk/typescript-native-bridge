@@ -24,6 +24,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
 	"github.com/microsoft/TypeScript/tsc/internal/modulespecifiers"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
@@ -33,7 +34,7 @@ import (
 // QuickinfoParams are the parameters for the quickinfo method.
 type QuickinfoParams struct {
 	Snapshot           SnapshotID         `json:"snapshot"`
-	Project            ProjectID          `json:"project"`
+	Project            project.Handle     `json:"project"`
 	File               DocumentIdentifier `json:"file"`
 	Position           uint32             `json:"position"`
 	MaximumHoverLength int32              `json:"maximumHoverLength,omitempty"` // <=0: undefined (stock default 500)
@@ -42,18 +43,18 @@ type QuickinfoParams struct {
 
 // ReferencesParams are the parameters for the references method.
 type ReferencesParams struct {
-	Snapshot  SnapshotID         `json:"snapshot"`
-	Project   ProjectID          `json:"project"`
-	File      DocumentIdentifier `json:"file"`
-	Position  uint32             `json:"position"`
+	Snapshot SnapshotID         `json:"snapshot"`
+	Project  project.Handle     `json:"project"`
+	File     DocumentIdentifier `json:"file"`
+	Position uint32             `json:"position"`
 }
 
 // DefinitionAndBoundSpanParams are the parameters for the definitionAndBoundSpan method.
 type DefinitionAndBoundSpanParams struct {
-	Snapshot  SnapshotID         `json:"snapshot"`
-	Project   ProjectID          `json:"project"`
-	File      DocumentIdentifier `json:"file"`
-	Position  uint32             `json:"position"`
+	Snapshot SnapshotID         `json:"snapshot"`
+	Project  project.Handle     `json:"project"`
+	File     DocumentIdentifier `json:"file"`
+	Position uint32             `json:"position"`
 }
 
 // ── Responses ──────────────────────────────────────────────────────────────
@@ -137,7 +138,7 @@ type lsNavContext struct {
 	program *compiler.Program
 }
 
-func (c lsNavContext) span(fileName string, r core.TextRange) (uint32, uint32) {
+func (c lsNavContext) span(fileName tspath.RootedFilePath, r core.TextRange) (uint32, uint32) {
 	start, end := int(r.Pos()), int(r.End())
 	if sf := c.program.GetSourceFile(fileName); sf != nil {
 		pm := sf.GetPositionMap()
@@ -150,7 +151,7 @@ func (c lsNavContext) span(fileName string, r core.TextRange) (uint32, uint32) {
 
 func (c lsNavContext) documentSpan(d ls.DocumentSpanPayload) DocumentSpanResponse {
 	start, length := c.span(d.FileName, d.TextSpan)
-	out := DocumentSpanResponse{FileName: d.FileName, Start: start, Length: length}
+	out := DocumentSpanResponse{FileName: string(d.FileName), Start: start, Length: length}
 	if d.HasContextSpan {
 		cs, cl := c.span(d.FileName, d.ContextSpan)
 		out.ContextStart = &cs
@@ -175,15 +176,15 @@ func (c lsNavContext) definitionInfo(d *ls.DefinitionInfoPayload) *DefinitionInf
 		return nil
 	}
 	return &DefinitionInfoResponse{
-		DocumentSpanResponse: c.documentSpan(d.DocumentSpanPayload),
-		Kind:                 d.Kind,
-		Name:                 d.Name,
-		ContainerKind:        d.ContainerKind,
-		ContainerName:        d.ContainerName,
-		DisplayParts:         displayParts(d.DisplayParts),
-		Unverified:           d.Unverified,
-		IsLocal:              d.IsLocal,
-		IsAmbient:            d.IsAmbient,
+		DocumentSpanResponse:  c.documentSpan(d.DocumentSpanPayload),
+		Kind:                  d.Kind,
+		Name:                  d.Name,
+		ContainerKind:         d.ContainerKind,
+		ContainerName:         d.ContainerName,
+		DisplayParts:          displayParts(d.DisplayParts),
+		Unverified:            d.Unverified,
+		IsLocal:               d.IsLocal,
+		IsAmbient:             d.IsAmbient,
 		FailedAliasResolution: d.FailedAliasResolution,
 	}
 }
@@ -199,11 +200,11 @@ func (s *Session) handleQuickinfo(ctx context.Context, params *QuickinfoParams) 
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, nil
 	}
-	langSvc, err := s.setupLanguageService(sd, program, params.Project, "")
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
@@ -246,11 +247,11 @@ func (s *Session) handleReferences(ctx context.Context, params *ReferencesParams
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, nil
 	}
-	langSvc, err := s.setupLanguageService(sd, program, params.Project, "")
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
@@ -290,11 +291,11 @@ func (s *Session) handleDefinitionAndBoundSpan(ctx context.Context, params *Defi
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, nil
 	}
-	langSvc, err := s.setupLanguageService(sd, program, params.Project, "")
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +317,6 @@ func (s *Session) handleDefinitionAndBoundSpan(ctx context.Context, params *Defi
 		Length:      length,
 	}, nil
 }
-
 
 // lspRangeToSpan converts an LSP (line, character) range back to a UTF-16
 // (start, length) span using the file's line map (LSP characters are UTF-16).
@@ -381,10 +381,10 @@ func ptrTrue() *bool { t := true; return &t }
 // (0=unset, 1=true, 2=false) starting at off.
 func decodeCompletionsPreferences(r *arenaReq, off int) *CompletionsPreferences {
 	p := &CompletionsPreferences{
-		IncludeCompletionsForModuleExports:              triBool(r.u8(off)),
-		IncludeCompletionsForImportStatements:           triBool(r.u8(off + 1)),
-		IncludeAutomaticOptionalChainCompletions:        triBool(r.u8(off + 2)),
-		IncludeCompletionsWithClassMemberSnippets:       triBool(r.u8(off + 3)),
+		IncludeCompletionsForModuleExports:                triBool(r.u8(off)),
+		IncludeCompletionsForImportStatements:             triBool(r.u8(off + 1)),
+		IncludeAutomaticOptionalChainCompletions:          triBool(r.u8(off + 2)),
+		IncludeCompletionsWithClassMemberSnippets:         triBool(r.u8(off + 3)),
 		IncludeCompletionsWithObjectLiteralMethodSnippets: triBool(r.u8(off + 4)),
 	}
 	if p.IncludeCompletionsForModuleExports == nil && p.IncludeCompletionsForImportStatements == nil &&
@@ -421,7 +421,7 @@ func filterAutoImportItemsByPackageJsonVisibility(items []*ls.CompletionItem, fi
 	var allowed *collections.Set[string]
 	var providerDeps *collections.Set[string]
 	for dir := tspath.GetDirectoryPath(fileName); ; {
-		if contents, ok := fsys.ReadFile(tspath.CombinePaths(dir, "package.json")); ok {
+		if contents, ok := fsys.ReadFile(tspath.RootedFilePath(tspath.CombinePaths(dir, "package.json"))); ok {
 			var pj struct {
 				Dependencies         map[string]string `json:"dependencies"`
 				DevDependencies      map[string]string `json:"devDependencies"`
@@ -494,7 +494,7 @@ func packageJsonAllowsImporting(allowed *collections.Set[string], m ls.AutoImpor
 // "" for a file outside node_modules. Read off the path; stock derives it
 // through the module specifier it would generate for the file.
 func declaringPackageName(m ls.AutoImportModule) string {
-	return module.GetPackageNameFromTypesPackageName(modulespecifiers.GetPackageNameFromDirectory(string(m.DeclaringPath)))
+	return module.GetPackageNameFromTypesPackageName(modulespecifiers.GetPackageNameFromDirectory(tspath.RootedPath(m.DeclaringPath)))
 }
 
 func autoImportModuleSpecifier(item *ls.CompletionItem) string {
@@ -618,7 +618,7 @@ func compareDigitRuns(a, b string) int {
 // SignatureHelpParams are the parameters for the signatureHelp method.
 type SignatureHelpParams struct {
 	Snapshot      SnapshotID         `json:"snapshot"`
-	Project       ProjectID          `json:"project"`
+	Project       project.Handle     `json:"project"`
 	File          DocumentIdentifier `json:"file"`
 	Position      uint32             `json:"position"`
 	TriggerReason *string            `json:"triggerReason,omitempty"`
@@ -641,13 +641,13 @@ type SignatureHelpItemsResponse struct {
 
 // SignatureHelpItemResponse mirrors Strada's SignatureHelpItem.
 type SignatureHelpItemResponse struct {
-	IsVariadic    bool                            `json:"isVariadic"`
-	Prefix        []DisplayPartResponse           `json:"prefixDisplayParts"`
-	Suffix        []DisplayPartResponse           `json:"suffixDisplayParts"`
-	Separator     []DisplayPartResponse           `json:"separatorDisplayParts"`
+	IsVariadic    bool                              `json:"isVariadic"`
+	Prefix        []DisplayPartResponse             `json:"prefixDisplayParts"`
+	Suffix        []DisplayPartResponse             `json:"suffixDisplayParts"`
+	Separator     []DisplayPartResponse             `json:"separatorDisplayParts"`
 	Parameters    []*SignatureHelpParameterResponse `json:"parameters"`
 	Documentation []DisplayPartResponse             `json:"documentation"`
-	Tags          []JSDocTagResponse              `json:"tags,omitempty"`
+	Tags          []JSDocTagResponse                `json:"tags,omitempty"`
 }
 
 // SignatureHelpParameterResponse mirrors Strada's SignatureHelpParameter.
@@ -668,11 +668,11 @@ func (s *Session) handleSignatureHelp(ctx context.Context, params *SignatureHelp
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, nil
 	}
-	langSvc, err := s.setupLanguageService(sd, program, params.Project, "")
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
@@ -723,35 +723,35 @@ func (s *Session) handleSignatureHelp(ctx context.Context, params *SignatureHelp
 
 // RenameInfoParams are the parameters for the getRenameInfo method.
 type RenameInfoParams struct {
-	Snapshot                        SnapshotID         `json:"snapshot"`
-	Project                         ProjectID          `json:"project"`
-	File                            DocumentIdentifier `json:"file"`
-	Position                        uint32             `json:"position"`
-	AllowRenameOfImportPath         *bool              `json:"allowRenameOfImportPath,omitempty"`
-	ProvidePrefixAndSuffixTextForRename *bool          `json:"providePrefixAndSuffixTextForRename,omitempty"`
+	Snapshot                            SnapshotID         `json:"snapshot"`
+	Project                             project.Handle     `json:"project"`
+	File                                DocumentIdentifier `json:"file"`
+	Position                            uint32             `json:"position"`
+	AllowRenameOfImportPath             *bool              `json:"allowRenameOfImportPath,omitempty"`
+	ProvidePrefixAndSuffixTextForRename *bool              `json:"providePrefixAndSuffixTextForRename,omitempty"`
 }
 
 // RenameInfoResponse mirrors Strada's RenameInfo (success or failure).
 type RenameInfoResponse struct {
-	CanRename             bool    `json:"canRename"`
-	FileToRename          string  `json:"fileToRename,omitempty"`
-	DisplayName           string  `json:"displayName,omitempty"`
-	FullDisplayName       string  `json:"fullDisplayName,omitempty"`
-	Kind                  string  `json:"kind,omitempty"`
-	KindModifiers         *string `json:"kindModifiers,omitempty"`
+	CanRename             bool          `json:"canRename"`
+	FileToRename          string        `json:"fileToRename,omitempty"`
+	DisplayName           string        `json:"displayName,omitempty"`
+	FullDisplayName       string        `json:"fullDisplayName,omitempty"`
+	Kind                  string        `json:"kind,omitempty"`
+	KindModifiers         *string       `json:"kindModifiers,omitempty"`
 	TriggerSpan           *TextSpanWire `json:"triggerSpan,omitempty"`
-	LocalizedErrorMessage string  `json:"localizedErrorMessage,omitempty"`
+	LocalizedErrorMessage string        `json:"localizedErrorMessage,omitempty"`
 }
 
 // EditsForRenameParams are the parameters for the getEditsForRename method.
 type EditsForRenameParams struct {
-	Snapshot                        SnapshotID         `json:"snapshot"`
-	Project                         ProjectID          `json:"project"`
-	File                            DocumentIdentifier `json:"file"`
-	Position                        uint32             `json:"position"`
-	FindInStrings                   bool               `json:"findInStrings,omitempty"`
-	FindInComments                  bool               `json:"findInComments,omitempty"`
-	ProvidePrefixAndSuffixTextForRename *bool          `json:"providePrefixAndSuffixTextForRename,omitempty"`
+	Snapshot                            SnapshotID         `json:"snapshot"`
+	Project                             project.Handle     `json:"project"`
+	File                                DocumentIdentifier `json:"file"`
+	Position                            uint32             `json:"position"`
+	FindInStrings                       bool               `json:"findInStrings,omitempty"`
+	FindInComments                      bool               `json:"findInComments,omitempty"`
+	ProvidePrefixAndSuffixTextForRename *bool              `json:"providePrefixAndSuffixTextForRename,omitempty"`
 }
 
 // RenameLocationResponse mirrors Strada's RenameLocation entry.
@@ -770,11 +770,11 @@ func (s *Session) handleGetRenameInfo(ctx context.Context, params *RenameInfoPar
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, nil
 	}
-	proj := sd.snapshot.ProjectCollection.GetProjectByPath(parseProjectHandle(params.Project))
+	proj := sd.snapshot.ProjectCollection.GetProjectByHandle(params.Project)
 	if proj == nil {
 		return nil, fmt.Errorf("%w: project not found", ErrClientError)
 	}
@@ -784,7 +784,7 @@ func (s *Session) handleGetRenameInfo(ctx context.Context, params *RenameInfoPar
 	// then followed to its declaration — while the project session holds the
 	// LSP default (on).
 	prefs := sd.snapshot.GetPreferences("")
-	prefs.UseAliasesForRename = core.BoolToTristate(params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename)
+	prefs.ProvidePrefixAndSuffixTextForRename = core.BoolToTristate(params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename)
 	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: sd.snapshot, prefs: prefs}, "")
 	positionMap := sourceFile.GetPositionMap()
 	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
@@ -824,11 +824,11 @@ func (s *Session) handleGetEditsForRename(ctx context.Context, params *EditsForR
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName())
+	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
 	if sourceFile == nil {
 		return nil, nil
 	}
-	langSvc, err := s.setupLanguageService(sd, program, params.Project, "")
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
@@ -863,4 +863,112 @@ func triBool(b uint32) *bool {
 	default:
 		return nil
 	}
+}
+
+// completionInfoResponse shapes a completion list as stock tsserver reports
+// it: entries sorted and named like stock (no "?" on optional members),
+// element kinds and modifiers, stock's sourced auto-import entries (source,
+// sourceDisplay, data, hasAction, isPackageJsonImport), replacement spans and
+// commit characters.
+func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletionsAtPositionParams, program *compiler.Program, sourceFile *ast.SourceFile, result *ls.CompletionList) *CompletionInfoResponse {
+	fileName := params.File.ToFileName(program.BaseDirectory())
+	items, providerDeps := filterAutoImportItemsByPackageJsonVisibility(result.Items, string(fileName), s.FS())
+	for _, item := range items {
+		// The vscode-derived LSP layer appends "?" to optional members for its
+		// client UI; stock tsserver never does — strip it for protocol parity
+		// (name only; insertText/filterText were captured before the suffix).
+		if item.KindModifiers&lsutil.ScriptElementKindModifierOptional != 0 {
+			item.Label = strings.TrimSuffix(item.Label, "?")
+		}
+	}
+	sortCompletionItems(items)
+	entries := make([]*CompletionEntryResponse, 0, len(items))
+	for _, item := range items {
+		entry := &CompletionEntryResponse{
+			Name:          item.Label,
+			SortText:      item.SortText,
+			InsertText:    item.InsertText,
+			FilterText:    item.FilterText,
+			Detail:        item.Detail,
+			ElementKind:   ls.ScriptElementKindString(item.ElementKind),
+			KindModifiers: item.KindModifiersText,
+		}
+		if item.Kind != nil {
+			entry.Kind = uint32(*item.Kind)
+		}
+		if item.LabelDetails != nil && (item.Data == nil || item.Data.Source == "") {
+			// Stock omits labelDetails on auto-import (sourced) entries — it uses
+			// sourceDisplay instead.
+			entry.LabelDetails = &CompletionEntryLabelDetailsResponse{
+				Detail:      item.LabelDetails.Detail,
+				Description: item.LabelDetails.Description,
+			}
+		}
+		if item.Symbol != nil {
+			entry.Symbol = sd.newSymbolResponse(item.Symbol, params.Project)
+		}
+		if item.Data != nil {
+			entry.Source = item.Data.Source
+			if item.Data.AutoImport != nil {
+				entry.HasAction = ptrTrue()
+			}
+			// Stock attaches a data payload to every sourced (auto-import)
+			// entry; consumers key on its presence (volar) or post it back to
+			// getCompletionEntryDetails (stock resolves the module via
+			// data.fileName + data.exportName).
+			if item.Data.Source != "" {
+				moduleSpecifier := item.Data.Source
+				if item.Data.AutoImport != nil && item.Data.AutoImport.ModuleSpecifier != "" {
+					moduleSpecifier = item.Data.AutoImport.ModuleSpecifier
+				}
+				entry.SourceDisplay = []DisplayPartResponse{{Text: moduleSpecifier, Kind: "text"}}
+				// Provider-covered packages can also be visible in the host
+				// program; host-origin candidates must resolve through the host,
+				// not the smaller package-json provider.
+				if providerDeps != nil &&
+					item.Data.AutoImport != nil &&
+					providerDeps.Has(declaringPackageName(item.AutoImportModule)) &&
+					program.GetSourceFileByPath(item.AutoImportModule.DeclaringPath) == nil {
+					entry.IsPackageJsonImport = ptrTrue()
+				}
+				entry.Data = &CompletionEntryDataResponse{
+					ExportName:        item.Data.Name,
+					FileName:          string(item.AutoImportModule.FileName),
+					AmbientModuleName: item.AutoImportModule.AmbientName,
+				}
+				if item.Data.AutoImport != nil {
+					entry.Data.ModuleSpecifier = item.Data.AutoImport.ModuleSpecifier
+					entry.Data.TnbCompletionData = &TnbCompletionDataResponse{AutoImport: item.Data.AutoImport}
+				}
+			}
+		}
+		if item.Preselect != nil && *item.Preselect {
+			entry.IsRecommended = ptrTrue()
+		}
+		if item.TextEdit != nil && item.TextEdit.TextEdit != nil {
+			start, length := lspRangeToSpan(sourceFile, item.TextEdit.TextEdit.Range)
+			entry.ReplacementStart = &start
+			entry.ReplacementLength = &length
+		}
+		if item.CommitCharacters != nil {
+			entry.CommitCharacters = *item.CommitCharacters
+		}
+		entries = append(entries, entry)
+	}
+	resp := &CompletionInfoResponse{
+		IsIncomplete:            result.IsIncomplete,
+		Entries:                 entries,
+		IsGlobalCompletion:      result.IsGlobalCompletion,
+		IsMemberCompletion:      result.IsMemberCompletion,
+		IsNewIdentifierLocation: result.IsNewIdentifierLocation,
+	}
+	if result.OptionalReplacementSpan != nil {
+		start, length := lspRangeToSpan(sourceFile, *result.OptionalReplacementSpan)
+		resp.OptionalSpanStart = &start
+		resp.OptionalSpanLength = &length
+	}
+	if result.ItemDefaults != nil && result.ItemDefaults.CommitCharacters != nil {
+		resp.DefaultCommitCharacters = *result.ItemDefaults.CommitCharacters
+	}
+	return resp
 }

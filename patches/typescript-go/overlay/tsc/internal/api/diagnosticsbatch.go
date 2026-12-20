@@ -53,7 +53,7 @@ func (s *Session) handleGetDiagnosticsBatch(ctx context.Context, params *GetProj
 			return nil, ctx.Err()
 		}
 		entries = append(entries, &FileDiagnosticsBatchEntry{
-			FileName:  file.FileName(),
+			FileName:  string(file.FileName()),
 			Syntactic: NewDiagnosticResponses(syntactic),
 			Semantic:  NewDiagnosticResponses(semantic),
 		})

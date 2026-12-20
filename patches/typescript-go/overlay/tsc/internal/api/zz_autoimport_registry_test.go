@@ -11,6 +11,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/testutil/projecttestutil"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"gotest.tools/v3/assert"
 )
 
@@ -33,15 +34,15 @@ func TestOverlayContentUpdateInvalidatesAutoImportRegistry(t *testing.T) {
 	}
 	projectSession, _ := projecttestutil.Setup(files)
 	defer projectSession.Close()
-	session := NewSession(projectSession, nil)
+	session := NewLSPSession(projectSession, nil)
 	defer session.Close()
 	ctx := context.Background()
 
-	overlay := func(content string) *UpdateSnapshotResponse {
-		resp, err := session.handleUpdateSnapshot(ctx, &UpdateSnapshotParams{
-			OpenProjects: []OpenProjectParams{{DocumentIdentifier: DocumentIdentifier{FileName: configFileName}}},
+	overlay := func(content string) *CreateSnapshotResponse {
+		resp, err := session.handleGetCurrentLanguageServerSnapshot(ctx, &GetCurrentLanguageServerSnapshotParams{
+			Changes: &LanguageServerSnapshotChanges{SnapshotRequestChangesParams{OpenProjects: []DocumentIdentifier{{FileName: configFileName}}}},
 			OpenFilesWithContent: []OpenFileWithContent{{
-				FileName:   fixtureName,
+				FileName:   string(fixtureName),
 				Content:    content,
 				ScriptKind: int(core.ScriptKindTS),
 			}},
@@ -61,8 +62,8 @@ func TestOverlayContentUpdateInvalidatesAutoImportRegistry(t *testing.T) {
 	snapshot := projectSession.Snapshot()
 	defaultProject := snapshot.GetDefaultProject(mainURI)
 	assert.Assert(t, defaultProject != nil)
-	projectPath := defaultProject.ConfigFilePath()
-	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectPath, prefs))
+	projectID := defaultProject.ID()
+	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectID, prefs))
 
 	// Era 2: same file, new content via the overlay channel (updateOpen-with-content shape).
 	overlay("export function testFn() { console.log('testFn'); }\n")
@@ -70,10 +71,12 @@ func TestOverlayContentUpdateInvalidatesAutoImportRegistry(t *testing.T) {
 	assert.NilError(t, err)
 	snapshot = projectSession.Snapshot()
 	registry := snapshot.AutoImportRegistry()
-	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectPath, prefs),
+	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectID, prefs),
 		"registry must re-prepare after the overlay content update")
 	mainSF := defaultProject.GetProgram().GetSourceFile(mainName)
-	view := autoimport.NewView(registry, mainSF, projectPath, defaultProject.GetProgram(), prefs.ModuleSpecifierPreferences())
+	mainChecker, done := defaultProject.GetProgram().GetTypeChecker(ctx)
+	defer done()
+	view := autoimport.NewView(registry, mainSF, projectID, defaultProject.GetProgram(), mainChecker, prefs.ModuleSpecifierPreferences())
 	found := false
 	for _, e := range view.Search("testFn", autoimport.QueryKindExactMatch) {
 		if e.Name() == "testFn" {
@@ -118,8 +121,8 @@ func TestDidChangeWholeDocumentInvalidatesAutoImportRegistry(t *testing.T) {
 	snapshot := projectSession.Snapshot()
 	defaultProject := snapshot.GetDefaultProject(mainURI)
 	assert.Assert(t, defaultProject != nil)
-	projectPath := defaultProject.ConfigFilePath()
-	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectPath, prefs))
+	projectID := defaultProject.ID()
+	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectID, prefs))
 
 	projectSession.DidChangeFile(ctx, uri, 2, []lsproto.TextDocumentContentChangePartialOrWholeDocument{
 		{WholeDocument: &lsproto.TextDocumentContentChangeWholeDocument{Text: "export function testFn() { console.log('testFn'); }\n"}},
@@ -127,7 +130,7 @@ func TestDidChangeWholeDocumentInvalidatesAutoImportRegistry(t *testing.T) {
 	// Flush the pending edit without re-preparing; the registry must be stale.
 	_, err = projectSession.GetLanguageService(ctx, mainURI)
 	assert.NilError(t, err)
-	assert.Assert(t, !projectSession.Snapshot().AutoImportRegistry().IsPreparedForImportingFile(mainName, projectPath, prefs),
+	assert.Assert(t, !projectSession.Snapshot().AutoImportRegistry().IsPreparedForImportingFile(mainName, projectID, prefs),
 		"registry must be invalidated by the didChange")
 
 	// Era 2: re-prepare; the new export must be offered.
@@ -135,10 +138,12 @@ func TestDidChangeWholeDocumentInvalidatesAutoImportRegistry(t *testing.T) {
 	assert.NilError(t, err)
 	snapshot = projectSession.Snapshot()
 	registry := snapshot.AutoImportRegistry()
-	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectPath, prefs))
+	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectID, prefs))
 	defaultProject = snapshot.GetDefaultProject(mainURI)
 	mainSF := defaultProject.GetProgram().GetSourceFile(mainName)
-	view := autoimport.NewView(registry, mainSF, projectPath, defaultProject.GetProgram(), prefs.ModuleSpecifierPreferences())
+	mainChecker, done := defaultProject.GetProgram().GetTypeChecker(ctx)
+	defer done()
+	view := autoimport.NewView(registry, mainSF, projectID, defaultProject.GetProgram(), mainChecker, prefs.ModuleSpecifierPreferences())
 	found := false
 	for _, e := range view.Search("testFn", autoimport.QueryKindExactMatch) {
 		if e.Name() == "testFn" {
@@ -180,8 +185,8 @@ func TestDiskWriteWithoutHostEventInvalidatesAutoImportRegistry(t *testing.T) {
 	snapshot := projectSession.Snapshot()
 	defaultProject := snapshot.GetDefaultProject(mainURI)
 	assert.Assert(t, defaultProject != nil)
-	projectPath := defaultProject.ConfigFilePath()
-	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectPath, prefs))
+	projectID := defaultProject.ID()
+	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectID, prefs))
 
 	// Disk write with no host event of any kind.
 	assert.NilError(t, projectSession.FS().WriteFile(fixtureName, "export function testFn() { console.log('testFn'); }\n"))
@@ -193,10 +198,12 @@ func TestDiskWriteWithoutHostEventInvalidatesAutoImportRegistry(t *testing.T) {
 	assert.NilError(t, err)
 	snapshot = projectSession.Snapshot()
 	registry := snapshot.AutoImportRegistry()
-	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectPath, prefs))
+	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectID, prefs))
 	defaultProject = snapshot.GetDefaultProject(mainURI)
 	mainSF := defaultProject.GetProgram().GetSourceFile(mainName)
-	view := autoimport.NewView(registry, mainSF, projectPath, defaultProject.GetProgram(), prefs.ModuleSpecifierPreferences())
+	mainChecker, done := defaultProject.GetProgram().GetTypeChecker(ctx)
+	defer done()
+	view := autoimport.NewView(registry, mainSF, projectID, defaultProject.GetProgram(), mainChecker, prefs.ModuleSpecifierPreferences())
 	found := false
 	for _, e := range view.Search("testFn", autoimport.QueryKindExactMatch) {
 		if e.Name() == "testFn" {
@@ -205,6 +212,7 @@ func TestDiskWriteWithoutHostEventInvalidatesAutoImportRegistry(t *testing.T) {
 	}
 	assert.Assert(t, found, "auto-import registry must offer testFn after a host-less disk write")
 }
+
 // deletion: when TWO project files change in one update batch, the first mark
 // deleted the bucket from the clean set, so the second file's dirty mark was
 // eaten (map-order dependent — volar #5847's 50% flake). Both must land.
@@ -225,23 +233,23 @@ func TestBatchTwoFileChangesBothInvalidateRegistry(t *testing.T) {
 	}
 	projectSession, _ := projecttestutil.Setup(files)
 	defer projectSession.Close()
-	session := NewSession(projectSession, nil)
+	session := NewLSPSession(projectSession, nil)
 	defer session.Close()
 	ctx := context.Background()
 	mainURI := lsconv.FileNameToDocumentURI(mainName)
 	prefs := lsutil.NewDefaultUserPreferences()
 	prefs.IncludeCompletionsForModuleExports = core.TSTrue
 
-	overlay := func(entries ...OpenFileWithContent) *UpdateSnapshotResponse {
-		resp, err := session.handleUpdateSnapshot(ctx, &UpdateSnapshotParams{
-			OpenProjects:         []OpenProjectParams{{DocumentIdentifier: DocumentIdentifier{FileName: configFileName}}},
+	overlay := func(entries ...OpenFileWithContent) *CreateSnapshotResponse {
+		resp, err := session.handleGetCurrentLanguageServerSnapshot(ctx, &GetCurrentLanguageServerSnapshotParams{
+			Changes:              &LanguageServerSnapshotChanges{SnapshotRequestChangesParams{OpenProjects: []DocumentIdentifier{{FileName: configFileName}}}},
 			OpenFilesWithContent: entries,
 		})
 		assert.NilError(t, err)
 		return resp
 	}
-	entry := func(name, content string) OpenFileWithContent {
-		return OpenFileWithContent{FileName: name, Content: content, ScriptKind: int(core.ScriptKindTS)}
+	entry := func(name tspath.RootedFilePath, content string) OpenFileWithContent {
+		return OpenFileWithContent{FileName: string(name), Content: content, ScriptKind: int(core.ScriptKindTS)}
 	}
 
 	// Era 1: both files empty — build the registry.
@@ -251,8 +259,8 @@ func TestBatchTwoFileChangesBothInvalidateRegistry(t *testing.T) {
 	snapshot := projectSession.Snapshot()
 	defaultProject := snapshot.GetDefaultProject(mainURI)
 	assert.Assert(t, defaultProject != nil)
-	projectPath := defaultProject.ConfigFilePath()
-	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectPath, prefs))
+	projectID := defaultProject.ID()
+	assert.Assert(t, snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, projectID, prefs))
 
 	// Era 2: BOTH files change in ONE update batch (the mark-eating shape).
 	overlay(
@@ -263,9 +271,11 @@ func TestBatchTwoFileChangesBothInvalidateRegistry(t *testing.T) {
 	assert.NilError(t, err)
 	snapshot = projectSession.Snapshot()
 	registry := snapshot.AutoImportRegistry()
-	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectPath, prefs))
+	assert.Assert(t, registry.IsPreparedForImportingFile(mainName, projectID, prefs))
 	mainSF := defaultProject.GetProgram().GetSourceFile(mainName)
-	view := autoimport.NewView(registry, mainSF, projectPath, defaultProject.GetProgram(), prefs.ModuleSpecifierPreferences())
+	mainChecker, done := defaultProject.GetProgram().GetTypeChecker(ctx)
+	defer done()
+	view := autoimport.NewView(registry, mainSF, projectID, defaultProject.GetProgram(), mainChecker, prefs.ModuleSpecifierPreferences())
 	names := map[string]bool{}
 	for _, e := range view.Search("export", autoimport.QueryKindWordPrefix) {
 		names[e.Name()] = true

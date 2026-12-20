@@ -14,7 +14,7 @@ import "encoding/binary"
 //	modules: 48B head + optional 44B defaultExport + namedCount × 40B
 //	symbol:  u64 id | u32 name | u32 flags | u32 checkFlags | u64 parent | u32 project
 //	strings: strCount × (u32 len + bytes)
-const exportMapBlobVersion = 1
+const exportMapBlobVersion = 2
 
 type exportMapBlobWriter struct {
 	buf    []byte
@@ -57,7 +57,7 @@ func (w *exportMapBlobWriter) symbol(s *LightSymbolResponse) {
 	w.u32(s.Flags)
 	w.u32(s.CheckFlags)
 	w.u64(uint64(s.Parent))
-	w.u32(w.strId(string(s.Project)))
+	w.u32(arenaProjectHandle(s.Project))
 }
 
 func encodeModuleExportMapBlob(resp *ModuleExportMapResponse) []byte {

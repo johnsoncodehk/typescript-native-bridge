@@ -8,6 +8,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 )
 
 // ExportKind mirrors stock services/exportInfoMap ExportKind for auto-import populate.
@@ -19,8 +20,8 @@ const (
 
 // GetModuleExportMapParams are parameters for the getModuleExportMap method.
 type GetModuleExportMapParams struct {
-	Snapshot SnapshotID `json:"snapshot"`
-	Project  ProjectID  `json:"project"`
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
 }
 
 // ModuleExportMapResponse is the batch auto-import export index for a program.
@@ -76,7 +77,7 @@ func getDefaultLikeExportInfo(c *checker.Checker, moduleSymbol *ast.Symbol) (*as
 	return nil, 0, ""
 }
 
-func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *snapshotData, project ProjectID) (*ModuleExportMapResponse, error) {
+func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *snapshotData, project project.Handle) (*ModuleExportMapResponse, error) {
 	chk, done := program.GetTypeChecker(ctx)
 	defer done()
 
@@ -94,11 +95,11 @@ func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *
 		// stricter and dropped pnpm-resolved modules from the batch map.
 
 		mod := &ModuleExportMapModule{
-			ModuleName:   moduleSymbol.Name,
+			ModuleName:   moduleSymbol.Name(),
 			ModuleSymbol: sd.newLightSymbolResponse(moduleSymbol, project),
 		}
 		if moduleFile != nil {
-			mod.ModuleFileName = moduleFile.FileName()
+			mod.ModuleFileName = string(moduleFile.FileName())
 		}
 
 		var defaultSymbol *ast.Symbol
@@ -107,7 +108,7 @@ func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *
 			target := chk.SkipAlias(sym)
 			flags := uint32(0)
 			if target != nil {
-				flags = uint32(target.Flags)
+				flags = uint32(target.Flags())
 			}
 			mod.DefaultExport = &ModuleExportMapDefaultExport{
 				Symbol:      sd.newLightSymbolResponse(sym, project),
@@ -129,7 +130,7 @@ func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *
 			target := chk.SkipAlias(exported)
 			flags := uint32(0)
 			if target != nil {
-				flags = uint32(target.Flags)
+				flags = uint32(target.Flags())
 			}
 			mod.NamedExports = append(mod.NamedExports, &ModuleExportMapNamedExport{
 				Symbol:      sd.newLightSymbolResponse(exported, project),
@@ -156,14 +157,14 @@ func computeModuleExportMap(ctx context.Context, program *compiler.Program, sd *
 	// entry groups appear/disappear across runs. Sort for determinism.
 	ambients := slices.Clone(chk.GetAmbientModules())
 	slices.SortStableFunc(ambients, func(a, b *ast.Symbol) int {
-		return strings.Compare(a.Name, b.Name)
+		return strings.Compare(a.Name(), b.Name())
 	})
 	for _, ambient := range ambients {
-		if ambient == nil || ambient.Name == "" {
+		if ambient == nil || ambient.Name() == "" {
 			continue
 		}
 		// Wildcard ambient modules are handled per stock forEachExternalModule.
-		if containsWildcard(ambient.Name) {
+		if containsWildcard(ambient.Name()) {
 			continue
 		}
 		addModule(ambient, nil)
@@ -194,7 +195,7 @@ type moduleExportMapMemoEntry struct {
 // moduleExportMap returns the per-program export index with its binary codec
 // memoized alongside (same invalidation rule as builderGraphMemo: the map is a
 // pure function of the immutable program).
-func (sd *snapshotData) moduleExportMap(ctx context.Context, program *compiler.Program, project ProjectID) (*moduleExportMapMemoEntry, error) {
+func (sd *snapshotData) moduleExportMap(ctx context.Context, program *compiler.Program, project project.Handle) (*moduleExportMapMemoEntry, error) {
 	sd.moduleExportMapMemoMu.Lock()
 	entry, ok := sd.moduleExportMapMemo[program]
 	sd.moduleExportMapMemoMu.Unlock()

@@ -6,7 +6,10 @@ import (
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/modulespecifiers"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 // ModuleSpecifiersBatchPreferences mirrors JS UserPreferences fields used for
@@ -20,7 +23,7 @@ type ModuleSpecifiersBatchPreferences struct {
 // GetModuleSpecifiersBatchParams are parameters for getModuleSpecifiersBatch.
 type GetModuleSpecifiersBatchParams struct {
 	Snapshot      SnapshotID          `json:"snapshot"`
-	Project       ProjectID           `json:"project"`
+	Project       project.Handle      `json:"project"`
 	File          *DocumentIdentifier `json:"file"`
 	ModuleSymbols []SymbolID          `json:"moduleSymbols"`
 	// AllModules resolves specifiers for every module in the program's export
@@ -94,7 +97,7 @@ func computeModuleSpecifiersBatch(
 		if err != nil || moduleSymbol == nil {
 			continue
 		}
-		specifiers, kind := modulespecifiers.GetModuleSpecifiersWithInfo(
+		result := modulespecifiers.GetModuleSpecifiersWithInfo(
 			moduleSymbol,
 			chk,
 			compilerOptions,
@@ -106,8 +109,8 @@ func computeModuleSpecifiersBatch(
 		)
 		resp.Results = append(resp.Results, &ModuleSpecifiersBatchEntry{
 			ModuleSymbol:     symID,
-			Kind:             resultKindWire(kind),
-			ModuleSpecifiers: specifiers,
+			Kind:             resultKindWire(result.Kind),
+			ModuleSpecifiers: core.Map(result.Specifiers, func(s tspath.ModuleSpecifier) string { return string(s) }),
 		})
 	}
 	return resp, nil

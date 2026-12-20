@@ -14,30 +14,31 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/ls"
 	"github.com/microsoft/TypeScript/tsc/internal/printer"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 )
 
 // WriteTypeParams are the parameters for the writeType method.
 type WriteTypeParams struct {
-	Snapshot       SnapshotID `json:"snapshot"`
-	Project        ProjectID  `json:"project"`
-	Type           TypeID     `json:"type"`
-	Location       NodeHandle `json:"location,omitempty"`
-	Flags          int32      `json:"flags,omitempty"`
-	MaximumLength  int32      `json:"maximumLength,omitempty"`  // 0: undefined
-	VerbosityLevel *int32     `json:"verbosityLevel,omitempty"` // nil: undefined
+	Snapshot       SnapshotID     `json:"snapshot"`
+	Project        project.Handle `json:"project"`
+	Type           TypeID         `json:"type"`
+	Location       NodeHandle     `json:"location,omitempty"`
+	Flags          int32          `json:"flags,omitempty"`
+	MaximumLength  int32          `json:"maximumLength,omitempty"`  // 0: undefined
+	VerbosityLevel *int32         `json:"verbosityLevel,omitempty"` // nil: undefined
 }
 
 // WriteSignatureParams are the parameters for the writeSignature method; Kind
 // is Strada's SignatureKind argument.
 type WriteSignatureParams struct {
-	Snapshot       SnapshotID  `json:"snapshot"`
-	Project        ProjectID   `json:"project"`
-	Signature      SignatureID `json:"signature"`
-	Kind           int32       `json:"kind,omitempty"`
-	Location       NodeHandle  `json:"location,omitempty"`
-	Flags          int32       `json:"flags,omitempty"`
-	MaximumLength  int32       `json:"maximumLength,omitempty"`
-	VerbosityLevel *int32      `json:"verbosityLevel,omitempty"`
+	Snapshot       SnapshotID     `json:"snapshot"`
+	Project        project.Handle `json:"project"`
+	Signature      SignatureID    `json:"signature"`
+	Kind           int32          `json:"kind,omitempty"`
+	Location       NodeHandle     `json:"location,omitempty"`
+	Flags          int32          `json:"flags,omitempty"`
+	MaximumLength  int32          `json:"maximumLength,omitempty"`
+	VerbosityLevel *int32         `json:"verbosityLevel,omitempty"`
 }
 
 // WriteSymbolParams are the parameters for the writeSymbol method. Local: the
@@ -45,13 +46,13 @@ type WriteSignatureParams struct {
 // local carrying ExportValue, which a scope lookup such as the completion list
 // returns), whose handle resolves to the exported symbol; the local is written.
 type WriteSymbolParams struct {
-	Snapshot SnapshotID `json:"snapshot"`
-	Project  ProjectID  `json:"project"`
-	Symbol   SymbolID   `json:"symbol"`
-	Local    bool       `json:"local,omitempty"`
-	Meaning  int32      `json:"meaning,omitempty"`
-	Location NodeHandle `json:"location,omitempty"`
-	Flags    int32      `json:"flags,omitempty"`
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	Symbol   SymbolID       `json:"symbol"`
+	Local    bool           `json:"local,omitempty"`
+	Meaning  int32          `json:"meaning,omitempty"`
+	Location NodeHandle     `json:"location,omitempty"`
+	Flags    int32          `json:"flags,omitempty"`
 }
 
 // WriteDisplayPartsResponse is what the writer received. The two flags are
@@ -100,7 +101,7 @@ func writeDisplayPartsResponse(vc *checker.VerbosityContext, write func(printer.
 // declaration has one. Stock's symbol display names that local, whose
 // ExportValue-only flags print the name as text.
 func localSymbolOfExported(symbol *ast.Symbol) *ast.Symbol {
-	for _, decl := range symbol.Declarations {
+	for _, decl := range symbol.Declarations() {
 		if local := decl.LocalSymbol(); local != nil {
 			return local
 		}
@@ -154,7 +155,7 @@ func (s *Session) handleWriteSymbol(ctx context.Context, params *WriteSymbolPara
 		return nil, err
 	}
 	defer setup.done()
-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
+	symbol, err := setup.resolveSymbolID(params.Symbol)
 	if err != nil {
 		return nil, err
 	}
