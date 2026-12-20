@@ -29,7 +29,7 @@ import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
 import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
-import { BridgeClient, MiniSourceFileCache, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
+import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
 
 // ── JSDoc provider injection ──
@@ -191,7 +191,6 @@ function hydrateBridgeModuleLocals(proc: TnbBridgeProcessState): void {
     if (!proc.client) return;
     _client = proc.client;
     _api = proc.api;
-    _sourceFileCache = proc.sourceFileCache;
     _tsgoUseCaseSensitive = proc.useCaseSensitive!;
     _tsgoVersion = proc.version;
     if (proc.debugAnnounced) _tnbDebugAnnounced = true;
@@ -375,9 +374,49 @@ function isTsgoBridgeSymbol(symbol: any): boolean {
 // shared across all Programs. Projects are cached per tsconfig path.
 let _client: any;
 let _api: any;
-let _sourceFileCache: any;
 /** Previous LS snapshot per opened project — disposed on the next generation flip. */
 const _lastSnapshotByProject = new Map<string, any>();
+/** The last language-server snapshot: the base of the next request while it is live, so unchanged files keep their decoded AST. */
+let _lastLanguageServerSnapshot: any;
+
+/**
+ * The one way to a new Go snapshot: the language server's current snapshot
+ * after adopting this request's changes (tsgo 7.1's getCurrentLanguageServerSnapshot;
+ * createSnapshot/updateSnapshot clone a root without the session's overlays).
+ * TNB's session state — host overlays, extra extensions, disk changes, the
+ * diagnostics prefetch — rides beside the changes.
+ */
+function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): any {
+    const { openProject, openFiles, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const changes = {
+        openProjects: [openProject.fileName],
+        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions }],
+        ...(openFiles?.length ? { openFiles } : {}),
+        ...(additionalFiles?.length ? { additionalFiles } : {}),
+        ...(closeFiles?.length ? { closeFiles } : {}),
+        ...(closeProjects?.length ? { closeProjects } : {}),
+    };
+    const base = _lastLanguageServerSnapshot && !_lastLanguageServerSnapshot.isDisposed() ? _lastLanguageServerSnapshot : undefined;
+    const snapshot = _api.getCurrentLanguageServerSnapshot(changes, base, {
+        ...(openFilesWithContent?.length ? { openFilesWithContent } : {}),
+        ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
+        ...(fileChanges ? { fileChanges } : {}),
+        ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
+    });
+    _lastLanguageServerSnapshot = snapshot;
+    if (snapshot.changes) evictChangedLightStubs(snapshot.changes);
+    noteProjectEpochs(snapshot);
+    // LS generations flip per program rebuild: dispose the previous
+    // generation of the same project so its decoded RemoteSourceFiles and
+    // Go-side snapshot state are released instead of accumulating forever
+    // (issue #6). Build mode keeps its own lifecycle via
+    // releaseStaleBuildSnapshots. structureIsReused compares shape data
+    // (not the old snapshot), so disposing here is safe.
+    const prev = _lastSnapshotByProject.get(openProject.fileName);
+    if (prev && prev !== snapshot && !prev.isDisposed()) prev.dispose();
+    _lastSnapshotByProject.set(openProject.fileName, snapshot);
+    return snapshot;
+}
 // Process-global (see TnbBridgeProcessState.projectCache) — both bundles must
 // see the same Project snapshot per tsconfig.
 const _projectCache: Map<string, any> = tnbBridgeProcessState().projectCache ??= new Map();
@@ -455,7 +494,7 @@ const _nodeIndexPromotedPaths = new Set<string>();
  * residue) — registered into the same B-3 eviction batch as the per-gen
  * index drain, so both drop in one fire. */
 function dropUnpromotedShellDecodedAst(): void {
-    _sourceFileCache?.dropDecodedAstExcept(_nodeIndexPromotedPaths);
+    _api?.sourceFileCache.dropDecodedAstExcept(_nodeIndexPromotedPaths);
 }
 
 // ── Cross-generation program-file metadata (issue #11) ─────────────────
@@ -838,10 +877,10 @@ function internNameString(s: string): string {
 // first open. Same epoch ⇒ same program ⇒ same answer.
 const _projectEpochByConfig = new Map<string, { epoch: number; optionsJson: string | undefined }>();
 let _projectEpochSeq = 0;
-function noteProjectEpochs(data: any): void {
-    const changedProjects = data?.changes?.changedProjects;
-    for (const projData of data?.projects ?? []) {
-        const cfg = projData.id;
+function noteProjectEpochs(snapshot: any): void {
+    const changedProjects = snapshot.changes?.changedProjects;
+    for (const project of snapshot.getProjects()) {
+        const cfg = project.configFileName;
         if (typeof cfg !== "string") continue;
         // Go reports the canonical (case-folded) project id; callers look the
         // epoch up by host-cased configFilePath. Key both sides by the shared
@@ -849,14 +888,14 @@ function noteProjectEpochs(data: any): void {
         // (Windows drive letters always mismatch), silently disabling the
         // epoch memos.
         const key = canonicalSourceFilePath(cfg);
-        const optionsJson = projData.compilerOptions === undefined ? undefined : JSON.stringify(projData.compilerOptions);
+        const optionsJson = JSON.stringify(project.parsedCommandLine?.options);
         const prev = _projectEpochByConfig.get(key);
-        if (!prev || prev.optionsJson !== optionsJson || (changedProjects && cfg in changedProjects)) {
+        if (!prev || prev.optionsJson !== optionsJson || (changedProjects && project.id in changedProjects)) {
             _projectEpochByConfig.set(key, { epoch: ++_projectEpochSeq, optionsJson });
             _stubVersionInputsSeq++;
         }
     }
-    for (const removed of data?.changes?.removedProjects ?? []) {
+    for (const removed of snapshot.changes?.removedProjects ?? []) {
         if (_projectEpochByConfig.delete(canonicalSourceFilePath(removed))) _stubVersionInputsSeq++;
     }
 }
@@ -1082,62 +1121,17 @@ function ensureBridgeSession(): void {
         const text = "\u258e TNB ACTIVE \u2014 \`typescript\` is the tsgo-backed fork";
         process.stderr.write(`${c}${text}${off}\n`);
     }
-    const useCaseSensitive = !!init.useCaseSensitiveFileNames;
+    // initialize answers the session's case rule (tspath.CaseSensitivity:
+    // 1 = sensitive), the one tsgo keys fileInfos with.
+    const useCaseSensitive = init.caseSensitivity === 1;
     _tsgoUseCaseSensitive = useCaseSensitive;
     _tsgoVersion = typeof init.version === "string" && init.version ? init.version : undefined;
-    // Match TS's toPath semantics: paths are compared in forward-slash form,
-    // lowercased only on case-insensitive hosts. Go echoes configFileName with
-    // forward slashes while tsc on Windows hands us backslash paths — without
-    // slash normalization the snapshot projectMap lookup misses on every
-    // Windows project open ("tsgoChecker: project not found").
-    const toPath = (f: string) => {
-        const normalized = f.replace(/\\/g, "/");
-        return useCaseSensitive ? normalized : normalized.toLowerCase();
-    };
-    _sourceFileCache = new MiniSourceFileCache();
-    _api = {
-        updateSnapshot(params: any) {
-            const { openProject, openProjects, ...rest } = params || {};
-            const merged = openProject != null ? [openProject, ...(openProjects || [])] : openProjects;
-            const wireParams = { ...rest, ...(merged != null ? { openProjects: merged } : {}) };
-            const data = _client.apiRequest("updateSnapshot", wireParams);
-            // Changed/deleted files invalidate the cross-snapshot stable
-            // caches (see MiniSourceFileCache.getRetained).
-            if (data?.changes) {
-                _sourceFileCache.invalidateChangedPaths(data.changes);
-                evictChangedLightStubs(data.changes);
-            }
-            noteProjectEpochs(data);
-            const snapshot = new _sync.Snapshot(data, _client, _sourceFileCache, toPath, () => {
-                _sourceFileCache.releaseSnapshot(snapshot.id);
-            });
-            // LS generations flip per program rebuild: dispose the previous
-            // generation of the same project so its decoded RemoteSourceFiles
-            // and Go-side snapshot state are released instead of accumulating
-            // forever (issue #6). Only single-openProject calls are tracked —
-            // build mode (closeParams) keeps its own lifecycle via
-            // releaseStaleBuildSnapshots. structureIsReused compares shape data
-            // (not the old snapshot), so disposing here is safe.
-            // Entries are string | { fileName, compilerOptions } — key by name.
-            const only = merged?.length === 1 ? merged[0] : undefined;
-            const key = typeof only === "string" ? only : only?.fileName;
-            if (key) {
-                const prev = _lastSnapshotByProject.get(key);
-                if (prev && prev !== snapshot) {
-                    try { prev.dispose(); } catch { /* already released */ }
-                }
-                _lastSnapshotByProject.set(key, snapshot);
-            }
-            return snapshot;
-        },
-        close() {
-            try { _client.close(); } catch {}
-            _sourceFileCache.clear();
-        },
-    };
+    // The client's own API over the bridge client: snapshots, projects and
+    // their registries, and the source-file cache that shares a decoded file
+    // across snapshots by its exact AST (descriptor), are upstream's.
+    _api = new _sync.API({ client: _client });
     proc.client = _client;
     proc.api = _api;
-    proc.sourceFileCache = _sourceFileCache;
     proc.useCaseSensitive = _tsgoUseCaseSensitive;
     proc.version = _tsgoVersion;
 }
@@ -1610,7 +1604,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 		return { project: prev.project, snapshot: undefined };
 	}
 	traceOverlaySync(content);
-	const snapshot: any = _api.updateSnapshot({
+	const snapshot: any = requestLanguageServerSnapshot({
 		...steady,
 		...(content.length > 0 ? { openFilesWithContent: content } : {}),
 		...(delta.fileChanges ? { fileChanges: delta.fileChanges } : {}),
@@ -1622,7 +1616,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	trackBuildProjectSnapshot(configFilePath, snapshot, [...(steady.openFiles ?? []), ...content.map(f => f.fileName)]);
 	// Every send opens this config, so a missing project is a broken
 	// invariant, not a state to carry on from.
-	const project = snapshot.getProject(configFilePath);
+	const project = snapshot.getConfiguredProject(configFilePath);
 	if (!project) throw new Error(`tsgoChecker: project not found for ${configFilePath}`);
 	_lastSyncByConfig.set(configFilePath, { steady, project, epoch: projectEpoch(configFilePath) });
 	return { project, snapshot };
