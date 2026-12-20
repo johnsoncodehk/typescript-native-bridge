@@ -24,6 +24,7 @@ const PATCHES = [
 	["0005-noembed-lib-path.patch", ["tsc/internal/bundled/noembed.go"]],
 	["0006-ls.patch", ["tsc/internal/ls/"]],
 	["0007-native-preview-client.patch", ["packages/typescript/"]],
+	["0008-gen-proto.patch", ["tools/gen-proto/"]],
 ];
 
 const owns = (spec, rel) => spec.endsWith("/") ? rel.startsWith(spec) : rel === spec;

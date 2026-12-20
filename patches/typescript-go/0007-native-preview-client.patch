@@ -264,10 +264,119 @@ index b50660d1ef..a0620fa5c3 100644
      throw new Error("Node has no server source-file identity");
  }
 diff --git a/packages/typescript/src/api/proto.generated.ts b/packages/typescript/src/api/proto.generated.ts
-index 7b911b9743..be4f16e6ee 100644
+index 7b911b9743..af17fc51b9 100644
 --- a/packages/typescript/src/api/proto.generated.ts
 +++ b/packages/typescript/src/api/proto.generated.ts
-@@ -314,6 +314,13 @@ export interface SymbolResponse {
+@@ -253,6 +253,108 @@ export interface APIMethodInfo {
+     startCPUProfile: APIMethod<ProfileParams, void>;
+     stopCPUProfile: APIMethod<null, ProfileResult>;
+     saveHeapProfile: APIMethod<ProfileParams, ProfileResult>;
++    getBuilderFileGraph: APIMethod<GetBuilderFileGraphParams, BuilderFileGraphEntry[]>;
++    getMissingFilePaths: APIMethod<GetProgramInfoParams, string[]>;
++    getLookupLocations: APIMethod<GetLookupLocationsParams, LookupLocationsResponse>;
++    getFileIncludeReasons: APIMethod<GetProgramInfoParams, FileIncludeReasonsForFileWire[]>;
++    getProgramResolutionInfo: APIMethod<GetProgramInfoParams, ResolutionsWire>;
++    getClassifiableNames: APIMethod<GetProgramInfoParams, string[]>;
++    getUsesUriStyleNodeCoreModules: APIMethod<GetProgramInfoParams, boolean>;
++    getModuleExportMap: APIMethod<GetModuleExportMapParams, unknown>;
++    getModuleSpecifiersBatch: APIMethod<GetModuleSpecifiersBatchParams, ModuleSpecifiersBatchResponse>;
++    getCompilerOptionsForFile: APIMethod<FileQueryParams, CompilerOptions>;
++    getImpliedNodeFormatForEmit: APIMethod<FileQueryParams, ResolutionModeResponse>;
++    getDefaultResolutionModeForFile: APIMethod<FileQueryParams, ResolutionModeResponse>;
++    getEmitModuleFormatOfFile: APIMethod<FileQueryParams, ModuleKindResponse>;
++    getEmitSyntaxForUsageLocation: APIMethod<GetModeForUsageLocationAtPositionParams, ResolutionModeResponse>;
++    getRedirectTargets: APIMethod<FileQueryParams, RedirectTargetsResponse>;
++    getResolvedSignatureForSignatureHelp: APIMethod<GetResolvedSignatureForSignatureHelpParams, GetResolvedSignatureForSignatureHelpResponse>;
++    getExpandedParameters: APIMethod<GetExpandedParametersParams, number[][]>;
++    hasEffectiveRestParameter: APIMethod<HasEffectiveRestParameterParams, boolean>;
++    getLocalTypeParametersOfClassOrInterfaceOrTypeAlias: APIMethod<CheckerSymbolParams, TypeResponse[]>;
++    getContextualTypeForObjectLiteralElement: APIMethod<GetContextualTypeForObjectLiteralElementParams, TypeResponse>;
++    getParentsOfSymbols: APIMethod<GetSymbolsDeclarationsParams, SymbolResponse[]>;
++    getGlobalExportsOfSymbol: APIMethod<GetSymbolPropertyParams, SymbolResponse[]>;
++    getSymbolDeclarations: APIMethod<GetSymbolPropertyParams, SymbolResponse>;
++    getSymbolsDeclarations: APIMethod<GetSymbolsDeclarationsParams, SymbolResponse[]>;
++    getNonOptionalType: APIMethod<GetNonOptionalTypeParams, TypeResponse>;
++    getUnionType: APIMethod<GetUnionTypeParams, TypeResponse>;
++    getPromisedTypeOfPromise: APIMethod<CheckerTypeParams, TypeResponse>;
++    getAllPossiblePropertiesOfTypes: APIMethod<CheckerTypesParams, SymbolResponse[]>;
++    isTypeInvalidDueToUnionDiscriminant: APIMethod<IsTypeInvalidDueToUnionDiscriminantParams, boolean>;
++    typeHasCallOrConstructSignatures: APIMethod<CheckerTypeParams, boolean>;
++    getPropertiesForObjectExpression: APIMethod<GetPropertiesForObjectExpressionParams, GetPropertiesForObjectExpressionResponse>;
++    writeType: APIMethod<WriteTypeParams, WriteDisplayPartsResponse>;
++    writeSignature: APIMethod<WriteSignatureParams, WriteDisplayPartsResponse>;
++    writeSymbol: APIMethod<WriteSymbolParams, WriteDisplayPartsResponse>;
++    getIndexInfosAtLocation: APIMethod<CheckerNodeParams, unknown>;
++    getRecursionIdentity: APIMethod<CheckerTypeParams, string>;
++    getModuleSymbolForSourceFile: APIMethod<GetSourceFileParams, SymbolResponse>;
++    resolveExternalModuleSymbol: APIMethod<CheckerSymbolParams, SymbolResponse>;
++    isDeclarationVisible: APIMethod<CheckerNodeParams, boolean>;
++    tryGetThisTypeAt: APIMethod<TryGetThisTypeAtParams, TypeResponse>;
++    areValidPropertyAccessesForCompletions: APIMethod<AreValidPropertyAccessesForCompletionsParams, boolean[]>;
++    getTypeArgumentConstraint: APIMethod<CheckerNodeParams, TypeResponse>;
++    getExportsAndPropertiesOfModule: APIMethod<CheckerSymbolParams, SymbolResponse[]>;
++    isPropertyAccessible: APIMethod<IsPropertyAccessibleParams, boolean>;
++    getAccessibleSymbolChain: APIMethod<GetAccessibleSymbolChainParams, SymbolResponse[]>;
++    getContextualTypeForArgumentAtIndex: APIMethod<GetContextualTypeForArgumentAtIndexParams, TypeResponse>;
++    getContextualTypeForJsxAttribute: APIMethod<CheckerNodeParams, TypeResponse>;
++    areValidPropertyAccesses: APIMethod<AreValidPropertyAccessesParams, boolean[]>;
++    getCandidateSignaturesForStringLiteralCompletions: APIMethod<GetCandidateSignaturesForStringLiteralCompletionsParams, SignatureResponse[]>;
++    isNullableType: APIMethod<CheckerTypeParams, boolean>;
++    getElementTypeOfArrayType: APIMethod<CheckerTypeParams, TypeResponse>;
++    getTypeOfPropertyOfContextualType: APIMethod<GetPropertyOfTypeParams, TypeResponse>;
++    fillMissingTypeArguments: APIMethod<FillMissingTypeArgumentsParams, TypeResponse[]>;
++    getWidenedLiteralType: APIMethod<CheckerTypeParams, TypeResponse>;
++    getUnmatchedProperties: APIMethod<GetUnmatchedPropertiesParams, SymbolResponse[]>;
++    isEmptyAnonymousObjectType: APIMethod<CheckerTypeParams, boolean>;
++    isLibType: APIMethod<CheckerTypeParams, boolean>;
++    symbolIsValue: APIMethod<CheckerSymbolParams, boolean>;
++    requiresAddingImplicitUndefined: APIMethod<CheckerNodeParams, boolean>;
++    getTypeOnlyAliasDeclaration: APIMethod<CheckerSymbolParams, unknown>;
++    resolveExternalModuleName: APIMethod<CheckerNodeParams, SymbolResponse>;
++    isSymbolAccessible: APIMethod<IsSymbolAccessibleParams, SymbolAccessibilityResultResponse>;
++    getIndexInfosOfIndexSymbol: APIMethod<GetIndexInfosOfIndexSymbolParams, IndexInfoResponse[]>;
++    containsArgumentsReference: APIMethod<CheckerNodeParams, boolean>;
++    getAugmentedPropertiesOfType: APIMethod<CheckerTypeParams, SymbolResponse[]>;
++    getSuggestedSymbolForNonexistentProperty: APIMethod<GetSuggestedSymbolForNonexistentPropertyParams, SymbolResponse>;
++    getSuggestedSymbolForNonexistentClassMember: APIMethod<GetSuggestedSymbolForNonexistentClassMemberParams, SymbolResponse>;
++    getSuggestedSymbolForNonexistentJSXAttribute: APIMethod<GetSuggestedSymbolForNonexistentJSXAttributeParams, SymbolResponse>;
++    getSuggestedSymbolForNonexistentModule: APIMethod<GetSuggestedSymbolForNonexistentModuleParams, SymbolResponse>;
++    getSuggestedSymbolForNonexistentSymbol: APIMethod<GetSuggestedSymbolForNonexistentSymbolParams, SymbolResponse>;
++    symbolToNode: APIMethod<SymbolToNodeBuilderParams, unknown>;
++    typePredicateToTypePredicateNode: APIMethod<TypePredicateToTypePredicateNodeParams, unknown>;
++    getPromiseType: APIMethod<GetIntrinsicTypeParams, TypeResponse>;
++    getPromiseLikeType: APIMethod<GetIntrinsicTypeParams, TypeResponse>;
++    getAnyAsyncIterableType: APIMethod<GetIntrinsicTypeParams, TypeResponse>;
++    getExactOptionalProperties: APIMethod<CheckerTypeParams, SymbolResponse[]>;
++    getJsxNamespace: APIMethod<CheckerNodeOptionalParams, string>;
++    getJsxFragmentFactory: APIMethod<CheckerNodeParams, string>;
++    getParameterIdentifierInfoAtPosition: APIMethod<GetParameterIdentifierInfoAtPositionParams, ParameterIdentifierInfoResponse>;
++    createArrayType: APIMethod<CheckerTypeParams, TypeResponse>;
++    createPromiseType: APIMethod<CheckerTypeParams, TypeResponse>;
++    createTransientSymbolWithType: APIMethod<CreateTransientSymbolWithTypeParams, SymbolResponse>;
++    createSignatureFromParts: APIMethod<CreateSignatureFromPartsParams, SignatureResponse>;
++    createAnonymousTypeFromParts: APIMethod<CreateAnonymousTypeFromPartsParams, TypeResponse>;
++    getMemberOverrideModifierStatus: APIMethod<GetMemberOverrideModifierStatusParams, number>;
++    getSymbolOfExpando: APIMethod<GetSymbolOfExpandoParams, SymbolResponse>;
++    collectVisitedTypeParameters: APIMethod<CheckerTypeParams, TypeResponse[]>;
++    resolveCompletionItem: APIMethod<ResolveCompletionItemParams, ResolvedCompletionItemResponse>;
++    quickinfo: APIMethod<QuickinfoParams, QuickinfoResponse>;
++    references: APIMethod<ReferencesParams, ReferencedSymbolResponse[]>;
++    definitionAndBoundSpan: APIMethod<DefinitionAndBoundSpanParams, DefinitionAndBoundSpanResponse>;
++    signatureHelp: APIMethod<SignatureHelpParams, SignatureHelpItemsResponse>;
++    getRenameInfo: APIMethod<RenameInfoParams, RenameInfoResponse>;
++    getEditsForRename: APIMethod<EditsForRenameParams, RenameLocationResponse[]>;
++    getDiagnosticsBatch: APIMethod<GetProjectDiagnosticsParams, FileDiagnosticsBatchEntry[]>;
++    emitBuildInfo: APIMethod<EmitBuildInfoParams, EmitToHostResponse>;
++    getErrorType: APIMethod<GetIntrinsicTypeParams, TypeResponse>;
++    getOptionalType: APIMethod<GetIntrinsicTypeParams, TypeResponse>;
++    emitToHost: APIMethod<EmitToHostParams, EmitToHostResponse>;
++    getAmbientModuleIndex: APIMethod<GetAmbientModulesParams, AmbientModulesResponse>;
++    getModeForUsageLocationAtPosition: APIMethod<GetModeForUsageLocationAtPositionParams, ResolutionModeResponse>;
++    getSymbolsInScopeDedup: APIMethod<GetSymbolsInScopeParams, GetSymbolsInScopeResponse>;
+ }
+ 
+ export type DocumentIdentifier = string | { uri: string; };
+@@ -314,6 +416,13 @@ export interface SymbolResponse {
      valueDeclaration?: string | undefined;
      parent?: CompactSymbolReference | undefined;
      exportSymbol?: CompactSymbolReference | undefined;
@@ -281,7 +390,7 @@ index 7b911b9743..be4f16e6ee 100644
  }
  
  export interface BatchRequestsParams {
-@@ -333,6 +340,12 @@ export interface InitializeResponse {
+@@ -333,6 +442,12 @@ export interface InitializeResponse {
      caseSensitivity: CaseSensitivity;
      /** CurrentDirectory is the server's current working directory. */
      currentDirectory: RootedDirectoryPath;
@@ -294,7 +403,7 @@ index 7b911b9743..be4f16e6ee 100644
  }
  
  /** CreateSnapshotParams are the parameters for creating a new independent snapshot. */
-@@ -376,6 +389,29 @@ export interface UpdateSnapshotParams {
+@@ -376,6 +491,29 @@ export interface UpdateSnapshotParams {
  export interface GetCurrentLanguageServerSnapshotParams {
      baseSnapshot?: number | undefined;
      changes?: LanguageServerSnapshotChanges | undefined;
@@ -324,7 +433,7 @@ index 7b911b9743..be4f16e6ee 100644
  }
  
  export interface CreateBuildOrchestratorParams extends BuildOptions, CompilerOptions {
-@@ -880,6 +916,7 @@ export interface GetContextualTypeParams {
+@@ -880,6 +1018,7 @@ export interface GetContextualTypeParams {
      snapshot: number;
      project: number;
      location: string;
@@ -332,7 +441,7 @@ index 7b911b9743..be4f16e6ee 100644
  }
  
  export interface GetContextualTypeForArgumentParams {
-@@ -1100,6 +1137,11 @@ export interface IndexInfoResponse {
+@@ -1100,6 +1239,11 @@ export interface IndexInfoResponse {
      valueType: TypeResponse;
      isReadonly?: boolean | undefined;
      declaration?: string | undefined;
@@ -344,7 +453,7 @@ index 7b911b9743..be4f16e6ee 100644
  }
  
  export interface GetImportAdderEditsParams {
-@@ -1195,12 +1237,20 @@ export interface GetCompletionsAtPositionParams {
+@@ -1195,12 +1339,20 @@ export interface GetCompletionsAtPositionParams {
      position: number;
      triggerCharacter?: string | undefined;
      includeSymbol?: boolean | undefined;
@@ -366,305 +475,1347 @@ index 7b911b9743..be4f16e6ee 100644
  }
  
  /** FormatNodeForInsertionParams are the parameters for the formatNodeForInsertion method. */
-@@ -1352,27 +1402,45 @@ export interface CompactSymbolReference {
+@@ -1325,271 +1477,1154 @@ export interface ProfileResult {
+     file: RootedFilePath;
+ }
  
- export interface BatchRequest {
-     method:
+-export interface SourceFileDescriptor {
+-    fileName: RootedFilePath;
+-    path: PathKey;
+-    contentHash: string;
+-    parseOptionsKey: string;
+-    scriptKind: ScriptKind;
+-    nodeId: string;
++/**
++ * GetBuilderFileGraphParams are parameters for the getBuilderFileGraph method,
++ * which returns builder-state metadata (content-hash version, referenced-file
++ * edges, global-scope effect, implied format) for every file in the program.
++ */
++export interface GetBuilderFileGraphParams {
++    snapshot: number;
++    project: number;
+ }
+ 
+-/** SymbolReference identifies a symbol and its server-resolvable owner. */
+-export interface SymbolReference extends SymbolOwner {
+-    id: number;
++/**
++ * BuilderFileGraphEntry is the per-file response element of getBuilderFileGraph.
++ * Refs are canonical tsgo paths; FileName preserves original casing.
++ */
++export interface BuilderFileGraphEntry {
++    fileName: string;
++    version: string;
++    affectsGlobalScope?: boolean | undefined;
++    impliedNodeFormat?: number | undefined;
++    refs?: string[] | undefined;
+ }
+ 
+ /**
+- * CompactSymbolReference is embedded in other responses. It identifies a cached
+- * symbol without repeating its owning file's full descriptor: File is the owning source file's
+- * node ID, or empty for a symbol owned by the response's snapshot. When the client has not cached
+- * the symbol, it fetches a full SymbolResponse through the corresponding property method.
++ * GetProgramInfoParams are parameters for the program-info methods that need
++ * only a snapshot and a project: getMissingFilePaths, getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
++ * getUsesUriStyleNodeCoreModules. Response payloads are the wire DTOs built in
++ * internal/compiler/programinfo.go.
+  */
+-export interface CompactSymbolReference {
+-    id: number;
+-    file?: string | undefined;
++export interface GetProgramInfoParams {
++    snapshot: number;
++    project: number;
+ }
+ 
+-export interface BatchRequest {
+-    method:
+-        | "batchRequests"
+-        | "build"
+-        | "buildReferences"
+-        | "cleanBuild"
+-        | "cleanReferences"
+-        | "createBuildOrchestrator"
+-        | "createModuleResolver"
+-        | "createSnapshot"
+-        | "createSourceFile"
+-        | "createSourceFileFromFile"
+-        | "disposeBuildOrchestrator"
+-        | "emit"
+-        | "emitToString"
+-        | "formatNodeForInsertion"
+-        | "getAliasSymbolOfType"
+-        | "getAliasTypeArgumentsOfType"
+-        | "getAliasedSymbol"
+-        | "getAmbientModules"
+-        | "getAnyType"
+-        | "getApparentPropertiesOfType"
+-        | "getApparentType"
+-        | "getAwaitedType"
+-        | "getBaseConstraintOfType"
+-        | "getBaseTypeOfLiteralType"
+-        | "getBaseTypeOfType"
+-        | "getBaseTypes"
+-        | "getBigIntLiteralType"
+-        | "getBigIntType"
+-        | "getBindDiagnostics"
+-        | "getBooleanType"
+-        | "getCachedSourceFile"
+-        | "getCheckTypeOfType"
+-        | "getCompletionsAtPosition"
+-        | "getConfigFileNames"
+-        | "getConfigFileParsingDiagnostics"
+-        | "getConfigSourceFile"
+-        | "getConstantValue"
+-        | "getConstraintOfType"
+-        | "getConstraintOfTypeParameter"
+-        | "getConstraintTypeOfMappedType"
+-        | "getContextualType"
+-        | "getContextualTypeForArgument"
+-        | "getCurrentLanguageServerSnapshot"
+-        | "getDeclarationDiagnostics"
+-        | "getDeclarationEmit"
+-        | "getDeclaredTypeOfSymbol"
+-        | "getDefaultFormatCodeSettings"
+-        | "getDefaultFromTypeParameter"
+-        | "getDefaultProjectForFile"
+-        | "getDocumentationComment"
+-        | "getESSymbolType"
+-        | "getEffectiveTypeRoots"
+-        | "getExportSpecifierLocalTargetSymbol"
+-        | "getExportSymbolOfSymbol"
+-        | "getExportSymbolOfSymbolForChecker"
+-        | "getExportsOfModule"
+-        | "getExportsOfSymbol"
+-        | "getExtendsTypeOfType"
+-        | "getFalseType"
+-        | "getFalseTypeOfConditionalType"
+-        | "getFreshTypeOfType"
+-        | "getFullyQualifiedName"
+-        | "getGlobalDiagnostics"
+-        | "getImmediateAliasedSymbol"
+-        | "getImportAdderEdits"
+-        | "getIndexInfoOfType"
+-        | "getIndexInfosOfType"
+-        | "getIndexTypeOfType"
+-        | "getJavaScriptEmit"
+-        | "getJsDocTags"
+-        | "getJsxIntrinsicTagNamesAt"
+-        | "getLocalTypeParametersOfType"
+-        | "getMemberInModuleExports"
+-        | "getMembersOfSymbol"
+-        | "getMergedSymbol"
+-        | "getModeForResolutionAtIndex"
+-        | "getModeForUsageLocation"
+-        | "getNameTypeOfMappedType"
+-        | "getNeverType"
+-        | "getNonMissingTypeOfSymbol"
+-        | "getNonNullableType"
+-        | "getNonPrimitiveType"
+-        | "getNullType"
+-        | "getNullableType"
+-        | "getNumberLiteralType"
+-        | "getNumberType"
+-        | "getObjectTypeOfType"
+-        | "getOriginOfType"
+-        | "getOuterTypeParametersOfType"
+-        | "getParameterType"
+-        | "getParametersOfSignature"
+-        | "getParentOfSymbol"
+-        | "getParentOfSymbolForChecker"
+-        | "getPrivateIdentifierPropertyOfType"
+-        | "getProgramDiagnostics"
+-        | "getProgramStatistics"
+-        | "getPropertiesOfType"
+-        | "getPropertyOfType"
+-        | "getPropertySymbolOfDestructuringAssignment"
+-        | "getReducedType"
+-        | "getReferencedSymbolsForNode"
+-        | "getReferencesToSymbolInFile"
+-        | "getRegularTypeOfType"
+-        | "getResolvedModule"
+-        | "getResolvedModuleFromModuleSpecifier"
+-        | "getResolvedSignature"
+-        | "getResolvedTypeReferenceDirective"
+-        | "getResolvedTypeReferenceDirectiveFromTypeReferenceDirective"
+-        | "getRestTypeOfSignature"
+-        | "getReturnTypeOfSignature"
+-        | "getRootOfConditionalType"
+-        | "getRootSymbols"
+-        | "getSemanticDiagnostics"
+-        | "getShorthandAssignmentValueSymbol"
+-        | "getSignatureFromDeclaration"
+-        | "getSignatureUsages"
+-        | "getSignaturesOfType"
+-        | "getSourceFile"
+-        | "getSourceFileMetadata"
+-        | "getSourceFileNames"
+-        | "getStringLiteralType"
+-        | "getStringType"
+-        | "getSuggestionDiagnostics"
+-        | "getSymbolAtLocation"
+-        | "getSymbolAtPosition"
+-        | "getSymbolFlags"
+-        | "getSymbolOfDeclaration"
+-        | "getSymbolOfDeclarationForChecker"
+-        | "getSymbolOfNode"
+-        | "getSymbolOfSourceFile"
+-        | "getSymbolOfType"
+-        | "getSymbolsAtLocations"
+-        | "getSymbolsAtPositions"
+-        | "getSymbolsInScope"
+-        | "getSymbolsOfParameterPropertyDeclaration"
+-        | "getSymbolsOfSourceFiles"
+-        | "getSyntacticDiagnostics"
+-        | "getTargetOfSignature"
+-        | "getTargetOfType"
+-        | "getTargetSymbol"
+-        | "getTemplateTypeOfMappedType"
+-        | "getThisParameterOfSignature"
+-        | "getThisTypeOfType"
+-        | "getTrueType"
+-        | "getTrueTypeOfConditionalType"
+-        | "getTsBuildInfoEmitOutputFilePath"
+-        | "getTypeArguments"
+-        | "getTypeArgumentsForResolvedSignature"
+-        | "getTypeAtLocation"
+-        | "getTypeAtLocations"
+-        | "getTypeAtPosition"
+-        | "getTypeFromTypeNode"
+-        | "getTypeOfAssignmentPattern"
+-        | "getTypeOfPropertyOfType"
+-        | "getTypeOfSymbol"
+-        | "getTypeOfSymbolAtLocation"
+-        | "getTypeParameterAtPosition"
+-        | "getTypeParameterOfMappedType"
+-        | "getTypeParametersOfSignature"
+-        | "getTypeParametersOfType"
+-        | "getTypePredicateOfSignature"
+-        | "getTypesAtPositions"
+-        | "getTypesOfSymbols"
+-        | "getTypesOfType"
+-        | "getUndefinedType"
+-        | "getUnknownType"
+-        | "getVoidType"
+-        | "getWellKnownSignatures"
+-        | "getWellKnownSymbols"
+-        | "getWidenedType"
+-        | "indexInfoToIndexSignatureDeclaration"
+-        | "initialize"
+-        | "isArrayLikeType"
+-        | "isArrayType"
+-        | "isContextSensitive"
+-        | "isImplementationOfOverload"
+-        | "isOptionalParameter"
+-        | "isReadonlySymbol"
+-        | "isTypeAssignableTo"
+-        | "isValidPropertyAccess"
+-        | "parseCommandLine"
+-        | "parseConfigFile"
+-        | "parseConfigFileTextToJson"
+-        | "parseJsonConfigFileContent"
+-        | "printNode"
+-        | "readConfigFile"
+-        | "release"
+-        | "releaseModuleResolver"
+-        | "releaseSourceFile"
+-        | "resolveModuleName"
+-        | "resolveName"
+-        | "resolveTypeReferenceDirective"
+-        | "retainSourceFile"
+-        | "saveHeapProfile"
+-        | "signatureToSignatureDeclaration"
+-        | "signatureToString"
+-        | "startCPUProfile"
+-        | "stopCPUProfile"
+-        | "symbolToEntityName"
+-        | "symbolToExpression"
+-        | "symbolToParameterDeclaration"
+-        | "symbolToString"
+-        | "symbolToTypeParameterDeclarations"
+-        | "transpileDeclaration"
+-        | "transpileDeclarationFromFile"
+-        | "transpileModule"
+-        | "transpileModuleFromFile"
+-        | "typeParameterToDeclaration"
+-        | "typePredicateToString"
+-        | "typeToString"
+-        | "typeToTypeNode"
+-        | "updateSnapshot";
+-    params?: unknown | undefined;
++/**
++ * GetLookupLocationsParams are parameters for the getLookupLocations method.
++ * Known is the Key of the caller's last answer: when the locations still hash
++ * to it, the response carries the key alone.
++ */
++export interface GetLookupLocationsParams {
++    snapshot: number;
++    project: number;
++    known?: string | undefined;
++}
++
++/**
++ * LookupLocationsResponse is the getLookupLocations payload: the files the
++ * program build probed without the program holding them, and directories it
++ * found missing, each as the name it was looked up under (not folded to its
++ * path), with the key they hash to. Both lists are absent when the
++ * key is the caller's Known one.
++ */
++export interface LookupLocationsResponse {
++    key: string;
++    files?: string[] | undefined;
++    missingDirectories?: string[] | undefined;
++}
++
++/** FileIncludeReasonsForFileWire pairs one included file with its reasons. */
++export interface FileIncludeReasonsForFileWire {
++    file: string;
++    reasons: FileIncludeReasonWire[] | null;
++}
++
++/**
++ * ResolutionsWire is the full program resolution state: per-file module and
++ * type-reference-directive caches plus the automatic (@types / types-list)
++ * directive resolutions, which tsgo stores under the synthetic inferred-types
++ * containing file.
++ */
++export interface ResolutionsWire {
++    modules: FileModuleResolutionsWire[] | null;
++    typeReferenceDirectives: FileTypeRefResolutionsWire[] | null;
++    automaticTypeDirectiveNames: string[] | null;
++    automaticTypeDirectiveResolutions: TypeRefResolutionWire[] | null;
++}
++
++/** GetModuleExportMapParams are parameters for the getModuleExportMap method. */
++export interface GetModuleExportMapParams {
++    snapshot: number;
++    project: number;
++}
++
++/** GetModuleSpecifiersBatchParams are parameters for getModuleSpecifiersBatch. */
++export interface GetModuleSpecifiersBatchParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier | null;
++    moduleSymbols: readonly number[] | null;
++    /**
++     * AllModules resolves specifiers for every module in the program's export
++     * map (ModuleSymbols ignored) — the export map stays on the Go side.
++     */
++    allModules?: boolean | undefined;
++    preferences?: ModuleSpecifiersBatchPreferences | undefined;
++}
++
++/** ModuleSpecifiersBatchResponse is the batch auto-import specifier result. */
++export interface ModuleSpecifiersBatchResponse {
++    results: ModuleSpecifiersBatchEntry[] | null;
++}
++
++/**
++ * FileQueryParams name one file of a project's program, or none for the
++ * program itself (stock's per-file program queries take an optional file).
++ */
++export interface FileQueryParams {
++    snapshot: number;
++    project: number;
++    file?: DocumentIdentifier | undefined;
++}
++
++/** ResolutionModeResponse is ESNext/CommonJS, or null when stock would return undefined. */
++export interface ResolutionModeResponse {
++    mode: number | null;
++}
++
++/** ModuleKindResponse is the emit module format for a source file. */
++export interface ModuleKindResponse {
++    kind: number;
++}
++
++/** GetModeForUsageLocationAtPositionParams locate a module-specifier string literal. */
++export interface GetModeForUsageLocationAtPositionParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier;
++    position: number;
++}
++
++/** RedirectTargetsResponse lists redirect target paths for a program file. */
++export interface RedirectTargetsResponse {
++    targets: string[] | null;
++}
++
++/**
++ * GetResolvedSignatureForSignatureHelpParams are the parameters for
++ * getResolvedSignatureForSignatureHelp. ArgumentCount of -1 means undefined
++ * (stock falls back to the call's argument-list length).
++ */
++export interface GetResolvedSignatureForSignatureHelpParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    argumentCount: number;
++}
++
++/**
++ * GetResolvedSignatureForSignatureHelpResponse carries the resolved signature
++ * plus overload candidates (stock fills an out-array; the bridge returns both).
++ */
++export interface GetResolvedSignatureForSignatureHelpResponse {
++    resolved: SignatureResponse | null;
++    candidates: SignatureResponse[] | null;
++}
++
++/** GetExpandedParametersParams are the parameters for getExpandedParameters. */
++export interface GetExpandedParametersParams {
++    snapshot: number;
++    project: number;
++    signature: number;
++    skipUnionExpanding?: boolean | undefined;
++}
++
++/** HasEffectiveRestParameterParams are the parameters for hasEffectiveRestParameter. */
++export interface HasEffectiveRestParameterParams {
++    snapshot: number;
++    project: number;
++    signature: number;
++}
++
++/**
++ * GetContextualTypeForObjectLiteralElementParams are the parameters for
++ * getContextualTypeForObjectLiteralElement.
++ */
++export interface GetContextualTypeForObjectLiteralElementParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    contextFlags?: number | undefined;
++}
++
++/**
++ * GetSymbolsDeclarationsParams batch-upgrades light prefetch symbols to full
++ * declaration payloads in one RPC (snapshot registry only; no checker).
++ */
++export interface GetSymbolsDeclarationsParams {
++    snapshot: number;
++    symbols: readonly number[] | null;
++}
++
++/** GetNonOptionalTypeParams are the parameters for the getNonOptionalType method. */
++export interface GetNonOptionalTypeParams {
++    snapshot: number;
++    project: number;
++    type: number;
++}
++
++/** GetUnionTypeParams combines multiple types into a union. */
++export interface GetUnionTypeParams {
++    snapshot: number;
++    project: number;
++    types: readonly number[] | null;
++    unionReduction?: number | undefined;
++}
++
++/** CheckerTypesParams are parameters for checker methods that operate on multiple types. */
++export interface CheckerTypesParams {
++    snapshot: number;
++    project: number;
++    types: readonly number[] | null;
++}
++
++/**
++ * IsTypeInvalidDueToUnionDiscriminantParams checks whether a union discriminant
++ * makes an object-literal property invalid for completion filtering.
++ */
++export interface IsTypeInvalidDueToUnionDiscriminantParams {
++    snapshot: number;
++    project: number;
++    type: number;
++    location: string;
++}
++
++/**
++ * GetPropertiesForObjectExpressionParams runs the whole stock
++ * Completions.getPropertiesForObjectExpression pipeline (promise filtering,
++ * union reduction, union-member filtering, property merge) in one round trip.
++ * Location must be the ObjectLiteralExpression or JsxAttributes being completed.
++ */
++export interface GetPropertiesForObjectExpressionParams {
++    snapshot: number;
++    project: number;
++    contextualType: number;
++    completionsType?: number | undefined;
++    location: string;
++}
++
++/**
++ * GetPropertiesForObjectExpressionResponse is the composite result used by the
++ * client to seed its per-call caches so the stock completions path costs one RPC.
++ */
++export interface GetPropertiesForObjectExpressionResponse {
++    members: ObjectExpressionMemberResponse[] | null;
++    promiseFilteredType: TypeResponse | null;
++    mergedType?: TypeResponse | undefined;
++    finalMembers?: ObjectExpressionFinalMemberResponse[] | undefined;
++    /**
++     * Final union members that survive the filter, in union order (matches the
++     * argument stock passes to getAllPossiblePropertiesOfTypes).
++     */
++    filteredTypes?: number[] | undefined;
++    properties?: SymbolResponse[] | undefined;
++}
++
++/** WriteTypeParams are the parameters for the writeType method. */
++export interface WriteTypeParams {
++    snapshot: number;
++    project: number;
++    type: number;
++    location?: string | undefined;
++    flags?: number | undefined;
++    /** 0: undefined */
++    maximumLength?: number | undefined;
++    /** nil: undefined */
++    verbosityLevel?: number | undefined;
++}
++
++/**
++ * WriteDisplayPartsResponse is what the writer received. The two flags are
++ * Strada's WriterContextOut, reported when the call passed a length or a
++ * verbosity level.
++ */
++export interface WriteDisplayPartsResponse {
++    parts: DisplayPartResponse[] | null;
++    canIncreaseExpansionDepth?: boolean | undefined;
++    truncated?: boolean | undefined;
++}
++
++/**
++ * WriteSignatureParams are the parameters for the writeSignature method; Kind
++ * is Strada's SignatureKind argument.
++ */
++export interface WriteSignatureParams {
++    snapshot: number;
++    project: number;
++    signature: number;
++    kind?: number | undefined;
++    location?: string | undefined;
++    flags?: number | undefined;
++    maximumLength?: number | undefined;
++    verbosityLevel?: number | undefined;
++}
++
++/**
++ * WriteSymbolParams are the parameters for the writeSymbol method. Local: the
++ * caller holds the module-local symbol of an exported declaration (the binder's
++ * local carrying ExportValue, which a scope lookup such as the completion list
++ * returns), whose handle resolves to the exported symbol; the local is written.
++ */
++export interface WriteSymbolParams {
++    snapshot: number;
++    project: number;
++    symbol: number;
++    local?: boolean | undefined;
++    meaning?: number | undefined;
++    location?: string | undefined;
++    flags?: number | undefined;
++}
++
++/** TryGetThisTypeAtParams are parameters for tryGetThisTypeAt. */
++export interface TryGetThisTypeAtParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    includeGlobalThis: boolean;
++    container?: string | undefined;
++}
++
++/**
++ * AreValidPropertyAccessesForCompletionsParams are parameters for
++ * areValidPropertyAccessesForCompletions: one verdict per symbol, in order.
++ */
++export interface AreValidPropertyAccessesForCompletionsParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    type: number;
++    symbols: readonly number[] | null;
++}
++
++/** IsPropertyAccessibleParams are parameters for isPropertyAccessible. */
++export interface IsPropertyAccessibleParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    isSuper: boolean;
++    isWrite: boolean;
++    type: number;
++    symbol: number;
++}
++
++/** GetAccessibleSymbolChainParams are parameters for getAccessibleSymbolChain. */
++export interface GetAccessibleSymbolChainParams {
++    snapshot: number;
++    project: number;
++    symbol: number;
++    enclosingDeclaration?: string | undefined;
++    meaning: number;
++    useOnlyExternalAliasing: boolean;
++}
++
++/** GetContextualTypeForArgumentAtIndexParams are parameters for getContextualTypeForArgumentAtIndex. */
++export interface GetContextualTypeForArgumentAtIndexParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    argIndex: number;
++}
++
++/**
++ * AreValidPropertyAccessesParams are parameters for areValidPropertyAccesses:
++ * one verdict per property name, in order.
++ */
++export interface AreValidPropertyAccessesParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    propertyNames: readonly string[] | null;
++}
++
++/**
++ * GetCandidateSignaturesForStringLiteralCompletionsParams are parameters for
++ * getCandidateSignaturesForStringLiteralCompletions.
++ */
++export interface GetCandidateSignaturesForStringLiteralCompletionsParams {
++    snapshot: number;
++    project: number;
++    call: string;
++    editingArgument: string;
++}
++
++/** FillMissingTypeArgumentsParams are parameters for fillMissingTypeArguments. */
++export interface FillMissingTypeArgumentsParams {
++    snapshot: number;
++    project: number;
++    typeArguments: readonly number[] | null;
++    typeParameters: readonly number[] | null;
++    minTypeArgumentCount: number;
++    isJavaScriptImplicitAny: boolean;
++}
++
++/** GetUnmatchedPropertiesParams are parameters for getUnmatchedProperties. */
++export interface GetUnmatchedPropertiesParams {
++    snapshot: number;
++    project: number;
++    source: number;
++    target: number;
++    requireOptionalProperties: boolean;
++    matchDiscriminantProperties: boolean;
++}
++
++/** IsSymbolAccessibleParams are parameters for isSymbolAccessible. */
++export interface IsSymbolAccessibleParams {
++    snapshot: number;
++    project: number;
++    symbol: number;
++    enclosingDeclaration?: string | undefined;
++    meaning: number;
++    shouldComputeAliasesToMakeVisible: boolean;
++}
++
++/** SymbolAccessibilityResultResponse is the JSON shape for isSymbolAccessible. */
++export interface SymbolAccessibilityResultResponse {
++    accessibility: number;
++    errorSymbolName?: string | undefined;
++    errorModuleName?: string | undefined;
++}
++
++/** GetIndexInfosOfIndexSymbolParams are parameters for getIndexInfosOfIndexSymbol. */
++export interface GetIndexInfosOfIndexSymbolParams {
++    snapshot: number;
++    project: number;
++    symbol: number;
++}
++
++/** GetSuggestedSymbolForNonexistentPropertyParams — name is a MemberName node. */
++export interface GetSuggestedSymbolForNonexistentPropertyParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    type: number;
++}
++
++/** GetSuggestedSymbolForNonexistentClassMemberParams — name is a plain string. */
++export interface GetSuggestedSymbolForNonexistentClassMemberParams {
++    snapshot: number;
++    project: number;
++    name: string;
++    type: number;
++}
++
++/** GetSuggestedSymbolForNonexistentJSXAttributeParams — name is a string (idText). */
++export interface GetSuggestedSymbolForNonexistentJSXAttributeParams {
++    snapshot: number;
++    project: number;
++    name: string;
++    type: number;
++}
++
++/** GetSuggestedSymbolForNonexistentModuleParams — name node + module symbol. */
++export interface GetSuggestedSymbolForNonexistentModuleParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    symbol: number;
++}
++
++/** GetSuggestedSymbolForNonexistentSymbolParams — location + name + meaning. */
++export interface GetSuggestedSymbolForNonexistentSymbolParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    name: string;
++    meaning: number;
++}
++
++/** SymbolToNodeBuilderParams — shared by symbolToExpression/Node/EntityName. */
++export interface SymbolToNodeBuilderParams {
++    snapshot: number;
++    project: number;
++    symbol: number;
++    meaning: number;
++    location?: string | undefined;
++    flags?: number | undefined;
++    internalFlags?: number | undefined;
++}
++
++/** TypePredicateToTypePredicateNodeParams — reconstruct TypePredicate from wire fields. */
++export interface TypePredicateToTypePredicateNodeParams {
++    snapshot: number;
++    project: number;
++    kind: number;
++    parameterIndex: number;
++    parameterName?: string | undefined;
++    type?: number | undefined;
++    location?: string | undefined;
++    flags?: number | undefined;
++}
++
++/** CheckerNodeOptionalParams are parameters for checker methods with an optional node. */
++export interface CheckerNodeOptionalParams {
++    snapshot: number;
++    project: number;
++    location?: string | undefined;
++}
++
++/** GetParameterIdentifierInfoAtPositionParams are parameters for getParameterIdentifierInfoAtPosition. */
++export interface GetParameterIdentifierInfoAtPositionParams {
++    snapshot: number;
++    project: number;
++    signature: number;
++    position: number;
++}
++
++/**
++ * ParameterIdentifierInfoResponse is the JSON shape for getParameterIdentifierInfoAtPosition.
++ * parameter is a NodeHandle for the Identifier (stock: Identifier, not Symbol).
++ */
++export interface ParameterIdentifierInfoResponse {
++    parameter?: string | undefined;
++    parameterName: string;
++    isRestParameter: boolean;
++}
++
++/** CreateTransientSymbolWithTypeParams are parameters for createTransientSymbolWithType. */
++export interface CreateTransientSymbolWithTypeParams {
++    snapshot: number;
++    project: number;
++    flags: number;
++    name: string;
++    type?: number | undefined;
++}
++
++/** CreateSignatureFromPartsParams are parameters for createSignatureFromParts. */
++export interface CreateSignatureFromPartsParams {
++    snapshot: number;
++    project: number;
++    parameters: readonly number[] | null;
++    returnType: number;
++    minArgumentCount: number;
++    flags: number;
++    typeParameters?: readonly number[] | undefined;
++    thisParameter?: number | undefined;
++}
++
++/** CreateAnonymousTypeFromPartsParams are parameters for createAnonymousTypeFromParts. */
++export interface CreateAnonymousTypeFromPartsParams {
++    snapshot: number;
++    project: number;
++    symbol?: number | undefined;
++    members: readonly number[] | null;
++    callSignatures: readonly number[] | null;
++    constructSignatures: readonly number[] | null;
++    indexInfos: readonly IndexInfoPartWire[] | null;
++}
++
++/** GetMemberOverrideModifierStatusParams are parameters for getMemberOverrideModifierStatus. */
++export interface GetMemberOverrideModifierStatusParams {
++    snapshot: number;
++    project: number;
++    classLike: string;
++    symbol: number;
++    memberHasOverride: boolean;
++    memberHasAbstract: boolean;
++    memberIsStatic: boolean;
++    memberHasName: boolean;
++}
++
++/** GetSymbolOfExpandoParams are parameters for getSymbolOfExpando. */
++export interface GetSymbolOfExpandoParams {
++    snapshot: number;
++    project: number;
++    location: string;
++    allowDeclaration: boolean;
++}
++
++export interface ResolveCompletionItemParams {
++    snapshot: number;
++    project: number;
++    data: CompletionItemData;
++    preferences: UserPreferences;
++}
++
++export interface ResolvedCompletionItemResponse {
++    detail: string;
++    textChanges: TextChangeResponse[] | null;
++}
++
++/** QuickinfoParams are the parameters for the quickinfo method. */
++export interface QuickinfoParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier;
++    position: number;
++    /** <=0: undefined (stock default 500) */
++    maximumHoverLength?: number | undefined;
++    /** nil: undefined */
++    verbosityLevel?: number | undefined;
++}
++
++/**
++ * QuickinfoResponse mirrors the stock QuickInfo consumed by the session
++ * (displayParts pre-flattened to displayString).
++ */
++export interface QuickinfoResponse {
++    kind: string;
++    kindModifiers: string;
++    start: number;
++    length: number;
++    displayString: string;
++    displayParts?: DisplayPartResponse[] | undefined;
++    documentation?: DisplayPartResponse[] | undefined;
++    tags?: JSDocTagResponse[] | undefined;
++    canIncreaseVerbosityLevel?: boolean | undefined;
++    noDocumentation?: boolean | undefined;
++}
++
++/** ReferencesParams are the parameters for the references method. */
++export interface ReferencesParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier;
++    position: number;
++}
++
++/** ReferencedSymbolResponse mirrors Strada's ReferencedSymbol. */
++export interface ReferencedSymbolResponse {
++    definition: DefinitionInfoResponse | null;
++    references: ReferenceEntryResponse[] | null;
++}
++
++/** DefinitionAndBoundSpanParams are the parameters for the definitionAndBoundSpan method. */
++export interface DefinitionAndBoundSpanParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier;
++    position: number;
++}
++
++/** DefinitionAndBoundSpanResponse mirrors Strada's DefinitionInfoAndBoundSpan. */
++export interface DefinitionAndBoundSpanResponse {
++    definitions: DefinitionInfoResponse[] | null;
++    start: number;
++    length: number;
++}
++
++/** SignatureHelpParams are the parameters for the signatureHelp method. */
++export interface SignatureHelpParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier;
++    position: number;
++    triggerReason?: string | undefined;
++}
++
++/** SignatureHelpItemsResponse mirrors the stock SignatureHelpItems body. */
++export interface SignatureHelpItemsResponse {
++    items: SignatureHelpItemResponse[] | null;
++    applicableSpan: TextSpanWire;
++    selectedItemIndex: number;
++    argumentIndex: number;
++    argumentCount: number;
++}
++
++/** RenameInfoParams are the parameters for the getRenameInfo method. */
++export interface RenameInfoParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier;
++    position: number;
++    allowRenameOfImportPath?: boolean | undefined;
++    providePrefixAndSuffixTextForRename?: boolean | undefined;
++}
++
++/** RenameInfoResponse mirrors Strada's RenameInfo (success or failure). */
++export interface RenameInfoResponse {
++    canRename: boolean;
++    fileToRename?: string | undefined;
++    displayName?: string | undefined;
++    fullDisplayName?: string | undefined;
++    kind?: string | undefined;
++    kindModifiers?: string | undefined;
++    triggerSpan?: TextSpanWire | undefined;
++    localizedErrorMessage?: string | undefined;
++}
++
++/** EditsForRenameParams are the parameters for the getEditsForRename method. */
++export interface EditsForRenameParams {
++    snapshot: number;
++    project: number;
++    file: DocumentIdentifier;
++    position: number;
++    findInStrings?: boolean | undefined;
++    findInComments?: boolean | undefined;
++    providePrefixAndSuffixTextForRename?: boolean | undefined;
++}
++
++/** RenameLocationResponse mirrors Strada's RenameLocation entry. */
++export interface RenameLocationResponse extends DocumentSpanResponse {
++    prefixText?: string | undefined;
++    suffixText?: string | undefined;
++}
++
++/**
++ * FileDiagnosticsBatchEntry pairs one program file with its per-file
++ * syntactic and semantic diagnostics.
++ */
++export interface FileDiagnosticsBatchEntry {
++    fileName: string;
++    syntactic: DiagnosticResponse[] | null;
++    semantic: DiagnosticResponse[] | null;
++}
++
++/**
++ * EmitBuildInfoParams are parameters for the emitBuildInfo method. The response
++ * is an EmitToHostResponse whose outputFiles carry the serialized .tsbuildinfo for
++ * the JS host to write.
++ */
++export interface EmitBuildInfoParams {
++    snapshot: number;
++    project: number;
++    /**
++     * Build mirrors the `tsc -b` command-line flag: the solution builder passes
++     * build-mode via the command line (never the tsconfig on disk that this
++     * project was loaded from), and buildinfo emit for non-incremental projects
++     * only happens under that flag.
++     */
++    build?: boolean | undefined;
++}
++
++/** EmitToHostResponse is the API response for the emit method. */
++export interface EmitToHostResponse {
++    emitSkipped: boolean;
++    diagnostics?: DiagnosticResponse[] | undefined;
++    emittedFiles?: string[] | undefined;
++    outputFiles?: EmitToHostOutputFile[] | undefined;
++}
++
++/** EmitToHostParams are parameters for the emit method. */
++export interface EmitToHostParams {
++    snapshot: number;
++    project: number;
++    file?: DocumentIdentifier | undefined;
++    /**
++     * EmitOnly maps to compiler.EmitOnly (0=All, 1=Js, 2=Dts). nil = All.
++     * Forced declaration emit is ForceDtsEmit.
++     */
++    emitOnly?: number | undefined;
++    forceDtsEmit?: boolean | undefined;
++}
++
++/** GetAmbientModulesParams are parameters for the getAmbientModules method. */
++export interface GetAmbientModulesParams {
++    snapshot: number;
++    project: number;
++}
++
++/** AmbientModulesResponse is the lightweight ambient-module index for a program. */
++export interface AmbientModulesResponse {
++    modules: AmbientModuleResponse[] | null;
++}
++
++/**
++ * GetSymbolsInScopeResponse is the dedup response shape for getSymbolsInScope.
++ * Known lists symbol ids the client has already materialized from an earlier
++ * dedup response against the same snapshot; Symbols carries the full payload
++ * for first-seen symbols.
++ */
++export interface GetSymbolsInScopeResponse {
++    known?: number[] | undefined;
++    symbols?: SymbolResponse[] | undefined;
++}
++
++export interface SourceFileDescriptor {
++    fileName: RootedFilePath;
++    path: PathKey;
++    contentHash: string;
++    parseOptionsKey: string;
++    scriptKind: ScriptKind;
++    nodeId: string;
++}
++
++/** SymbolReference identifies a symbol and its server-resolvable owner. */
++export interface SymbolReference extends SymbolOwner {
++    id: number;
++}
++
++/**
++ * CompactSymbolReference is embedded in other responses. It identifies a cached
++ * symbol without repeating its owning file's full descriptor: File is the owning source file's
++ * node ID, or empty for a symbol owned by the response's snapshot. When the client has not cached
++ * the symbol, it fetches a full SymbolResponse through the corresponding property method.
++ */
++export interface CompactSymbolReference {
++    id: number;
++    file?: string | undefined;
++}
++
++export interface BatchRequest {
++    method:
 +        | "areValidPropertyAccesses"
 +        | "areValidPropertyAccessesForCompletions"
-         | "batchRequests"
-         | "build"
-         | "buildReferences"
-         | "cleanBuild"
-         | "cleanReferences"
++        | "batchRequests"
++        | "build"
++        | "buildReferences"
++        | "cleanBuild"
++        | "cleanReferences"
 +        | "collectVisitedTypeParameters"
 +        | "containsArgumentsReference"
 +        | "createAnonymousTypeFromParts"
 +        | "createArrayType"
-         | "createBuildOrchestrator"
-         | "createModuleResolver"
++        | "createBuildOrchestrator"
++        | "createModuleResolver"
 +        | "createPromiseType"
 +        | "createSignatureFromParts"
-         | "createSnapshot"
-         | "createSourceFile"
-         | "createSourceFileFromFile"
++        | "createSnapshot"
++        | "createSourceFile"
++        | "createSourceFileFromFile"
 +        | "createTransientSymbolWithType"
 +        | "definitionAndBoundSpan"
-         | "disposeBuildOrchestrator"
-         | "emit"
++        | "disposeBuildOrchestrator"
++        | "emit"
 +        | "emitBuildInfo"
 +        | "emitToHost"
-         | "emitToString"
++        | "emitToString"
 +        | "fillMissingTypeArguments"
-         | "formatNodeForInsertion"
++        | "formatNodeForInsertion"
 +        | "getAccessibleSymbolChain"
-         | "getAliasSymbolOfType"
-         | "getAliasTypeArgumentsOfType"
-         | "getAliasedSymbol"
++        | "getAliasSymbolOfType"
++        | "getAliasTypeArgumentsOfType"
++        | "getAliasedSymbol"
 +        | "getAllPossiblePropertiesOfTypes"
 +        | "getAmbientModuleIndex"
-         | "getAmbientModules"
++        | "getAmbientModules"
 +        | "getAnyAsyncIterableType"
-         | "getAnyType"
-         | "getApparentPropertiesOfType"
-         | "getApparentType"
++        | "getAnyType"
++        | "getApparentPropertiesOfType"
++        | "getApparentType"
 +        | "getAugmentedPropertiesOfType"
-         | "getAwaitedType"
-         | "getBaseConstraintOfType"
-         | "getBaseTypeOfLiteralType"
-@@ -1382,8 +1450,12 @@ export interface BatchRequest {
-         | "getBigIntType"
-         | "getBindDiagnostics"
-         | "getBooleanType"
++        | "getAwaitedType"
++        | "getBaseConstraintOfType"
++        | "getBaseTypeOfLiteralType"
++        | "getBaseTypeOfType"
++        | "getBaseTypes"
++        | "getBigIntLiteralType"
++        | "getBigIntType"
++        | "getBindDiagnostics"
++        | "getBooleanType"
 +        | "getBuilderFileGraph"
-         | "getCachedSourceFile"
++        | "getCachedSourceFile"
 +        | "getCandidateSignaturesForStringLiteralCompletions"
-         | "getCheckTypeOfType"
++        | "getCheckTypeOfType"
 +        | "getClassifiableNames"
 +        | "getCompilerOptionsForFile"
-         | "getCompletionsAtPosition"
-         | "getConfigFileNames"
-         | "getConfigFileParsingDiagnostics"
-@@ -1394,6 +1466,9 @@ export interface BatchRequest {
-         | "getConstraintTypeOfMappedType"
-         | "getContextualType"
-         | "getContextualTypeForArgument"
++        | "getCompletionsAtPosition"
++        | "getConfigFileNames"
++        | "getConfigFileParsingDiagnostics"
++        | "getConfigSourceFile"
++        | "getConstantValue"
++        | "getConstraintOfType"
++        | "getConstraintOfTypeParameter"
++        | "getConstraintTypeOfMappedType"
++        | "getContextualType"
++        | "getContextualTypeForArgument"
 +        | "getContextualTypeForArgumentAtIndex"
 +        | "getContextualTypeForJsxAttribute"
 +        | "getContextualTypeForObjectLiteralElement"
-         | "getCurrentLanguageServerSnapshot"
-         | "getDeclarationDiagnostics"
-         | "getDeclarationEmit"
-@@ -1401,63 +1476,101 @@ export interface BatchRequest {
-         | "getDefaultFormatCodeSettings"
-         | "getDefaultFromTypeParameter"
-         | "getDefaultProjectForFile"
++        | "getCurrentLanguageServerSnapshot"
++        | "getDeclarationDiagnostics"
++        | "getDeclarationEmit"
++        | "getDeclaredTypeOfSymbol"
++        | "getDefaultFormatCodeSettings"
++        | "getDefaultFromTypeParameter"
++        | "getDefaultProjectForFile"
 +        | "getDefaultResolutionModeForFile"
 +        | "getDiagnosticsBatch"
-         | "getDocumentationComment"
-         | "getESSymbolType"
++        | "getDocumentationComment"
++        | "getESSymbolType"
 +        | "getEditsForRename"
-         | "getEffectiveTypeRoots"
++        | "getEffectiveTypeRoots"
 +        | "getElementTypeOfArrayType"
 +        | "getEmitModuleFormatOfFile"
 +        | "getEmitSyntaxForUsageLocation"
 +        | "getErrorType"
 +        | "getExactOptionalProperties"
 +        | "getExpandedParameters"
-         | "getExportSpecifierLocalTargetSymbol"
-         | "getExportSymbolOfSymbol"
-         | "getExportSymbolOfSymbolForChecker"
++        | "getExportSpecifierLocalTargetSymbol"
++        | "getExportSymbolOfSymbol"
++        | "getExportSymbolOfSymbolForChecker"
 +        | "getExportsAndPropertiesOfModule"
-         | "getExportsOfModule"
-         | "getExportsOfSymbol"
-         | "getExtendsTypeOfType"
-         | "getFalseType"
-         | "getFalseTypeOfConditionalType"
++        | "getExportsOfModule"
++        | "getExportsOfSymbol"
++        | "getExtendsTypeOfType"
++        | "getFalseType"
++        | "getFalseTypeOfConditionalType"
 +        | "getFileIncludeReasons"
-         | "getFreshTypeOfType"
-         | "getFullyQualifiedName"
-         | "getGlobalDiagnostics"
++        | "getFreshTypeOfType"
++        | "getFullyQualifiedName"
++        | "getGlobalDiagnostics"
 +        | "getGlobalExportsOfSymbol"
-         | "getImmediateAliasedSymbol"
++        | "getImmediateAliasedSymbol"
 +        | "getImpliedNodeFormatForEmit"
-         | "getImportAdderEdits"
-         | "getIndexInfoOfType"
++        | "getImportAdderEdits"
++        | "getIndexInfoOfType"
 +        | "getIndexInfosAtLocation"
 +        | "getIndexInfosOfIndexSymbol"
-         | "getIndexInfosOfType"
-         | "getIndexTypeOfType"
-         | "getJavaScriptEmit"
-         | "getJsDocTags"
++        | "getIndexInfosOfType"
++        | "getIndexTypeOfType"
++        | "getJavaScriptEmit"
++        | "getJsDocTags"
 +        | "getJsxFragmentFactory"
-         | "getJsxIntrinsicTagNamesAt"
++        | "getJsxIntrinsicTagNamesAt"
 +        | "getJsxNamespace"
 +        | "getLocalTypeParametersOfClassOrInterfaceOrTypeAlias"
-         | "getLocalTypeParametersOfType"
++        | "getLocalTypeParametersOfType"
 +        | "getLookupLocations"
-         | "getMemberInModuleExports"
++        | "getMemberInModuleExports"
 +        | "getMemberOverrideModifierStatus"
-         | "getMembersOfSymbol"
-         | "getMergedSymbol"
++        | "getMembersOfSymbol"
++        | "getMergedSymbol"
 +        | "getMissingFilePaths"
-         | "getModeForResolutionAtIndex"
-         | "getModeForUsageLocation"
++        | "getModeForResolutionAtIndex"
++        | "getModeForUsageLocation"
 +        | "getModeForUsageLocationAtPosition"
 +        | "getModuleExportMap"
 +        | "getModuleSpecifiersBatch"
 +        | "getModuleSymbolForSourceFile"
-         | "getNameTypeOfMappedType"
-         | "getNeverType"
-         | "getNonMissingTypeOfSymbol"
-         | "getNonNullableType"
++        | "getNameTypeOfMappedType"
++        | "getNeverType"
++        | "getNonMissingTypeOfSymbol"
++        | "getNonNullableType"
 +        | "getNonOptionalType"
-         | "getNonPrimitiveType"
-         | "getNullType"
-         | "getNullableType"
-         | "getNumberLiteralType"
-         | "getNumberType"
-         | "getObjectTypeOfType"
++        | "getNonPrimitiveType"
++        | "getNullType"
++        | "getNullableType"
++        | "getNumberLiteralType"
++        | "getNumberType"
++        | "getObjectTypeOfType"
 +        | "getOptionalType"
-         | "getOriginOfType"
-         | "getOuterTypeParametersOfType"
++        | "getOriginOfType"
++        | "getOuterTypeParametersOfType"
 +        | "getParameterIdentifierInfoAtPosition"
-         | "getParameterType"
-         | "getParametersOfSignature"
-         | "getParentOfSymbol"
-         | "getParentOfSymbolForChecker"
++        | "getParameterType"
++        | "getParametersOfSignature"
++        | "getParentOfSymbol"
++        | "getParentOfSymbolForChecker"
 +        | "getParentsOfSymbols"
-         | "getPrivateIdentifierPropertyOfType"
-         | "getProgramDiagnostics"
++        | "getPrivateIdentifierPropertyOfType"
++        | "getProgramDiagnostics"
 +        | "getProgramResolutionInfo"
-         | "getProgramStatistics"
++        | "getProgramStatistics"
 +        | "getPromiseLikeType"
 +        | "getPromiseType"
 +        | "getPromisedTypeOfPromise"
 +        | "getPropertiesForObjectExpression"
-         | "getPropertiesOfType"
-         | "getPropertyOfType"
-         | "getPropertySymbolOfDestructuringAssignment"
++        | "getPropertiesOfType"
++        | "getPropertyOfType"
++        | "getPropertySymbolOfDestructuringAssignment"
 +        | "getRecursionIdentity"
 +        | "getRedirectTargets"
-         | "getReducedType"
-         | "getReferencedSymbolsForNode"
-         | "getReferencesToSymbolInFile"
-         | "getRegularTypeOfType"
++        | "getReducedType"
++        | "getReferencedSymbolsForNode"
++        | "getReferencesToSymbolInFile"
++        | "getRegularTypeOfType"
 +        | "getRenameInfo"
-         | "getResolvedModule"
-         | "getResolvedModuleFromModuleSpecifier"
-         | "getResolvedSignature"
++        | "getResolvedModule"
++        | "getResolvedModuleFromModuleSpecifier"
++        | "getResolvedSignature"
 +        | "getResolvedSignatureForSignatureHelp"
-         | "getResolvedTypeReferenceDirective"
-         | "getResolvedTypeReferenceDirectiveFromTypeReferenceDirective"
-         | "getRestTypeOfSignature"
-@@ -1474,18 +1587,27 @@ export interface BatchRequest {
-         | "getSourceFileNames"
-         | "getStringLiteralType"
-         | "getStringType"
++        | "getResolvedTypeReferenceDirective"
++        | "getResolvedTypeReferenceDirectiveFromTypeReferenceDirective"
++        | "getRestTypeOfSignature"
++        | "getReturnTypeOfSignature"
++        | "getRootOfConditionalType"
++        | "getRootSymbols"
++        | "getSemanticDiagnostics"
++        | "getShorthandAssignmentValueSymbol"
++        | "getSignatureFromDeclaration"
++        | "getSignatureUsages"
++        | "getSignaturesOfType"
++        | "getSourceFile"
++        | "getSourceFileMetadata"
++        | "getSourceFileNames"
++        | "getStringLiteralType"
++        | "getStringType"
 +        | "getSuggestedSymbolForNonexistentClassMember"
 +        | "getSuggestedSymbolForNonexistentJSXAttribute"
 +        | "getSuggestedSymbolForNonexistentModule"
 +        | "getSuggestedSymbolForNonexistentProperty"
 +        | "getSuggestedSymbolForNonexistentSymbol"
-         | "getSuggestionDiagnostics"
-         | "getSymbolAtLocation"
-         | "getSymbolAtPosition"
++        | "getSuggestionDiagnostics"
++        | "getSymbolAtLocation"
++        | "getSymbolAtPosition"
 +        | "getSymbolDeclarations"
-         | "getSymbolFlags"
-         | "getSymbolOfDeclaration"
-         | "getSymbolOfDeclarationForChecker"
++        | "getSymbolFlags"
++        | "getSymbolOfDeclaration"
++        | "getSymbolOfDeclarationForChecker"
 +        | "getSymbolOfExpando"
-         | "getSymbolOfNode"
-         | "getSymbolOfSourceFile"
-         | "getSymbolOfType"
-         | "getSymbolsAtLocations"
-         | "getSymbolsAtPositions"
++        | "getSymbolOfNode"
++        | "getSymbolOfSourceFile"
++        | "getSymbolOfType"
++        | "getSymbolsAtLocations"
++        | "getSymbolsAtPositions"
 +        | "getSymbolsDeclarations"
-         | "getSymbolsInScope"
++        | "getSymbolsInScope"
 +        | "getSymbolsInScopeDedup"
-         | "getSymbolsOfParameterPropertyDeclaration"
-         | "getSymbolsOfSourceFiles"
-         | "getSyntacticDiagnostics"
-@@ -1498,6 +1620,7 @@ export interface BatchRequest {
-         | "getTrueType"
-         | "getTrueTypeOfConditionalType"
-         | "getTsBuildInfoEmitOutputFilePath"
++        | "getSymbolsOfParameterPropertyDeclaration"
++        | "getSymbolsOfSourceFiles"
++        | "getSyntacticDiagnostics"
++        | "getTargetOfSignature"
++        | "getTargetOfType"
++        | "getTargetSymbol"
++        | "getTemplateTypeOfMappedType"
++        | "getThisParameterOfSignature"
++        | "getThisTypeOfType"
++        | "getTrueType"
++        | "getTrueTypeOfConditionalType"
++        | "getTsBuildInfoEmitOutputFilePath"
 +        | "getTypeArgumentConstraint"
-         | "getTypeArguments"
-         | "getTypeArgumentsForResolvedSignature"
-         | "getTypeAtLocation"
-@@ -1505,9 +1628,11 @@ export interface BatchRequest {
-         | "getTypeAtPosition"
-         | "getTypeFromTypeNode"
-         | "getTypeOfAssignmentPattern"
++        | "getTypeArguments"
++        | "getTypeArgumentsForResolvedSignature"
++        | "getTypeAtLocation"
++        | "getTypeAtLocations"
++        | "getTypeAtPosition"
++        | "getTypeFromTypeNode"
++        | "getTypeOfAssignmentPattern"
 +        | "getTypeOfPropertyOfContextualType"
-         | "getTypeOfPropertyOfType"
-         | "getTypeOfSymbol"
-         | "getTypeOfSymbolAtLocation"
++        | "getTypeOfPropertyOfType"
++        | "getTypeOfSymbol"
++        | "getTypeOfSymbolAtLocation"
 +        | "getTypeOnlyAliasDeclaration"
-         | "getTypeParameterAtPosition"
-         | "getTypeParameterOfMappedType"
-         | "getTypeParametersOfSignature"
-@@ -1517,41 +1642,62 @@ export interface BatchRequest {
-         | "getTypesOfSymbols"
-         | "getTypesOfType"
-         | "getUndefinedType"
++        | "getTypeParameterAtPosition"
++        | "getTypeParameterOfMappedType"
++        | "getTypeParametersOfSignature"
++        | "getTypeParametersOfType"
++        | "getTypePredicateOfSignature"
++        | "getTypesAtPositions"
++        | "getTypesOfSymbols"
++        | "getTypesOfType"
++        | "getUndefinedType"
 +        | "getUnionType"
-         | "getUnknownType"
++        | "getUnknownType"
 +        | "getUnmatchedProperties"
 +        | "getUsesUriStyleNodeCoreModules"
-         | "getVoidType"
-         | "getWellKnownSignatures"
-         | "getWellKnownSymbols"
++        | "getVoidType"
++        | "getWellKnownSignatures"
++        | "getWellKnownSymbols"
 +        | "getWidenedLiteralType"
-         | "getWidenedType"
++        | "getWidenedType"
 +        | "hasEffectiveRestParameter"
-         | "indexInfoToIndexSignatureDeclaration"
-         | "initialize"
-         | "isArrayLikeType"
-         | "isArrayType"
-         | "isContextSensitive"
++        | "indexInfoToIndexSignatureDeclaration"
++        | "initialize"
++        | "isArrayLikeType"
++        | "isArrayType"
++        | "isContextSensitive"
 +        | "isDeclarationVisible"
 +        | "isEmptyAnonymousObjectType"
-         | "isImplementationOfOverload"
++        | "isImplementationOfOverload"
 +        | "isLibType"
 +        | "isNullableType"
-         | "isOptionalParameter"
++        | "isOptionalParameter"
 +        | "isPropertyAccessible"
-         | "isReadonlySymbol"
++        | "isReadonlySymbol"
 +        | "isSymbolAccessible"
-         | "isTypeAssignableTo"
++        | "isTypeAssignableTo"
 +        | "isTypeInvalidDueToUnionDiscriminant"
-         | "isValidPropertyAccess"
-         | "parseCommandLine"
-         | "parseConfigFile"
-         | "parseConfigFileTextToJson"
-         | "parseJsonConfigFileContent"
-         | "printNode"
++        | "isValidPropertyAccess"
++        | "parseCommandLine"
++        | "parseConfigFile"
++        | "parseConfigFileTextToJson"
++        | "parseJsonConfigFileContent"
++        | "printNode"
 +        | "quickinfo"
-         | "readConfigFile"
++        | "readConfigFile"
 +        | "references"
-         | "release"
-         | "releaseModuleResolver"
-         | "releaseSourceFile"
++        | "release"
++        | "releaseModuleResolver"
++        | "releaseSourceFile"
 +        | "requiresAddingImplicitUndefined"
 +        | "resolveCompletionItem"
 +        | "resolveExternalModuleName"
 +        | "resolveExternalModuleSymbol"
-         | "resolveModuleName"
-         | "resolveName"
-         | "resolveTypeReferenceDirective"
-         | "retainSourceFile"
-         | "saveHeapProfile"
++        | "resolveModuleName"
++        | "resolveName"
++        | "resolveTypeReferenceDirective"
++        | "retainSourceFile"
++        | "saveHeapProfile"
 +        | "signatureHelp"
-         | "signatureToSignatureDeclaration"
-         | "signatureToString"
-         | "startCPUProfile"
-         | "stopCPUProfile"
++        | "signatureToSignatureDeclaration"
++        | "signatureToString"
++        | "startCPUProfile"
++        | "stopCPUProfile"
 +        | "symbolIsValue"
-         | "symbolToEntityName"
-         | "symbolToExpression"
++        | "symbolToEntityName"
++        | "symbolToExpression"
 +        | "symbolToNode"
-         | "symbolToParameterDeclaration"
-         | "symbolToString"
-         | "symbolToTypeParameterDeclarations"
-@@ -1559,37 +1705,61 @@ export interface BatchRequest {
-         | "transpileDeclarationFromFile"
-         | "transpileModule"
-         | "transpileModuleFromFile"
++        | "symbolToParameterDeclaration"
++        | "symbolToString"
++        | "symbolToTypeParameterDeclarations"
++        | "transpileDeclaration"
++        | "transpileDeclarationFromFile"
++        | "transpileModule"
++        | "transpileModuleFromFile"
 +        | "tryGetThisTypeAt"
 +        | "typeHasCallOrConstructSignatures"
-         | "typeParameterToDeclaration"
-         | "typePredicateToString"
++        | "typeParameterToDeclaration"
++        | "typePredicateToString"
 +        | "typePredicateToTypePredicateNode"
-         | "typeToString"
-         | "typeToTypeNode"
--        | "updateSnapshot";
++        | "typeToString"
++        | "typeToTypeNode"
 +        | "updateSnapshot"
 +        | "writeSignature"
 +        | "writeSymbol"
 +        | "writeType";
-     params?: unknown | undefined;
++    params?: unknown | undefined;
  }
  
  export interface BatchResponse {
@@ -711,7 +1862,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "getAwaitedType"
          | "getBaseConstraintOfType"
          | "getBaseTypeOfLiteralType"
-@@ -1599,8 +1769,12 @@ export interface BatchResponse {
+@@ -1599,8 +2634,12 @@ export interface BatchResponse {
          | "getBigIntType"
          | "getBindDiagnostics"
          | "getBooleanType"
@@ -724,7 +1875,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "getCompletionsAtPosition"
          | "getConfigFileNames"
          | "getConfigFileParsingDiagnostics"
-@@ -1611,6 +1785,9 @@ export interface BatchResponse {
+@@ -1611,6 +2650,9 @@ export interface BatchResponse {
          | "getConstraintTypeOfMappedType"
          | "getContextualType"
          | "getContextualTypeForArgument"
@@ -734,7 +1885,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "getCurrentLanguageServerSnapshot"
          | "getDeclarationDiagnostics"
          | "getDeclarationEmit"
-@@ -1618,63 +1795,101 @@ export interface BatchResponse {
+@@ -1618,63 +2660,101 @@ export interface BatchResponse {
          | "getDefaultFormatCodeSettings"
          | "getDefaultFromTypeParameter"
          | "getDefaultProjectForFile"
@@ -836,7 +1987,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "getResolvedTypeReferenceDirective"
          | "getResolvedTypeReferenceDirectiveFromTypeReferenceDirective"
          | "getRestTypeOfSignature"
-@@ -1691,18 +1906,27 @@ export interface BatchResponse {
+@@ -1691,18 +2771,27 @@ export interface BatchResponse {
          | "getSourceFileNames"
          | "getStringLiteralType"
          | "getStringType"
@@ -864,7 +2015,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "getSymbolsOfParameterPropertyDeclaration"
          | "getSymbolsOfSourceFiles"
          | "getSyntacticDiagnostics"
-@@ -1715,6 +1939,7 @@ export interface BatchResponse {
+@@ -1715,6 +2804,7 @@ export interface BatchResponse {
          | "getTrueType"
          | "getTrueTypeOfConditionalType"
          | "getTsBuildInfoEmitOutputFilePath"
@@ -872,7 +2023,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "getTypeArguments"
          | "getTypeArgumentsForResolvedSignature"
          | "getTypeAtLocation"
-@@ -1722,9 +1947,11 @@ export interface BatchResponse {
+@@ -1722,9 +2812,11 @@ export interface BatchResponse {
          | "getTypeAtPosition"
          | "getTypeFromTypeNode"
          | "getTypeOfAssignmentPattern"
@@ -884,7 +2035,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "getTypeParameterAtPosition"
          | "getTypeParameterOfMappedType"
          | "getTypeParametersOfSignature"
-@@ -1734,41 +1961,62 @@ export interface BatchResponse {
+@@ -1734,41 +2826,62 @@ export interface BatchResponse {
          | "getTypesOfSymbols"
          | "getTypesOfType"
          | "getUndefinedType"
@@ -947,7 +2098,7 @@ index 7b911b9743..be4f16e6ee 100644
          | "symbolToParameterDeclaration"
          | "symbolToString"
          | "symbolToTypeParameterDeclarations"
-@@ -1776,11 +2024,17 @@ export interface BatchResponse {
+@@ -1776,11 +2889,17 @@ export interface BatchResponse {
          | "transpileDeclarationFromFile"
          | "transpileModule"
          | "transpileModuleFromFile"
@@ -966,7 +2117,7 @@ index 7b911b9743..be4f16e6ee 100644
      result: unknown;
      error?: string | undefined;
  }
-@@ -1811,6 +2065,21 @@ export interface SnapshotRequestChangesParams {
+@@ -1811,6 +2930,21 @@ export interface SnapshotRequestChangesParams {
       * closed once every API client that opened it closes it.
       */
      closeFiles?: readonly DocumentIdentifier[] | undefined;
@@ -988,7 +2139,7 @@ index 7b911b9743..be4f16e6ee 100644
      /** CreatePrograms describes synthetic programs to create in the snapshot. */
      createPrograms?: readonly CreateSnapshotProgramParams[] | undefined;
      /** ReconfigurePrograms replaces the configuration of existing synthetic programs. */
-@@ -1893,6 +2162,37 @@ export interface SnapshotOperationResponse {
+@@ -1893,6 +3027,37 @@ export interface SnapshotOperationResponse {
  export interface LanguageServerSnapshotChanges extends SnapshotRequestChangesParams {
  }
  
@@ -1026,7 +2177,7 @@ index 7b911b9743..be4f16e6ee 100644
  export interface BuildOptions {
      dry?: boolean | undefined;
      force?: boolean | undefined;
-@@ -1964,6 +2264,20 @@ export interface ImportAdderAction {
+@@ -1964,6 +3129,20 @@ export interface ImportAdderAction {
      isValidTypeOnlyUseSite?: boolean | undefined;
  }
  
@@ -1047,7 +2198,7 @@ index 7b911b9743..be4f16e6ee 100644
  /** CompletionEntryResponse represents a single completion item. */
  export interface CompletionEntryResponse {
      name: string;
-@@ -1974,6 +2288,23 @@ export interface CompletionEntryResponse {
+@@ -1974,6 +3153,23 @@ export interface CompletionEntryResponse {
      detail?: string | undefined;
      labelDetails?: CompletionEntryLabelDetailsResponse | undefined;
      symbol?: SymbolResponse | undefined;
@@ -1071,7 +2222,216 @@ index 7b911b9743..be4f16e6ee 100644
  }
  
  export interface DiagnosticPositionResponse {
-@@ -2018,6 +2349,24 @@ export interface SymbolOwner {
+@@ -2011,6 +3207,208 @@ export interface EmitOutputFile {
+     sourceFileName?: RootedFilePath | undefined;
+ }
+ 
++/**
++ * FileIncludeReasonWire is one stock-shaped FileIncludeReason. Index is a
++ * pointer so a legitimate 0 survives encoding (omitempty would drop it).
++ */
++export interface FileIncludeReasonWire {
++    kind: number;
++    /** referencing file (referenced kinds) */
++    file?: string | undefined;
++    index?: number | undefined;
++    typeReference?: string | undefined;
++    packageId?: PackageIdWire | undefined;
++}
++
++/** FileModuleResolutionsWire pairs one file with its module resolution cache. */
++export interface FileModuleResolutionsWire {
++    file: string;
++    resolutions: ModuleResolutionWire[] | null;
++}
++
++/**
++ * FileTypeRefResolutionsWire pairs one file with its type-reference-directive
++ * resolution cache.
++ */
++export interface FileTypeRefResolutionsWire {
++    file: string;
++    resolutions: TypeRefResolutionWire[] | null;
++}
++
++/**
++ * TypeRefResolutionWire is one stock-shaped
++ * ResolvedTypeReferenceDirectiveWithFailedLookupLocations entry.
++ */
++export interface TypeRefResolutionWire {
++    name: string;
++    mode: number;
++    resolvedFileName?: string | undefined;
++    originalPath?: string | undefined;
++    primary: boolean;
++    isExternalLibraryImport?: boolean | undefined;
++    packageId?: PackageIdWire | undefined;
++}
++
++/**
++ * ModuleSpecifiersBatchPreferences mirrors JS UserPreferences fields used for
++ * auto-import module specifier generation.
++ */
++export interface ModuleSpecifiersBatchPreferences {
++    importModuleSpecifierPreference?: string | undefined;
++    importModuleSpecifierEnding?: string | undefined;
++    autoImportSpecifierExcludeRegexes?: string[] | undefined;
++}
++
++/** ModuleSpecifiersBatchEntry is one module's auto-import specifier candidates. */
++export interface ModuleSpecifiersBatchEntry {
++    moduleSymbol: number;
++    kind?: string | undefined;
++    moduleSpecifiers: string[] | null;
++}
++
++/**
++ * ObjectExpressionMemberResponse carries the promise verdict for one member of
++ * the contextual type (or the contextual type itself when it is not a union).
++ */
++export interface ObjectExpressionMemberResponse {
++    type: TypeResponse | null;
++    promisedType?: TypeResponse | undefined;
++}
++
++/**
++ * ObjectExpressionFinalMemberResponse carries the per-member filter verdicts
++ * stock getApparentProperties computes for each union constituent.
++ */
++export interface ObjectExpressionFinalMemberResponse {
++    type: TypeResponse | null;
++    isArrayLike?: boolean | undefined;
++    invalidDueToUnionDiscriminant?: boolean | undefined;
++    hasCallOrConstructSignatures?: boolean | undefined;
++    /**
++     * Apparent properties, populated only for class members (stock checks
++     * containsNonPublicProperties on them client-side).
++     */
++    apparentProperties?: SymbolResponse[] | undefined;
++}
++
++/** DisplayPartResponse mirrors Strada's SymbolDisplayPart. */
++export interface DisplayPartResponse {
++    text: string;
++    kind: string;
++}
++
++/** IndexInfoPartWire is the wire shape for an index info in createAnonymousTypeFromParts. */
++export interface IndexInfoPartWire {
++    keyType: number;
++    valueType: number;
++    isReadonly: boolean;
++}
++
++/** CompletionItemData is preserved on a CompletionItem between CompletionRequest and CompletionResolveRequest. */
++export interface CompletionItemData {
++    /** The file name where the completion was requested. */
++    fileName?: string | undefined;
++    /** The position where the completion was requested. */
++    position?: number | undefined;
++    /** Zero-based index into the canonical file's supplemental source files. Absent when the completion was requested in the canonical file. */
++    supplementalFileIndex?: number | undefined;
++    /** Special source value for disambiguation. */
++    source?: string | undefined;
++    /** The name of the completion item. */
++    name?: string | undefined;
++    /** Auto-import data for this completion item. */
++    autoImport?: AutoImportFix | undefined;
++    isImportStatementCompletion?: boolean | undefined;
++}
++
++export interface TextChangeResponse {
++    start: number;
++    length: number;
++    newText: string;
++}
++
++/** JSDocTagResponse mirrors Strada's JSDocTagInfo. */
++export interface JSDocTagResponse {
++    name: string;
++    text?: DisplayPartResponse[] | undefined;
++}
++
++/**
++ * DefinitionInfoResponse mirrors Strada's DefinitionInfo /
++ * ReferencedSymbolDefinitionInfo.
++ */
++export interface DefinitionInfoResponse extends DocumentSpanResponse {
++    kind: string;
++    name: string;
++    containerKind?: string | undefined;
++    containerName?: string | undefined;
++    displayParts?: DisplayPartResponse[] | undefined;
++    unverified?: boolean | undefined;
++    isLocal?: boolean | undefined;
++    isAmbient?: boolean | undefined;
++    failedAliasResolution?: boolean | undefined;
++}
++
++/** ReferenceEntryResponse mirrors Strada's ReferencedSymbolEntry. */
++export interface ReferenceEntryResponse extends DocumentSpanResponse {
++    isWriteAccess: boolean;
++    isDefinition?: boolean | undefined;
++    isInString?: boolean | undefined;
++}
++
++/** SignatureHelpItemResponse mirrors Strada's SignatureHelpItem. */
++export interface SignatureHelpItemResponse {
++    isVariadic: boolean;
++    prefixDisplayParts: DisplayPartResponse[] | null;
++    suffixDisplayParts: DisplayPartResponse[] | null;
++    separatorDisplayParts: DisplayPartResponse[] | null;
++    parameters: SignatureHelpParameterResponse[] | null;
++    documentation: DisplayPartResponse[] | null;
++    tags?: JSDocTagResponse[] | undefined;
++}
++
++/** TextSpanWire mirrors Strada's TextSpan. */
++export interface TextSpanWire {
++    start: number;
++    length: number;
++}
++
++/**
++ * DocumentSpanResponse mirrors Strada's DocumentSpan with the span decomposed
++ * (UTF-16 offsets; context span absent when contextStart/contextLength are nil).
++ */
++export interface DocumentSpanResponse {
++    fileName: string;
++    start: number;
++    length: number;
++    contextStart?: number | undefined;
++    contextLength?: number | undefined;
++}
++
++/**
++ * EmitToHostOutputFile is one file produced by emit; the JS host writes it to disk so
++ * --noEmit, Volar output redirection, and build-mode writeFile wrapping are honored.
++ */
++export interface EmitToHostOutputFile {
++    fileName: string;
++    text: string;
++    writeByteOrderMark: boolean;
++    /**
++     * SourceFile is the file the output was emitted from: stock's writeFile
++     * names it, and hosts (the builder, @volar/typescript) act on it.
++     */
++    sourceFile: string;
++}
++
++/**
++ * AmbientModuleResponse contains only the fields needed by checker
++ * getAmbientModules and tryFindAmbientModule.
++ */
++export interface AmbientModuleResponse {
++    moduleName: string;
++    moduleSymbol: LightSymbolResponse | null;
++}
++
+ export interface SymbolOwner {
+     kind: SymbolOwnerKind;
+     file?: SourceFileDescriptor | undefined;
+@@ -2018,6 +3416,24 @@ export interface SymbolOwner {
      project?: number | undefined;
  }
  
@@ -1096,7 +2456,7 @@ index 7b911b9743..be4f16e6ee 100644
  export interface CreateSnapshotProgramParams {
      rootFiles: readonly DocumentIdentifier[] | null;
      compilerOptions: RawCompilerOptions;
-@@ -2060,12 +2409,26 @@ export interface ProjectFileChanges {
+@@ -2060,12 +3476,26 @@ export interface ProjectFileChanges {
      changedFiles?: PathKey[] | undefined;
      /** DeletedFiles lists source file paths removed from the project's program. */
      deletedFiles?: PathKey[] | undefined;
@@ -1123,7 +2483,7 @@ index 7b911b9743..be4f16e6ee 100644
  export interface ModuleResolutionEntry {
      moduleName: string;
      containingDirectory?: DocumentIdentifier | undefined;
-@@ -2079,6 +2442,26 @@ export interface CompletionEntryLabelDetailsResponse {
+@@ -2079,6 +3509,20 @@ export interface CompletionEntryLabelDetailsResponse {
      description?: string | undefined;
  }
  
@@ -1141,21 +2501,36 @@ index 7b911b9743..be4f16e6ee 100644
 +    tnbCompletionData?: TnbCompletionDataResponse | undefined;
 +}
 +
-+/** DisplayPartResponse mirrors Strada's SymbolDisplayPart. */
-+export interface DisplayPartResponse {
-+    text: string;
-+    kind: string;
-+}
-+
  /** PrintSynthesizedComment is a synthetic comment attached to a node via EmitContext */
  export interface PrintSynthesizedComment {
      kind: number;
-@@ -2099,6 +2482,66 @@ export interface StaticModuleResolution {
-     packageId?: PackageId | undefined;
+@@ -2087,6 +3531,65 @@ export interface PrintSynthesizedComment {
+     hasLeadingNewLine?: boolean | undefined;
  }
  
-+export interface TnbCompletionDataResponse {
-+    autoImport?: AutoImportFix | undefined;
++/** PackageIdWire mirrors stock's PackageId field names. */
++export interface PackageIdWire {
++    name: string;
++    subModuleName?: string | undefined;
++    version?: string | undefined;
++    peerDependencies?: string | undefined;
++}
++
++/**
++ * ModuleResolutionWire is one stock-shaped ResolvedModuleWithFailedLookupLocations
++ * entry (failedLookupLocations is a JS-side constant — tsgo does not track them).
++ */
++export interface ModuleResolutionWire {
++    moduleName: string;
++    /** core.ResolutionMode: 0 (none), 1 (CommonJS), 99 (ESNext) */
++    mode: number;
++    resolvedFileName?: string | undefined;
++    originalPath?: string | undefined;
++    extension?: string | undefined;
++    isExternalLibraryImport?: boolean | undefined;
++    packageId?: PackageIdWire | undefined;
++    resolvedUsingTsExtension?: boolean | undefined;
++    alternateResult?: string | undefined;
 +}
 +
 +/** AutoImportFix contains information about an auto-import suggestion. */
@@ -1171,6 +2546,36 @@ index 7b911b9743..be4f16e6ee 100644
 +    importIndex: number;
 +    usagePosition?: Position | undefined;
 +    namespacePrefix?: string | undefined;
++}
++
++/** SignatureHelpParameterResponse mirrors Strada's SignatureHelpParameter. */
++export interface SignatureHelpParameterResponse {
++    name: string;
++    documentation: DisplayPartResponse[] | null;
++    displayParts: DisplayPartResponse[] | null;
++    isOptional: boolean;
++    isRest: boolean;
++}
++
++/** LightSymbolResponse is a symbol wire shape without declarations (cheap to serialize). */
++export interface LightSymbolResponse {
++    id: number;
++    project?: number | undefined;
++    name: string;
++    flags: number;
++    checkFlags: number;
++    parent?: number | undefined;
++}
++
+ export interface CreateProgramOptions {
+     projectReferences?: ProjectReference[] | undefined;
+     configFileParsingDiagnostics?: DiagnosticResponse[] | undefined;
+@@ -2099,6 +3602,51 @@ export interface StaticModuleResolution {
+     packageId?: PackageId | undefined;
+ }
+ 
++export interface TnbCompletionDataResponse {
++    autoImport?: AutoImportFix | undefined;
 +}
 +
 +/**
