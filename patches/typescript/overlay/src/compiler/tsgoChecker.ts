@@ -2247,6 +2247,18 @@ function displayPartsFromDocText(text: string): any[] {
 //    live project only at call time — through the object's own registry
 //    (projectForBridgeObject) or _currentProjectRef — and the live checker
 //    through project.__tnbTypeChecker.
+/**
+ * Puts an adapter method on a client prototype. The TypeScript 7 client
+ * defines its methods as getters that cache a function bound to the object
+ * they are read from (cacheGeneratorMethod): reading one off the prototype
+ * binds it to the prototype and stores that on the prototype for every
+ * instance, and assigning over one throws (getter only). So the adapter's
+ * method replaces the property outright, without reading it.
+ */
+function defineProtoMethod(proto: object, name: string, fn: (this: any, ...args: any[]) => unknown): void {
+    Object.defineProperty(proto, name, { configurable: true, writable: true, value: fn });
+}
+
 function getTypePrototype(sample: any): any {
     let proto = Object.getPrototypeOf(sample);
     while (proto && Object.getPrototypeOf(proto) !== Object.prototype) {
@@ -2348,66 +2360,48 @@ function patchTypeProto(sample: any, s: any): void {
         TF.StringLiteral | TF.NumberLiteral | TF.BooleanLiteral |
         TF.BigIntLiteral | TF.EnumLiteral | TF.TemplateLiteral |
         TF.StringMapping | TF.UniqueESSymbol | TF.Enum;
-    if (!proto.getCallSignatures) {
-        proto.getCallSignatures = function () {
-            if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
-            return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Call) ?? [];
-        };
-    }
-    if (!proto.getConstructSignatures) {
-        proto.getConstructSignatures = function () {
-            if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
-            return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Construct) ?? [];
-        };
-    }
+    defineProtoMethod(proto, "getCallSignatures", function () {
+        if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
+        return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Call) ?? [];
+    });
+    defineProtoMethod(proto, "getConstructSignatures", function () {
+        if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
+        return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Construct) ?? [];
+    });
     // getProperties / getProperty / getApparentProperties — delegate to
     // checker.getPropertiesOfType (memoized in the owning project's
     // adapter). Rule code reads these directly off Type objects (e.g.
     // no-unnecessary-type-assertion's hasSameProperties).
-    if (!proto.getProperties) {
-        proto.getProperties = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return [];
-            return checker.getPropertiesOfType(this) ?? [];
-        };
-    }
-    if (!proto.getProperty) {
-        proto.getProperty = function (name: string) {
-            return checkerForBridgeObject(this)?.getPropertyOfType(this, name);
-        };
-    }
-    if (!proto.getApparentProperties) {
-        proto.getApparentProperties = function () {
-            return checkerForBridgeObject(this)?.getAugmentedPropertiesOfType(this) ?? [];
-        };
-    }
-    if (!proto.getBaseTypes) {
-        proto.getBaseTypes = function () {
-            return checkerForBridgeObject(this)?.getBaseTypes(this) ?? [];
-        };
-    }
-    if (!proto.getNonNullableType) {
-        proto.getNonNullableType = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return this;
-            return checker.getNonNullableType(this) ?? this;
-        };
-    }
-    if (!proto.getNonOptionalType) {
-        proto.getNonOptionalType = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return this;
-            return checker.getNonOptionalType(this) ?? this;
-        };
-    }
+    defineProtoMethod(proto, "getProperties", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return [];
+        return checker.getPropertiesOfType(this) ?? [];
+    });
+    defineProtoMethod(proto, "getProperty", function (name: string) {
+        return checkerForBridgeObject(this)?.getPropertyOfType(this, name);
+    });
+    defineProtoMethod(proto, "getApparentProperties", function () {
+        return checkerForBridgeObject(this)?.getAugmentedPropertiesOfType(this) ?? [];
+    });
+    defineProtoMethod(proto, "getBaseTypes", function () {
+        return checkerForBridgeObject(this)?.getBaseTypes(this) ?? [];
+    });
+    defineProtoMethod(proto, "getNonNullableType", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return this;
+        return checker.getNonNullableType(this) ?? this;
+    });
+    defineProtoMethod(proto, "getNonOptionalType", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return this;
+        return checker.getNonOptionalType(this) ?? this;
+    });
     // getDefault — stock Type.getDefault is
-    // checker.getDefaultFromTypeParameter(type). The vendored TypeObject
-    // has no own getDefault; install it like getConstraint.
-    if (!proto.getDefault) {
-        proto.getDefault = function () {
-            return checkerForBridgeObject(this)?.getDefaultFromTypeParameter(this);
-        };
-    }
+    // checker.getDefaultFromTypeParameter(type), which applies the adapter's
+    // fixups; the client's own getDefault does not.
+    defineProtoMethod(proto, "getDefault", function () {
+        return checkerForBridgeObject(this)?.getDefaultFromTypeParameter(this);
+    });
     // getConstraint — stock Type.getConstraint is
     // checker.getBaseConstraintOfType(type) for every type (type parameter
     // → declared constraint, substitution → its constraint, otherwise the
@@ -2416,29 +2410,23 @@ function patchTypeProto(sample: any, s: any): void {
     // parameters (issue #23: T.getConstraint() → undefined on the tsgo
     // path). Overwrite unconditionally (exactly once — the proc gate above
     // is what makes overwriting safe).
-    proto.getConstraint = function () {
+    defineProtoMethod(proto, "getConstraint", function () {
         return checkerForBridgeObject(this)?.getBaseConstraintOfType(this);
-    };
+    });
     // getNumberIndexType / getStringIndexType — stock Type path:
     // checker.getIndexTypeOfType(this, IndexKind.String|Number).
-    if (!proto.getNumberIndexType) {
-        proto.getNumberIndexType = function () {
-            return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 1 /* IndexKind.Number */);
-        };
-    }
-    if (!proto.getStringIndexType) {
-        proto.getStringIndexType = function () {
-            return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 0 /* IndexKind.String */);
-        };
-    }
+    defineProtoMethod(proto, "getNumberIndexType", function () {
+        return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 1 /* IndexKind.Number */);
+    });
+    defineProtoMethod(proto, "getStringIndexType", function () {
+        return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 0 /* IndexKind.String */);
+    });
     // isNullableType — stock Type path: checker.isNullableType(this).
-    if (!proto.isNullableType) {
-        proto.isNullableType = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return false;
-            return !!checker.isNullableType(this);
-        };
-    }
+    defineProtoMethod(proto, "isNullableType", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return false;
+        return !!checker.isNullableType(this);
+    });
 }
 
 // ── Signature prototype patch ────────────────────────────────────
@@ -2451,23 +2439,19 @@ function patchSignatureProto(s: any): void {
     proc.signatureProtoPatched = true;
     // getReturnType — delegate to checker.getReturnTypeOfSignature (the
     // adapter applies fixupType and the `.symbol` backfill).
-    if (!proto.getReturnType) {
-        proto.getReturnType = function () {
-            return checkerForBridgeObject(this)?.getReturnTypeOfSignature(this);
-        };
-    }
+    defineProtoMethod(proto, "getReturnType", function () {
+        return checkerForBridgeObject(this)?.getReturnTypeOfSignature(this);
+    });
     // getTypeParameterAtPosition — stock SignatureObject delegates to
-    // checker.getParameterType; bridge Signature implements it via registry
-    // RPC. Wrap to fixupType for LS consumers. Installed exactly once (proc
-    // gate), so origGetTypeParameterAtPosition is always the bundle
-    // original — a second wrap would chain onto the first and pin the first
-    // installer's scope.
-    const origGetTypeParameterAtPosition = proto.getTypeParameterAtPosition;
-    proto.getTypeParameterAtPosition = function (pos: number) {
-        const t = origGetTypeParameterAtPosition.call(this, pos);
+    // checker.getParameterType; the client's Signature fetches it through its
+    // registry. Same fetch, plus fixupType for LS consumers. The client's own
+    // member is a caching getter bound to the object it is read from, so it
+    // cannot be taken off the prototype and wrapped.
+    defineProtoMethod(proto, "getTypeParameterAtPosition", function (pos: number) {
+        const t = this.objectRegistry.fetchTypeParameterAtPosition(this, pos);
         if (t) fixupType(t);
         return t;
-    };
+    });
     // getDeclaration — tsgo stores it as `this.declaration` (a NodeHandle).
     if (!proto.getDeclaration) {
         proto.getDeclaration = function () { return this.declaration; };
@@ -2478,7 +2462,7 @@ function patchSignatureProto(s: any): void {
     // tsgo has no signature-level doc RPC, so the only source is the JSDoc on
     // signature.declaration. Memoise only non-empty results: a transient empty
     // read (e.g. declaration not yet resolvable) must not be cached permanently.
-    proto.getDocumentationComment = function (_checker: any) {
+    defineProtoMethod(proto, "getDocumentationComment", function (_checker: any) {
         if (this.__tnbDocComment) return this.__tnbDocComment;
         const decl = resolveDocDeclaration(this.declaration);
         if (!decl) return [];
@@ -2489,8 +2473,8 @@ function patchSignatureProto(s: any): void {
         catch { parts = []; }
         if (parts.length) this.__tnbDocComment = parts;
         return parts;
-    };
-    proto.getJsDocTags = function (_checker: any) {
+    });
+    defineProtoMethod(proto, "getJsDocTags", function (_checker: any) {
         if (this.__tnbJsDocTags) return this.__tnbJsDocTags;
         const decl = resolveDocDeclaration(this.declaration);
         if (!decl) return [];
@@ -2501,7 +2485,7 @@ function patchSignatureProto(s: any): void {
         catch { tags = []; }
         if (tags.length) this.__tnbJsDocTags = tags;
         return tags;
-    };
+    });
 }
 
 // ── SignatureFlags boundary remap ─────────────────────────────────
@@ -2971,7 +2955,7 @@ function patchSymbolProto(s: any): void {
     // resort, resolve a tsgo declaration handle and parse its JSDoc. Each step
     // only "wins" on a non-empty result so a barren host node still falls
     // through to the RPC for hybrid symbols carrying both.
-    proto.getDocumentationComment = function (checker: any) {
+    defineProtoMethod(proto, "getDocumentationComment", function (checker: any) {
         const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
         if (decls?.length && isHostSyntaxNode(decls[0])) {
             try {
@@ -2998,7 +2982,7 @@ function patchSymbolProto(s: any): void {
             }
         }
         return [];
-    };
+    });
     if (!proto.getContextualDocumentationComment) {
         proto.getContextualDocumentationComment = function (context: any) {
             try {
@@ -3021,7 +3005,7 @@ function patchSymbolProto(s: any): void {
             return [];
         };
     }
-    proto.getJsDocTags = function (checker: any) {
+    defineProtoMethod(proto, "getJsDocTags", function (checker: any) {
         const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
         if (decls?.length && isHostSyntaxNode(decls[0])) {
             try {
@@ -3047,7 +3031,7 @@ function patchSymbolProto(s: any): void {
             }
         }
         return [];
-    };
+    });
 }
 
 let _removeCommentsPrinter: any;
