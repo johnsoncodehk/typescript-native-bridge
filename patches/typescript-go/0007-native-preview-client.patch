@@ -1,5 +1,5 @@
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..51f61f4910 100644
+index ace52ce7ef..42db21ca65 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -519,19 +519,31 @@ index ace52ce7ef..51f61f4910 100644
          });
          return data ? this.objectRegistry.getOrCreateType(data) : undefined;
      }
-@@ -3630,76 +3947,1059 @@ export class Checker {
+@@ -3630,87 +3947,1088 @@ export class Checker {
          });
          return data ? data.map(d => this.objectRegistry.getOrCreateType(d)) : [];
      }
 -}
- 
+-
 -export class Printer {
 -    private client: Client;
-+    // ── typescript-native-bridge RPC methods ──
- 
+-
 -    /** @internal */
 -    static create(client: Client): Printer {
 -        return new Printer(client);
+-    }
+ 
+-    private constructor(client: Client) {
+-        this.client = client;
+-    }
++    // ── typescript-native-bridge RPC methods ──
+ 
+-    async printNode(node: Node, options: PrintNodeOptions = {}): Promise<string> {
+-        return this.client.apiRequest("printNode", {
+-            ...encodePrintNode(node, options.emitContext),
+-            preserveSourceNewlines: options.preserveSourceNewlines,
+-            neverAsciiEscape: options.neverAsciiEscape,
+-            terminateUnterminatedLiterals: options.terminateUnterminatedLiterals,
 +    /**
 +     * Auto-import export index for every external/ambient module in one batch,
 +     * mirroring stock exportInfoMap populate. Its symbols are light: their
@@ -541,13 +553,13 @@ index ace52ce7ef..51f61f4910 100644
 +        const blob = await this.client.apiRequestBinary("getModuleExportMap", {
 +            snapshot: this.snapshotId,
 +            project: this.project.handle,
-+        });
+         });
 +        if (!blob) return { modules: [] };
 +        return decodeModuleExportMapBlob(blob, this.snapshotId, light => this.objectRegistry.getOrCreateLightSymbol(light));
      }
  
--    private constructor(client: Client) {
--        this.client = client;
+-    async printFile(sourceFile: SourceFile, options: PrintNodeOptions = {}): Promise<string> {
+-        return this.printNode(sourceFile, options);
 +    /** Batch-resolve auto-import module specifiers for many module symbols; `undefined` means every module of the export map (which stays on the server). */
 +    async getModuleSpecifiersBatch(
 +        file: DocumentIdentifier,
@@ -576,32 +588,44 @@ index ace52ce7ef..51f61f4910 100644
 +        };
      }
  
--    async printNode(node: Node, options: PrintNodeOptions = {}): Promise<string> {
--        return this.client.apiRequest("printNode", {
--            ...encodePrintNode(node, options.emitContext),
--            preserveSourceNewlines: options.preserveSourceNewlines,
--            neverAsciiEscape: options.neverAsciiEscape,
--            terminateUnterminatedLiterals: options.terminateUnterminatedLiterals,
+-    createEmitContext(): EmitContext {
+-        return createEmitContext();
 +    /** Ambient module names and their light module symbols (no checker pass on the server). */
 +    async getAmbientModuleIndex(): Promise<{ modules: readonly { moduleName: string; moduleSymbol: Symbol; }[]; }> {
 +        const data = await this.client.apiRequest("getAmbientModuleIndex", {
 +            snapshot: this.snapshotId,
 +            project: this.project.handle,
-         });
++        });
 +        return {
 +            modules: (data?.modules ?? []).flatMap(mod =>
 +                mod.moduleSymbol ? [{ moduleName: mod.moduleName, moduleSymbol: this.objectRegistry.getOrCreateLightSymbol(mod.moduleSymbol) }] : []
 +            ),
 +        };
      }
+-}
  
--    async printFile(sourceFile: SourceFile, options: PrintNodeOptions = {}): Promise<string> {
--        return this.printNode(sourceFile, options);
-+    /**
+-export class NodeHandle<out T extends Node = Node> {
+     /**
+-     * The project where this handle was first materialized, used as the default for {@link resolve}.
+-     * Node handles are only meaningful within a project's program, so the producing project
+-     * is remembered so callers don't have to pass it explicitly.
 +     * getSymbolsInScope for repeated calls in one snapshot: scope results are
 +     * dominated by globals identical at every location, so the server sends a
 +     * symbol's payload once per snapshot and its bare id afterwards.
-+     */
+      */
+-    private readonly canonicalProject: Project | undefined;
+-    /** The owning source file of a file-owned symbol's declaration. */
+-    private readonly fileOwner: SourceFileOwner | undefined;
+-    readonly index: number;
+-    readonly kind: SyntaxKind;
+-    /** Identity of the exact parsed source file, shared across programs that reuse that AST. */
+-    readonly sourceFileId: string;
+-    /** Retrieval metadata; never used to substitute a different source-file AST. */
+-    readonly path: PathKey;
+-
+-    /** @internal */
+-    static create<T extends Node = Node>(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner): NodeHandle<T> {
+-        return new NodeHandle<T>(handle, canonicalProject, fileOwner);
 +    async getSymbolsInScopeDedup(location: Node, meaning: SymbolFlags): Promise<readonly Symbol[]> {
 +        const data = await this.client.apiRequest("getSymbolsInScopeDedup", {
 +            snapshot: this.snapshotId,
@@ -636,8 +660,14 @@ index ace52ce7ef..51f61f4910 100644
 +        return result;
      }
  
--    createEmitContext(): EmitContext {
--        return createEmitContext();
+-    private constructor(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner) {
+-        const parsed = parseNodeHandleFromCompiler(handle);
+-        this.index = parsed.index;
+-        this.kind = parsed.kind;
+-        this.sourceFileId = parsed.sourceFileId;
+-        this.path = parsed.path;
+-        this.canonicalProject = canonicalProject;
+-        this.fileOwner = fileOwner;
 +    async getResolvedSignatureForSignatureHelp(
 +        node: Node,
 +        argumentCount?: number,
@@ -654,23 +684,23 @@ index ace52ce7ef..51f61f4910 100644
 +            candidates: (data.candidates ?? []).map(c => this.objectRegistry.getOrCreateSignature(c)),
 +        };
      }
--}
  
--export class NodeHandle<out T extends Node = Node> {
 -    /**
--     * The project where this handle was first materialized, used as the default for {@link resolve}.
--     * Node handles are only meaningful within a project's program, so the producing project
--     * is remembered so callers don't have to pass it explicitly.
+-     * Resolve this handle to the actual AST node by fetching the source file from a project
+-     * and looking up the node by index. If no project is passed, the project that produced
+-     * the handle is used. Declarations of file-owned symbols identify an exact source file and
+-     * resolve through it, independently of any project. A different AST at the
+-     * same path is never substituted.
 -     */
--    private readonly canonicalProject: Project | undefined;
--    /** The owning source file of a file-owned symbol's declaration. */
--    private readonly fileOwner: SourceFileOwner | undefined;
--    readonly index: number;
--    readonly kind: SyntaxKind;
--    /** Identity of the exact parsed source file, shared across programs that reuse that AST. */
--    readonly sourceFileId: string;
--    /** Retrieval metadata; never used to substitute a different source-file AST. */
--    readonly path: PathKey;
+-    async resolve(project: Project | undefined = this.canonicalProject): Promise<T | undefined> {
+-        if (this.fileOwner) {
+-            const sourceFile = this.fileOwner.record.file ?? await this.fetchOwnerFile(this.fileOwner);
+-            return this.resolveInFile(sourceFile);
+-        }
+-        if (!project) throw new Error(`Node handle for source file '${this.sourceFileId}' has no project context`);
+-        const sourceFile = await project.program.getSourceFileByPath(this.path);
+-        if (!sourceFile) {
+-            throw new Error("Node handle source file is not part of the requested program");
 +    async getExpandedParameters(signature: Signature, skipUnionExpanding?: boolean): Promise<readonly (readonly Symbol[])[]> {
 +        const groups = await this.client.apiRequest("getExpandedParameters", {
 +            snapshot: this.snapshotId,
@@ -686,29 +716,19 @@ index ace52ce7ef..51f61f4910 100644
 +                if (!s) throw new Error(`getExpandedParameters: missing symbol ${ids[i]}`);
 +                return s;
 +            }));
-+        }
+         }
+-        return this.resolveInFile(sourceFile as unknown as RemoteSourceFile);
 +        return out;
 +    }
- 
--    /** @internal */
--    static create<T extends Node = Node>(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner): NodeHandle<T> {
--        return new NodeHandle<T>(handle, canonicalProject, fileOwner);
++
 +    async hasEffectiveRestParameter(signature: Signature): Promise<boolean> {
 +        return this.client.apiRequest("hasEffectiveRestParameter", {
 +            snapshot: this.snapshotId,
 +            project: this.project.handle,
 +            signature: signature.id,
 +        });
-     }
- 
--    private constructor(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner) {
--        const parsed = parseNodeHandleFromCompiler(handle);
--        this.index = parsed.index;
--        this.kind = parsed.kind;
--        this.sourceFileId = parsed.sourceFileId;
--        this.path = parsed.path;
--        this.canonicalProject = canonicalProject;
--        this.fileOwner = fileOwner;
++    }
++
 +    async getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol: Symbol): Promise<readonly Type[] | undefined> {
 +        const data = await this.client.apiRequest("getLocalTypeParametersOfClassOrInterfaceOrTypeAlias", {
 +            snapshot: this.snapshotId,
@@ -717,15 +737,8 @@ index ace52ce7ef..51f61f4910 100644
 +        });
 +        if (!data?.length) return undefined;
 +        return data.map(d => this.objectRegistry.getOrCreateType(d));
-     }
- 
--    /**
--     * Resolve this handle to the actual AST node by fetching the source file from a project
--     * and looking up the node by index. If no project is passed, the project that produced
--     * the handle is used. Declarations of file-owned symbols identify an exact source file and
--     * resolve through it, independently of any project. A different AST at the
--     * same path is never substituted.
--     */
++    }
++
 +    async getContextualTypeForObjectLiteralElement(element: Node, contextFlags?: number): Promise<Type | undefined> {
 +        const data = await this.client.apiRequest("getContextualTypeForObjectLiteralElement", {
 +            snapshot: this.snapshotId,
@@ -1590,6 +1603,21 @@ index ace52ce7ef..51f61f4910 100644
 +    }
 +}
 +
++// Remaps a raw tsgo SyntaxKind to the consumer's SyntaxKind. The tsgo and
++// fork (drop-in `typescript`) SyntaxKind enums diverge, so a NodeHandle's
++// kind, parsed from the wire handle as the raw tsgo kind, must be remapped
++// before `ts.isXxx(handle)` type guards (which compare fork kind values) can
++// fire. RemoteNode.kind is remapped through a prototype getter, but
++// NodeHandle.kind is an own property set by the constructor, so the remap
++// happens at construction. The fork installs the hook once its remap table
++// is built; unset, kind passes through unchanged.
++let _nodeHandleKindRemap: ((rawKind: number) => number) | undefined;
++
++/** Installs the kind remap applied to every NodeHandle's `kind` at construction. */
++export function setNodeHandleKindRemap(remap: ((rawKind: number) => number) | undefined): void {
++    _nodeHandleKindRemap = remap;
++}
++
 +export class NodeHandle<out T extends Node = Node> {
 +    /**
 +     * The project where this handle was first materialized, used as the default for {@link resolve}.
@@ -1601,6 +1629,8 @@ index ace52ce7ef..51f61f4910 100644
 +    private readonly fileOwner: SourceFileOwner | undefined;
 +    readonly index: number;
 +    readonly kind: SyntaxKind;
++    /** The wire (tsgo) kind; `kind` is the consumer's after the remap. */
++    readonly _rawKind: SyntaxKind;
 +    /** Identity of the exact parsed source file, shared across programs that reuse that AST. */
 +    readonly sourceFileId: string;
 +    /** Retrieval metadata; never used to substitute a different source-file AST. */
@@ -1614,7 +1644,8 @@ index ace52ce7ef..51f61f4910 100644
 +    private constructor(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner) {
 +        const parsed = parseNodeHandleFromCompiler(handle);
 +        this.index = parsed.index;
-+        this.kind = parsed.kind;
++        this._rawKind = parsed.kind;
++        this.kind = (_nodeHandleKindRemap ? _nodeHandleKindRemap(parsed.kind) : parsed.kind) as SyntaxKind;
 +        this.sourceFileId = parsed.sourceFileId;
 +        this.path = parsed.path;
 +        this.canonicalProject = canonicalProject;
@@ -1628,19 +1659,30 @@ index ace52ce7ef..51f61f4910 100644
 +     * resolve through it, independently of any project. A different AST at the
 +     * same path is never substituted.
 +     */
-     async resolve(project: Project | undefined = this.canonicalProject): Promise<T | undefined> {
-         if (this.fileOwner) {
-             const sourceFile = this.fileOwner.record.file ?? await this.fetchOwnerFile(this.fileOwner);
-@@ -3718,7 +5018,7 @@ export class NodeHandle<out T extends Node = Node> {
++    async resolve(project: Project | undefined = this.canonicalProject): Promise<T | undefined> {
++        if (this.fileOwner) {
++            const sourceFile = this.fileOwner.record.file ?? await this.fetchOwnerFile(this.fileOwner);
++            return this.resolveInFile(sourceFile);
++        }
++        if (!project) throw new Error(`Node handle for source file '${this.sourceFileId}' has no project context`);
++        const sourceFile = await project.program.getSourceFileByPath(this.path);
++        if (!sourceFile) {
++            throw new Error("Node handle source file is not part of the requested program");
++        }
++        return this.resolveInFile(sourceFile as unknown as RemoteSourceFile);
+     }
+ 
+     private resolveInFile(sourceFile: RemoteSourceFile): T | undefined {
+@@ -3718,7 +5036,7 @@ export class NodeHandle<out T extends Node = Node> {
              throw new Error(`Node handle source file is not part of the requested program`);
          }
          const node = sourceFile.getOrCreateNodeAtIndex(this.index);
 -        if (!node || node.kind !== this.kind) {
-+        if (!node || node._rawKind !== this.kind) {
++        if (!node || node._rawKind !== this._rawKind) {
              throw new Error("Node handle does not identify a node of the expected kind");
          }
          return node as T;
-@@ -3777,21 +5077,26 @@ export class Symbol {
+@@ -3777,21 +5095,26 @@ export class Symbol {
      /** @internal */
      readonly reference: SymbolReference;
      // Declaration handles are kept in their wire form until first accessed.
@@ -1674,7 +1716,7 @@ index ace52ce7ef..51f61f4910 100644
          if (data.reference.kind !== storage.kind) throw new Error(`Symbol ${data.reference.id} has mismatched ownership and storage`);
          this.storage = storage;
          this.reference = data.reference;
-@@ -3804,16 +5109,31 @@ export class Symbol {
+@@ -3804,16 +5127,31 @@ export class Symbol {
          this.valueDeclarationHandle = data.valueDeclaration;
          this.declarationsCache = undefined;
          this.valueDeclarationCache = undefined;
@@ -1711,7 +1753,7 @@ index ace52ce7ef..51f61f4910 100644
          if (this.valueDeclarationCache === undefined && this.valueDeclarationHandle) {
              this.valueDeclarationCache = this.createDeclarationHandle(this.valueDeclarationHandle);
          }
-@@ -3828,8 +5148,47 @@ export class Symbol {
+@@ -3828,8 +5166,47 @@ export class Symbol {
      }
  
      async getParent(): Promise<Symbol | undefined> {
@@ -1761,7 +1803,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      /**
-@@ -3858,8 +5217,8 @@ export class Symbol {
+@@ -3858,8 +5235,8 @@ export class Symbol {
      }
  
      async getExportSymbol(): Promise<Symbol> {
@@ -1772,7 +1814,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      async getJsDocTags(checker: Checker): Promise<readonly JSDocTagInfo[]> {
-@@ -3932,59 +5291,59 @@ class TypeObject implements Type {
+@@ -3932,59 +5309,59 @@ class TypeObject implements Type {
      readonly id: number;
      readonly flags: TypeFlags;
      readonly objectFlags!: ObjectFlags;
@@ -1869,7 +1911,7 @@ index ace52ce7ef..51f61f4910 100644
  
      constructor(data: TypeResponse, objectRegistry: ProjectObjectRegistry) {
          this.objectRegistry = objectRegistry;
-@@ -3992,7 +5351,7 @@ class TypeObject implements Type {
+@@ -3992,7 +5369,7 @@ class TypeObject implements Type {
          this.id = data.id;
          this.flags = data.flags;
          this.objectFlags = data.objectFlags ?? 0;
@@ -1878,7 +1920,7 @@ index ace52ce7ef..51f61f4910 100644
          const typeValue = data.value;
          if (typeValue != undefined) {
              // BigInt literal values are serialized as decimal strings (e.g. "-123") because
-@@ -4020,17 +5379,17 @@ class TypeObject implements Type {
+@@ -4020,17 +5397,17 @@ class TypeObject implements Type {
          if (data.intrinsicName !== undefined) this.intrinsicName = data.intrinsicName;
          if (data.escapedName !== undefined) this.escapedName = data.escapedName as __String;
          this.isThisType = data.isThisType ?? false;
@@ -1906,7 +1948,7 @@ index ace52ce7ef..51f61f4910 100644
          if (data.fixedLength !== undefined) {
              this.elementFlags = data.elementFlags ?? [];
              this.fixedLength = data.fixedLength;
-@@ -4040,45 +5399,72 @@ class TypeObject implements Type {
+@@ -4040,45 +5417,72 @@ class TypeObject implements Type {
              this.labeledElementDeclarations = data.labeledElementDeclarations.map(handle => handle ? objectRegistry.createNodeHandle<NamedTupleMember | ParameterDeclaration>(handle) : undefined);
          }
          if (data.texts !== undefined) this.texts = data.texts;
@@ -2011,7 +2053,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      getProperty(propertyName: string): Promise<Symbol | undefined> {
-@@ -4086,37 +5472,37 @@ class TypeObject implements Type {
+@@ -4086,37 +5490,37 @@ class TypeObject implements Type {
      }
  
      async getApparentProperties(): Promise<readonly Symbol[]> {
@@ -2063,7 +2105,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      private async getStringIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4125,10 +5511,10 @@ class TypeObject implements Type {
+@@ -4125,10 +5529,10 @@ class TypeObject implements Type {
      }
  
      async getNumberIndexType(): Promise<Type | undefined> {
@@ -2077,7 +2119,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      private async getNumberIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4137,42 +5523,42 @@ class TypeObject implements Type {
+@@ -4137,42 +5541,42 @@ class TypeObject implements Type {
      }
  
      async getApparentType(): Promise<Type> {
@@ -2132,7 +2174,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      async getTypes(): Promise<readonly Type[] | undefined> {
-@@ -4182,54 +5568,54 @@ class TypeObject implements Type {
+@@ -4182,54 +5586,54 @@ class TypeObject implements Type {
          if (!(this.flags & (TypeFlags.UnionOrIntersection | TypeFlags.TemplateLiteral))) {
              return undefined;
          }
@@ -2201,7 +2243,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      async getRoot(): Promise<ConditionalTypeRoot> {
-@@ -4238,43 +5624,43 @@ class TypeObject implements Type {
+@@ -4238,43 +5642,43 @@ class TypeObject implements Type {
      }
  
      async getCheckType(): Promise<Type> {
@@ -2257,7 +2299,7 @@ index ace52ce7ef..51f61f4910 100644
          return result;
      }
  
-@@ -4286,10 +5672,10 @@ class TypeObject implements Type {
+@@ -4286,10 +5690,10 @@ class TypeObject implements Type {
          if (!this.isClassOrInterface()) {
              return undefined;
          }
@@ -2271,7 +2313,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      isClassOrInterface(): this is InterfaceType {
-@@ -4487,10 +5873,10 @@ export class Signature {
+@@ -4487,10 +5891,10 @@ export class Signature {
      private readonly project: Project;
      private readonly declarationHandle: string | undefined;
      private declarationCache: NodeHandle<Declaration> | undefined;
@@ -2286,7 +2328,7 @@ index ace52ce7ef..51f61f4910 100644
      private returnType: number | false;
      private typeArguments: readonly number[] | false;
  
-@@ -4506,14 +5892,23 @@ export class Signature {
+@@ -4506,14 +5910,23 @@ export class Signature {
          this.project = project;
          this.declarationHandle = data.declaration;
          this.declarationCache = undefined;
@@ -2314,7 +2356,7 @@ index ace52ce7ef..51f61f4910 100644
      get declaration(): NodeHandle<Declaration> | undefined {
          if (this.declarationCache === undefined && this.declarationHandle) {
              this.declarationCache = this.objectRegistry.createNodeHandle<Declaration>(this.declarationHandle);
-@@ -4522,7 +5917,7 @@ export class Signature {
+@@ -4522,7 +5935,7 @@ export class Signature {
      }
  
      async getTypeParameters(): Promise<readonly TypeParameter[]> {
@@ -2323,7 +2365,7 @@ index ace52ce7ef..51f61f4910 100644
      }
  
      /** Get inferred or explicit type arguments; empty when this signature has no instantiation. */
-@@ -4533,15 +5928,15 @@ export class Signature {
+@@ -4533,15 +5946,15 @@ export class Signature {
      }
  
      async getParameters(): Promise<readonly Symbol[]> {

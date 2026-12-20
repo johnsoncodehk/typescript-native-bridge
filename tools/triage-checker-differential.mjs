@@ -1691,6 +1691,7 @@ const COVERAGE = new Map([
 	['getContextualTypeForArgument', 'exempt: contextual typing — sim-nav/volar path'],
 	['getContextualTypeForObjectLiteralElement', 'exempt: contextual typing — sim-nav/volar path'],
 	['getResolvedSignatureForSignatureHelp', 'exempt: IDE signature-help path'],
+	['getTypeParameterAtPosition', 'exempt: Signature.getTypeParameterAtPosition — signature-help path'],
 	['getParameterIdentifierInfoAtPosition', 'exempt: inlay-hints path'],
 	['getMemberOverrideModifierStatus', 'exempt: codefix path'],
 	['getUnmatchedProperties', 'exempt: codefix path'],
