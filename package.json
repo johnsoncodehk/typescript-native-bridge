@@ -12,7 +12,7 @@
 	"publishConfig": {
 		"access": "public"
 	},
-	"description": "Build host for a tsgo-backed TypeScript fork: pins upstream `microsoft/TypeScript` and `microsoft/typescript-go` as submodules and materializes a small patch set on top — a tsgoChecker overlay on TypeScript plus a cgo bridge (bridge.dylib) on typescript-go. The built fork (`lib/typescript.js`) is a drop-in `typescript` whose type checker runs in-process on tsgo via the NAPI bridge.",
+	"description": "Build host for a tsgo-backed TypeScript fork: pins upstream `microsoft/TypeScript` twice as submodules (the stock 6.0.3 JS line and a TypeScript 7 tag) and materializes a small patch set on top — a tsgoChecker overlay on TypeScript plus a cgo bridge (bridge.dylib) on typescript-go. The built fork (`lib/typescript.js`) is a drop-in `typescript` whose type checker runs in-process on tsgo via the NAPI bridge.",
 	"main": "./lib/typescript.js",
 	"types": "./lib/typescript.d.ts",
 	"bin": {

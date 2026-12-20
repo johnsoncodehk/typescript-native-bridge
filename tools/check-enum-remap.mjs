@@ -29,7 +29,7 @@ const repoRoot = path.resolve(__dirname, "..");
 
 const FORK_TYPES = path.join(repoRoot, "typescript", "src", "compiler", "types.ts");
 const TSGO_ENUM_DIR = path.join(repoRoot, "typescript-go", "_packages", "native-preview", "src", "enums");
-const TSGO_COMPILEROPTIONS = path.join(repoRoot, "typescript-go", "internal", "core", "compileroptions.go");
+const TSGO_COMPILEROPTIONS = path.join(repoRoot, "typescript-go", "tsc", "internal", "core", "compileroptions.go");
 const OVERLAY = path.join(repoRoot, "patches", "typescript", "overlay", "src", "compiler", "tsgoChecker.ts");
 const NODE_GEN = path.join(repoRoot, "typescript-go", "_packages", "native-preview", "src", "api", "node", "node.generated.ts");
 const NODE_INFRA = path.join(repoRoot, "typescript-go", "_packages", "native-preview", "src", "api", "node", "node.infrastructure.ts");

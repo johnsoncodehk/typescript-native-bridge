@@ -71,8 +71,8 @@ overrides:
 Use the alias **and** the `$typescript` override reference as shown — putting
 `npm:typescript-native-bridge@…` directly inside `overrides` is rejected or mis-resolved
 by some npm versions (issue #8). `<version>` is an exact version
-(e.g. `6.0.3-bridge.6.tsgo.7.0.2` — pin exactly; caret ranges don't match
-prerelease versions) or the `latest` dist-tag.
+(e.g. `7.1.2-bridge.0` — `<TypeScript 7 version>-bridge.<N>`; pin exactly, caret ranges
+don't match prerelease versions) or the `latest` dist-tag.
 
 ### yarn
 
@@ -241,7 +241,7 @@ as a tsserver LS Plugin on this fork.
 
 ## Behavior and differences from tsgo
 
-The checker's behavior is **tsgo 7.0.2's** (Microsoft's Go TypeScript), not stock
+The checker's behavior is **TypeScript 7.1.2's** (Microsoft's Go TypeScript, tsgo), not stock
 TypeScript 6.0.3's — migrating from stock means inheriting tsgo's diagnostics,
 bundled libs, and display output as-is.
 
@@ -334,7 +334,7 @@ then `npm run setup`; requires Go + a C toolchain).
 
 ### Type errors differ from stock
 
-Expected — the checker's behavior is tsgo 7.0.2's, not stock 6.0.3's, so output
+Expected — the checker's behavior is TypeScript 7.1.2's, not stock 6.0.3's, so output
 can differ from stock (see [Behavior and differences from
 tsgo](#behavior-and-differences-from-tsgo)). What **is** a bug: output that
 differs from tsgo itself — file an issue with a minimal repro.
@@ -377,8 +377,8 @@ No source changes required.
 `typescript`; one override covers them.
 
 **Is this the same as TypeScript 7 / tsgo?** Same engine, different package. TNB pins
-tsgo 7.x as its checker (the version string ends in `tsgo.7.0.2`), but keeps the classic
-`typescript` API and `tsserver` in front of it. `typescript@7` gives you the new tsgo
+tsgo 7.x as its checker (the version starts with its TypeScript 7 version, e.g.
+`7.1.2-bridge.0`), but keeps the classic `typescript` API and `tsserver` in front of it. `typescript@7` gives you the new tsgo
 API and its own LSP instead — see [Why not just use TypeScript 7?](#why-not-just-use-typescript-7-tsgo)
 
 **How much faster is it?** See [Performance](#performance) — biggest on `vue-tsc`-style

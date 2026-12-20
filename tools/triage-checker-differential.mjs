@@ -1640,7 +1640,7 @@ const COVERAGE = new Map([
 ]);
 
 function coverageGate() {
-	const goPath = path.join(repoRoot, 'typescript-go', 'internal', 'api', 'proto.go');
+	const goPath = path.join(repoRoot, 'typescript-go', 'tsc', 'internal', 'api', 'proto.go');
 	const goMethods = new Set();
 	const notes = [];
 	if (fs.existsSync(goPath)) {
@@ -1651,7 +1651,7 @@ function coverageGate() {
 		// vendor/patches/bin but not the typescript-go submodule — the Go
 		// surface cross-check cannot run there. Said, not silent: every hard
 		// FAIL below parses tsgoChecker.ts, which is present in both layouts.
-		notes.push('go-surface cross-check skipped: typescript-go/internal/api/proto.go not present (isolated tools copy)');
+		notes.push('go-surface cross-check skipped: typescript-go/tsc/internal/api/proto.go not present (isolated tools copy)');
 	}
 
 	const compilerDir = path.join(repoRoot, 'patches', 'typescript', 'overlay', 'src', 'compiler');

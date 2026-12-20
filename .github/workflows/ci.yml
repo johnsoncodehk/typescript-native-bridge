@@ -43,8 +43,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       # runner.os in the key: .git/modules carries the creating git's config
@@ -88,8 +88,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Install dependencies
         run: npm ci
@@ -194,8 +194,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -231,8 +231,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Patch tsgo
         run: npm run patch:tsgo
@@ -240,19 +240,19 @@ jobs:
       - name: go vet
         # Scoped to packages TNB patches touch — vetting all of typescript-go
         # (plus every test file) costs ~6min/run; upstream code is not our
-        # surface. Keep in sync with patches/typescript-go/.
+        # surface. Keep in sync with patches/typescript-go/tsc/.
         run: go vet ./internal/api/... ./internal/ls/... ./internal/checker/... ./internal/compiler/... ./internal/bundled/... ./internal/project/... ./internal/module/...
-        working-directory: typescript-go
+        working-directory: typescript-go/tsc
 
       - name: Go witnesses
         # Engine-side witnesses that need no bridge build, so they run here
         # beside the patched tree instead of in the witness matrix (which has
         # neither Go nor typescript-go). TestWholeProgramPass*: whole-program
         # checker passes on one pool lease their checkers in one step, the
-        # `tsc --build` hang (overlay internal/project/zz_pass_lease_deadlock_test.go);
+        # `tsc --build` hang (overlay tsc/internal/project/zz_pass_lease_deadlock_test.go);
         # a deadlock fails as synctest's "all goroutines in bubble are blocked".
         # TestQuickInfoForAPIStockDisplay: the bridge's quickinfo display parts
-        # equal stock's (overlay internal/ls/zz_quickinfo_display_test.go);
+        # equal stock's (overlay tsc/internal/ls/zz_quickinfo_display_test.go);
         # TestQuickInfoForAPIMatchesHover: its text equals tsgo's own hover
         # (truncation budget, no source comments; same file);
         # TestSignatureHelpAndTypeQuickInfoStockDisplay: signature help's and the
@@ -264,7 +264,7 @@ jobs:
         run: |
           go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling)' ./internal/project/
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
-        working-directory: typescript-go
+        working-directory: typescript-go/tsc
 
   volar-test:
     needs: build

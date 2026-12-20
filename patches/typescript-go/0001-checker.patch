@@ -1,7 +1,7 @@
-diff --git a/internal/checker/checker.go b/internal/checker/checker.go
+diff --git a/tsc/internal/checker/checker.go b/tsc/internal/checker/checker.go
 index b639d488e4..947ce0dbe6 100644
---- a/internal/checker/checker.go
-+++ b/internal/checker/checker.go
+--- a/tsc/internal/checker/checker.go
++++ b/tsc/internal/checker/checker.go
 @@ -786,6 +786,7 @@ type Checker struct {
  	typeofType                                  *Type
  	typeResolutions                             []TypeResolution
@@ -299,10 +299,10 @@ index b639d488e4..947ce0dbe6 100644
  	switch parent.Kind {
  	case ast.KindVariableDeclaration, ast.KindParameter, ast.KindPropertyDeclaration, ast.KindPropertySignature, ast.KindBindingElement:
  		return c.getContextualTypeForInitializerExpression(node, contextFlags)
-diff --git a/internal/checker/exports.go b/internal/checker/exports.go
+diff --git a/tsc/internal/checker/exports.go b/tsc/internal/checker/exports.go
 index 90162bdaeb..e2bdbf8579 100644
---- a/internal/checker/exports.go
-+++ b/internal/checker/exports.go
+--- a/tsc/internal/checker/exports.go
++++ b/tsc/internal/checker/exports.go
 @@ -62,14 +62,6 @@ func (c *Checker) GetUnknownSymbol() *ast.Symbol {
  	return c.unknownSymbol
  }
@@ -327,10 +327,10 @@ index 90162bdaeb..e2bdbf8579 100644
 +//   GetMemberOverrideModifierStatus — override_status.go
 +//   GetSymbolOfExpando               — expando.go
 +//   CollectVisitedTypeParameters     — symbolwalker.go
-diff --git a/internal/checker/nodebuilderimpl.go b/internal/checker/nodebuilderimpl.go
+diff --git a/tsc/internal/checker/nodebuilderimpl.go b/tsc/internal/checker/nodebuilderimpl.go
 index 2c64872a69..b5aecd4eb9 100644
---- a/internal/checker/nodebuilderimpl.go
-+++ b/internal/checker/nodebuilderimpl.go
+--- a/tsc/internal/checker/nodebuilderimpl.go
++++ b/tsc/internal/checker/nodebuilderimpl.go
 @@ -1617,7 +1617,10 @@ func (b *NodeBuilderImpl) symbolToTypeParameterDeclarations(symbol *ast.Symbol)
  
  func (b *NodeBuilderImpl) typeParametersToTypeParameterDeclarations(symbol *ast.Symbol) []*ast.Node {
@@ -343,10 +343,10 @@ index 2c64872a69..b5aecd4eb9 100644
  		var results []*ast.Node
  		params := b.ch.getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol)
  		for _, param := range params {
-diff --git a/internal/checker/relater.go b/internal/checker/relater.go
+diff --git a/tsc/internal/checker/relater.go b/tsc/internal/checker/relater.go
 index e649e25b10..55221aaea7 100644
---- a/internal/checker/relater.go
-+++ b/internal/checker/relater.go
+--- a/tsc/internal/checker/relater.go
++++ b/tsc/internal/checker/relater.go
 @@ -70,9 +70,8 @@ const (
  	RelationComparisonResultReportsUnmeasurable RelationComparisonResult = 1 << 3
  	RelationComparisonResultReportsUnreliable   RelationComparisonResult = 1 << 4
@@ -548,10 +548,10 @@ index e649e25b10..55221aaea7 100644
  		diagnostics.The_type_0_is_readonly_and_cannot_be_assigned_to_the_mutable_type_1:
  		if r.chainArgsMatch(generalizedSourceType, targetType) {
  			return
-diff --git a/internal/checker/services.go b/internal/checker/services.go
+diff --git a/tsc/internal/checker/services.go b/tsc/internal/checker/services.go
 index 12b9d40792..db9750b1af 100644
---- a/internal/checker/services.go
-+++ b/internal/checker/services.go
+--- a/tsc/internal/checker/services.go
++++ b/tsc/internal/checker/services.go
 @@ -222,6 +222,14 @@ func (c *Checker) IsUnknownSymbol(symbol *ast.Symbol) bool {
  	return symbol == c.unknownSymbol
  }
@@ -567,10 +567,10 @@ index 12b9d40792..db9750b1af 100644
  func (c *Checker) IsUndefinedSymbol(symbol *ast.Symbol) bool {
  	return symbol == c.undefinedSymbol
  }
-diff --git a/internal/checker/types.go b/internal/checker/types.go
+diff --git a/tsc/internal/checker/types.go b/tsc/internal/checker/types.go
 index bd13420922..4d7865fd00 100644
---- a/internal/checker/types.go
-+++ b/internal/checker/types.go
+--- a/tsc/internal/checker/types.go
++++ b/tsc/internal/checker/types.go
 @@ -746,6 +746,18 @@ func (t *Type) Target() *Type {
  	panic("Unhandled case in Type.Target")
  }

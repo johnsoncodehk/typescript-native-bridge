@@ -23,8 +23,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -66,8 +66,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Install dependencies
         run: npm ci
@@ -148,8 +148,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -185,8 +185,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Patch tsgo
         run: npm run patch:tsgo
@@ -342,8 +342,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Download built outputs
         uses: actions/download-artifact@v8
@@ -393,8 +393,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -431,7 +431,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
+          go-version: "1.27" # typescript-go/tsc/go.mod
 
       - name: Install dependencies
         run: npm ci

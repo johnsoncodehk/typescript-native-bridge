@@ -1,7 +1,7 @@
-diff --git a/internal/api/proto.go b/internal/api/proto.go
+diff --git a/tsc/internal/api/proto.go b/tsc/internal/api/proto.go
 index 0917c385d6..9bb267e0b1 100644
---- a/internal/api/proto.go
-+++ b/internal/api/proto.go
+--- a/tsc/internal/api/proto.go
++++ b/tsc/internal/api/proto.go
 @@ -67,37 +67,82 @@ const (
  	// the connection itself and is not recorded.
  	MethodResetServerTiming Method = "resetServerTiming"
@@ -965,10 +965,10 @@ index 0917c385d6..9bb267e0b1 100644
  }
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
-diff --git a/internal/api/session.go b/internal/api/session.go
+diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
 index 7e29c44b6f..b1217678a0 100644
---- a/internal/api/session.go
-+++ b/internal/api/session.go
+--- a/tsc/internal/api/session.go
++++ b/tsc/internal/api/session.go
 @@ -3,6 +3,7 @@ package api
  import (
  	"context"
@@ -978,17 +978,17 @@ index 7e29c44b6f..b1217678a0 100644
  	"slices"
  	"strconv"
 @@ -17,8 +18,11 @@ import (
- 	"github.com/microsoft/typescript-go/internal/collections"
- 	"github.com/microsoft/typescript-go/internal/compiler"
- 	"github.com/microsoft/typescript-go/internal/core"
-+	"github.com/microsoft/typescript-go/internal/execute/incremental"
- 	"github.com/microsoft/typescript-go/internal/json"
- 	"github.com/microsoft/typescript-go/internal/ls"
-+	"github.com/microsoft/typescript-go/internal/ls/lsconv"
-+	"github.com/microsoft/typescript-go/internal/ls/lsutil"
- 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
- 	"github.com/microsoft/typescript-go/internal/nodebuilder"
- 	"github.com/microsoft/typescript-go/internal/pprof"
+ 	"github.com/microsoft/TypeScript/tsc/internal/collections"
+ 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+ 	"github.com/microsoft/TypeScript/tsc/internal/core"
++	"github.com/microsoft/TypeScript/tsc/internal/execute/incremental"
+ 	"github.com/microsoft/TypeScript/tsc/internal/json"
+ 	"github.com/microsoft/TypeScript/tsc/internal/ls"
++	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
++	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
+ 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+ 	"github.com/microsoft/TypeScript/tsc/internal/nodebuilder"
+ 	"github.com/microsoft/TypeScript/tsc/internal/pprof"
 @@ -53,8 +57,69 @@ type snapshotData struct {
  	// the choice is stable. Guarded by symbolRegistryMu.
  	symbolCanonicalProjects map[SymbolID]ProjectID
@@ -2289,10 +2289,10 @@ index 7e29c44b6f..b1217678a0 100644
  			References: refs,
  		}
  		if sym := entry.DefinitionSymbol(); sym != nil {
-diff --git a/internal/api/session_apistate_test.go b/internal/api/session_apistate_test.go
+diff --git a/tsc/internal/api/session_apistate_test.go b/tsc/internal/api/session_apistate_test.go
 index 91aab09042..48b7cabb11 100644
---- a/internal/api/session_apistate_test.go
-+++ b/internal/api/session_apistate_test.go
+--- a/tsc/internal/api/session_apistate_test.go
++++ b/tsc/internal/api/session_apistate_test.go
 @@ -33,14 +33,14 @@ func TestSessionTracksAndReleasesAPIRefs(t *testing.T) {
  		session := NewSession(projectSession, nil)
  

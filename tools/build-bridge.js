@@ -13,7 +13,7 @@ const fs = require("fs");
 const path = require("path");
 
 const repoRoot = path.resolve(__dirname, "..");
-const bridgeDir = path.join(repoRoot, "typescript-go", "bridge");
+const bridgeDir = path.join(repoRoot, "typescript-go", "tsc", "bridge");
 const nativeDir = path.join(repoRoot, "native");
 const outPath = path.join(nativeDir, "bridge.node");
 

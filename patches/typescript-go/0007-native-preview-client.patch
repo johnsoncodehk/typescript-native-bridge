@@ -1,7 +1,7 @@
-diff --git a/_packages/native-preview/src/api/async/api.ts b/_packages/native-preview/src/api/async/api.ts
+diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
 index 1c8b5d7f0f..2af6cc58d8 100644
---- a/_packages/native-preview/src/api/async/api.ts
-+++ b/_packages/native-preview/src/api/async/api.ts
+--- a/packages/typescript/src/api/async/api.ts
++++ b/packages/typescript/src/api/async/api.ts
 @@ -49,12 +49,14 @@ import type {
      ConfigResponse,
      DocumentIdentifier,
@@ -1875,10 +1875,10 @@ index 1c8b5d7f0f..2af6cc58d8 100644
      }
  
      get hasRestParameter(): boolean {
-diff --git a/_packages/native-preview/src/api/async/client.ts b/_packages/native-preview/src/api/async/client.ts
+diff --git a/packages/typescript/src/api/async/client.ts b/packages/typescript/src/api/async/client.ts
 index b4a123d537..6d3b9b8f35 100644
---- a/_packages/native-preview/src/api/async/client.ts
-+++ b/_packages/native-preview/src/api/async/client.ts
+--- a/packages/typescript/src/api/async/client.ts
++++ b/packages/typescript/src/api/async/client.ts
 @@ -90,7 +90,7 @@ export class Client {
              }
  
@@ -1900,10 +1900,10 @@ index b4a123d537..6d3b9b8f35 100644
                  this.connected = true;
                  resolve();
              });
-diff --git a/_packages/native-preview/src/api/node/node.generated.ts b/_packages/native-preview/src/api/node/node.generated.ts
+diff --git a/packages/typescript/src/api/node/node.generated.ts b/packages/typescript/src/api/node/node.generated.ts
 index 60ee9cbf30..9ffce12957 100644
---- a/_packages/native-preview/src/api/node/node.generated.ts
-+++ b/_packages/native-preview/src/api/node/node.generated.ts
+--- a/packages/typescript/src/api/node/node.generated.ts
++++ b/packages/typescript/src/api/node/node.generated.ts
 @@ -43,7 +43,7 @@ export class RemoteNodeList extends Array<RemoteNode> implements NodeArray<Remot
      }
  
@@ -2186,10 +2186,10 @@ index 60ee9cbf30..9ffce12957 100644
          }
          return flags;
      }
-diff --git a/_packages/native-preview/src/api/node/node.infrastructure.ts b/_packages/native-preview/src/api/node/node.infrastructure.ts
+diff --git a/packages/typescript/src/api/node/node.infrastructure.ts b/packages/typescript/src/api/node/node.infrastructure.ts
 index 92b2922877..fd418337e6 100644
---- a/_packages/native-preview/src/api/node/node.infrastructure.ts
-+++ b/_packages/native-preview/src/api/node/node.infrastructure.ts
+--- a/packages/typescript/src/api/node/node.infrastructure.ts
++++ b/packages/typescript/src/api/node/node.infrastructure.ts
 @@ -154,6 +154,11 @@ export class RemoteNodeBase {
          return this.view.getUint32(this._byteIndex + NODE_OFFSET_KIND, true);
      }
@@ -2202,10 +2202,10 @@ index 92b2922877..fd418337e6 100644
      get pos(): number {
          return this.view.getInt32(this._byteIndex + NODE_OFFSET_POS, true);
      }
-diff --git a/_packages/native-preview/src/api/node/node.ts b/_packages/native-preview/src/api/node/node.ts
+diff --git a/packages/typescript/src/api/node/node.ts b/packages/typescript/src/api/node/node.ts
 index edea7d5ca4..95b1cb9b47 100644
---- a/_packages/native-preview/src/api/node/node.ts
-+++ b/_packages/native-preview/src/api/node/node.ts
+--- a/packages/typescript/src/api/node/node.ts
++++ b/packages/typescript/src/api/node/node.ts
 @@ -233,7 +233,7 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
      }
  
@@ -2215,10 +2215,10 @@ index edea7d5ca4..95b1cb9b47 100644
      }
  
      get text(): string {
-diff --git a/_packages/native-preview/src/api/proto.ts b/_packages/native-preview/src/api/proto.ts
+diff --git a/packages/typescript/src/api/proto.ts b/packages/typescript/src/api/proto.ts
 index 1aba5087e5..a299bb7bad 100644
---- a/_packages/native-preview/src/api/proto.ts
-+++ b/_packages/native-preview/src/api/proto.ts
+--- a/packages/typescript/src/api/proto.ts
++++ b/packages/typescript/src/api/proto.ts
 @@ -24,6 +24,19 @@ export type { CompilerOptions } from "./compilerOptions.ts";
   */
  export type DocumentIdentifier = string | { uri: string; };
@@ -2365,10 +2365,10 @@ index 1aba5087e5..a299bb7bad 100644
  export interface TypePredicateResponse {
      kind: number;
      parameterIndex: number;
-diff --git a/_packages/native-preview/src/api/sync/api.ts b/_packages/native-preview/src/api/sync/api.ts
+diff --git a/packages/typescript/src/api/sync/api.ts b/packages/typescript/src/api/sync/api.ts
 index 1a0296ac77..6c2709e19b 100644
---- a/_packages/native-preview/src/api/sync/api.ts
-+++ b/_packages/native-preview/src/api/sync/api.ts
+--- a/packages/typescript/src/api/sync/api.ts
++++ b/packages/typescript/src/api/sync/api.ts
 @@ -62,7 +62,10 @@ import type {
      LSPUpdateSnapshotParams,
      ProfileResult,
@@ -4905,10 +4905,10 @@ index 1a0296ac77..6c2709e19b 100644
      }
  
      get hasRestParameter(): boolean {
-diff --git a/_packages/native-preview/src/api/sync/types.ts b/_packages/native-preview/src/api/sync/types.ts
+diff --git a/packages/typescript/src/api/sync/types.ts b/packages/typescript/src/api/sync/types.ts
 index 658d078065..bfc23ddc76 100644
---- a/_packages/native-preview/src/api/sync/types.ts
-+++ b/_packages/native-preview/src/api/sync/types.ts
+--- a/packages/typescript/src/api/sync/types.ts
++++ b/packages/typescript/src/api/sync/types.ts
 @@ -12,6 +12,7 @@ import type { ElementFlags } from "#enums/elementFlags";
  import type { ObjectFlags } from "#enums/objectFlags";
  import type { TypeFlags } from "#enums/typeFlags";
@@ -5110,10 +5110,10 @@ index 658d078065..bfc23ddc76 100644
  /**
   * A diagnostic message from the TypeScript compiler.
   */
-diff --git a/_packages/native-preview/src/api/syncChannel.ts b/_packages/native-preview/src/api/syncChannel.ts
+diff --git a/packages/typescript/src/api/syncChannel.ts b/packages/typescript/src/api/syncChannel.ts
 index 122203c85e..873d9000d4 100644
---- a/_packages/native-preview/src/api/syncChannel.ts
-+++ b/_packages/native-preview/src/api/syncChannel.ts
+--- a/packages/typescript/src/api/syncChannel.ts
++++ b/packages/typescript/src/api/syncChannel.ts
 @@ -149,7 +149,7 @@ export class SyncRpcChannel {
              // real C-runtime fd backed by a proper HANDLE.
              const pipePath = `\\\\.\\pipe\\tsgo-sync-${process.pid}-${Date.now()}`;
@@ -5173,10 +5173,10 @@ index 122203c85e..873d9000d4 100644
              this.child.kill();
              this.readFd = -1;
              this.writeFd = -1;
-diff --git a/_packages/native-preview/src/ast/ast.ts b/_packages/native-preview/src/ast/ast.ts
+diff --git a/packages/typescript/src/ast/ast.ts b/packages/typescript/src/ast/ast.ts
 index 3f5fa2c43a..4f9f730766 100644
---- a/_packages/native-preview/src/ast/ast.ts
-+++ b/_packages/native-preview/src/ast/ast.ts
+--- a/packages/typescript/src/ast/ast.ts
++++ b/packages/typescript/src/ast/ast.ts
 @@ -55,6 +55,8 @@ export interface NodeArray<T extends Node> extends ReadonlyArray<T>, ReadonlyTex
  export interface Node extends ReadonlyTextRange {
      readonly kind: SyntaxKind;
@@ -5186,10 +5186,10 @@ index 3f5fa2c43a..4f9f730766 100644
      readonly parent: Node;
      readonly jsDoc?: readonly Node[] | undefined;
      forEachChild<T>(visitor: (node: Node) => T, visitArray?: (nodes: NodeArray<Node>) => T): T | undefined;
-diff --git a/_packages/native-preview/src/ast/astnav.ts b/_packages/native-preview/src/ast/astnav.ts
+diff --git a/packages/typescript/src/ast/astnav.ts b/packages/typescript/src/ast/astnav.ts
 index 8005023f50..b2128fdc28 100644
---- a/_packages/native-preview/src/ast/astnav.ts
-+++ b/_packages/native-preview/src/ast/astnav.ts
+--- a/packages/typescript/src/ast/astnav.ts
++++ b/packages/typescript/src/ast/astnav.ts
 @@ -48,7 +48,7 @@ export function findNextToken(previousToken: Node, parent: Node, sourceFile: Sou
          let foundNode: Node | undefined;
  
@@ -5327,10 +5327,10 @@ index 8005023f50..b2128fdc28 100644
              lo = mid + 1;
              continue;
          }
-diff --git a/_packages/native-preview/src/ast/factory.generated.ts b/_packages/native-preview/src/ast/factory.generated.ts
+diff --git a/packages/typescript/src/ast/factory.generated.ts b/packages/typescript/src/ast/factory.generated.ts
 index f29cfc3d10..d3f48c5c4e 100644
---- a/_packages/native-preview/src/ast/factory.generated.ts
-+++ b/_packages/native-preview/src/ast/factory.generated.ts
+--- a/packages/typescript/src/ast/factory.generated.ts
++++ b/packages/typescript/src/ast/factory.generated.ts
 @@ -267,6 +267,8 @@ import {
  export class NodeObject {
      readonly kind: SyntaxKind;
@@ -5340,10 +5340,10 @@ index f29cfc3d10..d3f48c5c4e 100644
      readonly pos: number = -1;
      readonly end: number = -1;
      parent: Node = undefined!;
-diff --git a/_packages/native-preview/src/ast/is.ts b/_packages/native-preview/src/ast/is.ts
+diff --git a/packages/typescript/src/ast/is.ts b/packages/typescript/src/ast/is.ts
 index 613ed0a0cc..8b11b26edf 100644
---- a/_packages/native-preview/src/ast/is.ts
-+++ b/_packages/native-preview/src/ast/is.ts
+--- a/packages/typescript/src/ast/is.ts
++++ b/packages/typescript/src/ast/is.ts
 @@ -257,7 +257,7 @@ function isJSDocTypeAssertion(node: ParenthesizedExpression): boolean {
      }
      const asExpression = expression as AsExpression;
@@ -5353,10 +5353,10 @@ index 613ed0a0cc..8b11b26edf 100644
  }
  
  export function isBindingPattern(node: Node): node is BindingPattern {
-diff --git a/_packages/native-preview/test/sync/api.test.ts b/_packages/native-preview/test/sync/api.test.ts
+diff --git a/packages/typescript/test/sync/api.test.ts b/packages/typescript/test/sync/api.test.ts
 index 6a90030eb2..fc58b512a8 100644
---- a/_packages/native-preview/test/sync/api.test.ts
-+++ b/_packages/native-preview/test/sync/api.test.ts
+--- a/packages/typescript/test/sync/api.test.ts
++++ b/packages/typescript/test/sync/api.test.ts
 @@ -3459,6 +3459,38 @@ export * from "./inner";
      });
  });

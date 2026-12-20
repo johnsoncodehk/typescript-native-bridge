@@ -15,7 +15,7 @@ const fs = require("fs");
 const path = require("path");
 
 const repoRoot = path.resolve(__dirname, "..");
-const bundledDir = path.join(repoRoot, "typescript-go", "internal", "bundled", "libs");
+const bundledDir = path.join(repoRoot, "typescript-go", "tsc", "internal", "bundled", "libs");
 const libDir = path.join(repoRoot, "lib");
 
 if (!fs.existsSync(bundledDir)) {

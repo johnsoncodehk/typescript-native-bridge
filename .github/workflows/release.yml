@@ -27,7 +27,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
+          go-version: "1.27" # typescript-go/tsc/go.mod
 
       - name: Install dependencies
         run: npm ci
@@ -94,7 +94,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
+          go-version: "1.27" # typescript-go/tsc/go.mod
 
       - name: Apply tsgo patches
         run: node tools/patch-tsgo.js
@@ -176,7 +176,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
+          go-version: "1.27" # typescript-go/tsc/go.mod
 
       - name: Apply tsgo patches
         run: node tools/patch-tsgo.js

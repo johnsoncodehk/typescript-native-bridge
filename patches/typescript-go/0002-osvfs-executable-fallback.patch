@@ -1,7 +1,7 @@
-diff --git a/internal/vfs/osvfs/os.go b/internal/vfs/osvfs/os.go
+diff --git a/tsc/internal/vfs/osvfs/os.go b/tsc/internal/vfs/osvfs/os.go
 index 7db6f338b8..a2b8c5bb98 100644
---- a/internal/vfs/osvfs/os.go
-+++ b/internal/vfs/osvfs/os.go
+--- a/tsc/internal/vfs/osvfs/os.go
++++ b/tsc/internal/vfs/osvfs/os.go
 @@ -60,7 +60,12 @@ var isFileSystemCaseSensitive = func() bool {
  	// but this is largely good enough for our purposes (and what sys.ts used to do with __filename).
  	exe, err := os.Executable()

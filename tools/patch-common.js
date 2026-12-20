@@ -6,7 +6,7 @@
 //   - patches/<sub>/*.patch                              in-place edits (git apply)
 //
 // "overlay" is a tree mirroring the submodule root, so a net-new file at
-// <sub>/bridge/bridge.go lives at patches/<sub>/overlay/bridge/bridge.go.
+// <sub>/tsc/bridge/bridge.go lives at patches/<sub>/overlay/tsc/bridge/bridge.go.
 // New files never conflict on upstream rebase, so they are kept as plain files
 // rather than baked into the patch (smaller, reviewable patches; clean source).
 

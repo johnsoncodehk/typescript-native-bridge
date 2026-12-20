@@ -1,7 +1,7 @@
-diff --git a/internal/ls/autoimport/export.go b/internal/ls/autoimport/export.go
+diff --git a/tsc/internal/ls/autoimport/export.go b/tsc/internal/ls/autoimport/export.go
 index cb5278fab0..bf5b19e515 100644
---- a/internal/ls/autoimport/export.go
-+++ b/internal/ls/autoimport/export.go
+--- a/tsc/internal/ls/autoimport/export.go
++++ b/tsc/internal/ls/autoimport/export.go
 @@ -62,6 +62,10 @@ type Export struct {
  	IsTypeOnly                 bool
  	ScriptElementKind          lsutil.ScriptElementKind
@@ -13,10 +13,10 @@ index cb5278fab0..bf5b19e515 100644
  
  	// The file where the export was found.
  	Path tspath.Path
-diff --git a/internal/ls/autoimport/extract.go b/internal/ls/autoimport/extract.go
+diff --git a/tsc/internal/ls/autoimport/extract.go b/tsc/internal/ls/autoimport/extract.go
 index dc0a1db7e4..56820b2676 100644
---- a/internal/ls/autoimport/extract.go
-+++ b/internal/ls/autoimport/extract.go
+--- a/tsc/internal/ls/autoimport/extract.go
++++ b/tsc/internal/ls/autoimport/extract.go
 @@ -297,8 +297,15 @@ func (e *symbolExtractor) createExport(symbol *ast.Symbol, moduleID ModuleID, mo
  				export.Flags = targetSymbol.Flags
  				export.IsTypeOnly = core.Some(symbol.Declarations, ast.IsPartOfTypeOnlyImportOrExportDeclaration)
@@ -43,10 +43,10 @@ index dc0a1db7e4..56820b2676 100644
  	}
  
  	if symbol.Name == ast.InternalSymbolNameDefault || symbol.Name == ast.InternalSymbolNameExportEquals {
-diff --git a/internal/ls/autoimport/registry.go b/internal/ls/autoimport/registry.go
+diff --git a/tsc/internal/ls/autoimport/registry.go b/tsc/internal/ls/autoimport/registry.go
 index 6c6468095c..489622b9ab 100644
---- a/internal/ls/autoimport/registry.go
-+++ b/internal/ls/autoimport/registry.go
+--- a/tsc/internal/ls/autoimport/registry.go
++++ b/tsc/internal/ls/autoimport/registry.go
 @@ -244,6 +244,12 @@ type RegistryBucket struct {
  	// DependencyNames is considered immutable after the bucket is finalized.
  	// It should be fully replaced rather than mutated while changing a bucket.
@@ -318,10 +318,10 @@ index 6c6468095c..489622b9ab 100644
  		state: BucketState{
  			buildPreferences:        bucketBuildPreferencesFromUserPreferences(b.userPreferences),
  			recursiveSearchPackages: recursiveSearchPackages.Clone(),
-diff --git a/internal/ls/autoimport/view.go b/internal/ls/autoimport/view.go
+diff --git a/tsc/internal/ls/autoimport/view.go b/tsc/internal/ls/autoimport/view.go
 index 9f8b144fa5..4baa9e6e2e 100644
---- a/internal/ls/autoimport/view.go
-+++ b/internal/ls/autoimport/view.go
+--- a/tsc/internal/ls/autoimport/view.go
++++ b/tsc/internal/ls/autoimport/view.go
 @@ -32,6 +32,13 @@ type View struct {
  	shouldUseRequireForFixes         *bool
  }
@@ -398,16 +398,16 @@ index 9f8b144fa5..4baa9e6e2e 100644
  					})
  					continue outer
  				}
-diff --git a/internal/ls/completions.go b/internal/ls/completions.go
+diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
 index 5e62661fce..db17ace405 100644
---- a/internal/ls/completions.go
-+++ b/internal/ls/completions.go
+--- a/tsc/internal/ls/completions.go
++++ b/tsc/internal/ls/completions.go
 @@ -26,6 +26,7 @@ import (
- 	"github.com/microsoft/typescript-go/internal/printer"
- 	"github.com/microsoft/typescript-go/internal/scanner"
- 	"github.com/microsoft/typescript-go/internal/stringutil"
-+	"github.com/microsoft/typescript-go/internal/tsoptions"
- 	"github.com/microsoft/typescript-go/internal/tspath"
+ 	"github.com/microsoft/TypeScript/tsc/internal/printer"
+ 	"github.com/microsoft/TypeScript/tsc/internal/scanner"
+ 	"github.com/microsoft/TypeScript/tsc/internal/stringutil"
++	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
+ 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  )
  
 @@ -64,7 +65,15 @@ func (l *LanguageService) GetCompletionsAtPosition(ctx context.Context, file *as
@@ -678,10 +678,10 @@ index 5e62661fce..db17ace405 100644
  			}
  		}
  		current = current.Parent
-diff --git a/internal/ls/displaypartswriter.go b/internal/ls/displaypartswriter.go
+diff --git a/tsc/internal/ls/displaypartswriter.go b/tsc/internal/ls/displaypartswriter.go
 index eaced7b9ae..743594af34 100644
---- a/internal/ls/displaypartswriter.go
-+++ b/internal/ls/displaypartswriter.go
+--- a/tsc/internal/ls/displaypartswriter.go
++++ b/tsc/internal/ls/displaypartswriter.go
 @@ -21,6 +21,9 @@ type displayPartsWriter struct {
  	runs         []*lsproto.VSClassifiedTextRun
  	vsCapability bool
@@ -768,10 +768,10 @@ index eaced7b9ae..743594af34 100644
  	w.addRun(lsproto.ClassificationTypeNamePunctuation, text)
  }
  
-diff --git a/internal/ls/hover.go b/internal/ls/hover.go
+diff --git a/tsc/internal/ls/hover.go b/tsc/internal/ls/hover.go
 index da4f11883c..8409f91c70 100644
---- a/internal/ls/hover.go
-+++ b/internal/ls/hover.go
+--- a/tsc/internal/ls/hover.go
++++ b/tsc/internal/ls/hover.go
 @@ -273,11 +273,18 @@ type symbolDisplayInfo struct {
  // getQuickInfoAndDeclarationAtLocation builds classified display parts using displayPartsWriter when vsCapability is true.
  // When vsCapability is false, it still builds the plain text string but skips classification runs.
@@ -843,10 +843,10 @@ index da4f11883c..8409f91c70 100644
  		p.Write(sigNode, sourceFile, tempDpw, nil)
  		dpw.WriteFrom(tempDpw)
  	}
-diff --git a/internal/ls/inlay_hints.go b/internal/ls/inlay_hints.go
+diff --git a/tsc/internal/ls/inlay_hints.go b/tsc/internal/ls/inlay_hints.go
 index a1923826cb..aa562b80d1 100644
---- a/internal/ls/inlay_hints.go
-+++ b/internal/ls/inlay_hints.go
+--- a/tsc/internal/ls/inlay_hints.go
++++ b/tsc/internal/ls/inlay_hints.go
 @@ -177,15 +177,15 @@ func (s *inlayHintState) visitCallOrNewExpression(expr *ast.CallOrNewExpression)
  			}
  		}
@@ -952,10 +952,10 @@ index a1923826cb..aa562b80d1 100644
  func identifierOrAccessExpressionPostfixMatchesParameterName(expr *ast.Expression, parameterName string) bool {
  	if ast.IsIdentifier(expr) {
  		return expr.Text() == parameterName
-diff --git a/internal/ls/languageservice.go b/internal/ls/languageservice.go
+diff --git a/tsc/internal/ls/languageservice.go b/tsc/internal/ls/languageservice.go
 index 7c7e1aced7..b6d587aba9 100644
---- a/internal/ls/languageservice.go
-+++ b/internal/ls/languageservice.go
+--- a/tsc/internal/ls/languageservice.go
++++ b/tsc/internal/ls/languageservice.go
 @@ -97,7 +97,8 @@ func (l *LanguageService) getPreparedAutoImportView(fromFile *ast.SourceFile) (*
  		return nil, nil
  	}
@@ -966,10 +966,10 @@ index 7c7e1aced7..b6d587aba9 100644
  		return nil, ErrNeedsAutoImports
  	}
  
-diff --git a/internal/ls/signaturehelp.go b/internal/ls/signaturehelp.go
+diff --git a/tsc/internal/ls/signaturehelp.go b/tsc/internal/ls/signaturehelp.go
 index c837656666..5e3df84635 100644
---- a/internal/ls/signaturehelp.go
-+++ b/internal/ls/signaturehelp.go
+--- a/tsc/internal/ls/signaturehelp.go
++++ b/tsc/internal/ls/signaturehelp.go
 @@ -470,8 +470,9 @@ func (l *LanguageService) getSignatureHelpItem(candidate *checker.Signature, isT
  func returnTypeToDisplayParts(candidateSignature *checker.Signature, c *checker.Checker, enclosingDeclaration *ast.Node, sourceFile *ast.SourceFile, vsCapability bool) *displayPartsWriter {
  	dpw := newDisplayPartsWriter(vsCapability)
@@ -982,10 +982,10 @@ index c837656666..5e3df84635 100644
  
  	predicate := c.GetTypePredicateOfSignature(candidateSignature)
  	if predicate != nil {
-diff --git a/internal/ls/string_completions.go b/internal/ls/string_completions.go
+diff --git a/tsc/internal/ls/string_completions.go b/tsc/internal/ls/string_completions.go
 index f5240bcf32..ba4a1873fe 100644
---- a/internal/ls/string_completions.go
-+++ b/internal/ls/string_completions.go
+--- a/tsc/internal/ls/string_completions.go
++++ b/tsc/internal/ls/string_completions.go
 @@ -173,9 +173,7 @@ func (l *LanguageService) convertStringLiteralCompletions(
  				nil,   /*autoImportEntryData*/
  				nil,   /*detail*/

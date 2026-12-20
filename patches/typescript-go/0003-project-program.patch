@@ -1,7 +1,7 @@
-diff --git a/internal/compiler/emitter.go b/internal/compiler/emitter.go
+diff --git a/tsc/internal/compiler/emitter.go b/tsc/internal/compiler/emitter.go
 index 81fa16ad4d..beb1ce2f5a 100644
---- a/internal/compiler/emitter.go
-+++ b/internal/compiler/emitter.go
+--- a/tsc/internal/compiler/emitter.go
++++ b/tsc/internal/compiler/emitter.go
 @@ -317,7 +317,7 @@ func (e *emitter) printSourceFile(jsFilePath string, sourceMapFilePath string, s
  		// Write the source map
  		if len(sourceMapFilePath) > 0 {
@@ -19,10 +19,10 @@ index 81fa16ad4d..beb1ce2f5a 100644
  	}
  	err := e.writeText(jsFilePath, text, data)
  	skippedDtsWrite := data.SkippedDtsWrite
-diff --git a/internal/compiler/fileloader.go b/internal/compiler/fileloader.go
+diff --git a/tsc/internal/compiler/fileloader.go b/tsc/internal/compiler/fileloader.go
 index f8d006e925..82e128ca2e 100644
---- a/internal/compiler/fileloader.go
-+++ b/internal/compiler/fileloader.go
+--- a/tsc/internal/compiler/fileloader.go
++++ b/tsc/internal/compiler/fileloader.go
 @@ -125,7 +125,7 @@ func processAllProgramFiles(
  ) processedFiles {
  	compilerOptions := opts.Config.CompilerOptions()
@@ -111,10 +111,10 @@ index f8d006e925..82e128ca2e 100644
  			isJsFileFromNodeModules := isFromNodeModulesSearch && isJsFile && strings.Contains(resolvedFileName, "/node_modules/")
  
  			// add file to program only if:
-diff --git a/internal/compiler/filesparser.go b/internal/compiler/filesparser.go
+diff --git a/tsc/internal/compiler/filesparser.go b/tsc/internal/compiler/filesparser.go
 index 5817fc6bb8..698abd084a 100644
---- a/internal/compiler/filesparser.go
-+++ b/internal/compiler/filesparser.go
+--- a/tsc/internal/compiler/filesparser.go
++++ b/tsc/internal/compiler/filesparser.go
 @@ -29,13 +29,16 @@ type parseTask struct {
  	includeReason               *FileIncludeReason
  	packageId                   module.PackageId
@@ -162,10 +162,10 @@ index 5817fc6bb8..698abd084a 100644
  			if file == nil {
  				missingFiles = append(missingFiles, task.normalizedFilePath)
  				continue
-diff --git a/internal/compiler/program.go b/internal/compiler/program.go
+diff --git a/tsc/internal/compiler/program.go b/tsc/internal/compiler/program.go
 index 74b2504d9e..7b7ccb8e51 100644
---- a/internal/compiler/program.go
-+++ b/internal/compiler/program.go
+--- a/tsc/internal/compiler/program.go
++++ b/tsc/internal/compiler/program.go
 @@ -116,6 +116,20 @@ type Program struct {
  	// Cached map of package names to whether they bundle types
  	packagesMapOnce sync.Once
@@ -290,10 +290,10 @@ index 74b2504d9e..7b7ccb8e51 100644
  }
  
  type WriteFile func(fileName string, text string, data *WriteFileData) error
-diff --git a/internal/execute/incremental/programtosnapshot.go b/internal/execute/incremental/programtosnapshot.go
+diff --git a/tsc/internal/execute/incremental/programtosnapshot.go b/tsc/internal/execute/incremental/programtosnapshot.go
 index 44b9b4cbc6..0a8aafd0d4 100644
---- a/internal/execute/incremental/programtosnapshot.go
-+++ b/internal/execute/incremental/programtosnapshot.go
+--- a/tsc/internal/execute/incremental/programtosnapshot.go
++++ b/tsc/internal/execute/incremental/programtosnapshot.go
 @@ -14,13 +14,22 @@ import (
  )
  
@@ -319,10 +319,10 @@ index 44b9b4cbc6..0a8aafd0d4 100644
  	}
  	to := &toProgramSnapshot{
  		program:    program,
-diff --git a/internal/module/resolver.go b/internal/module/resolver.go
+diff --git a/tsc/internal/module/resolver.go b/tsc/internal/module/resolver.go
 index 52400dc2b9..29afc19574 100644
---- a/internal/module/resolver.go
-+++ b/internal/module/resolver.go
+--- a/tsc/internal/module/resolver.go
++++ b/tsc/internal/module/resolver.go
 @@ -158,9 +158,31 @@ type Resolver struct {
  	compilerOptions *core.CompilerOptions
  	typingsLocation string
@@ -400,10 +400,10 @@ index 52400dc2b9..29afc19574 100644
  		return continueSearching()
  	}
  }
-diff --git a/internal/outputpaths/outputpaths.go b/internal/outputpaths/outputpaths.go
+diff --git a/tsc/internal/outputpaths/outputpaths.go b/tsc/internal/outputpaths/outputpaths.go
 index 09d977e6f5..688d8125b4 100644
---- a/internal/outputpaths/outputpaths.go
-+++ b/internal/outputpaths/outputpaths.go
+--- a/tsc/internal/outputpaths/outputpaths.go
++++ b/tsc/internal/outputpaths/outputpaths.go
 @@ -89,7 +89,7 @@ func GetOutputJSFileName(inputFileName string, options *core.CompilerOptions, ho
  }
  
@@ -434,10 +434,10 @@ index 09d977e6f5..688d8125b4 100644
  	return tspath.RemoveFileExtension(path) + declarationExtension
  }
  
-diff --git a/internal/project/checkerpool.go b/internal/project/checkerpool.go
+diff --git a/tsc/internal/project/checkerpool.go b/tsc/internal/project/checkerpool.go
 index 32f68d413f..e8c183b14d 100644
---- a/internal/project/checkerpool.go
-+++ b/internal/project/checkerpool.go
+--- a/tsc/internal/project/checkerpool.go
++++ b/tsc/internal/project/checkerpool.go
 @@ -72,6 +72,8 @@ type checkerPool struct {
  	diagSem       chan struct{}
  	querySem      chan struct{}
@@ -455,18 +455,18 @@ index 32f68d413f..e8c183b14d 100644
  		log:                    log,
  		globalDiagCheckerCount: make([]int, opts.MaxCheckers),
  	}
-diff --git a/internal/project/compilerhost.go b/internal/project/compilerhost.go
+diff --git a/tsc/internal/project/compilerhost.go b/tsc/internal/project/compilerhost.go
 index 212601d4b8..abb4d611de 100644
---- a/internal/project/compilerhost.go
-+++ b/internal/project/compilerhost.go
+--- a/tsc/internal/project/compilerhost.go
++++ b/tsc/internal/project/compilerhost.go
 @@ -3,6 +3,7 @@ package project
  import (
- 	"github.com/microsoft/typescript-go/internal/ast"
- 	"github.com/microsoft/typescript-go/internal/compiler"
-+	"github.com/microsoft/typescript-go/internal/core"
- 	"github.com/microsoft/typescript-go/internal/diagnostics"
- 	"github.com/microsoft/typescript-go/internal/locale"
- 	"github.com/microsoft/typescript-go/internal/project/logging"
+ 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+ 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
++	"github.com/microsoft/TypeScript/tsc/internal/core"
+ 	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
+ 	"github.com/microsoft/TypeScript/tsc/internal/locale"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
 @@ -96,7 +97,19 @@ func (c *compilerHost) GetResolvedProjectReference(fileName string, path tspath.
  func (c *compilerHost) GetSourceFile(opts ast.SourceFileParseOptions) *ast.SourceFile {
  	c.ensureAlive()
@@ -488,10 +488,10 @@ index 212601d4b8..abb4d611de 100644
  		return c.builder.parseCache.Acquire(key, fh)
  	}
  	return nil
-diff --git a/internal/project/configfileregistrybuilder.go b/internal/project/configfileregistrybuilder.go
+diff --git a/tsc/internal/project/configfileregistrybuilder.go b/tsc/internal/project/configfileregistrybuilder.go
 index 1d62a11880..59a6a8cdc6 100644
---- a/internal/project/configfileregistrybuilder.go
-+++ b/internal/project/configfileregistrybuilder.go
+--- a/tsc/internal/project/configfileregistrybuilder.go
++++ b/tsc/internal/project/configfileregistrybuilder.go
 @@ -31,6 +31,7 @@ type configFileRegistryBuilder struct {
  	snapshotID                   uint64
  	sessionOptions               *SessionOptions
@@ -555,10 +555,10 @@ index 1d62a11880..59a6a8cdc6 100644
  		c.updateExtendingConfigs(path, entry.commandLine, oldCommandLine)
  		c.updateRootFilesWatch(fileName, entry)
  		logger.Log("Finished loading config file")
-diff --git a/internal/project/filechange.go b/internal/project/filechange.go
+diff --git a/tsc/internal/project/filechange.go b/tsc/internal/project/filechange.go
 index edc209b397..21928e66ef 100644
---- a/internal/project/filechange.go
-+++ b/internal/project/filechange.go
+--- a/tsc/internal/project/filechange.go
++++ b/tsc/internal/project/filechange.go
 @@ -30,13 +30,18 @@ type FileChange struct {
  	Content      string                                                    // Only set for Open
  	LanguageKind lsproto.LanguageKind                                      // Only set for Open
@@ -591,10 +591,10 @@ index edc209b397..21928e66ef 100644
  }
  
  func (f FileChangeSummary) HasExcessiveWatchEvents() bool {
-diff --git a/internal/project/overlayfs.go b/internal/project/overlayfs.go
+diff --git a/tsc/internal/project/overlayfs.go b/tsc/internal/project/overlayfs.go
 index 1b300a0131..de14d03a09 100644
---- a/internal/project/overlayfs.go
-+++ b/internal/project/overlayfs.go
+--- a/tsc/internal/project/overlayfs.go
++++ b/tsc/internal/project/overlayfs.go
 @@ -300,15 +300,20 @@ func (fs *overlayFS) processChanges(changes []FileChange) (FileChangeSummary, ma
  		o := newOverlays[path]
  
@@ -624,10 +624,10 @@ index 1b300a0131..de14d03a09 100644
  			}
  			scriptKind := lsconv.LanguageKindToScriptKind(events.openChange.LanguageKind)
  			if scriptKind == core.ScriptKindUnknown {
-diff --git a/internal/project/overlayfs_test.go b/internal/project/overlayfs_test.go
+diff --git a/tsc/internal/project/overlayfs_test.go b/tsc/internal/project/overlayfs_test.go
 index 4659530ff7..dfcd640209 100644
---- a/internal/project/overlayfs_test.go
-+++ b/internal/project/overlayfs_test.go
+--- a/tsc/internal/project/overlayfs_test.go
++++ b/tsc/internal/project/overlayfs_test.go
 @@ -34,7 +34,9 @@ func TestProcessChanges(t *testing.T) {
  		testURI2 = lsproto.DocumentUri("file:///test2.ts")
  	)
@@ -668,10 +668,10 @@ index 4659530ff7..dfcd640209 100644
  		// Should also be marked as changed since it was closed and reopened
  		assert.Assert(t, result.Changed.Has(testURI1), "close then open should mark as changed")
  		// Should have the new content
-diff --git a/internal/project/project.go b/internal/project/project.go
+diff --git a/tsc/internal/project/project.go b/tsc/internal/project/project.go
 index 39c77aa78d..a7c1805b3c 100644
---- a/internal/project/project.go
-+++ b/internal/project/project.go
+--- a/tsc/internal/project/project.go
++++ b/tsc/internal/project/project.go
 @@ -85,6 +85,28 @@ type Project struct {
  	installedTypingsInfo *ata.TypingsInfo
  	// typingsFiles are the root files added by the typings installer.
@@ -779,10 +779,10 @@ index 39c77aa78d..a7c1805b3c 100644
  func (p *Project) setPotentialProjectReference(configFilePath tspath.Path) {
  	if p.potentialProjectReferences == nil {
  		p.potentialProjectReferences = &collections.Set[tspath.Path]{}
-diff --git a/internal/project/projectcollection.go b/internal/project/projectcollection.go
+diff --git a/tsc/internal/project/projectcollection.go b/tsc/internal/project/projectcollection.go
 index e38812bc45..ed707447fb 100644
---- a/internal/project/projectcollection.go
-+++ b/internal/project/projectcollection.go
+--- a/tsc/internal/project/projectcollection.go
++++ b/tsc/internal/project/projectcollection.go
 @@ -50,17 +50,50 @@ type APIState struct {
  	// keyed by file path. Files with no configured project are loaded into the
  	// inferred project.
@@ -837,10 +837,10 @@ index e38812bc45..ed707447fb 100644
  }
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
-diff --git a/internal/project/projectcollectionbuilder.go b/internal/project/projectcollectionbuilder.go
+diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
 index 3355b68..2623b5b 100644
---- a/internal/project/projectcollectionbuilder.go
-+++ b/internal/project/projectcollectionbuilder.go
+--- a/tsc/internal/project/projectcollectionbuilder.go
++++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -4,6 +4,7 @@ import (
  	"context"
  	"fmt"
@@ -1008,10 +1008,10 @@ index 3355b68..2623b5b 100644
  				}
  				if result.UpdateKind == ProgramUpdateKindNewFiles {
  					filesChanged = true
-diff --git a/internal/project/refcountcache.go b/internal/project/refcountcache.go
+diff --git a/tsc/internal/project/refcountcache.go b/tsc/internal/project/refcountcache.go
 index 909b5aa4b1..2237d958c0 100644
---- a/internal/project/refcountcache.go
-+++ b/internal/project/refcountcache.go
+--- a/tsc/internal/project/refcountcache.go
++++ b/tsc/internal/project/refcountcache.go
 @@ -23,6 +23,13 @@ type RefCountCache[K comparable, V any, AcquireArgs any] struct {
  	entries collections.SyncMap[K, *refCountCacheEntry[V]]
  
@@ -1056,17 +1056,17 @@ index 909b5aa4b1..2237d958c0 100644
  	entry.mu.Lock()
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
-diff --git a/internal/project/session.go b/internal/project/session.go
+diff --git a/tsc/internal/project/session.go b/tsc/internal/project/session.go
 index 00f4056e58..382d0bbd1b 100644
---- a/internal/project/session.go
-+++ b/internal/project/session.go
+--- a/tsc/internal/project/session.go
++++ b/tsc/internal/project/session.go
 @@ -26,6 +26,7 @@ import (
- 	"github.com/microsoft/typescript-go/internal/project/ata"
- 	"github.com/microsoft/typescript-go/internal/project/background"
- 	"github.com/microsoft/typescript-go/internal/project/logging"
-+	"github.com/microsoft/typescript-go/internal/tsoptions"
- 	"github.com/microsoft/typescript-go/internal/tspath"
- 	"github.com/microsoft/typescript-go/internal/vfs"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project/ata"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project/background"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
++	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
+ 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+ 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
 @@ -110,6 +111,8 @@ type Session struct {
  	compilerOptionsForInferredProjects *core.CompilerOptions
@@ -1092,18 +1092,18 @@ index 00f4056e58..382d0bbd1b 100644
  	// pendingATAChanges are produced by Automatic Type Acquisition (ATA)
  	// installations and applied to the next snapshot update.
  	pendingATAChanges   map[tspath.Path]*ATAStateChange
-diff --git a/internal/project/snapshot.go b/internal/project/snapshot.go
+diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
 index 61af433d3c..77240f6725 100644
---- a/internal/project/snapshot.go
-+++ b/internal/project/snapshot.go
+--- a/tsc/internal/project/snapshot.go
++++ b/tsc/internal/project/snapshot.go
 @@ -8,6 +8,7 @@ import (
  	"sync/atomic"
  	"time"
  
-+	"github.com/microsoft/typescript-go/internal/bundled"
- 	"github.com/microsoft/typescript-go/internal/collections"
- 	"github.com/microsoft/typescript-go/internal/core"
- 	"github.com/microsoft/typescript-go/internal/ls"
++	"github.com/microsoft/TypeScript/tsc/internal/bundled"
+ 	"github.com/microsoft/TypeScript/tsc/internal/collections"
+ 	"github.com/microsoft/TypeScript/tsc/internal/core"
+ 	"github.com/microsoft/TypeScript/tsc/internal/ls"
 @@ -161,6 +162,17 @@ type APISnapshotRequest struct {
  	CloseProjects *collections.Set[tspath.Path]
  	OpenFiles     *collections.Set[lsproto.DocumentUri]
@@ -1169,10 +1169,10 @@ index 61af433d3c..77240f6725 100644
  		change.fileChanges.Closed.Len() > 0 ||
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanDiskCache {
-diff --git a/internal/project/snapshotfs.go b/internal/project/snapshotfs.go
+diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
 index 0a9f391..2a3fd83 100644
---- a/internal/project/snapshotfs.go
-+++ b/internal/project/snapshotfs.go
+--- a/tsc/internal/project/snapshotfs.go
++++ b/tsc/internal/project/snapshotfs.go
 @@ -619,17 +619,20 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.Path, files *co
  }
  
@@ -1236,10 +1236,10 @@ index 0a9f391..2a3fd83 100644
  	}
  	return exists
  }
-diff --git a/internal/tsoptions/tsconfigparsing.go b/internal/tsoptions/tsconfigparsing.go
+diff --git a/tsc/internal/tsoptions/tsconfigparsing.go b/tsc/internal/tsoptions/tsconfigparsing.go
 index 4f85782753..07524b6290 100644
---- a/internal/tsoptions/tsconfigparsing.go
-+++ b/internal/tsoptions/tsconfigparsing.go
+--- a/tsc/internal/tsoptions/tsconfigparsing.go
++++ b/tsc/internal/tsoptions/tsconfigparsing.go
 @@ -1673,7 +1673,7 @@ func getFileNamesFromConfigSpecs(
  	host vfs.FS,
  	extraFileExtensions []FileExtensionInfo,

@@ -1,7 +1,7 @@
-diff --git a/internal/bundled/noembed.go b/internal/bundled/noembed.go
+diff --git a/tsc/internal/bundled/noembed.go b/tsc/internal/bundled/noembed.go
 index 39b204b450..5f0052499f 100644
---- a/internal/bundled/noembed.go
-+++ b/internal/bundled/noembed.go
+--- a/tsc/internal/bundled/noembed.go
++++ b/tsc/internal/bundled/noembed.go
 @@ -6,6 +6,7 @@ import (
  	"fmt"
  	"os"
@@ -9,7 +9,7 @@ index 39b204b450..5f0052499f 100644
 +	"sync/atomic"
  	"testing"
  
- 	"github.com/microsoft/typescript-go/internal/tspath"
+ 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 @@ -29,19 +30,65 @@ var executableDir = sync.OnceValue(func() string {
  	return tspath.GetDirectoryPath(exe)
  })

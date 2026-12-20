@@ -32,7 +32,10 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const submodule = path.join(repoRoot, 'typescript-go');
 const cache = process.env.TNB_PRISTINE_CACHE ?? '/tmp/tnb-pristine-tsgo';
-const UPSTREAM = 'https://github.com/microsoft/typescript-go.git';
+const UPSTREAM = 'https://github.com/microsoft/TypeScript.git';
+// TypeScript 7's Go module sits under tsc/ of the repository; entry files and
+// packages are relative to it.
+const GO_MODULE = 'tsc';
 
 // ── Dual-side entries (a stopgap exists and must stay alive) ───────────────
 // NOTE: getExportsOfModule was removed — its "stopgap" premise was wrong.
@@ -100,7 +103,7 @@ function runGoTest(cwd, r) {
 	let out = '';
 	let code = 0;
 	try {
-		out = execFileSync('go', ['test', r.pkg, '-run', `^${r.test}$`, '-count=1', '-v'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+		out = execFileSync('go', ['test', r.pkg, '-run', `^${r.test}$`, '-count=1', '-v'], { cwd: path.join(cwd, GO_MODULE), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 	} catch (e) {
 		code = e.status ?? 1;
 		out = (e.stdout ?? '') + (e.stderr ?? '');
@@ -143,12 +146,12 @@ const injectedPatched = [];
 try {
 	// Pristine proof: no injected file may already exist upstream.
 	for (const r of [...DUAL, ...ARCHIVAL]) {
-		if (fs.existsSync(path.join(cache, r.file))) {
+		if (fs.existsSync(path.join(cache, GO_MODULE, r.file))) {
 			console.error(`FAIL: ${r.file} exists in the pristine clone — cache is not pristine`);
 			process.exit(1);
 		}
 		const src = fs.readFileSync(path.join(repoRoot, 'tools/pristine-attribution', path.basename(r.file)), 'utf8');
-		const dest = path.join(cache, r.file);
+		const dest = path.join(cache, GO_MODULE, r.file);
 		fs.mkdirSync(path.dirname(dest), { recursive: true });
 		fs.writeFileSync(dest, src);
 		injectedPristine.push(dest);
@@ -157,7 +160,7 @@ try {
 	// ── Dual-side: patched PASS + pristine FAIL ──────────────────────────────
 	for (const r of DUAL) {
 		const src = fs.readFileSync(path.join(repoRoot, 'tools/pristine-attribution', path.basename(r.file)), 'utf8');
-		const dest = path.join(submodule, r.file);
+		const dest = path.join(submodule, GO_MODULE, r.file);
 		fs.writeFileSync(dest, src);
 		injectedPatched.push(dest);
 		const patched = runGoTest(submodule, r);

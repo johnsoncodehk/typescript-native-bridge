@@ -4,7 +4,7 @@
  *
  * TNB's Go-side additions (patches/typescript-go/overlay + the added lines of
  * patches/typescript-go/*.patch) cast *checker.Type values through the As*()
- * families defined in typescript-go/internal/checker/types.go:
+ * families defined in typescript-go/tsc/internal/checker/types.go:
  *
  *   - nil-returning — `func (t *TypeBase) AsX() *X { return nil }`: a cast on
  *     the wrong data shape returns nil, so a chained deref (`AsX().field`) or
@@ -42,7 +42,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TYPES_GO = path.join(repoRoot, 'typescript-go', 'internal', 'checker', 'types.go');
+const TYPES_GO = path.join(repoRoot, 'typescript-go', 'tsc', 'internal', 'checker', 'types.go');
 const OVERLAY_DIR = path.join(repoRoot, 'patches', 'typescript-go', 'overlay');
 const PATCH_DIR = path.join(repoRoot, 'patches', 'typescript-go');
 

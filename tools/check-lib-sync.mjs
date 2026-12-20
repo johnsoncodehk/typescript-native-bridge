@@ -132,7 +132,7 @@ if (fs.existsSync(libTs) && fs.existsSync(libTsc)) {
 }
 
 // 4. bundled libs ↔ lib/*.d.ts byte sync (intersection only; asymmetry is informational)
-const bundledDir = path.join(root, "typescript-go", "internal", "bundled", "libs");
+const bundledDir = path.join(root, "typescript-go", "tsc", "internal", "bundled", "libs");
 const libDir = path.join(root, "lib");
 if (!fs.existsSync(bundledDir)) {
 	fail(`missing bundled libs: ${path.relative(root, bundledDir)}`);

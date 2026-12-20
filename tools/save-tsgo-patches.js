@@ -17,13 +17,13 @@ const patchDir = path.join(repoRoot, "patches", "typescript-go");
 // apply order carries no meaning. An edited file no entry owns fails the save:
 // a catch-all would regrow the monolith.
 const PATCHES = [
-	["0001-checker.patch", ["internal/checker/"]],
-	["0002-osvfs-executable-fallback.patch", ["internal/vfs/osvfs/os.go"]],
-	["0003-project-program.patch", ["internal/project/", "internal/compiler/", "internal/tsoptions/", "internal/module/", "internal/execute/", "internal/outputpaths/"]],
-	["0004-api-rpc.patch", ["internal/api/"]],
-	["0005-noembed-lib-path.patch", ["internal/bundled/noembed.go"]],
-	["0006-ls.patch", ["internal/ls/"]],
-	["0007-native-preview-client.patch", ["_packages/native-preview/"]],
+	["0001-checker.patch", ["tsc/internal/checker/"]],
+	["0002-osvfs-executable-fallback.patch", ["tsc/internal/vfs/osvfs/os.go"]],
+	["0003-project-program.patch", ["tsc/internal/project/", "tsc/internal/compiler/", "tsc/internal/tsoptions/", "tsc/internal/module/", "tsc/internal/execute/", "tsc/internal/outputpaths/"]],
+	["0004-api-rpc.patch", ["tsc/internal/api/"]],
+	["0005-noembed-lib-path.patch", ["tsc/internal/bundled/noembed.go"]],
+	["0006-ls.patch", ["tsc/internal/ls/"]],
+	["0007-native-preview-client.patch", ["packages/typescript/"]],
 ];
 
 const owns = (spec, rel) => spec.endsWith("/") ? rel.startsWith(spec) : rel === spec;
