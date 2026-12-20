@@ -4,17 +4,13 @@ package api
 // carries only edits to upstream code.
 
 import (
-	"fmt"
-
 	"github.com/microsoft/TypeScript/tsc/internal/core"
-	"github.com/microsoft/TypeScript/tsc/internal/json"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
 )
 
 // OpenProjectParams pairs a tsconfig with the client's effective compiler
-// options (a snapshot request's projectOptions). On the wire it is
-// string | { fileName?: string, uri?: string, compilerOptions?: {...} }.
+// options (a snapshot request's projectOptions).
 //
 // CompilerOptions is the client host's merged CLI + tsconfig + extends parse
 // (stock parseCommandLine result). CLI-only flags never appear in the on-disk
@@ -25,56 +21,8 @@ import (
 // a project without an entry keeps the disk parse (LS/tsserver hosts, whose
 // options live entirely in the tsconfig).
 type OpenProjectParams struct {
-	DocumentIdentifier
+	File            DocumentIdentifier    `json:"file"`
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
-}
-
-func (p *OpenProjectParams) UnmarshalJSONFrom(dec *json.Decoder) error {
-	tok, err := dec.ReadToken()
-	if err != nil {
-		return err
-	}
-	switch tok.Kind() {
-	case '"':
-		p.FileName = tok.String()
-		return nil
-	case '{':
-		for dec.PeekKind() != '}' {
-			key, err := dec.ReadToken()
-			if err != nil {
-				return err
-			}
-			switch key.String() {
-			case "fileName":
-				val, err := dec.ReadToken()
-				if err != nil {
-					return err
-				}
-				p.FileName = val.String()
-			case "uri":
-				val, err := dec.ReadToken()
-				if err != nil {
-					return err
-				}
-				p.URI = lsproto.DocumentUri(val.String())
-			case "compilerOptions":
-				if err := json.UnmarshalDecode(dec, &p.CompilerOptions); err != nil {
-					return err
-				}
-			default:
-				if err := dec.SkipValue(); err != nil {
-					return err
-				}
-			}
-		}
-		// Consume the closing brace.
-		if _, err := dec.ReadToken(); err != nil {
-			return err
-		}
-		return nil
-	default:
-		return fmt.Errorf("OpenProjectParams: expected string or object, got %v", tok.Kind())
-	}
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
