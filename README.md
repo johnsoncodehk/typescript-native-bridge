@@ -73,7 +73,8 @@ Use the alias **and** the `$typescript` override reference as shown — putting
 by some npm versions (issue #8). `<version>` is an exact version
 (e.g. `6.0.3-tsgo.7.1.2.bridge.0` — `<stock TypeScript>-tsgo.<TypeScript 7>.bridge.<N>`:
 the stock JS API in front, the tsgo checker behind it, the bridge's release last; pin
-exactly, caret ranges don't match prerelease versions) or the `latest` dist-tag.
+exactly: `^6.0.3` matches no release, and a caret range on a full version also takes later
+releases, on a newer TypeScript 7 too) or the `latest` dist-tag.
 
 ### yarn
 
