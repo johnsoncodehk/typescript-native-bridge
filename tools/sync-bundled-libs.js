@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 /**
- * Copy every typescript-go bundled lib*.d.ts into TNB root lib/.
+ * Make TNB root lib/ hold exactly typescript-go's bundled lib*.d.ts.
  * lib/ is the directory Go loads its default libraries from (SetLibPath), so it
  * must hold every lib tsgo's lib map can name — TypeScript 7.1's default target
  * is ES2026, whose lib.es2026*.d.ts stock 6.0.3 does not ship; a missing one is
- * silently a program without Array or Promise. Files in both stay byte-identical
- * to tsgo's embedded libs so position-keyed RPCs (hover/gtd/refs) that map by
- * filename do not land on the wrong node. Stock-only libs are kept (stock's
- * tsconfig `lib` names still resolve on the JS side).
+ * silently a program without Array or Promise. The files are byte-identical to
+ * tsgo's embedded libs so position-keyed RPCs (hover/gtd/refs) that map by
+ * filename do not land on the wrong node. A lib file only stock has (its
+ * lib.esnext.array.d.ts is 7.1's lib.es2026.array.d.ts) is removed: no lib name
+ * leads to it (generate-lib-entries.js).
  *
  * Separate from patch-lib-shims.js (GODEBUG guards only) so each step stays single-purpose.
  *
  * Usage: node tools/sync-bundled-libs.js
- * Output: sync-bundled-libs: copied=N changed=M asymmetric=[...]
+ * Output: sync-bundled-libs: copied=N changed=M removed=[...]
  */
 "use strict";
 
@@ -32,41 +33,19 @@ if (!fs.existsSync(libDir)) {
 	process.exit(1);
 }
 
-const bundledNames = new Set(
-	fs.readdirSync(bundledDir).filter((n) => n.startsWith("lib") && n.endsWith(".d.ts")),
-);
-const libNames = new Set(
-	fs.readdirSync(libDir).filter((n) => n.startsWith("lib") && n.endsWith(".d.ts")),
-);
-
-const onlyBundled = [...bundledNames].filter((n) => !libNames.has(n)).sort();
-const onlyLib = [...libNames].filter((n) => !bundledNames.has(n)).sort();
-const intersection = [...bundledNames].filter((n) => libNames.has(n)).sort();
+const isLib = (n) => n.startsWith("lib") && n.endsWith(".d.ts");
+const bundled = fs.readdirSync(bundledDir).filter(isLib);
+const removed = fs.readdirSync(libDir).filter((n) => isLib(n) && !bundled.includes(n));
 
 let changed = 0;
-for (const name of [...intersection, ...onlyBundled]) {
+for (const name of bundled) {
 	const src = path.join(bundledDir, name);
 	const dest = path.join(libDir, name);
-	const srcBuf = fs.readFileSync(src);
-	if (!fs.existsSync(dest) || !srcBuf.equals(fs.readFileSync(dest))) {
+	if (!fs.existsSync(dest) || !fs.readFileSync(src).equals(fs.readFileSync(dest))) {
 		fs.copyFileSync(src, dest);
 		changed++;
 	}
 }
+for (const name of removed) fs.rmSync(path.join(libDir, name));
 
-const asymmetric = [
-	...onlyBundled.map((n) => `bundled-only:${n}`),
-	...onlyLib.map((n) => `lib-only:${n}`),
-];
-
-console.log(
-	`sync-bundled-libs: copied=${intersection.length + onlyBundled.length} changed=${changed} asymmetric=[${asymmetric.join(", ")}]`,
-);
-if (onlyBundled.length || onlyLib.length) {
-	if (onlyBundled.length) {
-		console.log(`  bundled-only (added to lib/): ${onlyBundled.join(", ")}`);
-	}
-	if (onlyLib.length) {
-		console.log(`  lib-only (preserved, not in bundled): ${onlyLib.join(", ")}`);
-	}
-}
+console.log(`sync-bundled-libs: copied=${bundled.length} changed=${changed} removed=[${removed.join(", ")}]`);

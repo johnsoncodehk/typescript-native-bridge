@@ -9,10 +9,11 @@
 // is behaviour, not lib text.
 //
 // Stock resolves `/// <reference lib="…">` and `--lib` through a table
-// compiled into it (libEntries in typescript.js and _tsc.js); 7.1.2's
-// lib.esnext.d.ts references es2026 and esnext.modulesource, which 6.0.3's
-// table does not name, so each lib file TNB has and the table lacks is added
-// to it under its own name. Nothing else of stock changes.
+// compiled into it (libEntries in typescript.js and _tsc.js). 6.0.3's names
+// files 7.1.2 does not have (lib.esnext.array.d.ts, now lib.es2026.array.d.ts)
+// and lacks es2026, so the table is replaced by the one in TNB's typescript.js,
+// which is TypeScript 7's (generate-lib-entries.js; check-lib-sync.mjs compares
+// it with tsgo's). Nothing else of stock changes.
 //
 // The copy lives in the OS temp dir, keyed by the stock package and the TNB lib
 // text, and is built once:
@@ -27,16 +28,24 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const isLibFile = (f) => /^lib\..*\.d\.ts$/.test(f);
-// Lib names the table carries: lib.<name>.d.ts, minus the default libraries
-// (lib.d.ts, lib.<target>.full.d.ts), which are never referenced by name.
-const libName = (f) => (f === 'lib.d.ts' || f.endsWith('.full.d.ts') ? undefined : f.slice('lib.'.length, -'.d.ts'.length));
+
+/** Where the libEntries table sits in a built bundle: [start, end) of its text. */
+function libTableRange(bundle, text) {
+	const start = text.indexOf('\nvar libEntries = [\n');
+	const end = start < 0 ? -1 : text.indexOf('\n];\n', start);
+	if (end < 0) throw new Error(`stock-with-tnb-libs: no libEntries table in ${bundle}`);
+	return [start, end];
+}
 
 /** The tsserver.js of a stock copy that reads `tnbLibDir`'s lib files. */
 export function stockWithTnbLibs(stockTsserverPath, tnbLibDir = path.join(repoRoot, 'lib')) {
 	const stockLibDir = path.dirname(fs.realpathSync(stockTsserverPath));
 	const tnbLibs = fs.readdirSync(tnbLibDir).filter(isLibFile).sort();
 	if (!tnbLibs.length) throw new Error(`stock-with-tnb-libs: no lib.*.d.ts in ${tnbLibDir}`);
-	const hash = createHash('sha256').update(stockLibDir);
+	const tnbBundle = path.join(tnbLibDir, 'typescript.js');
+	const tnbText = fs.readFileSync(tnbBundle, 'utf8');
+	const tnbTable = tnbText.slice(...libTableRange(tnbBundle, tnbText));
+	const hash = createHash('sha256').update(stockLibDir).update(tnbTable);
 	for (const f of tnbLibs) hash.update(f).update(fs.readFileSync(path.join(tnbLibDir, f)));
 	const out = path.join(os.tmpdir(), `tnb-stock-libs-${hash.digest('hex').slice(0, 16)}`);
 	const tsserver = path.join(out, 'package', 'lib', path.basename(stockTsserverPath));
@@ -50,7 +59,12 @@ export function stockWithTnbLibs(stockTsserverPath, tnbLibDir = path.join(repoRo
 	fs.cpSync(path.dirname(stockLibDir), path.join(building, 'package'), { recursive: true });
 	for (const f of fs.readdirSync(outLib).filter(isLibFile)) fs.rmSync(path.join(outLib, f));
 	for (const f of tnbLibs) fs.copyFileSync(path.join(tnbLibDir, f), path.join(outLib, f));
-	for (const bundle of ['typescript.js', '_tsc.js']) addLibEntries(path.join(outLib, bundle), tnbLibs);
+	for (const bundle of ['typescript.js', '_tsc.js']) {
+		const file = path.join(outLib, bundle);
+		const text = fs.readFileSync(file, 'utf8');
+		const [start, end] = libTableRange(file, text);
+		fs.writeFileSync(file, text.slice(0, start) + tnbTable + text.slice(end));
+	}
 	try {
 		fs.renameSync(building, out);
 	} catch (e) {
@@ -58,18 +72,6 @@ export function stockWithTnbLibs(stockTsserverPath, tnbLibDir = path.join(repoRo
 		fs.rmSync(building, { recursive: true, force: true });
 	}
 	return tsserver;
-}
-
-function addLibEntries(bundle, tnbLibs) {
-	const text = fs.readFileSync(bundle, 'utf8');
-	const start = text.indexOf('\nvar libEntries = [\n');
-	const end = start < 0 ? -1 : text.indexOf('\n];\n', start);
-	if (end < 0) throw new Error(`stock-with-tnb-libs: no libEntries table in ${bundle}`);
-	const table = text.slice(start, end);
-	const known = new Set([...table.matchAll(/\["[^"]+", "(lib\.[^"]+\.d\.ts)"\]/g)].map((m) => m[1]));
-	const added = tnbLibs.filter((f) => libName(f) && !known.has(f));
-	const entries = added.map((f) => `,\n  ["${libName(f)}", "${f}"]`).join('');
-	fs.writeFileSync(bundle, text.slice(0, end) + entries + text.slice(end));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

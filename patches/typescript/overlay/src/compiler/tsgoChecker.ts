@@ -6927,6 +6927,16 @@ export function createTsgoProgram(
         return hit;
     };
 
+    // Go loads the lib files its table names and skips any other entry of
+    // `lib` without a report (fileloader.go, "error on unknown name"). A
+    // tsconfig or CLI name is checked by the option parser, but createProgram
+    // takes `lib` as file names: one Go does not know answers stock's
+    // "File not found" here. The two sides share one table (tsgoLibEntries.ts),
+    // so this is Go's own rule, GetLibFileName: a lib name or a lib file name.
+    const unknownLibDiagnostics = options.noLib ? [] : ((options.lib ?? []) as string[])
+        .filter(lib => !ts.libMap.has(lib.toLowerCase()) && !ts.contains(ts.arrayFrom(ts.libMap.values()), lib.toLowerCase()))
+        .map(lib => ts.createCompilerDiagnostic(ts.Diagnostics.File_0_not_found, ts.combinePaths(bundledLibPathToHostPath("bundled:///libs/"), lib)));
+
     // Whole-program diagnostics memo, keyed on the tsgo project object (same
     // invalidation rule as the names set: a snapshot refresh replaces
     // the project object). A tsgo snapshot is immutable, so these results are
@@ -7509,7 +7519,7 @@ export function createTsgoProgram(
             ? () => {
                 const proj = liveProject();
                 if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
-                    globalDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getGlobalDiagnostics?.(), getDiagnosticSourceFile) };
+                    globalDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getGlobalDiagnostics?.(), getDiagnosticSourceFile)] };
                 }
                 return globalDiagnosticsCache.result;
             }
@@ -7553,7 +7563,7 @@ export function createTsgoProgram(
         getProgramDiagnostics: () => {
             const proj = liveProject();
             if (!programDiagnosticsCache || programDiagnosticsCache.proj !== proj) {
-                programDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile) };
+                programDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
             }
             return programDiagnosticsCache.result;
         },

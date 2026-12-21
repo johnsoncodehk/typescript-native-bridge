@@ -131,40 +131,45 @@ if (fs.existsSync(libTs) && fs.existsSync(libTsc)) {
 	}
 }
 
-// 4. bundled libs ↔ lib/*.d.ts byte sync (intersection only; asymmetry is informational)
-const bundledDir = path.join(root, "typescript-go", "tsc", "internal", "bundled", "libs");
-const libDir = path.join(root, "lib");
-if (!fs.existsSync(bundledDir)) {
-	fail(`missing bundled libs: ${path.relative(root, bundledDir)}`);
-} else if (!fs.existsSync(libDir)) {
-	fail(`missing lib/: ${path.relative(root, libDir)} — run npm run build:lib`);
-} else {
-	const bundledNames = new Set(
-		fs.readdirSync(bundledDir).filter((n) => n.startsWith("lib") && n.endsWith(".d.ts")),
-	);
-	const libNames = new Set(
-		fs.readdirSync(libDir).filter((n) => n.startsWith("lib") && n.endsWith(".d.ts")),
-	);
-	const onlyBundled = [...bundledNames].filter((n) => !libNames.has(n)).sort();
-	const onlyLib = [...libNames].filter((n) => !bundledNames.has(n)).sort();
-	const intersection = [...bundledNames].filter((n) => libNames.has(n)).sort();
-	const drifted = [];
-	for (const name of intersection) {
-		const a = fs.readFileSync(path.join(bundledDir, name));
-		const b = fs.readFileSync(path.join(libDir, name));
-		if (!a.equals(b)) drifted.push(name);
-	}
-	if (drifted.length) {
-		fail(
-			`lib/*.d.ts drifted from typescript-go bundled libs (${drifted.length}): ${drifted.join(", ")} — run npm run build:lib`,
-		);
-	} else if (onlyBundled.length || onlyLib.length) {
-		console.log(
-			`check:lib-sync asymmetry (ok): bundled-only=[${onlyBundled.join(", ")}] lib-only=[${onlyLib.join(", ")}]`,
-		);
-	} else {
-		console.log(`check:lib-sync bundled libs: intersection=${intersection.length} byte-identical, asymmetry=[]`);
-	}
+// 4. the lib files and the lib name table are tsgo's. A lib name the JS side
+// maps to a file Go does not know is not loaded and not reported ("lib":
+// ["esnext.collection"] was a program without Map.groupBy), so both sides are
+// compared whole: lib/lib*.d.ts with the files tsgo bundles (byte-identical,
+// none missing, none extra), and the table compiled into each bundle with
+// tsgo's LibMap (same names, same files, same order: the order is overload
+// resolution's).
+const goDir = path.join(root, "typescript-go", "tsc", "internal");
+const isLib = (n) => n.startsWith("lib") && n.endsWith(".d.ts");
+const bundledNames = fs.readdirSync(path.join(goDir, "bundled", "libs")).filter(isLib).sort();
+const libNames = fs.readdirSync(path.join(root, "lib")).filter(isLib).sort();
+const missing = bundledNames.filter((n) => !libNames.includes(n));
+const extra = libNames.filter((n) => !bundledNames.includes(n));
+const drifted = bundledNames.filter((n) => libNames.includes(n) && !fs.readFileSync(path.join(goDir, "bundled", "libs", n)).equals(fs.readFileSync(path.join(root, "lib", n))));
+for (const [what, names] of [["lacks lib files tsgo bundles", missing], ["has lib files tsgo does not know", extra], ["has lib files whose text is not tsgo's", drifted]]) {
+	if (names.length) fail(`lib/ ${what}: ${names.join(", ")} — run npm run build:lib`);
+}
+
+function readTable(file, start, entry) {
+	const text = fs.readFileSync(file, "utf8");
+	const from = text.indexOf(start);
+	const to = text.slice(from + 1).search(/\n[\]}]/) + from + 1; // the literal's closing line
+	const rows = from < 0 ? [] : [...text.slice(from, to).matchAll(entry)].map((m) => `${m[1]} -> ${m[2]}`);
+	if (!rows.length) fail(`${path.relative(root, file)}: no lib table (${JSON.stringify(start)})`);
+	return rows;
+}
+const goTable = readTable(path.join(goDir, "tsoptions", "declarations_generated.go"), "\nvar LibMap = ", /\{Key: "([^"]+)", Value: "([^"]+)"\}/g);
+for (const row of goTable) {
+	const file = row.split(" -> ")[1];
+	if (!libNames.includes(file)) fail(`lib name ${row}: lib/ has no such file`);
+}
+for (const bundle of [libTs, libTsc].filter((f) => fs.existsSync(f))) {
+	const table = readTable(bundle, "\nvar libEntries = [", /\["([^"]+)", "([^"]+)"\]/g);
+	const rel = path.relative(root, bundle);
+	const unknown = table.filter((row) => !goTable.includes(row));
+	const lost = goTable.filter((row) => !table.includes(row));
+	if (unknown.length) fail(`${rel}: lib names tsgo does not have: ${unknown.join(", ")}`);
+	if (lost.length) fail(`${rel}: lacks tsgo's lib names: ${lost.join(", ")}`);
+	if (!unknown.length && !lost.length && table.join() !== goTable.join()) fail(`${rel}: lib names are not in tsgo's order`);
 }
 
 if (errors.length) {
@@ -173,4 +178,4 @@ if (errors.length) {
 	process.exit(1);
 }
 
-console.log("check:lib-sync ok (overlay↔submodule both dirs, lib shims, lib/typescript.js, lib/_tsc.js, bundled libs, no staged)");
+console.log("check:lib-sync ok (overlay↔submodule both dirs, lib shims, lib/typescript.js, lib/_tsc.js, no staged); lib files " + bundledNames.length + ", lib names " + goTable.length + ", both tsgo's");
