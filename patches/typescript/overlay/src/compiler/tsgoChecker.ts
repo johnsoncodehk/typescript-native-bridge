@@ -5416,7 +5416,13 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     patchFlagsGetter();
 }
 
-/** RemoteNode/RemoteSourceFile expose forEachChild but not getChildren; LS token walks need both. */
+/** Stock token walks (getTokenAtPosition, getTouchingPropertyName ← FAR keyword
+ * references, formatting) read getChildren/getFirstToken/getLastToken. The
+ * client's own versions synthesize tokens and syntax lists with tsgo's kinds
+ * and test `kind` — fork-remapped on RemoteNode — against tsgo's SyntaxKind,
+ * so stock saw mislabeled children (an interface's member list as a JSDoc
+ * tag) and missed every keyword inside a member's JSDoc. installRemoteNodeTraversalHooks
+ * replaces them with walks over fork kinds. */
 // jsDoc memo per RemoteNode instance (immutable per blob generation). The
 // vendored getter walks the node's whole child chain — JSDoc is encoded
 // trailing by the Go encoder — so repeat token walks re-scanned it per call.
@@ -5457,71 +5463,63 @@ function installRemoteNodeTraversalHooks(): void {
             },
         });
     }
-    if (typeof RemoteNode.prototype.getChildren !== "function") {
-        RemoteNode.prototype.getChildren = function (this: any, _sourceFile?: any) {
-            // Token walks (getTokenAtPosition ← FAR keyword references) descend
-            // from the SourceFile root per candidate, re-walking the same upper
-            // nodes thousands of times per file; memoize per RemoteNode instance
-            // (immutable per blob generation).
-            if (this.__tnbChildrenMemo) return this.__tnbChildrenMemo;
-            // Stock getChildren includes jsDoc children (forEachChild does
-            // not) — FAR follows {@link} references inside JSDoc comments
-            // (sim-nav lib.es2015.iterable {@link Iterator} cluster, #6).
-            const jd = tnbJsDocOf(this);
-            const children: any[] = jd ? [...jd] : [];
-            const jsDocCount = children.length;
-            // RemoteNode.forEachChild stops when the visitor returns truthy;
-            // Array.push does, so token walks must not return push's length.
-            this.forEachChild((child: any) => { children.push(child); });
-            // Stock children include the leading operator keyword token of
-            // TypeQuery (`typeof x`)/TypeOperator (`keyof T`)/InferType
-            // (`infer U`); tsgo encodes the operator as a scalar (or implies
-            // it from the node kind) and emits no child token, so token
-            // walks (getTokenAtPosition ← FAR keyword references) can never
-            // land on the keyword and typeof refs vanish from lib files
-            // (sim-nav typeof-keyword cluster, issue #6). Synthesize it.
-            // Position order is jsDoc < keyword < real children; the
-            // token's pos is the parent's (first-child convention), so it
-            // must sit after jsDoc to keep child ends ascending for
-            // getTokenAtPosition's binary search.
-            const kwKind = tnbLeadingOperatorKeywordKind(this);
-            if (kwKind !== undefined) {
-                const token = tnbSynthesizeKeywordToken(this, kwKind);
-                if (token) children.splice(jsDocCount, 0, token);
+    defineProtoMethod(RemoteNode.prototype, "getChildren", function (this: any, _sourceFile?: any) {
+        // Token walks (getTokenAtPosition ← FAR keyword references) descend
+        // from the SourceFile root per candidate, re-walking the same upper
+        // nodes thousands of times per file; memoize per RemoteNode instance
+        // (immutable per blob generation).
+        if (this.__tnbChildrenMemo) return this.__tnbChildrenMemo;
+        // Stock getChildren includes jsDoc children (forEachChild does
+        // not) — FAR follows {@link} references inside JSDoc comments
+        // (sim-nav lib.es2015.iterable {@link Iterator} cluster, #6).
+        const jd = tnbJsDocOf(this);
+        const children: any[] = jd ? [...jd] : [];
+        const jsDocCount = children.length;
+        // RemoteNode.forEachChild stops when the visitor returns truthy;
+        // Array.push does, so token walks must not return push's length.
+        this.forEachChild((child: any) => { children.push(child); });
+        // Stock children include the leading operator keyword token of
+        // TypeQuery (`typeof x`)/TypeOperator (`keyof T`)/InferType
+        // (`infer U`); tsgo encodes the operator as a scalar (or implies
+        // it from the node kind) and emits no child token, so token
+        // walks (getTokenAtPosition ← FAR keyword references) can never
+        // land on the keyword and typeof refs vanish from lib files
+        // (sim-nav typeof-keyword cluster, issue #6). Synthesize it.
+        // Position order is jsDoc < keyword < real children; the
+        // token's pos is the parent's (first-child convention), so it
+        // must sit after jsDoc to keep child ends ascending for
+        // getTokenAtPosition's binary search.
+        const kwKind = tnbLeadingOperatorKeywordKind(this);
+        if (kwKind !== undefined) {
+            const token = tnbSynthesizeKeywordToken(this, kwKind);
+            if (token) children.splice(jsDocCount, 0, token);
+        }
+        this.__tnbChildrenMemo = children;
+        return children;
+    });
+    defineProtoMethod(RemoteNode.prototype, "getFirstToken", function (this: any, sourceFile?: any) {
+        const children = this.getChildren(sourceFile);
+        if (!children.length) return undefined;
+        for (const child of children) {
+            if (child.kind < SyntaxKind.FirstJSDocNode || child.kind > SyntaxKind.LastJSDocNode) {
+                return child.kind < SyntaxKind.FirstNode
+                    ? child
+                    : child.getFirstToken?.(sourceFile);
             }
-            this.__tnbChildrenMemo = children;
-            return children;
-        };
-    }
-    if (typeof RemoteNode.prototype.getFirstToken !== "function") {
-        RemoteNode.prototype.getFirstToken = function (this: any, sourceFile?: any) {
-            const children = this.getChildren(sourceFile);
-            if (!children.length) return undefined;
-            for (const child of children) {
-                if (child.kind < SyntaxKind.FirstJSDocNode || child.kind > SyntaxKind.LastJSDocNode) {
-                    return child.kind < SyntaxKind.FirstNode
-                        ? child
-                        : child.getFirstToken?.(sourceFile);
-                }
-            }
-            return undefined;
-        };
-    }
-    if (typeof RemoteNode.prototype.getLastToken !== "function") {
-        RemoteNode.prototype.getLastToken = function (this: any, sourceFile?: any) {
-            const children = this.getChildren(sourceFile);
-            const child = children[children.length - 1];
-            if (!child) return undefined;
-            return child.kind < SyntaxKind.FirstNode
-                ? child
-                : child.getLastToken?.(sourceFile);
-        };
-    }
-    if (typeof RemoteNode.prototype.getChildCount !== "function") {
-        RemoteNode.prototype.getChildCount = function (this: any, sourceFile?: any) {
-            return this.getChildren(sourceFile).length;
-        };
-    }
+        }
+        return undefined;
+    });
+    defineProtoMethod(RemoteNode.prototype, "getLastToken", function (this: any, sourceFile?: any) {
+        const children = this.getChildren(sourceFile);
+        const child = children[children.length - 1];
+        if (!child) return undefined;
+        return child.kind < SyntaxKind.FirstNode
+            ? child
+            : child.getLastToken?.(sourceFile);
+    });
+    defineProtoMethod(RemoteNode.prototype, "getChildCount", function (this: any, sourceFile?: any) {
+        return this.getChildren(sourceFile).length;
+    });
     // RemoteNode.getStart delegates to the vendored getTokenPosOfNode,
     // which classifies `node.kind` against TSGO SyntaxKind — but `kind`
     // is the fork-remapped getter (patchRemoteNodeKinds), and fork
