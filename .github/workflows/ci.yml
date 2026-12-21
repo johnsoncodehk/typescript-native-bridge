@@ -314,17 +314,11 @@ jobs:
           fail-on-cache-miss: true
 
       # The cached node_modules links the store entry to $GITHUB_WORKSPACE.
-      # Users have the package itself there, and code that recognizes
-      # TypeScript by its /node_modules/ path (volar's
-      # typescript-services-types lint rule) only does so then: put the
-      # commit under test in the store entry, as an install does.
+      # Users have the package itself there: put the commit under test in the
+      # store entry, as an install does.
       - name: Test volar
         run: |
-          for d in "$RUNNER_TEMP"/volar/node_modules/.pnpm/typescript-native-bridge@*/node_modules/typescript-native-bridge; do
-            rm "$d"
-            mkdir "$d"
-            cp -R package.json bin lib vendor native "$d/"
-          done
+          tools/place-in-volar.sh "$RUNNER_TEMP/volar"
           cd "$RUNNER_TEMP/volar"
           npm test
 

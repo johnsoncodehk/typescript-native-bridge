@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "23 3 * * *" # UTC, off-peak
   workflow_dispatch:
+    inputs:
+      vscode-tsdk:
+        description: "vscode job: the TypeScript set as the editor's typescript.tsdk. bundled is VS Code's own; the proof step must then fail."
+        type: choice
+        options: [tnb, bundled]
+        default: tnb
 
 permissions:
   contents: read
@@ -137,6 +143,110 @@ jobs:
           # lib/.gitattributes is hidden; v4.4+ skips hidden files by default.
           include-hidden-files: true
           retention-days: 1
+
+  # language-tools' own E2E (extensions/vscode/e2e: a real VS Code, three
+  # launches), run with the commit under test as the editor's TypeScript. A
+  # release goes to npm latest and nothing else starts an editor. The test
+  # files, VS Code version and launch arguments are language-tools' (e2e.yml at
+  # VOLAR_SHA); only the tsdk setting and the proof are ours.
+  vscode:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      VSCODE_VERSION: 1.149.0
+      VSCODE_ARGS: --no-sandbox --disable-gpu-sandbox --disable-updates --skip-welcome --skip-release-notes
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Download built outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: built-outputs
+          path: .
+
+      - name: Restore volar (cache)
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ runner.temp }}/volar
+            ${{ runner.temp }}/volar-stock
+          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-nightly-v3
+          fail-on-cache-miss: true
+
+      - name: Put the commit under test in volar's node_modules
+        run: tools/place-in-volar.sh "$RUNNER_TEMP/volar"
+
+      - name: Build the extension
+        run: |
+          # corepack picks pnpm by the packageManager of the directory it runs in
+          cd "$RUNNER_TEMP/volar/extensions/vscode"
+          corepack enable
+          pnpm run vscode:prepublish
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
+
+      - name: Download VS Code ${{ env.VSCODE_VERSION }}
+        run: |
+          mkdir "$RUNNER_TEMP/vscode"
+          curl -fsSL "https://update.code.visualstudio.com/$VSCODE_VERSION/linux-x64/stable" \
+            | tar -xz -C "$RUNNER_TEMP/vscode" --strip-components=1
+          du -sh "$RUNNER_TEMP/vscode"
+          # The editor's TypeScript: the one in volar's node_modules, which is
+          # the commit under test. The trusted launches below fail unless every
+          # tsserver VS Code starts runs it (tools/vscode-e2e-proof.mjs); the
+          # Vue language server is only reported, it runs VS Code's bundled one.
+          tsdk="$RUNNER_TEMP/volar/node_modules/typescript/lib"
+          if [ "${{ inputs.vscode-tsdk }}" = bundled ]; then
+            tsdk_set="$RUNNER_TEMP/vscode/resources/app/extensions/node_modules/typescript/lib"
+          else
+            tsdk_set="$tsdk"
+          fi
+          echo "TSDK=$tsdk" >> "$GITHUB_ENV"
+          cat "$tsdk/../package.json" | node -p 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); `under test: ${p.name}@${p.version}`'
+          for profile in trusted restricted typescript-open; do
+            mkdir -p "$RUNNER_TEMP/$profile/User"
+            node -e 'console.log(JSON.stringify({ "security.workspace.trust.startupPrompt": "never", "typescript.tsdk": process.argv[1] }))' "$tsdk_set" > "$RUNNER_TEMP/$profile/User/settings.json"
+          done
+
+      - name: Trusted workspace
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}/volar/extensions/vscode
+        run: >-
+          node "$GITHUB_WORKSPACE/tools/vscode-e2e-proof.mjs" "$TSDK" require --
+          xvfb-run -a "$RUNNER_TEMP/vscode/code" $VSCODE_ARGS --disable-workspace-trust
+          --user-data-dir="$RUNNER_TEMP/trusted" --extensions-dir="$RUNNER_TEMP/trusted/extensions"
+          --extensionDevelopmentPath="$PWD" --extensionTestsPath="$PWD/e2e/trusted.js" "$PWD/e2e/workspace"
+
+      - name: Restricted Mode
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}/volar/extensions/vscode
+        run: >-
+          node "$GITHUB_WORKSPACE/tools/vscode-e2e-proof.mjs" "$TSDK" observe --
+          xvfb-run -a "$RUNNER_TEMP/vscode/code" $VSCODE_ARGS
+          --user-data-dir="$RUNNER_TEMP/restricted" --extensions-dir="$RUNNER_TEMP/restricted/extensions"
+          --extensionDevelopmentPath="$PWD" --extensionTestsPath="$PWD/e2e/restricted.js" "$PWD/e2e/workspace"
+
+      - name: TypeScript file open at startup
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}/volar/extensions/vscode
+        run: >-
+          node "$GITHUB_WORKSPACE/tools/vscode-e2e-proof.mjs" "$TSDK" require --
+          xvfb-run -a "$RUNNER_TEMP/vscode/code" $VSCODE_ARGS --disable-workspace-trust
+          --user-data-dir="$RUNNER_TEMP/typescript-open" --extensions-dir="$RUNNER_TEMP/typescript-open/extensions"
+          --extensionDevelopmentPath="$PWD" --extensionTestsPath="$PWD/e2e/typescript-open.js" "$PWD/e2e/workspace" "$PWD/e2e/workspace/other.ts"
+
+      - name: Cleanup harness processes
+        if: always()
+        run: node tools/kill-leaked-harness.mjs || true
 
   pristine-attribution:
     runs-on: ubuntu-latest
