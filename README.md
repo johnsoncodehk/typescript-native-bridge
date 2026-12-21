@@ -273,6 +273,7 @@ the two (not a TNB change; the check expects exactly this difference):
 | TypeScript 7 behavior | Stock 6.0.3 | Shown on `typescript@7.1.2` |
 |---|---|---|
 | `ts7-deprecated-default-export` — the auto-import completion of a `@deprecated` `export default <expression>` is marked deprecated (modifier `deprecated`, struck through in editors) and keeps the auto-import sort text `16` | No `deprecated` modifier, and sort text `z16`: listed last, not struck through | `tsc --lsp --stdio`: the completion item has `tags: [1]` (deprecated) and `sortText: "16"` |
+| `ts7-heritage-qualifier-type` — `getTypeAtLocation` on the namespace part of a heritage type (`A` in `implements A.B`, or in an interface's `extends A.B`) answers `any`, as in any other type reference | `typeof A` | the `typescript/sync` API: `checker.getTypeAtLocation` on the same node answers `any` |
 
 Anything else that looks like a difference from stock 6.0.3 but isn't listed here is
 tsgo's own behavior, not TNB's. Found an actual TNB-only divergence? File an

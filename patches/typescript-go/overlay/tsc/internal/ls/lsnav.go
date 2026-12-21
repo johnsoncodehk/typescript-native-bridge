@@ -716,7 +716,11 @@ func (l *LanguageService) definitionInfoForFAR(ctx context.Context, c *checker.C
 		fileName := ref.reference.FileName
 		return &DefinitionInfoPayload{
 			DocumentSpanPayload: DocumentSpanPayload{
-				FileName: ref.file.FileName(),
+				// The comment is in the file the request is about. The
+				// engine leaves ref.file unset, and has no references for
+				// this definition either (getReferencesForNonModule is not
+				// implemented there), so the answer is the definition alone.
+				FileName: ast.GetSourceFileOfNode(originalNode).FileName(),
 				TextSpan: core.NewTextRange(ref.reference.Pos(), ref.reference.End()),
 			},
 			Kind:            "string",

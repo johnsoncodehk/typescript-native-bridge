@@ -4,7 +4,7 @@
  * tsserver — a plain createLanguageService host and createProgram — answer
  * the locations stock answers.
  *
- * Three bridge causes made them undefined or incomplete:
+ * Four bridge causes made them undefined or incomplete:
  *   1. the remap of a symbol's declarations onto the program's host-parsed
  *      SourceFiles ran only for a program with overlays or a tsserver
  *      projectService, so declarations stayed in tsgo RemoteSourceFiles and
@@ -18,6 +18,10 @@
  *      createProgram after a language service, a language service rebuilt
  *      for a version bump that changed no text) read declarations in the
  *      first program's SourceFiles.
+ *   4. those stubs said they end at 0, and a search of a whole file scans its
+ *      text from pos to end: every match in a file no request had served yet
+ *      was dropped. A search that serves the files on its way hides it, so
+ *      the sweeps below cannot see it (order `cold`).
  *
  * Per identifier of a two-file fixture, as sets of file + span (display
  * details are not compared), against stock in the same steps:
@@ -28,6 +32,9 @@
  *   - order `program-first`: the createProgram check, the sweep, the
  *     createProgram check again;
  *   - then a version bump that changes no text, and the sweep again.
+ *   - order `cold`: a new language service per position, so each search is
+ *     its first request and meets the other files unserved: references,
+ *     implementations and incoming calls.
  * Each order runs in a fresh process: the bridge's state is per process.
  * Default-library locations are compared as a count per library file: the
  * bridge ships tsgo's library files, whose text differs from stock's, so
@@ -128,6 +135,25 @@ function collect(tsPath, dir, order) {
 			visit(program.getSourceFile(fileName));
 		}
 	};
+	if (order === 'cold') {
+		// One position per kind of search: a keyword, members and
+		// functions used in the other file, an enum member.
+		const cold = [['main.ts', 'readonly name: string', 'string'], ['main.ts', 'run(x: number)', 'run'], ['main.ts', 'readonly name: string', 'name'], ['main.ts', 'function useShape', 'useShape'], ['other.ts', 'area() {', 'area'], ['other.ts', 'E.B', 'B']];
+		for (const [name, at, word] of cold) {
+			const fileName = path.join(dir, name);
+			const position = files[name].indexOf(at) + at.indexOf(word);
+			const first = ask => {
+				ls = ts.createLanguageService(host);
+				const answer = ask(ls);
+				ls.dispose();
+				return answer;
+			};
+			out[`refs cold ${name}:${word}`] = first(ls => inFixture(ls.getReferencesAtPosition(fileName, position)));
+			out[`impl cold ${name}:${word}`] = first(ls => inFixture(ls.getImplementationAtPosition(fileName, position)));
+			out[`calls cold ${name}:${word}`] = first(ls => inFixture(ls.provideCallHierarchyIncomingCalls(fileName, position).flatMap(c => c.fromSpans.map(textSpan => ({ fileName: c.from.file, textSpan })))));
+		}
+		return out;
+	}
 	if (order === 'ls-first') {
 		sweep('ls');
 		identity('after-ls');
@@ -156,7 +182,7 @@ const child = (tsPath, order) => JSON.parse(execFileSync(process.execPath, [impo
 const failures = [];
 let compared = 0;
 try {
-	for (const order of ['ls-first', 'program-first']) {
+	for (const order of ['ls-first', 'program-first', 'cold']) {
 		const tnb = child(tnbPath, order), stock = child(stockTsPath, order);
 		for (const key of Object.keys(stock)) {
 			compared++;
@@ -171,5 +197,5 @@ if (failures.length) {
 	console.log(`FAIL: ${failures.length} of ${compared} answers diverge from stock\n  ${failures.join('\n  ')}`);
 	process.exit(1);
 }
-console.log(`ok references and implementations outside tsserver: ${compared} answers stock-identical (language service and createProgram in both orders, same-text rebuild)`);
+console.log(`ok references and implementations outside tsserver: ${compared} answers stock-identical (language service and createProgram in both orders, same-text rebuild, first request of a service)`);
 process.exit(0);
