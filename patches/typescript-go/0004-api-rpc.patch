@@ -237,7 +237,7 @@ index 25439d5be1..4647b31a1d 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..6df820a9a9 100644
+index 04c8946d53..c08d12d788 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -324,7 +324,33 @@ index 04c8946d53..6df820a9a9 100644
  	return resp
  }
  
-@@ -592,6 +655,40 @@ type Session struct {
+@@ -352,14 +415,18 @@ func (sd *snapshotData) newTypeResponse(projectID project.Handle, t *checker.Typ
+ 		resp.NameType = sd.registerType(projectID, mapped.NameType())
+ 		resp.TemplateType = sd.registerType(projectID, mapped.TemplateType())
+ 	}
+-	if checker.IsTupleTypeTarget(t) {
+-		elementInfos := t.AsTupleType().ElementInfos()
+-		for i := range elementInfos {
+-			if declaration := elementInfos[i].LabeledDeclaration(); declaration != nil {
+-				if resp.LabeledElementDeclarations == nil {
+-					resp.LabeledElementDeclarations = make([]NodeHandle, len(elementInfos))
++	// Stock's TupleType.labeledElementDeclarations is one entry per element,
++	// undefined ("") at unlabeled positions, also when no element is labeled.
++	// Like the rest of the tuple data (newTypeResponse's mirror), it rides
++	// every tuple reference too, not only the target.
++	if resp.IsTupleType {
++		elementInfos := t.Target().AsTupleType().ElementInfos() // asguard:exempt IsTupleType: the target carries ObjectFlagsTuple, so its data is *TupleType
++		if len(elementInfos) > 0 {
++			resp.LabeledElementDeclarations = make([]NodeHandle, len(elementInfos))
++			for i := range elementInfos {
++				if declaration := elementInfos[i].LabeledDeclaration(); declaration != nil {
++					resp.LabeledElementDeclarations[i] = sd.nodeHandleFrom(declaration)
+ 				}
+-				resp.LabeledElementDeclarations[i] = sd.nodeHandleFrom(declaration)
+ 			}
+ 		}
+ 	}
+@@ -592,6 +659,40 @@ type Session struct {
  
  	languageServerUpdateMu sync.Mutex
  
@@ -365,7 +391,7 @@ index 04c8946d53..6df820a9a9 100644
  	buildOrchestrators map[BuildOrchestratorID]*build.Orchestrator
  	buildMu            sync.Mutex
  
-@@ -735,6 +832,7 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
+@@ -735,6 +836,7 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
  	sd.refCount--
  	if sd.refCount <= 0 {
  		delete(s.snapshots, handle)
@@ -373,7 +399,7 @@ index 04c8946d53..6df820a9a9 100644
  	} else {
  		sd = nil
  	}
-@@ -774,6 +872,9 @@ func (setup checkerSetup) newIndexInfoResponse(info *checker.IndexInfo) *IndexIn
+@@ -774,6 +876,9 @@ func (setup checkerSetup) newIndexInfoResponse(info *checker.IndexInfo) *IndexIn
  	}
  	if info.Declaration() != nil {
  		result.Declaration = setup.sd.nodeHandleFrom(info.Declaration())
@@ -383,7 +409,7 @@ index 04c8946d53..6df820a9a9 100644
  	}
  	return result
  }
-@@ -1317,7 +1418,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -1317,7 +1422,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  	case string(MethodFormatNodeForInsertion):
  		return s.handleFormatNodeForInsertion(ctx, parsed.(*FormatNodeForInsertionParams))
  	default:
@@ -392,7 +418,7 @@ index 04c8946d53..6df820a9a9 100644
  	}
  }
  
-@@ -1442,7 +1543,10 @@ func isSourceFileResponseMethod(method Method) bool {
+@@ -1442,7 +1547,10 @@ func isSourceFileResponseMethod(method Method) bool {
  		MethodSymbolToParameterDeclaration,
  		MethodTypeParameterToDeclaration,
  		MethodIndexInfoToIndexSignatureDeclaration,
@@ -404,7 +430,7 @@ index 04c8946d53..6df820a9a9 100644
  		return true
  	default:
  		return false
-@@ -1490,6 +1594,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
+@@ -1490,6 +1598,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
  	return &InitializeResponse{
  		CaseSensitivity:  s.caseSensitivity(),
  		CurrentDirectory: s.currentDirectory(),
@@ -412,7 +438,7 @@ index 04c8946d53..6df820a9a9 100644
  	}, nil
  }
  
-@@ -1764,6 +1869,7 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
+@@ -1764,6 +1873,7 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
  			apiRequest.EnsurePrograms.Add(program)
  		}
  	}
@@ -420,7 +446,7 @@ index 04c8946d53..6df820a9a9 100644
  	return apiRequest, nil
  }
  
-@@ -1892,6 +1998,7 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
+@@ -1892,6 +2002,7 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
  			openFiles:               *openState.openFiles.Clone(),
  			symbolRegistry:          make(map[SymbolID]*ast.Symbol),
  			symbolCanonicalProjects: make(map[SymbolID]project.Handle),
@@ -428,7 +454,7 @@ index 04c8946d53..6df820a9a9 100644
  			projectRegistries:       make(map[project.Handle]*projectRegistryData),
  		}
  		s.snapshots[handle] = sd
-@@ -1924,8 +2031,11 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
+@@ -1924,8 +2035,11 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
  	if err != nil {
  		return nil, err
  	}
@@ -441,7 +467,7 @@ index 04c8946d53..6df820a9a9 100644
  	if err != nil {
  		return nil, fmt.Errorf("%w: failed to update language server snapshot: %w", ErrClientError, err)
  	}
-@@ -1933,6 +2043,7 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
+@@ -1933,6 +2047,7 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
  	update.commit(s, snapshot)
  	response := s.createSnapshotResponse(snapshot, baseSnapshot, &changes.SnapshotRequestChangesParams)
  	s.registerSnapshot(snapshot, snapshotOpenState{openProjects: s.openProjects, openFiles: s.openFiles}, nil)
@@ -449,7 +475,7 @@ index 04c8946d53..6df820a9a9 100644
  	return response, nil
  }
  
-@@ -2601,12 +2712,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
+@@ -2601,12 +2716,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
  		return nil, nil
  	}
  
@@ -464,7 +490,7 @@ index 04c8946d53..6df820a9a9 100644
  
  	if s.useBinaryResponses {
  		return RawBinary(data), nil
-@@ -3300,7 +3410,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
+@@ -3300,7 +3414,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
  
  // @gen-proto-nullable
  func (s *Session) handleGetThisTypeOfType(ctx context.Context, params *GetTypePropertyParams) (*TypeResponse, error) {
@@ -475,7 +501,7 @@ index 04c8946d53..6df820a9a9 100644
  }
  
  // @gen-proto-nullable
-@@ -3443,7 +3555,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
+@@ -3443,7 +3559,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
  	userPreferences := workingSnapshot.UserPreferences()
  	if registry := workingSnapshot.AutoImportRegistry(); registry == nil ||
  		!registry.IsPreparedForImportingFile(sourceFile.FileName(), logicalProjectID, userPreferences) {
@@ -485,7 +511,7 @@ index 04c8946d53..6df820a9a9 100644
  		if s.projectSession != nil {
  			s.projectSession.TryAdoptSnapshotInBackground(workingSnapshot, preparedSnapshot)
  		}
-@@ -3819,7 +3932,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
+@@ -3819,7 +3936,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
  		return nil, nil
  	}
  
@@ -494,7 +520,7 @@ index 04c8946d53..6df820a9a9 100644
  	if t == nil {
  		return nil, nil
  	}
-@@ -5756,7 +5869,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5756,7 +5873,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  			var projectChanges ProjectFileChanges
  			core.DiffMaps(
  				oldFiles, newFiles,
@@ -505,7 +531,7 @@ index 04c8946d53..6df820a9a9 100644
  				func(path tspath.PathKey, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -5764,7 +5879,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5764,7 +5883,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
@@ -514,7 +540,7 @@ index 04c8946d53..6df820a9a9 100644
  				if changes.ChangedProjects == nil {
  					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
  				}
-@@ -5852,12 +5967,17 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
+@@ -5852,12 +5971,17 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
  // regardless of their ref counts.
  func (s *Session) Close() {
  	s.closeOnce.Do(func() {
@@ -532,7 +558,7 @@ index 04c8946d53..6df820a9a9 100644
  			snapshots = append(snapshots, sd.snapshot)
  		}
  		clear(s.snapshots)
-@@ -5993,8 +6113,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
+@@ -5993,8 +6117,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // @gen-proto-nullable
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -550,7 +576,7 @@ index 04c8946d53..6df820a9a9 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,7 +6173,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,7 +6177,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -558,7 +584,7 @@ index 04c8946d53..6df820a9a9 100644
  	sd, err := s.getSnapshotData(params.Snapshot)
  	if err != nil {
  		return nil, err
-@@ -6063,11 +6189,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
+@@ -6063,11 +6193,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
  	}
  
  	// Global diagnostics are accumulated lazily by the project's checker pool as
@@ -591,7 +617,7 @@ index 04c8946d53..6df820a9a9 100644
  
  	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
  		return d.File() == nil
-@@ -6174,10 +6316,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6174,10 +6320,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -610,7 +636,7 @@ index 04c8946d53..6df820a9a9 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6195,7 +6342,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6195,7 +6346,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -624,7 +650,7 @@ index 04c8946d53..6df820a9a9 100644
  		if s.projectSession != nil {
  			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, preparedSnapshot)
  		}
-@@ -6217,33 +6369,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6217,33 +6373,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil || result == nil {
  		return nil, err
  	}
