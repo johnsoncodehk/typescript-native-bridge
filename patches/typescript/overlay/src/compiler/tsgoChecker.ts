@@ -761,7 +761,6 @@ class SharedLightStub {
     readonly moduleAugmentations: readonly any[] = [];
     readonly commentDirectives: readonly any[] = [];
     readonly pos = 0;
-    readonly end = 0;
     readonly __tnbConfigFilePath: string;
     /** Builder meta consumed: version is the Go content hash (tnbSharedStubVersion). */
     readonly __tnbMetaEnabled: boolean;
@@ -822,6 +821,10 @@ class SharedLightStub {
     }
 
     get text(): string { return this.__tnbTextOf(); }
+    // A search of a whole file scans its text from pos to end
+    // (find-all-references' getPossibleSymbolReferencePositions), so an end
+    // that is not the text's own drops every match of an unopened file.
+    get end(): number { return this.__tnbTextOf().length; }
     // Volar's decorateProgram (vue-tsc) writes .text back onto program
     // source files (fillSourceFileText) — accept the write and drop the
     // stale lazily-computed line starts.
