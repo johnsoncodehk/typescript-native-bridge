@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  VOLAR_SHA: fc9b2d67cfb569d267d81061b643ee55d4b4c38e # vuejs/language-tools@master
+  VOLAR_SHA: db3e632871a84e934ed303ed9aa684332482f9d2 # vuejs/language-tools@master
   BASELINE: test/baselines/nav-results-8c26673-t1.json # sim-nav baseline gate (same as nightly)
 
 jobs:
