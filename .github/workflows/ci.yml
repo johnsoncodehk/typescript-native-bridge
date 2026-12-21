@@ -255,6 +255,9 @@ jobs:
         # equal stock's (overlay tsc/internal/ls/zz_quickinfo_display_test.go);
         # TestQuickInfoForAPIMatchesHover: its text equals tsgo's own hover
         # (truncation budget, no source comments; same file);
+        # TestFindReferencesForAPITripleSlash: references inside a triple-slash
+        # comment answer instead of ending the process (overlay
+        # tsc/internal/ls/zz_references_test.go).
         # TestSignatureHelpAndTypeQuickInfoStockDisplay: signature help's and the
         # quickinfo type path's parts too (zz_signaturehelp_display_test.go).
         # TestLookupLocationsKeepSpelling: on a case-insensitive file system
@@ -272,7 +275,7 @@ jobs:
         # (overlay tsc/internal/ls/autoimport/zz_markbuckets_dirty_test.go).
         run: |
           go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling)' ./internal/project/
-          go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
+          go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay|TestFindReferencesForAPITripleSlash)$' ./internal/ls/
           go test -count=1 -run '^TestMarkBucketsDirtyTwoFilesInOneUpdate$' ./internal/ls/autoimport/
           go test -count=1 ./internal/api/...
         working-directory: typescript-go/tsc
