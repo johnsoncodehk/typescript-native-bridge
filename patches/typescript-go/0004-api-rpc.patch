@@ -237,7 +237,7 @@ index 25439d5be1..4647b31a1d 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..9618230d91 100644
+index 04c8946d53..6df820a9a9 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -475,7 +475,17 @@ index 04c8946d53..9618230d91 100644
  }
  
  // @gen-proto-nullable
-@@ -3819,7 +3931,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
+@@ -3443,7 +3555,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
+ 	userPreferences := workingSnapshot.UserPreferences()
+ 	if registry := workingSnapshot.AutoImportRegistry(); registry == nil ||
+ 		!registry.IsPreparedForImportingFile(sourceFile.FileName(), logicalProjectID, userPreferences) {
+-		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImports(ctx, workingSnapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), nil)
++		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
++		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, workingSnapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), logicalProjectID, nil)
+ 		if s.projectSession != nil {
+ 			s.projectSession.TryAdoptSnapshotInBackground(workingSnapshot, preparedSnapshot)
+ 		}
+@@ -3819,7 +3932,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
  		return nil, nil
  	}
  
@@ -484,7 +494,7 @@ index 04c8946d53..9618230d91 100644
  	if t == nil {
  		return nil, nil
  	}
-@@ -5756,7 +5868,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5756,7 +5869,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  			var projectChanges ProjectFileChanges
  			core.DiffMaps(
  				oldFiles, newFiles,
@@ -495,7 +505,7 @@ index 04c8946d53..9618230d91 100644
  				func(path tspath.PathKey, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -5764,7 +5878,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5764,7 +5879,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
@@ -504,7 +514,7 @@ index 04c8946d53..9618230d91 100644
  				if changes.ChangedProjects == nil {
  					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
  				}
-@@ -5852,12 +5966,17 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
+@@ -5852,12 +5967,17 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
  // regardless of their ref counts.
  func (s *Session) Close() {
  	s.closeOnce.Do(func() {
@@ -522,7 +532,7 @@ index 04c8946d53..9618230d91 100644
  			snapshots = append(snapshots, sd.snapshot)
  		}
  		clear(s.snapshots)
-@@ -5993,8 +6112,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
+@@ -5993,8 +6113,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // @gen-proto-nullable
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -540,7 +550,7 @@ index 04c8946d53..9618230d91 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,7 +6172,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,7 +6173,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -548,7 +558,7 @@ index 04c8946d53..9618230d91 100644
  	sd, err := s.getSnapshotData(params.Snapshot)
  	if err != nil {
  		return nil, err
-@@ -6063,11 +6188,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
+@@ -6063,11 +6189,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
  	}
  
  	// Global diagnostics are accumulated lazily by the project's checker pool as
@@ -581,7 +591,7 @@ index 04c8946d53..9618230d91 100644
  
  	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
  		return d.File() == nil
-@@ -6174,10 +6315,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6174,10 +6316,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -600,7 +610,21 @@ index 04c8946d53..9618230d91 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6217,33 +6363,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6195,7 +6342,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+ 		if sourceFile == nil {
+ 			return nil, nil
+ 		}
+-		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImports(ctx, sd.snapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), nil)
++		requested, projErr := sd.getProject(params.Project)
++		if projErr != nil {
++			return nil, projErr
++		}
++		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
++		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, sd.snapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), requested.ID(), nil)
+ 		if s.projectSession != nil {
+ 			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, preparedSnapshot)
+ 		}
+@@ -6217,33 +6369,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil || result == nil {
  		return nil, err
  	}
@@ -636,6 +660,80 @@ index 04c8946d53..9618230d91 100644
  }
  
  // handleGetReferencedSymbolsForNode returns node handles for all references found at a node.
+diff --git a/tsc/internal/api/session_completion_test.go b/tsc/internal/api/session_completion_test.go
+index a2e5790772..230f10f14b 100644
+--- a/tsc/internal/api/session_completion_test.go
++++ b/tsc/internal/api/session_completion_test.go
+@@ -190,6 +190,69 @@ func TestCompletionRetriesWithAutoImports(t *testing.T) {
+ 	t.Fatal("expected auto-import completion for someValue")
+ }
+ 
++// A file in two projects: a request names the project that is not the file's
++// default, so the retry must prepare auto-imports for that project.
++// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
++func TestCompletionRetriesWithAutoImportsForRequestedProject(t *testing.T) {
++	t.Parallel()
++	if !bundled.Embedded {
++		t.Skip("bundled files are not embedded")
++	}
++
++	const fileName = "/home/projects/shared/index.ts"
++	const content = "someV"
++	const options = `"compilerOptions": { "module": "esnext", "target": "esnext" }`
++	projectSession, _ := projecttestutil.Setup(map[string]any{
++		"/home/projects/a/tsconfig.json":  `{ ` + options + `, "files": ["../shared/index.ts", "../shared/export.ts"] }`,
++		"/home/projects/b/tsconfig.json":  `{ ` + options + `, "files": ["../shared/index.ts", "../shared/export.ts"] }`,
++		"/home/projects/shared/export.ts": "export const someValue = 1;",
++		fileName:                          content,
++	})
++	defer projectSession.Close()
++	projectSession.Configure(lsutil.UserPreferences{
++		IncludeCompletionsForModuleExports:    core.TSTrue,
++		IncludeCompletionsForImportStatements: core.TSTrue,
++	})
++
++	session := NewLSPSession(projectSession, nil)
++	defer session.Close()
++
++	snapshotResp, err := session.handleCreateSnapshot(t.Context(), &CreateSnapshotParams{
++		SnapshotRequestChangesParams: SnapshotRequestChangesParams{
++			OpenProjects: []DocumentIdentifier{{FileName: "/home/projects/a/tsconfig.json"}, {FileName: "/home/projects/b/tsconfig.json"}},
++			OpenFiles:    []DocumentIdentifier{{FileName: fileName}},
++		},
++	})
++	assert.NilError(t, err)
++	defaultProj, err := session.handleGetDefaultProjectForFile(t.Context(), &GetDefaultProjectForFileParams{
++		Snapshot: snapshotResp.Snapshot,
++		File:     DocumentIdentifier{FileName: fileName},
++	})
++	assert.NilError(t, err)
++	var other *ProjectResponse
++	for _, p := range snapshotResp.Projects {
++		if p.ConfigFileName != nil && (defaultProj == nil || p.Handle != defaultProj.Handle) {
++			other = p
++		}
++	}
++	assert.Assert(t, other != nil, "expected a configured project other than the file's default")
++
++	completions, err := session.handleGetCompletionsAtPosition(t.Context(), &GetCompletionsAtPositionParams{
++		Snapshot: snapshotResp.Snapshot,
++		Project:  other.Handle,
++		File:     DocumentIdentifier{FileName: fileName},
++		Position: uint32(len(content)),
++	})
++	assert.NilError(t, err)
++	assert.Assert(t, completions != nil, "expected a completion list")
++	for _, entry := range completions.Entries {
++		if entry.Name == "someValue" {
++			return
++		}
++	}
++	t.Fatal("expected auto-import completion for someValue")
++}
++
+ func TestCompletionWithSymbolsRequiresPreparedAutoImports(t *testing.T) {
+ 	t.Parallel()
+ 	if !bundled.Embedded {
 diff --git a/tsc/internal/api/session_snapshot_filesystem_changes_test.go b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
 index 66796fe730..f43082cc9c 100644
 --- a/tsc/internal/api/session_snapshot_filesystem_changes_test.go

@@ -948,7 +948,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..086b11ec2b 100644
+index e51e9c79c8..8ce5f5ff63 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -989,7 +989,18 @@ index e51e9c79c8..086b11ec2b 100644
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
-@@ -476,7 +488,7 @@ func (s *Snapshot) Clone(
+@@ -397,6 +409,10 @@ type ResourceRequest struct {
+ 	ProjectTree *ProjectTreeRequest
+ 	// AutoImports is the document URI for which auto imports should be prepared.
+ 	AutoImports lsproto.DocumentUri
++	// AutoImportsProject is the project AutoImports is prepared for; empty
++	// means the document's default project.
++	// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
++	AutoImportsProject ID
+ }
+ 
+ type SnapshotChange struct {
+@@ -476,7 +492,7 @@ func (s *Snapshot) Clone(
  		}
  		switch change.reason {
  		case UpdateReasonDidOpenFile:
@@ -998,7 +1009,7 @@ index e51e9c79c8..086b11ec2b 100644
  		case UpdateReasonDidCloseFile:
  			logger.Logf("Reason: DidCloseFile - %v", change.fileChanges.Closed)
  		case UpdateReasonDidChangeCompilerOptionsForInferredProjects:
-@@ -520,6 +532,18 @@ func (s *Snapshot) Clone(
+@@ -520,6 +536,18 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
@@ -1017,7 +1028,7 @@ index e51e9c79c8..086b11ec2b 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,6 +571,7 @@ func (s *Snapshot) Clone(
+@@ -547,6 +575,7 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1025,7 +1036,7 @@ index e51e9c79c8..086b11ec2b 100644
  		store.parseCache,
  		store.contentMappedParseCache,
  		store.extendedConfigCache,
-@@ -618,8 +643,8 @@ func (s *Snapshot) Clone(
+@@ -618,8 +647,8 @@ func (s *Snapshot) Clone(
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
  	shouldCleanFileCache := change.cleanFileCache ||
@@ -1036,6 +1047,28 @@ index e51e9c79c8..086b11ec2b 100644
  		change.fileChanges.Closed.Len() > 0 ||
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanFileCache {
+@@ -660,9 +689,13 @@ func (s *Snapshot) Clone(
+ 	}
+ 	var prepareAutoImports tspath.PathKey
+ 	var prepareAutoImportsFileName tspath.RootedFilePath
++	var prepareAutoImportsProject autoimport.ProjectID
+ 	if change.ResourceRequest.AutoImports != "" {
+ 		prepareAutoImports = change.ResourceRequest.AutoImports.PathKey(s.CaseSensitivity())
+ 		prepareAutoImportsFileName = change.ResourceRequest.AutoImports.FileName()
++		if change.ResourceRequest.AutoImportsProject != "" {
++			prepareAutoImportsProject = change.ResourceRequest.AutoImportsProject
++		}
+ 	}
+ 	oldAutoImports := s.AutoImports
+ 	if oldAutoImports == nil {
+@@ -672,6 +705,7 @@ func (s *Snapshot) Clone(
+ 	autoImports, err := oldAutoImports.Clone(ctx, autoimport.RegistryChange{
+ 		RequestedFile:     prepareAutoImports,
+ 		RequestedFileName: prepareAutoImportsFileName,
++		RequestedProject:  prepareAutoImportsProject,
+ 		OpenFiles:         openFiles,
+ 		Changed:           change.fileChanges.Changed,
+ 		Created:           change.fileChanges.Created,
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
 index 6553749c90..7cc4e5de38 100644
 --- a/tsc/internal/project/snapshotfs.go
@@ -1100,7 +1133,7 @@ index 6553749c90..7cc4e5de38 100644
  	return exists
  }
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..309ace0813 100644
+index 7ca6e02444..0aa8512d0e 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -5,6 +5,7 @@ import (
@@ -1140,6 +1173,30 @@ index 7ca6e02444..309ace0813 100644
  }
  
  type SourceFileLease struct {
+@@ -141,6 +157,15 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
+ // CloneSnapshotWithAutoImports derives a snapshot with auto-import preparation without
+ // adopting the clone in the background.
+ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, logger logging.Logger) *Snapshot {
++	return s.CloneSnapshotWithAutoImportsForProject(ctx, baseSnapshot, uri, "", logger)
++}
++
++// CloneSnapshotWithAutoImportsForProject prepares uri's auto-imports for the
++// given project rather than the file's default project: an API request names
++// its project, and a registry prepared for another project leaves the request
++// unprepared (ErrNeedsAutoImports after the retry).
++// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
++func (s *SnapshotHost) CloneSnapshotWithAutoImportsForProject(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, project ID, logger logging.Logger) *Snapshot {
+ 	change := SnapshotChange{
+ 		reason:             UpdateReasonRequestedLanguageServiceWithAutoImports,
+ 		fs:                 baseSnapshot.fs.fs,
+@@ -148,6 +173,7 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
+ 		ResourceRequest:    baseSnapshot.resourceRequestForDocument(uri),
+ 	}
+ 	change.AutoImports = uri
++	change.AutoImportsProject = project
+ 	return baseSnapshot.Clone(ctx, change, baseSnapshot.overlays(), logger, nil)
+ }
+ 
 diff --git a/tsc/internal/tsoptions/parsedcommandline.go b/tsc/internal/tsoptions/parsedcommandline.go
 index 8a116bf3fc..f8c68feb84 100644
 --- a/tsc/internal/tsoptions/parsedcommandline.go
