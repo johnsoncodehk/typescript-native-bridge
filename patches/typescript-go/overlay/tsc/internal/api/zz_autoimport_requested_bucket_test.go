@@ -62,8 +62,8 @@ func TestRequestedProjectAutoImportsStayPreparedAcrossEdits(t *testing.T) {
 		}
 		assert.Assert(t, other != nil, "expected a configured project other than the file's default")
 
-		// From the third snapshot on (the second request's prepared snapshot
-		// adopted), the edit's snapshot is prepared without a retry.
+		// From the third snapshot on (built on the second request's adopted
+		// prepared snapshot), the edit's snapshot is prepared without a retry.
 		if round >= 2 {
 			sd, err := session.getSnapshotData(resp.Snapshot)
 			assert.NilError(t, err)
@@ -78,5 +78,8 @@ func TestRequestedProjectAutoImportsStayPreparedAcrossEdits(t *testing.T) {
 			found = found || entry.Name == "someValue"
 		}
 		assert.Assert(t, found, "round %d: expected the auto-import completion for someValue", round)
+		// The retry's prepared snapshot is adopted on the background queue; an
+		// edit that arrives first builds on the older snapshot either way.
+		projectSession.WaitForBackgroundTasks()
 	}
 }
