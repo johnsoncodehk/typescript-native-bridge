@@ -267,9 +267,13 @@ jobs:
         # host-fed file that exists on disk (Volar's virtual TS for a .vue
         # file) is placed in its configured project by the snapshot request
         # that feeds it. About a minute; no cgo.
+        # TestMarkBucketsDirtyTwoFilesInOneUpdate: two files changed in one
+        # update both reach the auto-import registry; upstream has no test of it
+        # (overlay tsc/internal/ls/autoimport/zz_markbuckets_dirty_test.go).
         run: |
           go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling)' ./internal/project/
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
+          go test -count=1 -run '^TestMarkBucketsDirtyTwoFilesInOneUpdate$' ./internal/ls/autoimport/
           go test -count=1 ./internal/api/...
         working-directory: typescript-go/tsc
 
