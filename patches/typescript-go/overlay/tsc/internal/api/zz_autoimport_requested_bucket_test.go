@@ -83,3 +83,46 @@ func TestRequestedProjectAutoImportsStayPreparedAcrossEdits(t *testing.T) {
 		projectSession.WaitForBackgroundTasks()
 	}
 }
+
+// The kept bucket serves every file of the project, but module specifiers are
+// cached per importing file, and only for open files and the requested one. A
+// completion in a second file, which is not open, must prepare that file too:
+// taken as prepared because the bucket was there, it crashed the server on the
+// missing cache.
+// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
+func TestKeptAutoImportBucketServesAnotherFile(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const configFileName = "/home/projects/p/tsconfig.json"
+	const first = "/home/projects/p/first.ts"
+	const second = "/home/projects/p/second.ts"
+	projectSession, _ := projecttestutil.Setup(map[string]any{
+		configFileName:               `{ "compilerOptions": { "module": "esnext", "target": "esnext" } }`,
+		"/home/projects/p/export.ts": "export const someValue = 1;",
+		first:                        "someV",
+		second:                       "someV",
+	})
+	defer projectSession.Close()
+	projectSession.Configure(lsutil.UserPreferences{IncludeCompletionsForModuleExports: core.TSTrue, IncludeCompletionsForImportStatements: core.TSTrue})
+	session := NewLSPSession(projectSession, nil)
+	defer session.Close()
+
+	for _, fileName := range []string{first, second} {
+		payload := `{"changes":{"openProjects":["` + configFileName + `"]}}`
+		parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(payload))
+		assert.NilError(t, err)
+		resp, err := session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
+		assert.NilError(t, err)
+		assert.Equal(t, len(resp.Projects), 1)
+		completions, err := session.handleGetCompletionsAtPosition(t.Context(), &GetCompletionsAtPositionParams{Snapshot: resp.Snapshot, Project: resp.Projects[0].Handle, File: DocumentIdentifier{FileName: fileName}, Position: uint32(len("someV"))})
+		assert.NilError(t, err)
+		found := false
+		for _, entry := range completions.Entries {
+			found = found || entry.Name == "someValue"
+		}
+		assert.Assert(t, found, "%s: expected the auto-import completion for someValue", fileName)
+		projectSession.WaitForBackgroundTasks()
+	}
+}
