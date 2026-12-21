@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * updateSnapshot with prefetchDiagnostics must not panic when the session's
+ * A language-server snapshot request with prefetchDiagnostics must not panic when the session's
  * project collection also holds a non-configured (inferred) project.
  *
  * Pre-fix (CI win32 leg, volar #component-meta run): handleUpdateSnapshot's
@@ -48,13 +48,12 @@ call('initialize', null);
 
 // The panic path: prefetch over a collection that already holds the inferred
 // project. Pre-fix the Go runtime panics here and the process never returns.
-call('updateSnapshot', {
-	openProjects: [path.join(dir, 'a', 'tsconfig.json')],
-	openFiles: [path.join(dir, 'orphan.ts')],
+call('getCurrentLanguageServerSnapshot', {
+	changes: { openProjects: [path.join(dir, 'a', 'tsconfig.json')], openFiles: [path.join(dir, 'orphan.ts')] },
 	prefetchDiagnostics: true,
 });
-call('updateSnapshot', {
-	openProjects: [path.join(dir, 'a', 'tsconfig.json'), path.join(dir, 'b', 'tsconfig.json')],
+call('getCurrentLanguageServerSnapshot', {
+	changes: { openProjects: [path.join(dir, 'a', 'tsconfig.json'), path.join(dir, 'b', 'tsconfig.json')] },
 	prefetchDiagnostics: true,
 });
 console.log('ok prefetchDiagnostics skips non-configured (inferred) projects');

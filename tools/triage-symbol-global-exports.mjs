@@ -37,6 +37,8 @@ const require2 = createRequire(import.meta.url);
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const stockTsserver = process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/lib/tsserver.js';
 const tsb = require2(path.join(repoRoot, 'lib', 'typescript.js')); // TNB
+// The TypeScript 7 client's Symbol class — the module instance the adapter loads.
+const { Symbol: BridgeSymbol } = require2(path.join(repoRoot, 'vendor', 'native-preview', 'dist', 'api', 'sync', 'api.js'));
 const tss = require2(path.join(path.dirname(stockTsserver), 'typescript.js')); // stock 6.0.3
 
 // ── Fixture ───────────────────────────────────────────────────────────────
@@ -109,7 +111,7 @@ watch.close?.();
 if (!tnbSym || typeof tnbSym.getName !== 'function') {
     failures.push('TNB: no module symbol for the fixture file (getModuleSymbolForSourceFile resolved nothing)');
 }
-else if (typeof tnbSym.id !== 'number' || !tnbSym.objectRegistry) {
+else if (typeof tnbSym.id !== 'number' || !(tnbSym instanceof BridgeSymbol)) {
     // Guard: a host-binder symbol would carry globalExports from the stock
     // binder and pass trivially — the witness must exercise the bridge path.
     failures.push('TNB: module symbol is not a bridge registry Symbol — the fixture did not cross the bridge');

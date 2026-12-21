@@ -1,17 +1,17 @@
-diff --git a/internal/bundled/noembed.go b/internal/bundled/noembed.go
-index 39b204b450..5f0052499f 100644
---- a/internal/bundled/noembed.go
-+++ b/internal/bundled/noembed.go
-@@ -6,6 +6,7 @@ import (
+diff --git a/tsc/internal/bundled/noembed.go b/tsc/internal/bundled/noembed.go
+index 4f055a9662..fcab39d9b5 100644
+--- a/tsc/internal/bundled/noembed.go
++++ b/tsc/internal/bundled/noembed.go
+@@ -5,6 +5,7 @@ package bundled
+ import (
  	"fmt"
- 	"os"
  	"sync"
 +	"sync/atomic"
  	"testing"
  
- 	"github.com/microsoft/typescript-go/internal/tspath"
-@@ -29,19 +30,65 @@ var executableDir = sync.OnceValue(func() string {
- 	return tspath.GetDirectoryPath(exe)
+ 	"github.com/microsoft/TypeScript/tsc/internal/osutil"
+@@ -28,19 +29,68 @@ var executableDir = sync.OnceValue(func() tspath.RootedDirectoryPath {
+ 	return realExe.Directory()
  })
  
 -var libPath = sync.OnceValue(func() string {
@@ -34,11 +34,12 @@ index 39b204b450..5f0052499f 100644
 +// one directory converge instead of false-conflicting (CI symlinks lib/
 +// into isolated tools copies).
 +func SetLibPath(dir string) error {
-+	dir = osvfs.FS().Realpath(tspath.NormalizeSlashes(dir))
-+	libdts := tspath.CombinePaths(dir, "lib.d.ts")
-+	if info := osvfs.FS().Stat(libdts); info == nil {
-+		return fmt.Errorf("bundled: %v does not contain lib.d.ts (missing %v)", dir, libdts)
++	real := tspath.RootedDirectoryPathFromPath(osvfs.FS().Realpath(tspath.RootedDirectoryPathFromAbsolute(dir).AsPath()))
++	libdts := real.ResolveFile("lib.d.ts")
++	if info := osvfs.FS().Stat(libdts.AsPath()); info == nil {
++		return fmt.Errorf("bundled: %v does not contain lib.d.ts (missing %v)", real, libdts)
 +	}
++	dir = real.AsString()
 +	libPathState.mu.Lock()
 +	defer libPathState.mu.Unlock()
 +	if libPathState.explicit != "" && libPathState.explicit != dir {
@@ -65,17 +66,19 @@ index 39b204b450..5f0052499f 100644
 +	if resolved, _ := libPathResolved.Load().(string); resolved != "" {
 +		return resolved
 +	}
-+	dir := libPathState.explicit
-+	if dir == "" {
++	var dir tspath.RootedDirectoryPath
++	if libPathState.explicit != "" {
++		dir = tspath.RootedDirectoryPathFromNormalized(libPathState.explicit)
++	} else {
 +		dir = executableDir()
 +	}
- 	libdts := tspath.CombinePaths(dir, "lib.d.ts")
- 	if info := osvfs.FS().Stat(libdts); info == nil {
+ 	libdts := dir.ResolveFile("lib.d.ts")
+ 	if info := osvfs.FS().Stat(libdts.AsPath()); info == nil {
  		panic(fmt.Sprintf("bundled: %v does not exist; this executable may be misplaced", libdts))
  	}
 -
-+	libPathResolved.Store(dir)
- 	return dir
++	libPathResolved.Store(dir.AsString())
+ 	return dir.AsString()
 -})
 +}
  

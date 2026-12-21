@@ -6,8 +6,8 @@
 // v5 classification: candidate SET semantics (name/kind/kindModifiers
 // membership) is bridge-contract surface and stays stock-gated; sortText is
 // ordering/display behavior (pristine tsgo reference) — currently identical,
-// so it stays in the compare key; if it ever diffs alone, split it out and
-// register a KNOWN entry instead of failing the set comparison.
+// so it stays in the compare key. A difference that is TypeScript 7's own is a
+// KNOWN entry naming its README row; an entry that no longer shows fails.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveVolarRoot } from './volar-root.mjs';
@@ -24,12 +24,16 @@ const projectRootTs = path.join(testWorkspacePath, 'tsconfigProject');
 
 const OUT = process.env.BASELINE_OUT || '';
 const COMPARE = process.env.COMPARE_BASELINE || '';
-const ALLOWLIST = new Set(
-	(process.env.PARITY_ALLOWLIST || '')
-		.split(',')
-		.map(s => s.trim())
-		.filter(Boolean),
-);
+// Expected differences, each with the README row (tools/check-readme-ledger.mjs
+// holds the two together) that states TypeScript 7's behavior.
+const KNOWN = [
+	{
+		site: 'vue-script-global',
+		ledger: 'Ledger(ts7-deprecated-default-export)',
+		tnb: { name: 'componentTs', kind: 'property', kindModifiers: 'deprecated,export', sortText: '16' },
+		stock: { name: 'componentTs', kind: 'property', kindModifiers: 'export', sortText: 'z16' },
+	},
+];
 
 const harnessArgsVue = [
 	'--disableAutomaticTypingAcquisition',
@@ -127,7 +131,7 @@ const sites = [
 	},
 ];
 
-const report = { sites: [], ok: true, allowlist: [...ALLOWLIST] };
+const report = { sites: [], ok: true };
 
 for (const site of sites) {
 	const tnb = await completionAt(
@@ -153,9 +157,13 @@ for (const site of sites) {
 	const tnbKeys = tnb.entries.map(entryKey);
 	const stockKeys = stock.entries.map(entryKey);
 	const { onlyA: onlyTnb, onlyB: onlyStock } = setDiff(tnbKeys, stockKeys);
-	const filteredTnb = onlyTnb.filter(k => !ALLOWLIST.has(`${site.id}|${k}`) && !ALLOWLIST.has(k));
-	const filteredStock = onlyStock.filter(k => !ALLOWLIST.has(`${site.id}|${k}`) && !ALLOWLIST.has(k));
-	const match = filteredTnb.length === 0 && filteredStock.length === 0;
+	const known = KNOWN.filter(k => k.site === site.id);
+	const stale = known.filter(k => !onlyTnb.includes(entryKey(k.tnb)) || !onlyStock.includes(entryKey(k.stock)));
+	const knownTnb = new Set(known.map(k => entryKey(k.tnb)));
+	const knownStock = new Set(known.map(k => entryKey(k.stock)));
+	const filteredTnb = onlyTnb.filter(k => !knownTnb.has(k));
+	const filteredStock = onlyStock.filter(k => !knownStock.has(k));
+	const match = filteredTnb.length === 0 && filteredStock.length === 0 && stale.length === 0;
 	if (!match) report.ok = false;
 	const siteReport = {
 		id: site.id,
@@ -173,6 +181,7 @@ for (const site of sites) {
 		`\n=== ${site.id}: ${match ? 'MATCH' : 'DIFF'} tnb=${tnb.entries.length} stock=${stock.entries.length} `
 		+ `onlyTnb=${onlyTnb.length} onlyStock=${onlyStock.length} ===`,
 	);
+	for (const k of known) console.log(`  ${stale.includes(k) ? 'STALE — remove the KNOWN entry and its README row' : 'known'}: ${k.ledger} ${k.tnb.name}`);
 	if (!match) {
 		for (const k of filteredTnb.slice(0, 15)) console.log(`  onlyTNB: ${k.replace(/\x1f/g, ' | ')}`);
 		for (const k of filteredStock.slice(0, 15)) console.log(`  onlySTOCK: ${k.replace(/\x1f/g, ' | ')}`);

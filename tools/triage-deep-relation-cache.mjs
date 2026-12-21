@@ -5,9 +5,9 @@
  * a 40-deep interface chain (A_i.next?: A_{i+1}[]) was never cut as deeply
  * nested; the comparison ran into the stack-depth limit, reported TS2321, and
  * cached its failed sub-relations — a later, unrelated assignment inside the
- * same chain then failed with TS2322. Stock 6.0.3 and tsgo main (after
- * typescript-go#4913, carried here as the tsgo-relater-recursion-identity
- * stopgap) report nothing. Both assignment orders run, since the cache
+ * same chain then failed with TS2322. Stock 6.0.3 and TypeScript 7.1
+ * (typescript-go#4913, carried as a stopgap until the 7.1.2 base) report
+ * nothing. Both assignment orders run, since the cache
  * poisoning is order-dependent.
  *
  * The chain cases run through stock tsc and the fork's tsc; stock must exit

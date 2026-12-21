@@ -21,6 +21,11 @@ rm -rf "$dir"
 mkdir -p "$dir"
 cp -R "$repo/tools" "$dir/tools"
 for p in vendor lib native README.md patches bin; do ln -sfn "$repo/$p" "$dir/$p"; done
+# Stock comparisons run stock over TNB's lib files (stock-with-tnb-libs.mjs).
+if [[ -n "${STOCK_TSSERVER_PATH:-}" ]]; then
+	STOCK_TSSERVER_PATH=$(node "$repo/tools/stock-with-tnb-libs.mjs" "$STOCK_TSSERVER_PATH") || exit 1
+	export STOCK_TSSERVER_PATH
+fi
 rc=0
 {
 	failed=()

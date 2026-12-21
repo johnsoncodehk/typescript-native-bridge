@@ -1,11 +1,12 @@
 // NAPI transport to the in-process tsgo session: the JSON and V8-arena
-// clients, the decoded-source-file cache and RPC accounting. It knows the
+// clients and RPC accounting. It knows the
 // wire, not what the payloads mean — that is the checker adapter
 // (tsgoChecker.ts).
 
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 
-import { isBundledLibPath, isHostLibFile } from "./tsgoLibPaths.js";
+import type { APIMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
+import type { SourceFileResponseMethod } from "../../../vendor/native-preview/dist/api/proto.js";
 import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 
 // ── RPC / invalidation trace (default OFF; TNB_TRACE_RPC=1) ──
@@ -123,16 +124,16 @@ export class BridgeClient {
     private handleBigInt: bigint;
     private arena: ArenaClient | undefined;
 
-    constructor(cwd: string, useCaseSensitiveFileNames: boolean, private readonly fns: any) {
+    constructor(cwd: string, useCaseSensitiveFileNames: boolean, private readonly fns: any, private readonly unpackSourceFileDescriptor: (packed: string) => any) {
         this.handle = this.fns.BridgeNewSession(cwd, useCaseSensitiveFileNames);
         this.handleBigInt = BigInt(this.handle);
     }
 
-    apiRequest(method: string, params: any): any {
+    apiRequest<K extends keyof APIMethodInfo>(method: K, params?: APIMethodInfo[K]["params"]): APIMethodInfo[K]["result"] {
         // Arena-capable hot query classes ride the binary transport (part 3);
         // everything else keeps the JSON path.
         if (ARENA_METHODS.has(method)) {
-            this.arena ??= new ArenaClient(this.handle, this.fns);
+            this.arena ??= new ArenaClient(this.handle, this.fns, this.unpackSourceFileDescriptor);
             return this.arena.apiRequest(method, params);
         }
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
@@ -148,7 +149,7 @@ export class BridgeClient {
         return result;
     }
 
-    apiRequestBinary(method: string, params: any): Uint8Array | undefined {
+    apiRequestBinary<K extends SourceFileResponseMethod>(method: K, params?: APIMethodInfo[K]["params"]): Uint8Array | undefined {
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
         noteRpc(method);
         const paramsJson = params == null ? null : JSON.stringify(params);
@@ -193,7 +194,7 @@ const ARENA_KIND_NULL = 0;
 const ARENA_KIND_RECORD = 1;
 const ARENA_KIND_ERROR = 4;
 
-type ArenaMethodKind = "node" | "type" | "typeKind" | "typeStr" | "symbol" | "symbolNode" | "filePos" | "filePosHover" | "signature" | "contextual" | "contextualArg" | "intrinsic" | "typeName" | "literalStr" | "literalNum" | "symbolChain" | "twoHandles" | "thisAt" | "symbolArray" | "completions" | "filePosReason" | "filePosRename";
+type ArenaMethodKind = "node" | "type" | "typeKind" | "typeStr" | "symbol" | "symbolNode" | "filePos" | "filePosHover" | "signature" | "signatureExpand" | "contextual" | "contextualArg" | "intrinsic" | "typeName" | "literalStr" | "literalBigInt" | "literalNum" | "symbolChain" | "twoHandles" | "thisAt" | "symbolArray" | "completions" | "filePosReason" | "filePosRename";
 type ArenaResultKind = "type" | "types" | "symbol" | "symbols" | "signature" | "signatures" | "string" | "bool" | "quickinfo" | "referencedSymbols" | "definitionAndBoundSpan" | "jsdocTags" | "expandedParams" | "ambientModules" | "completionInfo" | "signatureHelpItems" | "renameInfo" | "renameLocations";
 // Method → [request shape, result shape] (must mirror arena_dispatch.go and
 // the Go handlers' return types exactly).
@@ -261,13 +262,12 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["getDefaultFromTypeParameter", ["type", "type"]],
     ["getElementTypeOfArrayType", ["type", "type"]],
     ["getExactOptionalProperties", ["type", "symbols"]],
-    ["getIndexedAccessIndexType", ["type", "type"]],
+    ["getIndexTypeOfType", ["type", "type"]],
     ["getPromisedTypeOfPromise", ["type", "type"]],
     ["getWidenedLiteralType", ["type", "type"]],
     ["isEmptyAnonymousObjectType", ["type", "bool"]],
     ["isLibType", ["type", "bool"]],
     ["isNullableType", ["type", "bool"]],
-    ["isTupleType", ["type", "bool"]],
     ["typeHasCallOrConstructSignatures", ["type", "bool"]],
     ["getConstraintOfType", ["type", "type"]],
     ["getFalseTypeOfConditionalType", ["type", "type"]],
@@ -310,12 +310,12 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["getThisParameterOfSignature", ["signature", "symbol"]],
     ["getTypeParametersOfSignature", ["signature", "types"]],
     ["hasEffectiveRestParameter", ["signature", "bool"]],
-    ["getExpandedParameters", ["signature", "expandedParams"]],
+    ["getExpandedParameters", ["signatureExpand", "expandedParams"]],
     ["getPropertyOfType", ["typeName", "symbol"]],
     ["getTypeOfPropertyOfType", ["typeName", "type"]],
     ["getTypeOfPropertyOfContextualType", ["typeName", "type"]],
     ["getStringLiteralType", ["literalStr", "type"]],
-    ["getBigIntLiteralType", ["literalStr", "type"]],
+    ["getBigIntLiteralType", ["literalBigInt", "type"]],
     ["getNumberLiteralType", ["literalNum", "type"]],
     ["getTypeAtPosition", ["filePos", "type"]],
     ["getModuleSymbolForSourceFile", ["filePos", "symbol"]],
@@ -323,8 +323,7 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["getCandidateSignaturesForStringLiteralCompletions", ["twoHandles", "signatures"]],
     ["tryGetThisTypeAt", ["thisAt", "type"]],
     ["getSymbolsDeclarations", ["symbolArray", "symbols"]],
-    ["getParentsOfSymbols", ["symbolArray", "symbols"]],
-    ["getAmbientModules", ["intrinsic", "ambientModules"]],
+    ["getAmbientModuleIndex", ["intrinsic", "ambientModules"]],
     ["getCompletionsAtPosition", ["completions", "completionInfo"]],
     ["signatureHelp", ["filePosReason", "signatureHelpItems"]],
     ["getRenameInfo", ["filePosRename", "renameInfo"]],
@@ -337,7 +336,7 @@ class ArenaClient {
     private readonly dec = new TextDecoder();
     private readonly strTab: string[] = [""]; // id 0 = absent
 
-    constructor(private readonly handle: number, private readonly fns: any) {
+    constructor(private readonly handle: number, private readonly fns: any, private readonly unpackSourceFileDescriptor: (packed: string) => any) {
         this.buf = Buffer.alloc(ARENA_SIZE);
         this.fns.BridgeSetArena(handle, this.buf);
         this.view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
@@ -363,31 +362,45 @@ class ArenaClient {
             v.setUint32(off + 4, n, true);
             writeOff += n;
         };
-        // head: snapshot u64 @0, project str @8
+        // head: snapshot u64 @0, project handle u64 @8
         v.setBigUint64(0, BigInt(params.snapshot ?? 0), true);
-        putStr(String(params.project ?? ""), 8);
+        v.setBigUint64(8, BigInt(params.project ?? 0), true);
+        // Node record (16 bytes): index u32, kind u32 (unused), source file node
+        // id u64 — upstream's request handle "index.#sourceFileID". Absent = the
+        // zero record (file id 0).
         const putHandle = (handle: string | undefined, off: number): void => {
             if (handle == null) {
-                // Absent-handle sentinel (index 0, kind 0, empty path — decodes
-                // to "0.0." on the Go side; dispatchers map it to no node).
-                v.setUint32(off, 0, true);
-                v.setUint32(off + 4, 0, true);
-                v.setUint32(off + 8, 0, true);
-                v.setUint32(off + 12, 0, true);
+                v.setBigUint64(off, 0n, true);
+                v.setBigUint64(off + 8, 0n, true);
                 return;
             }
-            // "index.kind.path" — split at the first two dots.
-            const d1 = handle.indexOf(".");
-            const d2 = handle.indexOf(".", d1 + 1);
-            v.setUint32(off, Number(handle.slice(0, d1)), true);
-            v.setUint32(off + 4, Number(handle.slice(d1 + 1, d2)), true);
-            putStr(handle.slice(d2 + 1), off + 8);
+            const m = /^(\d+)\.#(\d+)$/.exec(handle);
+            if (!m) throw new Error(`arena: ${method}: not a request node handle: ${handle}`);
+            v.setUint32(off, Number(m[1]), true);
+            v.setUint32(off + 4, 0, true);
+            v.setBigUint64(off + 8, BigInt(m[2]), true);
+        };
+        // The client's SymbolReference (arena.go symbolReferenceRecordSize):
+        // id u64 @0, kind u32 @8, pad, snapshot u64 @16, project u64 @24, owner
+        // file descriptor (off,len) @32 — packSourceFileDescriptor's order.
+        const putSymbolReference = (ref: any, off: number): void => {
+            if (ref == null || typeof ref !== "object") throw new Error(`arena: ${method}: symbol is not a SymbolReference: ${ref}`);
+            v.setBigUint64(off, BigInt(ref.id), true);
+            v.setUint32(off + 8, ref.kind, true);
+            v.setUint32(off + 12, 0, true);
+            v.setBigUint64(off + 16, BigInt(ref.snapshot ?? 0), true);
+            v.setBigUint64(off + 24, BigInt(ref.project ?? 0), true);
+            const f = ref.file;
+            if (f) putStr(`${f.nodeId}\0${f.fileName}\0${f.path}\0${f.contentHash}\0${f.parseOptionsKey}\0${f.scriptKind}`, off + 32);
+            else { v.setUint32(off + 32, 0, true); v.setUint32(off + 36, 0, true); }
+        };
+        // DocumentIdentifier: the arena carries a file name; a { uri } identifier
+        // has no arena slot.
+        const fileName = (doc: any): string => {
+            if (typeof doc !== "string") throw new Error(`arena: ${method}: file must be a file name, got ${JSON.stringify(doc)}`);
+            return doc;
         };
         const typeId = params.type ?? params.objectId ?? 0;
-        // Registry-level fetches (fetchSymbol/fetchSymbols — getExportsOfSymbol,
-        // getMembersOfSymbol, …) key the same handle as `objectId`; checker
-        // methods send `symbol`.
-        const symbolId = params.symbol ?? params.objectId ?? 0;
         switch (ARENA_METHODS.get(method)![0]) {
             case "node":
                 putHandle(params.location, 16);
@@ -410,22 +423,21 @@ class ArenaClient {
             case "typeStr":
                 v.setUint32(16, typeId >>> 0, true);
                 v.setInt32(20, params.flags ?? 0, true);
-                if (params.location != null) putHandle(params.location, 24);
-                else { v.setUint32(24, 0, true); v.setUint32(28, 0, true); v.setUint32(32, 0, true); v.setUint32(36, 0, true); }
-                break;
-            case "symbol":
-                v.setBigUint64(16, BigInt(symbolId), true);
-                break;
-            case "symbolNode":
-                v.setBigUint64(16, BigInt(symbolId), true);
                 putHandle(params.location, 24);
                 break;
+            case "symbol":
+                putSymbolReference(params.symbol, 16);
+                break;
+            case "symbolNode":
+                putSymbolReference(params.symbol, 16);
+                putHandle(params.location, 56);
+                break;
             case "filePos":
-                putStr(String(params.file ?? ""), 16);
+                putStr(fileName(params.file), 16);
                 v.setUint32(24, params.position >>> 0, true);
                 break;
             case "filePosHover":
-                putStr(String(params.file ?? ""), 16);
+                putStr(fileName(params.file), 16);
                 v.setUint32(24, params.position >>> 0, true);
                 v.setInt32(28, params.maximumHoverLength ?? 0, true);
                 v.setInt32(32, params.verbosityLevel ?? -1, true);
@@ -437,16 +449,21 @@ class ArenaClient {
                 putStr(String(params.name ?? ""), 20);
                 break;
             case "literalStr":
-                putStr(String(params.value ?? ""), 16);
+                putStr(String(params.value), 16);
+                break;
+            case "literalBigInt":
+                putStr(String(params.base10Value), 16);
+                v.setUint8(24, params.negative ? 1 : 0);
                 break;
             case "literalNum":
-                v.setFloat64(16, Number(params.value ?? 0), true);
+                // NaN / "+Infinity" / "-Infinity" cross JSON as strings; f64 holds them.
+                v.setFloat64(16, Number(params.value), true);
                 break;
             case "symbolChain":
-                v.setBigUint64(16, BigInt(symbolId), true);
-                putHandle(params.enclosingDeclaration, 24);
-                v.setUint32(40, params.meaning >>> 0, true);
-                v.setUint32(44, params.useOnlyExternalAliasing ? 1 : 0, true);
+                putSymbolReference(params.symbol, 16);
+                putHandle(params.enclosingDeclaration, 56);
+                v.setUint32(72, params.meaning >>> 0, true);
+                v.setUint32(76, params.useOnlyExternalAliasing ? 1 : 0, true);
                 break;
             case "twoHandles":
                 putHandle(params.call, 16);
@@ -455,32 +472,32 @@ class ArenaClient {
             case "thisAt":
                 putHandle(params.location, 16);
                 v.setUint32(32, params.includeGlobalThis ? 1 : 0, true);
-                if (params.container != null) putHandle(String(params.container), 36);
-                else { v.setUint32(36, 0, true); v.setUint32(40, 0, true); v.setUint32(44, 0, true); v.setUint32(48, 0, true); }
+                putHandle(params.container, 36);
                 break;
             case "symbolArray": {
-                const ids = params.symbols ?? [];
-                v.setUint32(20, ids.length, true);
-                if (ids.length) {
-                    v.setUint32(16, writeOff, true);
-                    for (const id of ids) {
-                        v.setBigUint64(writeOff, BigInt(id), true);
-                        writeOff += 8;
-                    }
+                // (ptr,count) of SymbolReference records; their descriptor
+                // strings go after the records.
+                const refs = params.symbols ?? [];
+                v.setUint32(20, refs.length, true);
+                if (refs.length) {
+                    const records = writeOff;
+                    v.setUint32(16, records, true);
+                    writeOff += 40 * refs.length;
+                    refs.forEach((ref: any, i: number) => putSymbolReference(ref, records + 40 * i));
                 } else {
                     v.setUint32(16, 0, true);
                 }
                 break;
             }
             case "filePosReason": {
-                putStr(String(params.file ?? ""), 16);
+                putStr(fileName(params.file), 16);
                 v.setUint32(24, params.position >>> 0, true);
                 if (params.triggerReason != null) putStr(String(params.triggerReason), 28);
                 else { v.setUint32(28, 0, true); v.setUint32(32, 0, true); }
                 break;
             }
             case "filePosRename": {
-                putStr(String(params.file ?? ""), 16);
+                putStr(fileName(params.file), 16);
                 v.setUint32(24, params.position >>> 0, true);
                 const tri2 = (b: any) => b === true ? 1 : b === false ? 2 : 0;
                 if (method === "getEditsForRename") {
@@ -497,7 +514,7 @@ class ArenaClient {
                 break;
             }
             case "completions": {
-                putStr(String(params.file ?? ""), 16);
+                putStr(fileName(params.file), 16);
                 v.setUint32(24, params.position >>> 0, true);
                 if (params.triggerCharacter != null) putStr(String(params.triggerCharacter), 28);
                 else { v.setUint32(28, 0, true); v.setUint32(32, 0, true); }
@@ -513,6 +530,10 @@ class ArenaClient {
             }
             case "signature":
                 v.setBigUint64(16, BigInt(params.signature ?? params.objectId ?? 0), true);
+                break;
+            case "signatureExpand":
+                v.setBigUint64(16, BigInt(params.signature), true);
+                v.setUint32(24, params.skipUnionExpanding ? 1 : 0, true);
                 break;
             default:
                 throw new Error(`arena: method not arena-capable: ${method}`);
@@ -560,8 +581,8 @@ class ArenaClient {
             return this.dec.decode(this.buf.subarray(o, o + n));
         }
         if (resKind === "bool") return v.getUint8(ARENA_RESP_OFFSET + 16) !== 0;
-        // expandedParams is a scalar-shaped payload: (ptr,count) of inner u64
-        // runs at +16, no record-count slot.
+        // expandedParams is a scalar-shaped payload: (ptr,count) of inner
+        // symbol-record runs at +16, no record-count slot.
         if (resKind === "expandedParams") return this.readExpandedParams(ARENA_RESP_OFFSET + 16);
         const reader = this.arenaReaders[resKind];
         if (!reader) throw new Error(`arena: no reader for result kind ${resKind} (${method})`);
@@ -580,10 +601,10 @@ class ArenaClient {
     // the single source of truth). Bound once
     // per session so the hot decode loop allocates nothing per call.
     private readonly arenaReaders: Record<string, { read: (off: number) => any; stride: number; singular: boolean }> = {
-        type: { read: o => this.readType(o), stride: 156, singular: true },
-        types: { read: o => this.readType(o), stride: 156, singular: false },
-        symbol: { read: o => this.readSymbol(o), stride: 72, singular: true },
-        symbols: { read: o => this.readSymbol(o), stride: 72, singular: false },
+        type: { read: o => this.readType(o), stride: 200, singular: true },
+        types: { read: o => this.readType(o), stride: 200, singular: false },
+        symbol: { read: o => this.readSymbol(o), stride: 96, singular: true },
+        symbols: { read: o => this.readSymbol(o), stride: 96, singular: false },
         signature: { read: o => this.readSignature(o), stride: 64, singular: true },
         signatures: { read: o => this.readSignature(o), stride: 64, singular: false },
         quickinfo: { read: o => this.readQuickinfo(o), stride: 48, singular: true },
@@ -721,38 +742,62 @@ class ArenaClient {
         return d;
     }
 
-    // Outer (ptr,count) array of inner (ptr,count) u64 runs (getExpandedParameters).
+    // Outer (ptr,count) array of inner (ptr,count) runs of symbol records
+    // (getExpandedParameters).
     private readExpandedParams(off: number): any {
         const v = this.view;
         const count = v.getUint32(off + 4, true);
         const out = new Array(count);
-        let p = v.getUint32(off, true);
+        const p = v.getUint32(off, true);
         for (let i = 0; i < count; i++) {
             const n = v.getUint32(p + 8 * i + 4, true);
+            const q = v.getUint32(p + 8 * i, true);
             const inner = new Array(n);
-            let q = v.getUint32(p + 8 * i, true);
-            for (let j = 0; j < n; j++) {
-                inner[j] = Number(v.getBigUint64(q, true));
-                q += 8;
-            }
+            for (let j = 0; j < n; j++) inner[j] = this.readSymbol(q + 96 * j);
             out[i] = inner;
         }
         return out;
     }
 
+    // LightSymbolResponse (arena.go lightSymbolRecordSize = 56).
     private readLightSymbol(off: number): any {
         const v = this.view;
         const id = Number(v.getBigUint64(off, true));
         if (id === 0) return null;
-        const d: any = { id };
-        const project = this.str(v.getUint32(off + 8, true));
-        if (project !== undefined) d.project = project;
-        d.name = this.str(v.getUint32(off + 12, true)) ?? "";
-        d.flags = v.getUint32(off + 16, true);
-        d.checkFlags = v.getUint32(off + 20, true);
-        const parent = Number(v.getBigUint64(off + 24, true));
-        if (parent !== 0) d.parent = parent;
+        const d: any = {
+            reference: this.readReference(off, off + 48, off + 40, off + 8, off + 32),
+            name: this.str(v.getUint32(off + 12, true)) ?? "",
+            flags: v.getUint32(off + 16, true),
+            checkFlags: v.getUint32(off + 20, true),
+        };
+        const parent = this.readCompactReference(off + 24, off + 36);
+        if (parent) d.parent = parent;
         return d;
+    }
+
+    // SymbolReference from its slots: id u64, owner kind u32, snapshot u64,
+    // project u32, owner file descriptor str. JSON omits the zero
+    // snapshot/project of a file-owned reference and the file of a
+    // snapshot-owned one.
+    private readReference(idOff: number, kindOff: number, snapshotOff: number, projectOff: number, fileOff: number): any {
+        const v = this.view;
+        const ref: any = { kind: v.getUint32(kindOff, true), id: Number(v.getBigUint64(idOff, true)) };
+        const packed = this.str(v.getUint32(fileOff, true));
+        if (packed !== undefined) ref.file = this.unpackSourceFileDescriptor(packed);
+        const snapshot = this.u64z(snapshotOff);
+        if (snapshot !== undefined) ref.snapshot = snapshot;
+        const project = this.u32z(projectOff);
+        if (project !== undefined) ref.project = project;
+        return ref;
+    }
+
+    // CompactSymbolReference {id, file?} from an id u64 slot and an owner file
+    // node id str slot; undefined when the id is 0.
+    private readCompactReference(idOff: number, fileOff: number): any {
+        const id = this.u64z(idOff);
+        if (id === undefined) return undefined;
+        const file = this.str(this.view.getUint32(fileOff, true));
+        return file === undefined ? { id } : { id, file };
     }
 
     private readCompletionEntry(off: number): any {
@@ -964,7 +1009,8 @@ class ArenaClient {
         return d;
     }
 
-    // Single outer record {modules ptr, modules count} of 40-byte module records.
+    // Single outer record {modules ptr, modules count} of 64-byte module records
+    // (arena.go ambientModuleRecordSize: moduleName, pad, inline light symbol).
     private readAmbientModules(off: number): any {
         const v = this.view;
         const count = v.getUint32(off + 4, true);
@@ -975,7 +1021,7 @@ class ArenaClient {
                 moduleName: this.str(v.getUint32(p, true)) ?? "",
                 moduleSymbol: this.readLightSymbol(p + 8),
             };
-            p += 40;
+            p += 64;
         }
         return { modules };
     }
@@ -993,12 +1039,13 @@ class ArenaClient {
         return out;
     }
 
-    private u64Array(off: number): number[] | undefined {
+    // (ptr,count) run of packed compact references (id u64, file str; 12 B).
+    private compactReferenceArray(off: number): any[] | undefined {
         const count = this.view.getUint32(off + 4, true);
         if (count === 0) return undefined;
         let p = this.view.getUint32(off, true);
         const out = new Array(count);
-        for (let i = 0; i < count; i++) { out[i] = Number(this.view.getBigUint64(p, true)); p += 8; }
+        for (let i = 0; i < count; i++) { out[i] = this.readCompactReference(p, p + 8); p += 12; }
         return out;
     }
 
@@ -1023,15 +1070,15 @@ class ArenaClient {
         return out;
     }
 
-    private nodeHandleArray(off: number): (string | null)[] | undefined {
+    private nodeHandleArray(off: number): string[] | undefined {
         const count = this.view.getUint32(off + 4, true);
         if (count === 0) return undefined;
         let p = this.view.getUint32(off, true);
-        const out: (string | null)[] = new Array(count);
-        // The "0.0." zero record is a sparse-array hole, not an absent array:
-        // labeledElementDeclarations is full-length with holes at unlabeled
+        const out: string[] = new Array(count);
+        // The zero record is a sparse-array hole, not an absent array:
+        // labeledElementDeclarations is full-length with "" at unlabeled
         // positions, and holes must stay positional.
-        for (let i = 0; i < count; i++) { const h = this.readHandle(p); out[i] = h === "0.0." ? null : h; p += 16; }
+        for (let i = 0; i < count; i++) { out[i] = this.readHandle(p) ?? ""; p += 16; }
         return out;
     }
 
@@ -1045,16 +1092,16 @@ class ArenaClient {
         return x === 0n ? undefined : Number(x);
     }
 
+    // TypeResponse (arena.go typeRecordSize = 200; offset map there). Fields
+    // JSON drops (omitzero / omitempty) are left off here too.
     private readType(off: number): any {
         const v = this.view;
         const data: any = {
             id: v.getUint32(off, true),
             flags: v.getUint32(off + 4, true),
-            // go-json-experiment omitempty keeps scalar zero values (only
-            // omitzero drops them), so these two cross unconditionally.
-            objectFlags: v.getUint32(off + 8, true),
         };
         const set = (k: string, val: any) => { if (val !== undefined) data[k] = val; };
+        set("objectFlags", this.u32z(off + 8));
         set("target", this.u32z(off + 12));
         set("freshType", this.u32z(off + 16));
         set("regularType", this.u32z(off + 20));
@@ -1064,10 +1111,11 @@ class ArenaClient {
         set("extendsType", this.u32z(off + 36));
         set("baseType", this.u32z(off + 40));
         set("substConstraint", this.u32z(off + 44));
-        set("symbol", this.u64z(off + 48));
-        set("aliasSymbol", this.u64z(off + 56));
+        set("symbol", this.readCompactReference(off + 48, off + 176));
+        set("aliasSymbol", this.readCompactReference(off + 56, off + 180));
         const f2 = v.getUint8(off + 68);
-        data.isThisType = (f2 & 1) !== 0;
+        if (f2 & 1) data.isThisType = true;
+        if (f2 & 16) data.isTupleType = true;
         if (f2 & 2) data.fixedLength = v.getInt32(off + 64, true);
         if (f2 & 4) data.readonly = (f2 & 8) !== 0; // present bit + value bit
         const valueKind = v.getUint8(off + 69);
@@ -1077,7 +1125,6 @@ class ArenaClient {
         if (valueKind === 1) data.value = this.str(v.getUint32(off + 72, true)) ?? "";
         else if (valueKind === 2) data.value = v.getFloat64(off + 80, true);
         else if (valueKind === 3) data.value = v.getUint8(off + 80) !== 0;
-        else data.value = null;
         set("intrinsicName", this.str(v.getUint32(off + 88, true)));
         set("typeParameters", this.u32Array(off + 92));
         set("outerTypeParameters", this.u32Array(off + 100));
@@ -1088,31 +1135,36 @@ class ArenaClient {
         set("labeledElementDeclarations", this.nodeHandleArray(off + 140));
         set("thisType", this.u32z(off + 148));
         set("escapedName", this.str(v.getUint32(off + 152, true)));
+        set("origin", this.u32z(off + 156));
+        set("typeParameter", this.u32z(off + 160));
+        set("constraintType", this.u32z(off + 164));
+        set("nameType", this.u32z(off + 168));
+        set("templateType", this.u32z(off + 172));
+        set("conditionalRootNode", this.readHandle(off + 184));
         return data;
     }
 
-    private readHandle(off: number): string {
+    // Response node record (16 bytes): index u32, kind u32, path str, source
+    // file node id u32 → "index.kind.#fileID.path"; file id 0 = absent.
+    private readHandle(off: number): string | undefined {
         const v = this.view;
-        const index = v.getUint32(off, true);
-        const kind = v.getUint32(off + 4, true);
-        const path = this.str(v.getUint32(off + 8, true)) ?? "";
-        return `${index}.${kind}.${path}`;
+        const fileId = v.getUint32(off + 12, true);
+        if (fileId === 0) return undefined;
+        return `${v.getUint32(off, true)}.${v.getUint32(off + 4, true)}.#${fileId}.${this.str(v.getUint32(off + 8, true)) ?? ""}`;
     }
 
+    // SymbolResponse (arena.go symbolRecordSize = 96; layout there).
     private readSymbol(off: number): any {
         const v = this.view;
-        const id = Number(v.getBigUint64(off, true));
-        // Zero slot in a symbols run = null element (getSymbolsDeclarations /
-        // getParentsOfSymbols holes).
-        if (id === 0) return null;
+        // Zero slot in a symbols run = null element (getSymbolsDeclarations holes).
+        if (v.getBigUint64(off, true) === 0n) return null;
         const data: any = {
-            id,
+            reference: this.readReference(off, off + 80, off + 72, off + 8, off + 68),
             name: this.str(v.getUint32(off + 12, true)) ?? "",
             flags: v.getUint32(off + 16, true),
-            checkFlags: v.getUint32(off + 20, true),
         };
-        const project = this.str(v.getUint32(off + 8, true));
-        if (project !== undefined) data.project = project;
+        const checkFlags = this.u32z(off + 20);
+        if (checkFlags !== undefined) data.checkFlags = checkFlags;
         const declCount = v.getUint32(off + 28, true);
         if (declCount > 0) {
             let p = v.getUint32(off + 24, true);
@@ -1121,32 +1173,30 @@ class ArenaClient {
             data.declarations = decls;
         }
         const vd = this.readHandle(off + 32);
-        if (vd !== "0.0.") data.valueDeclaration = vd;
-        const parent = this.u64z(off + 48);
-        if (parent !== undefined) data.parent = parent;
-        const exportSymbol = this.u64z(off + 56);
-        if (exportSymbol !== undefined) data.exportSymbol = exportSymbol;
-        // globalExports flag @64 (bit0 = HasGlobalExports) — written
-        // unconditionally on the Go side and by go-json's omitempty for the
-        // scalar zero (same as TypeResponse.isThisType), so mirror it
-        // unconditionally here: both transports carry the field either way.
+        if (vd !== undefined) data.valueDeclaration = vd;
+        const parent = this.readCompactReference(off + 48, off + 84);
+        if (parent) data.parent = parent;
+        const exportSymbol = this.readCompactReference(off + 56, off + 88);
+        if (exportSymbol) data.exportSymbol = exportSymbol;
+        // hasGlobalExports (bit0 @64): go-json's omitempty keeps a false bool,
+        // so both transports always carry the field.
         data.hasGlobalExports = (v.getUint32(off + 64, true) & 1) !== 0;
         return data;
     }
 
+    // SignatureResponse (arena.go signatureRecordSize = 64; layout there).
     private readSignature(off: number): any {
         const v = this.view;
-        const data: any = {
-            id: Number(v.getBigUint64(off, true)),
-            flags: v.getUint32(off + 8, true),
-        };
+        const data: any = { id: Number(v.getBigUint64(off, true)) };
+        const flags = this.u32z(off + 8);
+        if (flags !== undefined) data.flags = flags;
         const decl = this.readHandle(off + 12);
-        if (decl !== "0.0.") data.declaration = decl;
+        if (decl !== undefined) data.declaration = decl;
         const tp = this.u32Array(off + 28);
         if (tp !== undefined) data.typeParameters = tp;
-        const params = this.u64Array(off + 36);
+        const params = this.compactReferenceArray(off + 36);
         if (params !== undefined) data.parameters = params;
-        const thisP = this.u64z(off + 44);
+        const thisP = this.readCompactReference(off + 44, off + 60);
         if (thisP !== undefined) data.thisParameter = thisP;
         const target = this.u64z(off + 52);
         if (target !== undefined) data.target = target;
@@ -1154,176 +1204,3 @@ class ArenaClient {
     }
 }
 
-export class MiniSourceFileCache {
-    private bySnap = new Map<any, Map<any, Map<string, any>>>();
-    private paths = new Set<string>();
-    // Cross-(snapshot, project) reuse for disk-stable declaration files
-    // (node_modules + bundled libs), keyed by (path, parse-options key,
-    // content hash). Node ids embed only file path + node index, and identical
-    // content under identical parse options produces an identical encoded
-    // blob, so a decoded RemoteSourceFile is valid in any project that
-    // includes the same file version. Multi-project lint/build sessions
-    // otherwise re-decode (and re-walk) the same large .d.ts once per project.
-    // The hash comes from the just-fetched blob, so a changed file can never
-    // hit a stale entry.
-    private stableByPath = new Map<string, { key: any; hash: any; file: any }>();
-    // Same reuse rule generalized to non-declaration files, but scoped per
-    // project: projectId is the tsgo API's project handle (the config file
-    // path, stable across a project's snapshot generations), and a source
-    // file's parse options — unlike a .d.ts's constant zero options — depend
-    // on the project's jsx/moduleDetection/module settings (they change the
-    // encoded externalModuleIndicator), so a path-only entry could be served
-    // to a project that would parse it differently. Within one project's
-    // scope the stored key is authoritative: options are fixed for the
-    // project's lifetime, and any mid-session drift (tsconfig edit, overlay
-    // script-kind switch) re-parses the file Go-side, surfacing as a change
-    // event that drops the entry (invalidateChangedPaths). This is the
-    // fork-level analog of stock's tryReuseStructureFromOldProgram: watch-mode
-    // lint rebuilds the thin program per linted file, and without it every
-    // generation re-decodes the whole corpus and retains its own wire blobs
-    // until the V8 heap OOMs (issue #11).
-    private stableSrcByPath = new Map<string, Map<any, { key: any; hash: any; file: any }>>();
-
-    private static isStableDeclarationPath(p: string): boolean {
-        // noembed: lib paths are real packageRoot/lib/*.d.ts (no bundled://).
-        return p.endsWith(".d.ts") && (p.includes("/node_modules/") || p.includes("bundled://") || isBundledLibPath(p) || isHostLibFile(p));
-    }
-
-
-    getRetained(p: string, snapshotId: any, projectId: any): any {
-        let byProj = this.bySnap.get(snapshotId);
-        let byPath = byProj?.get(projectId);
-        const retained = byPath?.get(p);
-        if (retained) return retained;
-        // Serve a cross-generation entry without the getSourceFile RPC.
-        // Safe because (a) identical content + identical parse options
-        // produce an identical encoded blob, so the decoded RemoteSourceFile
-        // is valid in any snapshot of the project the entry is scoped to;
-        // (b) content changes surface as snapshot change events, which drop
-        // the entry (invalidateChangedPaths). Go itself only re-reads a disk
-        // file when such an event arrives, so trusting the entry matches what
-        // the RPC would return byte-for-byte. Declaration files come from the
-        // project-global cache (GetExternalModuleIndicatorOptions returns the
-        // zero options for declaration file names, so every project produces
-        // the same blob for the same content); all other files require an
-        // entry recorded under this project (see stableSrcByPath).
-        const stable = MiniSourceFileCache.isStableDeclarationPath(p)
-            ? this.stableByPath.get(p)
-            : this.stableSrcByPath.get(p)?.get(projectId);
-        if (!stable) return undefined;
-        if (!byProj) { byProj = new Map(); this.bySnap.set(snapshotId, byProj); }
-        if (!byPath) { byPath = new Map(); byProj.set(projectId, byPath); }
-        byPath.set(p, stable.file);
-        this.paths.add(p);
-        return stable.file;
-    }
-
-    /** Drop stable entries for files a new snapshot reports as changed/deleted. */
-    invalidateChangedPaths(changes: any): void {
-        const changedProjects = changes?.changedProjects;
-        if (!changedProjects) return;
-        let changedN = 0;
-        let deletedN = 0;
-        const sample: string[] = [];
-        for (const projKey of Object.keys(changedProjects)) {
-            const c = changedProjects[projKey];
-            for (const p of c?.changedFiles ?? []) {
-                this.stableByPath.delete(p);
-                this.stableSrcByPath.delete(p);
-                changedN++;
-                if (sample.length < 6) sample.push(`C:${p}`);
-            }
-            for (const p of c?.deletedFiles ?? []) {
-                this.stableByPath.delete(p);
-                this.stableSrcByPath.delete(p);
-                deletedN++;
-                if (sample.length < 6) sample.push(`D:${p}`);
-            }
-        }
-        if (changedN || deletedN) {
-            rpcTraceEvent("MiniSourceFileCache.invalidate", `changed=${changedN} deleted=${deletedN} sample=${sample.join(",")}`);
-        }
-    }
-    set(p: string, file: any, key: any, hash: any, snapshotId: any, projectId: any): any {
-        if (hash != null) {
-            if (MiniSourceFileCache.isStableDeclarationPath(p)) {
-                const stable = this.stableByPath.get(p);
-                if (stable && stable.key === key && stable.hash === hash) {
-                    file = stable.file;
-                } else {
-                    this.stableByPath.set(p, { key, hash, file });
-                }
-            } else {
-                let byScope = this.stableSrcByPath.get(p);
-                if (!byScope) { byScope = new Map(); this.stableSrcByPath.set(p, byScope); }
-                const scoped = byScope.get(projectId);
-                if (scoped && scoped.key === key && scoped.hash === hash) {
-                    file = scoped.file;
-                } else {
-                    // Cross-project dedup: another project's entry with the
-                    // same content hash + parse-options key decoded the same
-                    // blob — adopt its object so WeakMap-keyed indexes hit
-                    // across projects and memory stays single-copy.
-                    for (const e of byScope.values()) {
-                        if (e.key === key && e.hash === hash) { file = e.file; break; }
-                    }
-                    byScope.set(projectId, { key, hash, file });
-                }
-            }
-        }
-        let byProj = this.bySnap.get(snapshotId);
-        if (!byProj) { byProj = new Map(); this.bySnap.set(snapshotId, byProj); }
-        let byPath = byProj.get(projectId);
-        if (!byPath) { byPath = new Map(); byProj.set(projectId, byPath); }
-        if (!byPath.has(p)) { byPath.set(p, file); this.paths.add(p); }
-        return byPath.get(p);
-    }
-    retainForSnapshot(): void {}
-    /**
-     * Drop every file decoded for a disposed snapshot. Called by the vendored
-     * client (Snapshot.dispose) and by the overlay's generation tracking —
-     * LS generations flip per program rebuild, and without this the cache
-     * holds every generation's decoded RemoteSourceFiles forever (issue #6).
-     * Evicted paths simply re-fetch on demand via the getSourceFile RPC.
-     */
-    releaseSnapshot(snapshotId: any): void {
-        const byProj = this.bySnap.get(snapshotId);
-        if (!byProj) return;
-        this.bySnap.delete(snapshotId);
-        // Purge paths no longer present in any live snapshot so has() only
-        // reports live entries; stable entries re-enter via getRetained.
-        if (this.bySnap.size === 0) { this.paths.clear(); return; }
-        const live = new Set<string>();
-        for (const proj of this.bySnap.values()) {
-            for (const byPath of proj.values()) {
-                for (const p of byPath.keys()) live.add(p);
-            }
-        }
-        this.paths = live;
-    }
-    clear(): void { this.bySnap.clear(); this.paths.clear(); this.stableByPath.clear(); this.stableSrcByPath.clear(); }
-    has(p: string): boolean { return this.paths.has(p); }
-    /**
-     * Idle eviction of decoded-node populations on cross-generation shells
-     * (issue #11 residue): the wire blob stays cached (re-decode materializes
-     * per file on demand); only the lazily decoded RemoteNode objects are
-     * dropped. Node identity survives: ids are `index.kind.path` strings and
-     * the root (index 1, the file itself) is re-primed. Promoted (hot) files
-     * keep their population — their promoted WeakMap index references it, so
-     * dropping it there would reclaim nothing.
-     */
-    dropDecodedAstExcept(promotedPaths: ReadonlySet<string>): void {
-        const drop = (p: string, entry: { file: any } | undefined): void => {
-            const file = entry?.file;
-            if (!file || promotedPaths.has(p)) return;
-            const nodes = file.nodes;
-            if (!Array.isArray(nodes) || nodes.length <= 2) return;
-            file.nodes = Array(nodes.length);
-            file.nodes[1] = file;
-        };
-        for (const [p, e] of this.stableByPath) drop(p, e);
-        for (const [p, byScope] of this.stableSrcByPath) {
-            for (const e of byScope.values()) drop(p, e);
-        }
-    }
-}

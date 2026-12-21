@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  VOLAR_SHA: fc9b2d67cfb569d267d81061b643ee55d4b4c38e # vuejs/language-tools@master
-  BASELINE: test/baselines/nav-results-8c26673-t1.json
+  VOLAR_SHA: df5598fb059e15a6fd62892da7708142ad002744 # vuejs/language-tools@chore/tnb-7.1.2
+  BASELINE: test/baselines/nav-results-df5598f-t2.json
 
 jobs:
   build:
@@ -23,8 +23,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -66,8 +66,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Install dependencies
         run: npm ci
@@ -80,7 +80,7 @@ jobs:
         run: npm ci
         working-directory: typescript-go
 
-      - name: Build js (tsgo native-preview -> vendor)
+      - name: Build js (TypeScript 7 client -> vendor)
         run: npm run build:js
 
       - name: Build lib (patched TypeScript fork)
@@ -148,8 +148,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -185,8 +185,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Patch tsgo
         run: npm run patch:tsgo
@@ -342,8 +342,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Download built outputs
         uses: actions/download-artifact@v8
@@ -393,8 +393,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -431,7 +431,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
+          go-version: "1.27" # typescript-go/tsc/go.mod
 
       - name: Install dependencies
         run: npm ci
@@ -444,7 +444,7 @@ jobs:
         run: npm ci
         working-directory: typescript-go
 
-      - name: Build js (tsgo native-preview -> vendor)
+      - name: Build js (TypeScript 7 client -> vendor)
         run: npm run build:js
 
       - name: Build lib (patched TypeScript fork)

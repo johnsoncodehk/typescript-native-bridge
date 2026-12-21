@@ -28,11 +28,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 
 const FORK_TYPES = path.join(repoRoot, "typescript", "src", "compiler", "types.ts");
-const TSGO_ENUM_DIR = path.join(repoRoot, "typescript-go", "_packages", "native-preview", "src", "enums");
-const TSGO_COMPILEROPTIONS = path.join(repoRoot, "typescript-go", "internal", "core", "compileroptions.go");
+const TSGO_ENUM_DIR = path.join(repoRoot, "typescript-go", "packages", "typescript", "enums");
+const TSGO_COMPILEROPTIONS = path.join(repoRoot, "typescript-go", "tsc", "internal", "core", "options_generated.go");
 const OVERLAY = path.join(repoRoot, "patches", "typescript", "overlay", "src", "compiler", "tsgoChecker.ts");
-const NODE_GEN = path.join(repoRoot, "typescript-go", "_packages", "native-preview", "src", "api", "node", "node.generated.ts");
-const NODE_INFRA = path.join(repoRoot, "typescript-go", "_packages", "native-preview", "src", "api", "node", "node.infrastructure.ts");
+const NODE_GEN = path.join(repoRoot, "typescript-go", "packages", "typescript", "src", "api", "node", "node.generated.ts");
+const NODE_INFRA = path.join(repoRoot, "typescript-go", "packages", "typescript", "src", "api", "node", "node.infrastructure.ts");
 
 // ── Enum source parser ───────────────────────────────────────────────────────
 // Both fork (`const enum X { ... }`) and tsgo (`enum X { ... }`) members are
@@ -100,16 +100,17 @@ function parseEnum(src, name) {
 
 // ── Enums to diff (Part A). tsgoFile === null → tsgo has no generated enum. ──
 const ENUMS = [
-    ["SyntaxKind", "syntaxKind.enum.ts"],
-    ["NodeFlags", "nodeFlags.enum.ts"],
-    ["ModifierFlags", "modifierFlags.enum.ts"],
-    ["TokenFlags", "tokenFlags.enum.ts"],
-    ["SymbolFlags", "symbolFlags.enum.ts"],
-    ["TypeFlags", "typeFlags.enum.ts"],
-    ["ObjectFlags", "objectFlags.enum.ts"],
-    ["SignatureFlags", "signatureFlags.enum.ts"],
-    ["ElementFlags", "elementFlags.enum.ts"],
-    ["ScriptKind", "scriptKind.enum.ts"],
+    ["SyntaxKind", "syntaxKind.d.ts"],
+    ["NodeFlags", "nodeFlags.d.ts"],
+    ["ModifierFlags", "modifierFlags.d.ts"],
+    ["TokenFlags", "tokenFlags.d.ts"],
+    ["SymbolFlags", "symbolFlags.d.ts"],
+    ["TypeFlags", "typeFlags.d.ts"],
+    ["ObjectFlags", "objectFlags.d.ts"],
+    ["SignatureFlags", "signatureFlags.d.ts"],
+    ["ElementFlags", "elementFlags.d.ts"],
+    ["ScriptKind", "scriptKind.d.ts"],
+    ["CheckFlags", "checkFlags.d.ts"],
     ["FlowFlags", null],
 ];
 
@@ -206,10 +207,8 @@ const REGISTRY = [
         field: "symbol.flags", enum: "SymbolFlags", status: "exempt", identical: true,
         reason: "SymbolFlags single bits are identical across both enums",
     },
-    {
-        field: "symbol.checkFlags", enum: "CheckFlags", status: "exempt", identical: false,
-        reason: "tsgo exposes raw checkFlags but generates no CheckFlags enum to diff; consumer-read bits audited identical (645a122). LIMITATION: not auto-verifiable.",
-    },
+    // TypeScript 7.1 shifted every CheckFlags bit from 11 up by three.
+    { field: "symbol.checkFlags", enum: "CheckFlags", status: "remapped", wire: "remapCheckFlags(" },
     // Flags exposed on Signature. The old exemption ("never reaches consumers")
     // was wrong: services/symbolDisplay.ts reads `signature.flags &
     // SignatureFlags.Abstract` — the raw tsgo Construct bit (1<<2, tsgo-only)
@@ -355,7 +354,7 @@ function readOverlayOptionRemap() {
         const fork = parseEnum(forkSrc, forkEnumName);
         const go = goEnums.get(goEnumName);
         if (!fork) { failures.push(`Part C: fork enum ${forkEnumName} not found.`); continue; }
-        if (!go) { failures.push(`Part C: tsgo enum ${goEnumName} not found in compileroptions.go.`); continue; }
+        if (!go) { failures.push(`Part C: tsgo enum ${goEnumName} not found in options_generated.go.`); continue; }
         const remap = overlayRemap?.[optionKey] ?? {};
         const alias = OPTION_ENUM_NAME_ALIAS[forkEnumName] ?? {};
         for (const [rawName, forkVal] of fork) {

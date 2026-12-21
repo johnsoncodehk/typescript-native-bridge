@@ -9,7 +9,9 @@
  * the snapshot before the overlay: `import { bar }` in b/c.ts reported
  * TS2305, the quick fix for `bar` in b/b.ts lacked the import, and auto-import
  * completion offered no `bar`. Fixed by re-syncing a config whose content
- * epoch moved since its last send (syncSnapshot in tsgoChecker.ts).
+ * epoch moved since its last send (syncSnapshot in tsgoChecker.ts). On
+ * TypeScript 7.1, Go marks b dirty instead of rebuilding it, and a dirty
+ * project is not in the snapshot's change report: its epoch moves on `dirty`.
  *
  * Expected values are stock 6.0.3's (measured with the same sequence).
  *

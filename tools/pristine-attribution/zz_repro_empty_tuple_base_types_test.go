@@ -1,15 +1,15 @@
 package checker_test
 
 import (
-	"context"
 	"testing"
 
-	"github.com/microsoft/typescript-go/internal/ast"
-	"github.com/microsoft/typescript-go/internal/bundled"
-	"github.com/microsoft/typescript-go/internal/compiler"
-	"github.com/microsoft/typescript-go/internal/core"
-	"github.com/microsoft/typescript-go/internal/tsoptions"
-	"github.com/microsoft/typescript-go/internal/vfs/vfstest"
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/bundled"
+	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/vfstest"
 )
 
 // The empty tuple type an array literal gets from its `[]` contextual type
@@ -26,14 +26,17 @@ func TestEmptyTupleLiteralBaseTypes(t *testing.T) {
 	fs := vfstest.FromMap(map[string]string{
 		"/a.ts":          "export const empty: [] = [];\n",
 		"/tsconfig.json": `{"compilerOptions":{"strict":true,"target":"es2022","types":[]},"files":["a.ts"]}`,
-	}, false)
+	}, tspath.CaseSensitive)
 	fs = bundled.WrapFS(fs)
-	host := compiler.NewCompilerHost("/", fs, bundled.LibPath(), nil, nil)
-	parsed, errs := tsoptions.GetParsedCommandLineOfConfigFile("/tsconfig.json", &core.CompilerOptions{}, nil, host, nil)
+	host := compiler.NewCompilerHost(fs, bundled.LibPath(), nil, nil, nil)
+	parsed, errs := tsoptions.GetParsedCommandLineOfConfigFile("/tsconfig.json", &core.CompilerOptions{}, nil, tsoptions.NewDefaultParseConfigHost(fs), nil)
 	if len(errs) != 0 {
 		t.Fatalf("config errors: %v", errs)
 	}
-	program := compiler.NewProgram(compiler.ProgramOptions{Config: parsed, Host: host})
+	program, err := compiler.NewProgram(t.Context(), compiler.ProgramOptions{Config: parsed, Host: host})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	sf := program.GetSourceFile("/a.ts")
 	var literal *ast.Node
@@ -50,7 +53,7 @@ func TestEmptyTupleLiteralBaseTypes(t *testing.T) {
 		t.Fatal("no array literal in a.ts")
 	}
 
-	c, done := program.GetTypeChecker(context.Background())
+	c, done := program.GetTypeChecker(t.Context())
 	defer done()
 	typ := c.GetTypeAtLocation(literal)
 	if got := c.TypeToString(typ); got != "[]" {

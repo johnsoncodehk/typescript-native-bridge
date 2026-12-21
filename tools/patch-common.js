@@ -6,7 +6,7 @@
 //   - patches/<sub>/*.patch                              in-place edits (git apply)
 //
 // "overlay" is a tree mirroring the submodule root, so a net-new file at
-// <sub>/bridge/bridge.go lives at patches/<sub>/overlay/bridge/bridge.go.
+// <sub>/tsc/bridge/bridge.go lives at patches/<sub>/overlay/tsc/bridge/bridge.go.
 // New files never conflict on upstream rebase, so they are kept as plain files
 // rather than baked into the patch (smaller, reviewable patches; clean source).
 
@@ -93,15 +93,16 @@ function guardNoStaged(subDir) {
 	}
 }
 
-// Save: net-new files (git ls-files --others) -> overlay tree.
-function saveOverlay(subDir, overlayDir) {
+// Save: net-new files (git ls-files --others) -> overlay tree, except the
+// `generated` ones (paths from the submodule root), which the patch step writes.
+function saveOverlay(subDir, overlayDir, generated = []) {
 	guardNoStaged(subDir);
 	const ls = git(subDir, ["ls-files", "--others", "--exclude-standard"]);
 	if (ls.status !== 0) {
 		console.error("save: git ls-files failed\n" + ls.stderr);
 		process.exit(1);
 	}
-	const files = ls.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+	const files = ls.stdout.split("\n").map((s) => s.trim()).filter((f) => f && !generated.includes(f));
 	// Reset overlay dir to exactly the current net-new set.
 	fs.rmSync(overlayDir, { recursive: true, force: true });
 	for (const rel of files) {

@@ -54,14 +54,9 @@ async function run(label, tsserverPath, env, line, offset) {
 
 console.log('=== WITNESS f2r6-samevue #5106/main.vue ===');
 // ── Known gaps (position → exact onlyStock entries TNB may miss) ──────────
-// Class B: tracked bridge gap — TNB misses the same-file reference entries
-// stock finds on this .vue fixture (T2 sub-cluster 3). Engine behavior is
-// not the cause; the bridge's same-file .vue reference collection is.
-const KNOWN_GAPS = new Map([
-	['4:21', new Set(['TW:tsc/#5106/main.vue|4|27'])],
-	['4:27', new Set(['TW:tsc/#5106/main.vue|4|27'])],
-	['7:1', new Set(['TW:tsc/#5106/main.vue|4|27'])],
-]);
+// None: the same-file entry TNB missed on 7.0.2 (main.vue|4|27 at all three
+// positions) is found on TypeScript 7.1.2 — every position equals stock.
+const KNOWN_GAPS = new Map();
 let bad = 0;
 const seenGaps = new Set();
 for (const [line, offset] of [[4, 21], [4, 27], [7, 1]]) {

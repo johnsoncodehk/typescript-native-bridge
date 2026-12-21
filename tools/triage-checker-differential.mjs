@@ -50,6 +50,23 @@
  *       a global symbol-creation counter (`__@iterator@104` vs `__@iterator@59`
  *       on identical programs); two checkers can never agree on it. The symbol
  *       kind stays compared.
+ *   N4  type and signature texts are read with NoTruncation, whole. With the
+ *       length limit the two engines print different things past it:
+ *       TypeScript 7.1 `...` for every further object, array or function type
+ *       (nodebuilderimpl.go visitAndTransformType, once checkTruncationLength
+ *       counts more than 160), stock the type itself or `{ ...; }`, and both cut
+ *       the finished text at 320 characters. Under NoTruncation neither happens
+ *       below 1,000,000. The `typeToString` record alone keeps the limit: on the
+ *       corpus the two shorten those types alike, up to which members of an
+ *       object are printed beside `... N more ...` (stripTruncatedMembers).
+ *   N5  a declaration is listed once. A member of a union has the declarations
+ *       of its constituents' members; TypeScript 7.1 adds each once (checker.go
+ *       createUnionOrIntersectionProperty, AppendIfUnique), stock once per
+ *       constituent (`find` of `readonly "x"[] | readonly "y"[]`). Stock's
+ *       repeats of the same node are dropped, nothing else.
+ *   N6  the type of `[Symbol.unscopables]` lists its members sorted: it is a
+ *       mapped type over the array's own keys and prints them in the engine's
+ *       symbol order (class U2 below).
  *
  * Known divergences live in KNOWN_DIVERGENCES keyed `method@label`, grouped by
  * attribution class:
@@ -58,31 +75,31 @@
  *       declaration order.
  *   U2  member-list ordering — tsgo returns symbols in its own table/sort
  *       order (CompareSymbols by symbol id), stock in resolution order; same
- *       upstream class as U1, for symbol lists. Includes the visible tail of
- *       typeToString truncation ("… N more …; lastMember") which follows
- *       member order.
+ *       upstream class as U1, for symbol lists.
  *   U3  import-require alias chains — tsgo's immediateTarget walks through the
  *       `export=` alias symbol (2 hops); stock's immediateTarget resolves
  *       export= in one hop. tsgo alias-model difference.
- *   L   bundled-lib delta — TNB's libs track the fork (post-6.0.3), stock is
- *       the 6.0.3 release: padStart/padEnd parameter names
- *       (targetLength/padString vs maxLength/fillString) in String member
- *       type strings. Content-identical otherwise (check-lib-sync scope).
+ *   M   members of a union — TypeScript 7.1 lists the members of the
+ *       constituent with the fewest properties (checker.go
+ *       getPropertiesOfUnionOrIntersectionType), so a member that only
+ *       Object's augmentation gives that constituent is not listed:
+ *       `toLocaleString` of `string | number | symbol` (a `keyof T`).
+ *       Pristine 7.1.2's completions on such a value are toString and
+ *       valueOf, stock's have toLocaleString too.
  * A key whose sides converged FAILS as stale so the list cannot rot — when a
  * B-class entry gets fixed, the gate demands its removal.
  *
- * Ordering-class exemptions (U1/U2/U2T/LU2) are shape-validated before being
- * green-lit: the claim is "same content, different order", so the two sides
- * must be permutations of each other (sorted stable element keys byte-equal).
- * U2 member lists compare full elements; U2T compares members modulo their
- * (truncation-dependent) type strings; LU2 compares full elements after
- * normalizing the documented padStart/padEnd parameter rename; U1 compares the
- * type string's top-level `|` constituents as a multiset (and canonType
- * flags/objectFlags must match). A divergence at a known key that is not a
- * permutation — a wrong member name, wrong union constituent, drifted flags —
- * is a genuine bug riding on the exemption and FAILs as KNOWN-SHAPE-VIOLATION.
- * U3 (alias-chain shape) is a structural difference, not an ordering one, and
- * is not shape-checked.
+ * Every class but U3 and the full walk's FW/ERR/JS ones is shape-validated before being
+ * green-lit. U1/U2 claim "same content, different order", so the two
+ * sides must be permutations of each other (sorted stable element keys
+ * byte-equal, a member's type text modulo the order of its unions); U1 compares
+ * the type string's top-level `|` constituents as a multiset (and canonType
+ * flags/objectFlags must match). M: the bridge's list is stock's minus
+ * `toLocaleString`, everything else equal and in the same order. A divergence
+ * at a known key that is not that — a wrong member name, wrong union
+ * constituent, drifted flags — is a genuine bug riding on the exemption and
+ * FAILs as KNOWN-SHAPE-VIOLATION. U3 (alias-chain shape) is a structural
+ * difference, not an ordering one, and is not shape-checked.
  *
  * --full-walk (wired as triage-checker-fullwalk.mjs) turns the probe from a
  * hand-picked point list into an exhaustive walk. Every node of every corpus
@@ -99,12 +116,12 @@
  *       nil-cast class (#69/#70/#71) out into the open — a panic is
  *       process-fatal in the bridge, a JS throw canonicalizes to { $err }.
  *       One level only: field-read results are canonType'd, never re-closed.
- *   F2  order-insensitive canon — the curated U1/U2/LU2 exemptions could not
+ *   F2  order-insensitive canon — the curated U1/U2 exemptions could not
  *       survive an exhaustive walk (they'd fire on every union/member list),
  *       so the normalizations move into canon: type strings (canonType.s,
- *       canonSig strings, both typeToString variants) are LU2-renamed,
- *       truncation-tail-stripped and sorted into the union multiset at every
- *       depth; member/symbol lists (getPropertiesOfType /
+ *       canonSig strings, both typeToString variants) are sorted into the
+ *       union multiset at every depth, each parameter on its own;
+ *       member/symbol lists (getPropertiesOfType /
  *       getApparentProperties / getExportsOfModule) are sorted by stable()
  *       key. Ordered stays ordered where the order is semantic: signature
  *       params, overload lists, alias chains. Curated canon is untouched.
@@ -114,8 +131,10 @@
  *       stderr tail), the walk continues, and the final VERDICT is FAIL.
  *       The stock side stays one child (stock field reads are plain JS).
  * Full-walk also gates RPC-method coverage mechanically: every method the
- * JS side can call (ARENA_METHODS in tsgoTransport.ts + the JSON-path
- * literals in tsgoChecker.ts, cross-checked against the Go surface in proto.go) must
+ * JS side can call (ARENA_METHODS in tsgoTransport.ts, the JSON-path
+ * literals in tsgoChecker.ts, and the RPCs the adapter reaches through the
+ * TypeScript 7.1 client's methods, cross-checked against the Go surface in
+ * proto.go + proto_bridge.go) must
  * have a COVERAGE entry (battery / field:<prop> / symbol-battery /
  * spec-battery / module-battery / exempt: <reason>) — a new RPC method
  * shipping unwalked turns the gate red.
@@ -153,9 +172,8 @@ const stockTsPath = process.env.STOCK_TYPESCRIPT_PATH
 const REASON = {
 	U1: 'U1: tsgo union constituent order (upstream tsgo #200 total ordering of types), stock declaration order',
 	U2: 'U2: tsgo member/symbol ordering (upstream, same class as #200)',
-	U2T: 'U2T: member-order-dependent typeToString truncation tail (upstream #200 class)',
 	U3: 'U3: tsgo keeps export= as an alias hop; stock immediateTarget resolves it (upstream alias model)',
-	LU2: 'L+U2: bundled-lib padStart/padEnd parameter rename + tsgo member order',
+	M: 'M: TypeScript 7.1 lists a union\'s members from its smallest constituent, without the toLocaleString Object\'s augmentation adds',
 };
 const KNOWN_DIVERGENCES = new Map((() => {
 	const keys = [];
@@ -174,22 +192,26 @@ const KNOWN_DIVERGENCES = new Map((() => {
 		['types.ts:Cond-decl']);
 	// U2 — member-list ordering
 	add(REASON.U2, ['getApparentProperties'], [
-		'util.ts:add-decl', 'util.ts:fetchData-decl', 'types.ts:Lit-decl', 'types.ts:rex-decl', 'types.ts:Dog-ctor-use',
-		'types.ts:identity-decl', 'types.ts:overloaded-decl', 'consumer.ts:add-import', 'consumer.ts:add-use',
-		'consumer.ts:Def-import', 'consumer.ts:DefRe-import', 'consumer.ts:DefAlias-import', 'consumer.ts:plus-import',
-		'consumer.ts:plus-use', 'consumer.ts:utilNs-import', 'consumer.ts:utilNs-use', 'consumer.ts:identity-use',
-		'consumer.ts:overloaded-use', 'consumer.ts:Factory-use', 'cjs/use.ts:Equal-import', 'cjs/use.ts:EqualAlias-export',
+		'types.ts:Lit-decl', 'types.ts:rex-decl', 'types.ts:Dog-ctor-use',
+		'consumer.ts:Def-import', 'consumer.ts:DefRe-import', 'consumer.ts:DefAlias-import',
+		'consumer.ts:utilNs-import', 'consumer.ts:utilNs-use', 'consumer.ts:Factory-use',
+		'cjs/use.ts:Equal-import', 'cjs/use.ts:EqualAlias-export',
 	]);
 	add(REASON.U2, ['getPropertiesOfType'], [
 		'consumer.ts:utilNs-import', 'consumer.ts:utilNs-use', 'consumer.ts:Factory-use',
 	]);
-	add(REASON.U2T, ['getPropertiesOfType', 'getApparentProperties'], ['types.ts:lang-elemaccess']);
-	// L+U2 — String-interface member lists: padStart/padEnd lib delta + iterator position
-	add(REASON.LU2, ['getPropertiesOfType', 'getApparentProperties'], [
+	add(REASON.U2, ['getPropertiesOfType', 'getApparentProperties'], ['types.ts:lang-elemaccess']);
+	// Function- and String-interface member lists
+	add(REASON.U2, ['getApparentProperties'], [
+		'util.ts:add-decl', 'util.ts:fetchData-decl', 'types.ts:identity-decl', 'types.ts:overloaded-decl',
+		'consumer.ts:add-import', 'consumer.ts:add-use', 'consumer.ts:plus-import', 'consumer.ts:plus-use',
+		'consumer.ts:identity-use', 'consumer.ts:overloaded-use',
+	]);
+	add(REASON.U2, ['getApparentProperties'], [
 		'util.ts:key-param', 'types.ts:Tpl-decl', 'types.ts:Cond-decl', 'types.ts:litVal-decl',
 		'types.ts:tplVal-decl', 'types.ts:condVal-decl', 'types.ts:Dir-decl', 'types.ts:first-x',
 		// withDerived-P's constraint is a string-literal union → apparent String
-		// members; was masked by the #30 any-result (B2), the fix surfaced LU2.
+		// members; was masked by the #30 any-result (B2), the fix surfaced it.
 		'types.ts:withDerived-P',
 	]);
 	// U3 — import-require alias chain shape
@@ -213,8 +235,6 @@ const KNOWN_DIVERGENCES = new Map((() => {
 const FW_KEYOF_TARGET = 'FW: target-slot name — stock names the Index/StringMapping slot `type` (IndexType/StringMappingType), the bridge names the same slot `target` (proto.go Target); the walk reads the wire name, so stock reads undefined while the bridge carries the operand (triage-type-field-audit field-name mapping type↔target)';
 const FW_MAPPED_TARGET = 'FW: mapped-type target — stock links a mapped type (alias reference or instantiation) to its source via target, tsgo has no Reference-style target handle for mapped types (triage-type-field-audit conditionalExemption)';
 const FW_SUBST_CONSTRAINT = 'FW: substitution-constraint slot — stock\'s SubstitutionType exposes the NoInfer constraint as `constraint`, the bridge as the wire field `substConstraint` (with the stock name aliased onto it); the walk reads the wire name, so stock reads undefined while the bridge carries the constraint (AGENTS.md accepted tradeoff: SubstitutionType.constraint alias is code-path parity only — first reliable source-level trigger)';
-const FW_TUPLE_ELISION = 'FW: instantiated-tuple display — stock renders tuple references as [...] inside signature instantiations, tsgo renders the element types (stock tuple-reference display model)';
-const FW_TRUNC_BUDGET = 'FW: truncation-budget placement — at the 160-char typeToString budget stock shortens the first union it meets (`value: string | ... 1 more ... | undefined`), tsgo a later one; same total length. Engine printer (pristine tsgo @ 2bd066d8 prints TNB\'s string for [string, number?]#find)';
 const ERR_ABS = 'ERR: errored declaration resolution — stock resolves the abstract-instantiation error to the error type (rendered any), tsgo keeps the declared class type (engine error-type model on erroneous programs)';
 const JS_MODEL = 'JS: CJS module model — tsgo shapes module/exports symbols and require-destructured types differently from stock (exports = Property|ModuleExports vs ValueModule; module type = export object vs typeof import; literal widening through destructuring); engine checkJs model, pristine-tsgo attribution pending';
 const JS_ALIAS = 'JS: require-destructured binding model — stock models the binding as an alias symbol over the module export member, tsgo binds the member directly (alias model, checkJs path; pristine-tsgo attribution pending)';
@@ -241,6 +261,11 @@ const FULLWALK_KNOWN = new Map((() => {
 	add(FW_KEYOF_TARGET,
 		["field:target"],
 		["types.ts:191:TypeOperator[t]"]);
+	add(REASON.M,
+		["getPropertiesOfType", "getApparentProperties"],
+		["types.ts:187:Identifier", "types.ts:191:TypeOperator", "types.ts:204:Identifier", "types.ts:204:TypeReference",
+			"census.ts:738:Identifier", "census.ts:742:TypeOperator", "census.ts:755:Identifier", "census.ts:755:TypeReference",
+			"census.ts:777:Identifier", "census.ts:781:TypeOperator", "census.ts:794:Identifier", "census.ts:794:TypeReference"]);
 	// census.ts — the shape-census corpus: the same field-model classes at the
 	// new labels the constructs produce (target-slot on keyof/StringMapping,
 	// mapped-type target on M1/M2 references, substitution-constraint slot on
@@ -256,7 +281,7 @@ const FULLWALK_KNOWN = new Map((() => {
 		["census.ts:825:Parameter[t]", "census.ts:825:Identifier[t]", "census.ts:825:Identifier[t1]", "census.ts:827:TypeReference[t]", "census.ts:846:Identifier[t]", "census.ts:846:Identifier[t1]", "census.ts:880:VariableDeclaration[t]", "census.ts:880:Identifier[t]", "census.ts:880:Identifier[t1]", "census.ts:887:TypeReference[t]", "census.ts:949:Identifier[t]", "census.ts:949:Identifier[t1]"]);
 	// relations.ts — the relation-battery aliases walked node by node: the
 	// same slot classes (Uppercase<string>; Record/Readonly/Partial mapped
-	// instantiations) plus one truncation-budget placement.
+	// instantiations).
 	add(FW_KEYOF_TARGET,
 		["field:target"],
 		["relations.ts:770:TypeAliasDeclaration[t]", "relations.ts:782:Identifier[t]", "relations.ts:782:Identifier[t2]", "relations.ts:792:TypeReference[t]"]);
@@ -265,12 +290,6 @@ const FULLWALK_KNOWN = new Map((() => {
 		["relations.ts:1327:TypeAliasDeclaration[t]", "relations.ts:1339:Identifier[t]", "relations.ts:1339:Identifier[t2]", "relations.ts:1350:TypeReference[t]",
 			"relations.ts:3151:TypeAliasDeclaration[t]", "relations.ts:3163:Identifier[t]", "relations.ts:3163:Identifier[t2]", "relations.ts:3175:TypeReference[t]",
 			"relations.ts:3192:TypeAliasDeclaration[t]", "relations.ts:3204:Identifier[t]", "relations.ts:3204:Identifier[t2]", "relations.ts:3221:TypeReference[t]"]);
-	add(FW_TRUNC_BUDGET,
-		["getPropertiesOfType", "getApparentProperties"],
-		["relations.ts:1751:TypeAliasDeclaration", "relations.ts:1763:Identifier", "relations.ts:1774:TupleType"]);
-	add(FW_TUPLE_ELISION,
-		["getPropertiesOfType", "getApparentProperties"],
-		["types.ts:1128:Parameter", "types.ts:1128:Identifier", "types.ts:1133:TupleType", "types.ts:1188:Identifier"]);
 	add(JS_MODEL,
 		["getSymbolAtLocation[module]", "getExportsOfModule", "getTypeOfSymbolAtLocation[module]"],
 		["js/consumer.js:0:SourceFile", "js/plain.js:0:SourceFile"]);
@@ -529,7 +548,7 @@ export default K;
 export { f, NS, E, I };
 `,
 	// global interface augmentation — symmetrically extends String member
-	// lists on both sides; curated LU2 entries stay order/rename-divergent
+	// lists on both sides; curated U2 entries stay order-divergent
 	'globalaug.ts': `export {};
 declare global {
   interface String { tnbProbe(): number; }
@@ -803,7 +822,8 @@ function parseNestedTables() {
 		if (start < 0) throw new Error(`no ${table} table in tsgoChecker.ts`);
 		const end = src.indexOf('];', start);
 		const block = src.slice(start, end);
-		for (const m of block.matchAll(/\[\s*"([A-Za-z0-9]+)"\s*,\s*"([A-Za-z0-9]+)"\s*\]/g)) rows.push([m[1], m[2]]);
+		// [stock prop, wire id field, fetch method]
+		for (const m of block.matchAll(/\[\s*"([A-Za-z0-9]+)"\s*,\s*"[A-Za-z0-9]+"\s*,\s*"([A-Za-z0-9]+)"\s*\]/g)) rows.push([m[1], m[2]]);
 	}
 	if (rows.length === 0) throw new Error('parsed no NESTED rows from tsgoChecker.ts');
 	return rows;
@@ -814,16 +834,19 @@ const FULLWALK_NESTED = FULLWALK ? parseNestedTables() : null;
 // order. Inert outside full-walk — curated canon is untouched. The
 // unresolved-error marker is stock-only rendering (stock typeToString of an
 // unresolved error type is "/*unresolved*/ any"; tsgo renders "any" — engine
-// error-type model), normalized like the LU2 rename.
-// Truncation tails are the U2T residual: a typeToString with 100+ members
-// keeps the visible head/tail in member order (stock resolution order vs
-// tsgo table order — upstream #200 class), so the same member set prints
-// different visible members. The marker survives, the order-dependent
-// members around it do not; the full member set still compares through the
-// member-list recs, so a dropped member cannot hide here.
-function stripTruncatedMembers(s) {
+// error-type model), normalized here.
+// Truncation tails (the `typeToString` record only, N4): a type with too many
+// members prints a head, `... N more ...` and the last one, in member order
+// (stock resolution order vs tsgo table order — upstream #200 class), so the
+// same member set prints different visible members. The object becomes
+// `{ … <member count> members }` where every visible member is, as printed, a
+// member of the type's whole text, which the `typeToString[NoTrunc]` record
+// compares with stock's; a member that is not stays and shows as a diff. The
+// `... N more ...` of a union is not touched.
+function stripTruncatedMembers(s, whole) {
+	const wholeMembers = new Set(whole.split(/; |\{ | \}/));
 	for (;;) {
-		const m = s.match(/\.\.\. \d+ more \.\.\./);
+		const m = s.match(/(?<=[{;] )\.\.\. (\d+) more \.\.\.(?=;)/);
 		if (!m) return s;
 		const i = m.index;
 		let open = -1;
@@ -848,7 +871,9 @@ function stripTruncatedMembers(s) {
 			else if (c === '}') { depth--; if (depth === 0) { close = j; break; } }
 		}
 		if (close < 0) return s;
-		s = s.slice(0, open + 1) + ' … ' + s.slice(close);
+		const visible = s.slice(open + 1, close).split('; ').map(x => x.replace(/;?\s*$/, '').trim()).filter(x => x && x !== m[0]);
+		if (!visible.every(x => wholeMembers.has(x))) return s;
+		s = `${s.slice(0, open + 1)} … ${visible.length + Number(m[1])} members ${s.slice(close)}`;
 	}
 }
 // Depth-aware union multiset canon (full-walk only): U1 order divergences
@@ -858,7 +883,7 @@ function stripTruncatedMembers(s) {
 // ';'-separated members recurse individually, member order stays compared),
 // paren/bracket/angle regions recurse as one expression — and sorts the '|'
 // constituents at every depth. A constituent that carries a leading context
-// prefix (`name: `, `name?: `, `S extends `, `T = `) keeps the prefix on the
+// prefix (`name: `, `name?: `, `S extends `, `T = `, `(…) => `) keeps the prefix on the
 // sorted union. Known limitation (accepted, splitUnion-class): a conditional
 // `T extends U ? X : Y | Z` normalizes as `T extends U ? X : (Y | Z)` — a
 // false pass on that ambiguous rendering, never a false failure.
@@ -894,6 +919,7 @@ function lastPrefixColon(first) {
 		else if (c === ')' || c === ']' || c === '>' || c === '}') depth = Math.max(0, depth - 1);
 		if (depth > 0) continue;
 		if ((c === ':' || c === '=') && first[i + 1] === ' ') last = i + 2;
+		else if (c === '=' && first[i + 1] === '>') last = i + 3;
 		else if (c === 's' && first.slice(i - 6, i + 1) === 'extends') last = i + 2;
 	}
 	return last;
@@ -901,8 +927,19 @@ function lastPrefixColon(first) {
 function canonUnionSort(s) {
 	let hadUnion = false;
 	let cur = '';
+	let done = ''; // the elements before the last top-level comma
 	const parts = [];
 	const flush = () => { parts.push(cur); cur = ''; };
+	const element = () => {
+		flush();
+		const [first] = parts;
+		if (!hadUnion) return first;
+		const cut = lastPrefixColon(first);
+		const prefix = cut >= 0 ? first.slice(0, cut) : '';
+		const rest = cut >= 0 ? first.slice(cut) : first;
+		const trail = /\s*$/.exec(parts[parts.length - 1])[0];
+		return prefix + [rest.trim(), ...parts.slice(1).map(p => p.trim())].sort().join(' | ') + trail;
+	};
 	for (let i = 0; i < s.length; i++) {
 		const c = s[i];
 		if (c === "'" || c === '"' || c === '`') {
@@ -923,16 +960,12 @@ function canonUnionSort(s) {
 			continue;
 		}
 		if (c === '|') { hadUnion = true; flush(); continue; }
+		// One parameter, tuple element or type argument is one expression: a
+		// constituent stays with the element it belongs to.
+		if (c === ',') { done += `${element()},`; hadUnion = false; parts.length = 0; continue; }
 		cur += c;
 	}
-	flush();
-	if (!hadUnion) return parts[0];
-	const first = parts[0];
-	const cut = lastPrefixColon(first);
-	const prefix = cut >= 0 ? first.slice(0, cut) : '';
-	const rest = cut >= 0 ? first.slice(cut) : first;
-	const trail = /\s*$/.exec(parts[parts.length - 1])[0];
-	return prefix + [rest.trim(), ...parts.slice(1).map(p => p.trim())].sort().join(' | ') + trail;
+	return done + element();
 }
 function canonBraceMembers(content) {
 	let cur = '';
@@ -962,9 +995,14 @@ function canonBraceMembers(content) {
 	members.push(cur);
 	return members.map(canonUnionSort).join(';');
 }
-const fullWalkCanonTypeStr = s => (typeof s === 'string'
-	? canonUnionSort(stripTruncatedMembers(LU2_RENAME(s.replace(/\/\*unresolved\*\/ /g, ''))))
-	: s);
+// `whole` is the type's text without the length limit, given for a text that
+// has the limit.
+const fullWalkCanonTypeStr = (s, whole) => {
+	if (typeof s !== 'string') return s;
+	const text = s.replace(/\/\*unresolved\*\/ /g, '');
+	return canonUnionSort(whole === undefined ? text : stripTruncatedMembers(text, whole));
+};
+const sortMembers = s => (typeof s === 'string' ? s.replace(/\{ ([^{}]*); \}/g, (_, members) => `{ ${members.split('; ').sort().join('; ')}; }`) : s);
 const fullWalkListCanon = v => (FULLWALK && Array.isArray(v) ? [...v].sort((x, y) => (stable(x) < stable(y) ? -1 : 1)) : v);
 
 // ── Side driver (child mode) ───────────────────────────────────────────────
@@ -1023,12 +1061,19 @@ function runSide(side, dir) {
 			if (s.$err) return s;
 			return {
 				name: canonName(s.name), flags: (s.flags & ~TRANSIENT) >>> 0,
-				decls: tryQ(() => (s.declarations ?? []).map(canonDecl)),
+				// N5: stock's repeats of one declaration node are dropped.
+				decls: tryQ(() => (side === 'stock' ? [...new Set(s.declarations)] : s.declarations ?? []).map(canonDecl)),
 			};
 		};
 		// N1: only structural objectFlags bits 0..14 are comparable (see header).
 		// Full-walk: type strings ride the F2 multiset canon.
-		const canonTypeStr = s => (FULLWALK ? fullWalkCanonTypeStr(s) : s);
+		const canonTypeStr = (s, whole) => (FULLWALK ? fullWalkCanonTypeStr(s, whole) : s);
+		// N4: whole type texts. Only the `typeToString` record is the text cut at
+		// the length limit.
+		const NO_TRUNC = ts.TypeFormatFlags.NoTruncation;
+		const cutText = t => canonTypeStr(checker.typeToString(t), checker.typeToString(t, undefined, NO_TRUNC));
+		const typeText = t => canonTypeStr(checker.typeToString(t, undefined, NO_TRUNC | ts.TypeFormatFlags.AllowUniqueESSymbolType | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope));
+		const signatureText = sig => canonTypeStr(checker.signatureToString(sig, undefined, NO_TRUNC));
 		const canonType = t => {
 			if (t == null) return null;
 			if (t.$err) return t;
@@ -1037,11 +1082,14 @@ function runSide(side, dir) {
 				for (const b of decomposeBits(f, CENSUS_FLAG_MAX)) census.f.add(b);
 				for (const b of decomposeBits(of, CENSUS_OF_MAX)) census.of.add(b);
 			}
-			return { s: tryQ(() => canonTypeStr(checker.typeToString(t))), f, of };
+			return { s: tryQ(() => typeText(t)), f, of };
 		};
 		const canonProp = (s, locNode) => {
 			if (s == null || s.$err) return canonSym(s);
-			return { ...canonSym(s), t: tryQ(() => canonTypeStr(checker.typeToString(checker.getTypeOfSymbolAtLocation(s, locNode)))) };
+			const sym = canonSym(s);
+			// N6
+			const text = sym.name === '__@unscopables@' ? t => sortMembers(typeText(t)) : typeText;
+			return { ...sym, t: tryQ(() => text(checker.getTypeOfSymbolAtLocation(s, locNode))) };
 		};
 		const canonSig = sig => {
 			if (sig == null) return null;
@@ -1049,13 +1097,13 @@ function runSide(side, dir) {
 			const decl = sig.declaration ?? null;
 			const params = tryQ(() => sig.getParameters());
 			return {
-				str: tryQ(() => canonTypeStr(checker.signatureToString(sig))),
+				str: tryQ(() => signatureText(sig)),
 				decl: decl ? canonDecl(decl) : null,
 				params: params?.$err ? params : (params ?? []).map(p => ({
 					...canonSym(p),
-					t: tryQ(() => canonTypeStr(checker.typeToString(checker.getTypeOfSymbolAtLocation(p, decl ?? p.valueDeclaration ?? p.declarations?.[0])))),
+					t: tryQ(() => typeText(checker.getTypeOfSymbolAtLocation(p, decl ?? p.valueDeclaration ?? p.declarations?.[0]))),
 				})),
-				ret: tryQ(() => canonTypeStr(checker.typeToString(checker.getReturnTypeOfSignature(sig)))),
+				ret: tryQ(() => typeText(checker.getReturnTypeOfSignature(sig))),
 				tps: tryQ(() => (sig.typeParameters ?? []).map(canonType)),
 			};
 		};
@@ -1087,7 +1135,7 @@ function runSide(side, dir) {
 		};
 
 		const typeBattery = (t, at, node, props) => {
-			rec('typeToString', at, tryQ(() => canonTypeStr(checker.typeToString(t))));
+			rec('typeToString', at, tryQ(() => cutText(t)));
 			rec('typeToString[NoTrunc]', at, tryQ(() => canonTypeStr(checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation))));
 			rec('getApparentType', at, canonType(tryQ(() => checker.getApparentType(t))));
 			rec('getPropertiesOfType', at, tryQ(() => fullWalkListCanon(checker.getPropertiesOfType(t).map(p => canonProp(p, node)))));
@@ -1182,7 +1230,7 @@ function runSide(side, dir) {
 			const tb = t && !t.$err ? t : null;
 			const tCanon = canonType(tb);
 			rec('getTypeAtLocation', at, tCanon);
-			rec('typeToString', at, tb ? tryQ(() => canonTypeStr(checker.typeToString(tb))) : null);
+			rec('typeToString', at, tb ? tryQ(() => cutText(tb)) : null);
 			rec('typeToString[NoTrunc]', at, tb ? tryQ(() => canonTypeStr(checker.typeToString(tb, undefined, ts.TypeFormatFlags.NoTruncation))) : null);
 			rec('getApparentType', at, tb ? canonType(tryQ(() => checker.getApparentType(tb))) : null);
 			rec('getPropertiesOfType', at, tb ? tryQ(() => fullWalkListCanon(checker.getPropertiesOfType(tb).map(p => canonProp(p, node)))) : null);
@@ -1344,24 +1392,19 @@ function runChild(side, dir, extraEnv, maxBuffer) {
 }
 
 // ── Known-exemption shape validation ────────────────────────────────────────
-// Ordering-class exemptions (U1/U2/U2T/LU2) claim "same content, different
-// order". Before green-lighting a known key, re-verify that claim on the raw
+// The ordering classes (U1/U2) claim "same content, different order", M one
+// missing member (see header). Before green-lighting a known key, re-verify that claim on the raw
 // values: a divergence at an exempted coordinate that is not a permutation
 // (wrong member name, wrong union constituent, drifted flags) is a genuine bug
 // riding on the exemption and must FAIL as KNOWN-SHAPE-VIOLATION.
-const ORDERING_CLASSES = new Set(['U1', 'U2', 'U2T', 'LU2']);
-// REASON tokens are class prefixes; the compound 'L+U2' (lib delta + member
-// order) is the LU2 ordering class.
-const classOf = reason => (reason.startsWith('L+U2') ? 'LU2' : reason.split(':')[0]);
+const SHAPE_CLASSES = new Set(['U1', 'U2', 'M']);
+// REASON tokens are class prefixes.
+const classOf = reason => reason.split(':')[0];
 const multisetEq = (a, b) => {
 	if (a.length !== b.length) return false;
 	const sa = [...a].sort(), sb = [...b].sort();
 	return sa.every((x, i) => x === sb[i]);
 };
-// LU2's documented lib delta is the padStart/padEnd parameter rename (the U2
-// part is member order). Normalize the rename so full-element multiset
-// equality holds iff the only content difference is exactly that rename.
-const LU2_RENAME = t => (typeof t === 'string' ? t.replace(/\bmaxLength\b/g, 'targetLength').replace(/\bfillString\b/g, 'padString') : t);
 const arrayShapeOk = (a, b, keyOf) => {
 	if (!Array.isArray(a) || !Array.isArray(b)) return false;
 	return multisetEq(a.map(keyOf), b.map(keyOf));
@@ -1421,13 +1464,20 @@ const u1ShapeOk = (a, b) => {
 function checkKnownShape(cls, a, b) {
 	switch (cls) {
 		case 'U1': return u1ShapeOk(a, b);
-		case 'U2': return arrayShapeOk(a, b, e => stable(e));
-		case 'U2T': return arrayShapeOk(a, b, e => stable({ ...e, t: undefined }));
-		case 'LU2': return arrayShapeOk(a, b, e => stable({ ...e, t: LU2_RENAME(e.t) }));
+		// A member's type text may itself hold a reordered union (U1).
+		case 'U2': return arrayShapeOk(a, b, e => stable(typeof e?.t === 'string' ? { ...e, t: canonUnionSort(e.t) } : e));
+		case 'M': return Array.isArray(a) && stable(a.filter(m => m.name !== 'toLocaleString')) === stable(b);
 		default: return true; // non-ordering classes (U3) are unchecked
 	}
 }
 
+// What a failure prints: of two member lists only the members the other side
+// does not have — the first 600 characters of both lists are usually equal.
+const onlyIn = (a, b) => {
+	if (!Array.isArray(a) || !Array.isArray(b)) return stable(a).slice(0, 600);
+	const other = new Set(b.map(e => stable(e)));
+	return `${a.length} members, only here: ${a.map(e => stable(e)).filter(e => !other.has(e)).join(' ').slice(0, 1200)}`;
+};
 function compareEntries(aList, bList) {
 	let fail = 0, ok = 0, known = 0;
 	for (let i = 0; i < aList.length; i++) {
@@ -1449,11 +1499,11 @@ function compareEntries(aList, bList) {
 		}
 		if (why !== undefined) {
 			const cls = classOf(why);
-			if (ORDERING_CLASSES.has(cls) && !checkKnownShape(cls, a.v, b.v)) {
+			if (SHAPE_CLASSES.has(cls) && !checkKnownShape(cls, a.v, b.v)) {
 				fail++;
 				console.log(`KNOWN-SHAPE-VIOLATION ${key} — ${why}`);
-				console.log(`  stock: ${sa.slice(0, 600)}`);
-				console.log(`  tnb  : ${sb.slice(0, 600)}`);
+				console.log(`  stock: ${onlyIn(a.v, b.v)}`);
+				console.log(`  tnb  : ${onlyIn(b.v, a.v)}`);
 				continue;
 			}
 			known++;
@@ -1464,8 +1514,8 @@ function compareEntries(aList, bList) {
 		}
 		fail++;
 		console.log(`DIFF ${key}`);
-		console.log(`  stock: ${sa.slice(0, 600)}`);
-		console.log(`  tnb  : ${sb.slice(0, 600)}`);
+		console.log(`  stock: ${onlyIn(a.v, b.v)}`);
+		console.log(`  tnb  : ${onlyIn(b.v, a.v)}`);
 	}
 	return { ok, known, fail };
 }
@@ -1489,9 +1539,11 @@ function parentMain() {
 // ── RPC-method coverage gate (--full-walk) ─────────────────────────────────
 // A new RPC method must not ship unwalked: every method the JS side can call
 // needs a COVERAGE entry naming the battery that exercises it (or an exempt
-// reason). The two parse sources are the Go method set (proto.go constants)
-// and the JS-callable surface (ARENA_METHODS keys in tsgoTransport.ts + the
-// JSON-path literals in tsgoChecker.ts). Session lifecycle and IDE paths are exempt
+// reason). The parse sources are the Go method set (proto.go and
+// proto_bridge.go constants) and the JS-callable surface: ARENA_METHODS keys
+// in tsgoTransport.ts, the JSON-path literals in tsgoChecker.ts, and the RPCs
+// the adapter reaches through the built client (clientReachableMethods).
+// Session lifecycle and IDE paths are exempt
 // by the documented tradeoffs (AGENTS.md) — the gate's job is the decision
 // being explicit, not the walk covering the whole surface.
 const COVERAGE = new Map([
@@ -1523,7 +1575,7 @@ const COVERAGE = new Map([
 	['getFreshTypeOfType', 'field:freshType'],
 	['getRegularTypeOfType', 'field:regularType'],
 	['getObjectTypeOfType', 'field:objectType'],
-	['getIndexedAccessIndexType', 'field:indexType'],
+	['getIndexTypeOfType', 'field:indexType'],
 	['getCheckTypeOfType', 'field:checkType'],
 	['getExtendsTypeOfType', 'field:extendsType'],
 	['getBaseTypeOfType', 'field:baseType'],
@@ -1576,7 +1628,6 @@ const COVERAGE = new Map([
 	['isEmptyAnonymousObjectType', 'relation-battery'],
 	['isLibType', 'exempt: services helper'],
 	['isNullableType', 'relation-battery'],
-	['isTupleType', 'relation-battery'],
 	['typeHasCallOrConstructSignatures', 'exempt: services helper'],
 	['getFalseTypeOfConditionalType', 'exempt: services helper'],
 	['getTrueTypeOfConditionalType', 'exempt: services helper'],
@@ -1628,35 +1679,195 @@ const COVERAGE = new Map([
 	['getAccessibleSymbolChain', 'exempt: completions path'],
 	['getCandidateSignaturesForStringLiteralCompletions', 'exempt: completions path'],
 	['tryGetThisTypeAt', 'exempt: services helper'],
-	['getParentsOfSymbols', 'exempt: services helper'],
-	['getAmbientModules', 'exempt: services helper'],
+	['getAmbientModuleIndex', 'exempt: services helper'],
 	['getCompletionsAtPosition', 'exempt: IDE completions path'],
 	['signatureHelp', 'exempt: IDE path'],
 	['getRenameInfo', 'exempt: IDE path'],
 	['getEditsForRename', 'exempt: IDE path'],
 	['initialize', 'exempt: session lifecycle'],
-	['updateSnapshot', 'exempt: session lifecycle'],
 	['resolveCompletionItem', 'exempt: IDE completions path'],
+	// Reached through the TypeScript 7.1 client's methods (clientReachableMethods).
+	['signatureToString', 'battery'], // canonSig
+	['isTypeAssignableTo', 'relation-battery'],
+	['isArrayLikeType', 'relation-battery'],
+	['getTypeAtLocations', 'exempt: array form inside the client\'s getTypeAtLocation — the walk calls the single form'],
+	['getSymbolsAtLocations', 'exempt: array form inside the client\'s getSymbolAtLocation — the walk calls the single form'],
+	['getSymbolsAtPositions', 'exempt: array form of getSymbolAtPosition — position API, IDE sims'],
+	['getTypesOfSymbols', 'exempt: array form of getTypeOfSymbol — host-fast services path'],
+	['getApparentPropertiesOfType', 'exempt: the client\'s own Type.getApparentProperties fetch; the adapter answers Type.getApparentProperties through getAugmentedPropertiesOfType (battery)'],
+	['getCurrentLanguageServerSnapshot', 'exempt: session lifecycle'],
+	['updateSnapshot', 'exempt: session lifecycle'],
+	['release', 'exempt: session lifecycle'],
+	['disposeBuildOrchestrator', 'exempt: session lifecycle (tsc -b)'],
+	['releaseModuleResolver', 'exempt: session lifecycle'],
+	['getSourceFile', 'exempt: source-file transport, not a checker query — every witness that reads a file runs it'],
+	['getCachedSourceFile', 'exempt: source-file transport, not a checker query'],
+	['createSourceFile', 'exempt: source-file transport, not a checker query'],
+	['releaseSourceFile', 'exempt: source-file transport, not a checker query'],
+	['getSourceFileMetadata', 'exempt: source-file transport, not a checker query'],
+	['getFileIncludeReasons', 'exempt: program-info API — triage-program-info'],
+	['getMissingFilePaths', 'exempt: program-info API — triage-program-info'],
+	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
+	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],
+	['getDefaultResolutionModeForFile', 'exempt: program-info API'],
+	['getUsesUriStyleNodeCoreModules', 'exempt: program-info API (auto-import module specifiers)'],
+	['getProgramDiagnostics', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
+	['getDiagnosticsBatch', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
+	['getBuilderFileGraph', 'exempt: builder path — triage-incremental-emit, triage-build-info-version'],
+	['emitBuildInfo', 'exempt: builder path — triage-build-info-version, triage-exit-codes'],
+	['getLookupLocations', 'exempt: watch path — triage-external-edits (watchreuse, tsslookup)'],
+	['getModuleExportMap', 'exempt: auto-import path — IDE sims'],
+	['getModuleSpecifiersBatch', 'exempt: auto-import path — IDE sims'],
+	['getMemberInModuleExports', 'exempt: auto-import path'],
+	['getSymbolsInScopeDedup', 'exempt: completions path — triage-lazy-accessor-retry, IDE sims'],
+	['getSymbolsInScope', 'exempt: getSymbolsInScopeDedup\'s resend when a fresh client registry lacks a known id'],
+	['getRecursionIdentity', 'exempt: services helper'],
+	['getWellKnownSymbols', 'exempt: services helper'],
+	['resolveName', 'exempt: services helper — sim-nav/volar path'],
+	['getReferencesToSymbolInFile', 'exempt: IDE references path'],
+	['getSymbolOfDeclaration', 'exempt: services helper'],
+	['getSymbolOfExpando', 'exempt: services helper'],
+	['getSymbolsOfParameterPropertyDeclaration', 'exempt: services helper'],
+	['getShorthandAssignmentValueSymbol', 'exempt: services helper'],
+	['getTypeOnlyAliasDeclaration', 'exempt: services helper'],
+	['isSymbolAccessible', 'exempt: services helper (declaration emit, codefixes)'],
+	['isPropertyAccessible', 'exempt: completions path'],
+	['areValidPropertyAccesses', 'exempt: completions path'],
+	['areValidPropertyAccessesForCompletions', 'exempt: completions path'],
+	['getPropertiesForObjectExpression', 'exempt: completions path'],
+	['getAllPossiblePropertiesOfTypes', 'exempt: completions path'],
+	['getContextualTypeForArgument', 'exempt: contextual typing — sim-nav/volar path'],
+	['getContextualTypeForObjectLiteralElement', 'exempt: contextual typing — sim-nav/volar path'],
+	['getResolvedSignatureForSignatureHelp', 'exempt: IDE signature-help path'],
+	['getTypeParameterAtPosition', 'exempt: Signature.getTypeParameterAtPosition — signature-help path'],
+	['getParameterIdentifierInfoAtPosition', 'exempt: inlay-hints path'],
+	['getMemberOverrideModifierStatus', 'exempt: codefix path'],
+	['getUnmatchedProperties', 'exempt: codefix path'],
+	['getSuggestedSymbolForNonexistentSymbol', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentModule', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentProperty', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentClassMember', 'exempt: codefix path (spelling)'],
+	['getSuggestedSymbolForNonexistentJSXAttribute', 'exempt: JSX path — framework-checks'],
+	['getJsxNamespace', 'exempt: JSX path'],
+	['isTypeInvalidDueToUnionDiscriminant', 'exempt: completions path'],
+	['getConstantValue', 'exempt: services helper (enum member values)'],
+	['getIndexInfoOfType', 'exempt: services helper'],
+	['getIndexInfosOfType', 'exempt: services helper'],
+	['getIndexInfosAtLocation', 'exempt: services helper'],
+	['getIndexInfosOfIndexSymbol', 'exempt: services helper'],
+	['getNonOptionalType', 'exempt: services helper'],
+	['getNullableType', 'exempt: services helper'],
+	['getPrivateIdentifierPropertyOfType', 'exempt: services helper'],
+	['getTypeFromTypeNode', 'exempt: services helper'],
+	['getUnionType', 'exempt: type factory'],
+	['getWidenedType', 'exempt: services helper'],
+	['fillMissingTypeArguments', 'exempt: services helper'],
+	['createAnonymousTypeFromParts', 'exempt: type factory'],
+	['createSignatureFromParts', 'exempt: type factory'],
+	['createTransientSymbolWithType', 'exempt: type factory'],
+	['typeToTypeNode', 'exempt: node builder — codefix/declaration paths, sim-nav/volar'],
+	['signatureToSignatureDeclaration', 'exempt: node builder — codefix paths'],
+	['symbolToEntityName', 'exempt: node builder — codefix paths'],
+	['symbolToExpression', 'exempt: node builder — codefix paths'],
+	['symbolToNode', 'exempt: node builder — codefix paths'],
+	['symbolToParameterDeclaration', 'exempt: node builder — codefix paths'],
+	['symbolToTypeParameterDeclarations', 'exempt: node builder — codefix paths'],
+	['typeParameterToDeclaration', 'exempt: node builder — codefix paths'],
+	['typePredicateToTypePredicateNode', 'exempt: node builder — codefix paths'],
+	['indexInfoToIndexSignatureDeclaration', 'exempt: node builder — codefix paths'],
+	['writeType', 'exempt: display-parts path — quickinfo, IDE sims'],
+	['writeSymbol', 'exempt: display-parts path — quickinfo, IDE sims'],
+	['writeSignature', 'exempt: display-parts path — quickinfo, IDE sims'],
 ]);
 
-function coverageGate() {
-	const goPath = path.join(repoRoot, 'typescript-go', 'internal', 'api', 'proto.go');
+// What the adapter reaches through the TypeScript 7.1 client: most calls go
+// through the client's methods (vendor sync api.js), which name the RPC
+// inside. Reach = the RPC literals of every client member the adapter calls,
+// closed over the members those members call, plus the RPC names the adapter
+// passes to a member (`proj.request("quickinfo", …)`). Members are matched by
+// name, so a name two client classes share counts for both: the set
+// over-approximates and never drops a literal. Not counted: the facade
+// proxy's dynamic forward (any client Checker member by stock name) —
+// nothing in the source names those calls.
+function clientReachableMethods({ clientInfo, clientApi, adapterSrc }) {
+	const infoStart = clientInfo.indexOf('export interface APIMethodInfo {');
+	if (infoStart < 0) throw new Error('no APIMethodInfo in the client\'s proto.generated.d.ts');
+	const rpc = new Set([...clientInfo.slice(infoStart, clientInfo.indexOf('\n}', infoStart)).matchAll(/^    ([A-Za-z0-9]+): APIMethod</gm)].map(m => m[1]));
+	if (rpc.size === 0) throw new Error('parsed no RPC methods from APIMethodInfo');
+	const members = new Map();
+	let cur;
+	for (const line of clientApi.split('\n')) {
+		const head = /^    (?:static )?(?:async )?(?:get |set )?\*?([A-Za-z_$][\w$]*)\s*\(.*\{$/.exec(line);
+		if (head) {
+			cur = members.get(head[1]) ?? { rpc: new Set(), calls: new Set() };
+			members.set(head[1], cur);
+			continue;
+		}
+		if (/^    \}$/.test(line) || /^\}/.test(line)) {
+			cur = undefined;
+			continue;
+		}
+		const requested = [...line.matchAll(/apiRequest(?:Binary)?\(\s*"([A-Za-z0-9]+)"/g)];
+		if (!cur) {
+			// A request outside every member means the layout parse drifted.
+			if (requested.length) throw new Error(`client request outside a class member: ${line.trim()}`);
+			continue;
+		}
+		for (const m of line.matchAll(/"([A-Za-z0-9]+)"/g)) if (rpc.has(m[1])) cur.rpc.add(m[1]);
+		for (const m of line.matchAll(/\.([A-Za-z_$][\w$]*)\(/g)) cur.calls.add(m[1]);
+	}
+	const reach = new Set();
+	for (const m of adapterSrc.matchAll(/\.([A-Za-z_$][\w$]*)\(\s*"([A-Za-z0-9]+)"/g)) {
+		if (members.has(m[1]) && rpc.has(m[2])) reach.add(m[2]);
+	}
+	const stack = [...adapterSrc.matchAll(/\.([A-Za-z_$][\w$]*)\(/g)].map(m => m[1]).filter(n => members.has(n));
+	const seen = new Set();
+	while (stack.length) {
+		const name = stack.pop();
+		if (seen.has(name)) continue;
+		seen.add(name);
+		const member = members.get(name);
+		for (const r of member.rpc) reach.add(r);
+		for (const c of member.calls) if (members.has(c)) stack.push(c);
+	}
+	return reach;
+}
+
+function readCoverageSources() {
+	// Upstream's methods are in proto.go, the bridge's own in proto_bridge.go.
+	const apiDir = path.join(repoRoot, 'typescript-go', 'tsc', 'internal', 'api');
+	const goPath = path.join(apiDir, 'proto.go');
+	// The isolated tools copy (ci.yml witness job) symlinks lib/native/
+	// vendor/patches/bin but not the typescript-go submodule — the Go
+	// surface cross-check cannot run there.
+	const goSources = fs.existsSync(goPath) ? [goPath, path.join(apiDir, 'proto_bridge.go')].map(f => fs.readFileSync(f, 'utf8')) : null;
+	const compilerDir = path.join(repoRoot, 'patches', 'typescript', 'overlay', 'src', 'compiler');
+	const read = f => fs.readFileSync(path.join(compilerDir, f), 'utf8');
+	const clientDir = path.join(repoRoot, 'vendor', 'native-preview', 'dist', 'api');
+	return {
+		goSources,
+		tsSrc: read('tsgoChecker.ts'),
+		transportSrc: read('tsgoTransport.ts'),
+		backedSrc: read('tsgoBackedSourceFile.ts'),
+		clientInfo: fs.readFileSync(path.join(clientDir, 'proto.generated.d.ts'), 'utf8'),
+		clientApi: fs.readFileSync(path.join(clientDir, 'sync', 'api.js'), 'utf8'),
+	};
+}
+
+function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 	const goMethods = new Set();
 	const notes = [];
-	if (fs.existsSync(goPath)) {
-		const goSrc = fs.readFileSync(goPath, 'utf8');
-		for (const m of goSrc.matchAll(/Method[A-Za-z0-9]+[ \t]+Method = "([A-Za-z0-9]+)"/g)) goMethods.add(m[1]);
+	if (src.goSources) {
+		for (const text of src.goSources) {
+			for (const m of text.matchAll(/Method[A-Za-z0-9]+[ \t]+Method = "([A-Za-z0-9]+)"/g)) goMethods.add(m[1]);
+		}
 	} else {
-		// The isolated tools copy (ci.yml witness job) symlinks lib/native/
-		// vendor/patches/bin but not the typescript-go submodule — the Go
-		// surface cross-check cannot run there. Said, not silent: every hard
-		// FAIL below parses tsgoChecker.ts, which is present in both layouts.
-		notes.push('go-surface cross-check skipped: typescript-go/internal/api/proto.go not present (isolated tools copy)');
+		// Said, not silent: every hard FAIL below parses the adapter and the
+		// built client, which are present in both layouts.
+		notes.push('go-surface cross-check skipped: typescript-go/tsc/internal/api/proto.go not present (isolated tools copy)');
 	}
 
-	const compilerDir = path.join(repoRoot, 'patches', 'typescript', 'overlay', 'src', 'compiler');
-	const tsSrc = fs.readFileSync(path.join(compilerDir, 'tsgoChecker.ts'), 'utf8');
-	const transportSrc = fs.readFileSync(path.join(compilerDir, 'tsgoTransport.ts'), 'utf8');
+	const { tsSrc, transportSrc } = src;
 	const arenaStart = transportSrc.indexOf('const ARENA_METHODS');
 	if (arenaStart < 0) throw new Error('no ARENA_METHODS table in tsgoTransport.ts');
 	const arenaBlock = transportSrc.slice(arenaStart, transportSrc.indexOf(']);', arenaStart));
@@ -1667,37 +1878,38 @@ function coverageGate() {
 	const jsonMethods = new Set();
 	for (const m of tsSrc.matchAll(/apiRequest\(\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
 	for (const m of tsSrc.matchAll(/tsgoLsApiRequest\([^,]+,\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
+	const clientMethods = clientReachableMethods({ ...src, adapterSrc: [tsSrc, transportSrc, src.backedSrc].join('\n') });
 
 	const nested = parseNestedTables();
 	const nestedProps = new Set(nested.map(([prop]) => prop));
 	const nestedFetch = new Map(nested.map(([prop, method]) => [method, prop]));
 
 	const errors = [];
-	const surface = new Set([...arenaMethods, ...jsonMethods]);
+	const surface = new Set([...arenaMethods, ...jsonMethods, ...clientMethods]);
 	if (goMethods.size > 0) {
 		for (const m of surface) {
 			if (!goMethods.has(m)) errors.push(`${m}: JS-callable but missing from the Go method set (proto.go) — the bridge could not dispatch it`);
 		}
 	}
 	for (const m of surface) {
-		if (!COVERAGE.has(m)) errors.push(`${m}: JS-callable method with no COVERAGE entry — walk it or exempt it`);
+		if (!coverage.has(m)) errors.push(`${m}: JS-callable method with no COVERAGE entry — walk it or exempt it`);
 	}
-	for (const m of COVERAGE.keys()) {
+	for (const m of coverage.keys()) {
 		if (!surface.has(m)) errors.push(`${m}: stale COVERAGE entry — method no longer JS-callable`);
 	}
 	for (const [method, prop] of nestedFetch) {
 		if (!surface.has(method)) errors.push(`field:${prop}: NESTED fetch method ${method} is not JS-callable`);
-		if (COVERAGE.get(method) !== `field:${prop}`) errors.push(`field:${prop}: COVERAGE must map ${method} → field:${prop} (NESTED tables are the single source of truth)`);
+		if (coverage.get(method) !== `field:${prop}`) errors.push(`field:${prop}: COVERAGE must map ${method} → field:${prop} (NESTED tables are the single source of truth)`);
 	}
 	for (const p of nestedProps) {
-		if (![...COVERAGE.values()].includes(`field:${p}`)) errors.push(`field:${p}: NESTED prop has no field: coverage entry — the closure must read every NESTED prop`);
+		if (![...coverage.values()].includes(`field:${p}`)) errors.push(`field:${p}: NESTED prop has no field: coverage entry — the closure must read every NESTED prop`);
 	}
-	for (const [m, v] of COVERAGE) {
+	for (const [m, v] of coverage) {
 		if (!/^(battery|symbol-battery|spec-battery|module-battery|relation-battery|field:[A-Za-z0-9]+|exempt: .+)$/.test(v)) errors.push(`${m}: bad COVERAGE value ${JSON.stringify(v)}`);
 	}
 	let exempt = 0;
-	for (const v of COVERAGE.values()) if (v.startsWith('exempt:')) exempt++;
-	const summary = `coverage: ${surface.size} JS-callable methods (${arenaMethods.size} arena + ${jsonMethods.size} json-path; ${goMethods.size} in the Go surface), ${COVERAGE.size} coverage entries (${exempt} exempt)${notes.length ? ` — ${notes[0]}` : ''}`;
+	for (const v of coverage.values()) if (v.startsWith('exempt:')) exempt++;
+	const summary = `coverage: ${surface.size} JS-callable methods (${arenaMethods.size} arena + ${jsonMethods.size} json-path + ${clientMethods.size} through the client; ${goMethods.size} in the Go surface), ${coverage.size} coverage entries (${exempt} exempt)${notes.length ? ` — ${notes[0]}` : ''}`;
 	return { errors, summary };
 }
 
@@ -1862,8 +2074,6 @@ function selfTest() {
 	const U2_KEY = 'getApparentProperties@util.ts:add-decl';
 	const U1_KEY = 'typeToString@types.ts:Tpl-decl';
 	const U1T_KEY = 'getApparentType@types.ts:Tpl-decl';
-	const LU2_KEY = 'getPropertiesOfType@types.ts:Tpl-decl';
-	const U2T_KEY = 'getPropertiesOfType@types.ts:lang-elemaccess';
 
 	// U2 member lists: reorder stays known, a wrong member name is a violation.
 	let r = run(U2_KEY, [prop('add', 't1'), prop('Shape', 't2'), prop('Box', 't3')], [prop('Box', 't3'), prop('add', 't1'), prop('Shape', 't2')]);
@@ -1884,33 +2094,54 @@ function selfTest() {
 	r = run(U1T_KEY, { s: '"a" | "b" | "c"', f: 134217728, of: 0 }, { s: '"c" | "a" | "b"', f: 64, of: 0 });
 	check('U1 canonType flags drift at known key is KNOWN-SHAPE-VIOLATION', r.fail === 1 && r.known === 0);
 
-	// LU2: the documented padStart/padEnd parameter rename + reorder stays
-	// known; a wrong member name is a violation.
-	const padStart = { name: 'padStart', flags: 8192, decls: [['lib.es5.d.ts', 174]], t: '(maxLength: number, fillString?: string | undefined) => string' };
-	const padStartTnb = { ...padStart, t: '(targetLength: number, padString?: string | undefined) => string' };
-	r = run(LU2_KEY, [padStart, prop('padEnd', 'x')], [prop('padEnd', 'x'), padStartTnb]);
-	check('LU2 documented rename + reorder stays a known pass', r.fail === 0 && r.known === 1);
-	r = run(LU2_KEY, [padStart, prop('padEnd', 'x')], [prop('padEnd', 'x'), { ...padStartTnb, name: 'padStartX' }]);
-	check('LU2 wrong member name at known key is KNOWN-SHAPE-VIOLATION', r.fail === 1 && r.known === 0);
+	// U2 with a type text: a reordered union inside it is U1, another type is not.
+	r = run(U2_KEY, [prop('at', 'x'), prop('concat', '(a: P | "x") => void')], [prop('concat', '(a: "x" | P) => void'), prop('at', 'x')]);
+	check('U2 reordered union inside a member type stays a known pass', r.fail === 0 && r.known === 1);
 
-	// U2T: truncation-tail type-string drift (same member identity) stays
-	// known; a wrong member name is a violation.
-	const every = { name: 'every', flags: 8192, decls: [['lib.es5.d.ts', 174]], t: '{ (): boolean; … 12 more …; last: string; }' };
-	const everyTnb = { ...every, t: '{ (): boolean; … 13 more …; other: number; }' };
-	r = run(U2T_KEY, [{ name: '0', flags: 4, decls: [], t: 'P' }, every], [everyTnb, { name: '0', flags: 4, decls: [], t: 'P' }]);
-	check('U2T truncation-tail t drift stays a known pass', r.fail === 0 && r.known === 1);
-	r = run(U2T_KEY, [{ name: '0', flags: 4, decls: [], t: 'P' }, every], [{ ...everyTnb, name: 'evry' }, { name: '0', flags: 4, decls: [], t: 'P' }]);
-	check('U2T wrong member name at known key is KNOWN-SHAPE-VIOLATION', r.fail === 1 && r.known === 0);
+	// Class M: `toLocaleString` missing, everything else equal.
+	const member = (name, extra) => ({ name, flags: 4, decls: [['lib.es5.d.ts', 174]], t: '() => string', ...extra });
+	const objectMembers = [member('toLocaleString'), member('toString'), member('valueOf')];
+	const m = tnb => checkKnownShape('M', objectMembers, tnb);
+	check('M accepts toLocaleString missing', m([member('toString'), member('valueOf')]));
+	check('M rejects no members at all', !m([]));
+	check('M rejects toString missing too', !m([member('valueOf')]));
+	check('M rejects a changed member', !m([member('toString', { flags: 1 }), member('valueOf')]));
 
-	// Full-walk canon (F2): union-sort / member-list sort / LU2 rename bake the
+	// Constructed wrong answers: each differs from stock's in one thing and has
+	// to be a diff after the full walk's canon, with no key and no length that
+	// lets it through.
+	const long = '{ (searchValue: string | RegExp, replaceValue: string): string; (searchValue: string | RegExp, replacer: (substring: string, ...args: any[]) => string): string; (searchValue: { [Symbol.replace](string: string, replaceValue: string): string; }, limit?: number | undefined): Promise<void>; }';
+	const rejects = (name, stockText, tnbText, whole) => {
+		const at = 'getPropertiesOfType@constructed';
+		const res = run(at, [prop('x', fullWalkCanonTypeStr(stockText, whole?.stock))], [prop('x', fullWalkCanonTypeStr(tnbText, whole?.tnb))]);
+		check(`rejects ${name}`, stockText !== tnbText && res.fail === 1 && res.ok === 0 && res.known === 0);
+	};
+	rejects('a whole type as `...`', long, '...');
+	rejects('the first parameter elided, the rest printed', long, long.replace('searchValue: string | RegExp', 'searchValue: ...'));
+	rejects('a parameter name lost with its type', long, long.replace('replaceValue: string)', '...)'));
+	rejects('`| undefined` lost', long, long.replace('number | undefined', 'number'));
+	rejects('a member return type as `...`', long, long.replace('Promise<void>', '...'));
+	rejects('text after 320 characters changed', `${long.repeat(2)}string`, `${long.repeat(2)}number`);
+	rejects('a union constituent moved to another parameter', '(a: A | B, b: C) => void', '(a: A, b: B | C) => void');
+	rejects('a union constituent moved into the return type', '(a: A | B) => C', '(a: A) => B | C');
+	const head = '{ a: number; b: string; ... 3 more ...; z: U; }';
+	const whole = { stock: '{ a: number; b: string; c: 1; d: 2; e: 3; z: U; }', tnb: '{ a: number; b: string; c: 1; d: 2; e: 3; z: U; }' };
+	rejects('a wrong member type beside `... N more ...`', head, head.replace('b: string', 'b: any'), whole);
+	rejects('a wrong count in `... N more ...`', head, head.replace('3 more', '2 more'), whole);
+	check('other visible members of the same members are equal',
+		fullWalkCanonTypeStr(head, whole.stock) === fullWalkCanonTypeStr('{ a: number; ... 4 more ...; e: 3; }', whole.tnb));
+	const lib = ['lib.es5.d.ts', 174];
+	r = run('getPropertiesOfType@constructed', [prop('find', 't', 1, [lib, lib])], [prop('find', 't', 1, [lib])]);
+	check('rejects a lost declaration', r.fail === 1);
+
+	// Full-walk canon (F2): union-sort / member-list sort bake the
 	// ordering exemptions into canon; the crashed-child path must fail the verdict.
 	check('full-walk union canon sorts top-level constituents', fullWalkCanonTypeStr('"b" | "a" | "c"') === '"a" | "b" | "c"');
 	check('full-walk union canon sorts nested unions inside braces', fullWalkCanonTypeStr('{ a: "b" | "a" }') === '{ a: "a" | "b" }');
 	check('full-walk union canon keeps the annotation prefix', fullWalkCanonTypeStr('{ raw: readonly string[] | ArrayLike<string>; }') === '{ raw: ArrayLike<string> | readonly string[]; }');
 	check('full-walk union canon keeps the extends prefix', fullWalkCanonTypeStr('S extends "b" | "a"') === 'S extends "a" | "b"');
 	check('full-walk union canon leaves member order compared', fullWalkCanonTypeStr('{ a: 1; b: 2; }') === '{ a: 1; b: 2; }');
-	check('full-walk canon strips order-dependent truncation tails', fullWalkCanonTypeStr('{ m: T; ... 3 more ...; z: U; }') === '{ … }');
-	check('full-walk canon applies the LU2 rename', fullWalkCanonTypeStr('(maxLength: number, fillString?: string | undefined) => string') === '(targetLength: number, padString?: string | undefined) => string');
+	check('full-walk union canon sorts each parameter on its own', fullWalkCanonTypeStr('(a: Y | X, b: Z | W) => U | T') === '(a: X | Y, b: W | Z) => T | U');
 	const memberSort = list => [...list].sort((x, y) => (stable(x) < stable(y) ? -1 : 1));
 	check('full-walk member-list sort equalizes reordered arrays',
 		stable(memberSort([{ name: 'b', flags: 1, decls: [], t: 'x' }, { name: 'a', flags: 1, decls: [], t: 'y' }]))
@@ -1938,12 +2169,34 @@ function selfTest() {
 	check('census: all expected bits on both sides pass with an N/M summary',
 		g.errors.length === 0 && g.summary === 'census: 3/3 type-flag bits, 2/2 object-flag bits, both sides');
 
+	// Coverage gate: the tree passes; a method reached only through the
+	// client fails it once its entry is gone, and so does a new client member
+	// the adapter calls whose RPC has no entry.
+	const covSrc = readCoverageSources();
+	let cov = coverageGate(covSrc);
+	check('coverage gate passes on the tree', cov.errors.length === 0, cov.errors.join('; '));
+	const withoutExportMap = new Map(COVERAGE);
+	withoutExportMap.delete('getModuleExportMap');
+	cov = coverageGate(covSrc, withoutExportMap);
+	check('coverage gate fails on a client-routed method without an entry',
+		cov.errors.length === 1 && cov.errors[0].startsWith('getModuleExportMap: JS-callable method with no COVERAGE entry'), cov.errors.join('; '));
+	const probe = {
+		...covSrc,
+		clientInfo: covSrc.clientInfo.replace('export interface APIMethodInfo {', 'export interface APIMethodInfo {\n    tnbUncoveredProbe: APIMethod<unknown, unknown>;'),
+		clientApi: `${covSrc.clientApi}\nclass Probe {\n    probeUncovered() {\n        return this.client.apiRequest("tnbUncoveredProbe", {});\n    }\n}\n`,
+		tsSrc: `${covSrc.tsSrc}\nproject.checker.probeUncovered();\n`,
+		goSources: null,
+	};
+	cov = coverageGate(probe);
+	check('coverage gate fails on a new client member the adapter calls without an entry',
+		cov.errors.length === 1 && cov.errors[0].startsWith('tnbUncoveredProbe: JS-callable method with no COVERAGE entry'), cov.errors.join('; '));
+
 	console.log(failed === 0 ? '\nSELF-TEST: PASS' : `\nSELF-TEST: FAIL (${failed} assertions)`);
-	process.exit(failed === 0 ? 0 : 1);
+	return failed === 0;
 }
 
 if (process.argv.includes('--self-test')) {
-	selfTest();
+	process.exit(selfTest() ? 0 : 1);
 } else if (process.env.TNB_DIFF_SIDE) {
 	const out = runSide(process.env.TNB_DIFF_SIDE, process.argv[2]);
 	fs.writeSync(1, JSON.stringify(out) + '\n');
@@ -1951,5 +2204,7 @@ if (process.argv.includes('--self-test')) {
 } else if (FULLWALK) {
 	await parentMainFullWalk();
 } else {
+	// The curated run is the comparison's own check too: CI runs the self-test here.
+	if (!selfTest()) process.exit(1);
 	parentMain();
 }

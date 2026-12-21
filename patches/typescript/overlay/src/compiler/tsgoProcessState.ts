@@ -3,15 +3,17 @@
 // (the NAPI addon, the session, per-process caches) hangs off one globalThis
 // slot.
 
+import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
+import type { BridgeClient } from "./tsgoTransport.js";
+
 const TNB_BRIDGE_STATE_KEY = Symbol.for("typescript-native-bridge.bridgeState");
 
 export type TnbBridgeProcessState = {
     bridgeAddon?: any;
-    sync?: any;
+    sync?: typeof TsgoSync;
     bridgeFns?: any;
-    client?: any;
-    api?: any;
-    sourceFileCache?: any;
+    client?: BridgeClient;
+    api?: TsgoSync.API<true>;
     useCaseSensitive?: boolean;
     version?: string;
     debugAnnounced?: boolean;
@@ -23,11 +25,11 @@ export type TnbBridgeProcessState = {
     /** tsgo Project per resolved tsconfig path. Projects are snapshots of the
      * process-wide bridge session, so a per-bundle cache would let the two
      * bundles hold diverging Project snapshots for the same tsconfig. */
-    projectCache?: Map<string, any>;
+    projectCache?: Map<string, TsgoSync.Project>;
     /** Routing target for the NodeHandle/Symbol/Signature prototype hooks.
      * The native-preview prototypes are process-global (shared require cache),
      * so the project ref those hooks consult must be process-global too. */
-    currentProjectRef?: { project: any };
+    currentProjectRef?: { project: TsgoSync.Project | undefined };
     /** RemoteNode prototype kind getters are wrapped exactly once per process —
      * a second wrap would remap SyntaxKind values twice. */
     kindRemapApplied?: boolean;
@@ -89,7 +91,7 @@ export type TnbActiveBuildProject = {
     /** Files opened (with or without content) in tsgo for this project. */
     openedFiles: Set<string>;
     /** Snapshots created while this project was active — released on close. */
-    snapshots: any[];
+    snapshots: TsgoSync.Snapshot[];
 };
 
 export function tnbBridgeProcessState(): TnbBridgeProcessState {

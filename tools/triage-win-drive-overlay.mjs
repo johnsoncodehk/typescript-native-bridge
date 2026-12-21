@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * updateSnapshot openFilesWithContent with a Windows drive-letter absolute
+ * A language-server snapshot request's openFilesWithContent with a Windows drive-letter absolute
  * path (D:/...) must file the overlay at that path, not at cwd + "/" + path.
  *
  * Pre-fix (volar win32 CI): handleUpdateSnapshot's absolute check was
@@ -35,14 +35,14 @@ const call = (method, params) => {
 	return typeof r === 'string' ? JSON.parse(r) : r;
 };
 call('initialize', null);
-const snap = call('updateSnapshot', {
-	openProjects: [path.join(dir, 'tsconfig.json')],
+const snap = call('getCurrentLanguageServerSnapshot', {
+	changes: { openProjects: [path.join(dir, 'tsconfig.json')] },
 	openFilesWithContent: [{ fileName: 'D:/tnb-win-drive/component.ts', content: 'export const Foo = 1;\n', scriptKind: 3 }],
 });
 // A drive-letter path has no containing tsconfig here, so it lands in the
 // inferred project — what matters is that its name stays intact (no cwd
 // prepend). Pre-fix it surfaced as `${cwd}/D:/tnb-win-drive/component.ts`.
-const allNames = (snap.projects ?? []).flatMap(p => p.rootFiles ?? []);
+const allNames = (snap.projects ?? []).flatMap(p => p.parsedCommandLine?.fileNames ?? []);
 const garbage = allNames.filter(n => n.includes(dir));
 const wanted = allNames.filter(n => /^\w:\/tnb-win-drive\/component\.ts$/i.test(n) || n === 'd:/tnb-win-drive/component.ts');
 const failures = [];

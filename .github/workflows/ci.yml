@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  VOLAR_SHA: fc9b2d67cfb569d267d81061b643ee55d4b4c38e # vuejs/language-tools@master
-  BASELINE: test/baselines/nav-results-8c26673-t1.json # sim-nav baseline gate (same as nightly)
+  VOLAR_SHA: df5598fb059e15a6fd62892da7708142ad002744 # vuejs/language-tools@chore/tnb-7.1.2
+  BASELINE: test/baselines/nav-results-df5598f-t2.json # sim-nav baseline gate (same as nightly)
 
 jobs:
   prepare:
@@ -43,8 +43,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       # runner.os in the key: .git/modules carries the creating git's config
@@ -88,8 +88,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Install dependencies
         run: npm ci
@@ -102,7 +102,7 @@ jobs:
         run: npm ci
         working-directory: typescript-go
 
-      - name: Build js (tsgo native-preview -> vendor)
+      - name: Build js (TypeScript 7 client -> vendor)
         run: npm run build:js
 
       - name: Build lib (patched TypeScript fork)
@@ -194,8 +194,8 @@ jobs:
 
       - name: Submodule SHAs
         id: sub-sha
-        # The nested typescript-go/_submodules/TypeScript pin is a function of
-        # the typescript-go gitlink, so two SHAs key all three checkouts.
+        # One SHA per submodule keys both checkouts (typescript-go, now
+        # microsoft/TypeScript at a v7 tag, has no nested submodule).
         run: echo "sha=$(git ls-tree HEAD typescript typescript-go | awk '{print $3}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore submodules (cache)
@@ -231,8 +231,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26" # typescript-go/go.mod
-          cache-dependency-path: typescript-go/go.sum
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache-dependency-path: typescript-go/tsc/go.sum
 
       - name: Patch tsgo
         run: npm run patch:tsgo
@@ -240,19 +240,19 @@ jobs:
       - name: go vet
         # Scoped to packages TNB patches touch — vetting all of typescript-go
         # (plus every test file) costs ~6min/run; upstream code is not our
-        # surface. Keep in sync with patches/typescript-go/.
+        # surface. Keep in sync with patches/typescript-go/tsc/.
         run: go vet ./internal/api/... ./internal/ls/... ./internal/checker/... ./internal/compiler/... ./internal/bundled/... ./internal/project/... ./internal/module/...
-        working-directory: typescript-go
+        working-directory: typescript-go/tsc
 
       - name: Go witnesses
         # Engine-side witnesses that need no bridge build, so they run here
         # beside the patched tree instead of in the witness matrix (which has
         # neither Go nor typescript-go). TestWholeProgramPass*: whole-program
         # checker passes on one pool lease their checkers in one step, the
-        # `tsc --build` hang (overlay internal/project/zz_pass_lease_deadlock_test.go);
+        # `tsc --build` hang (overlay tsc/internal/project/zz_pass_lease_deadlock_test.go);
         # a deadlock fails as synctest's "all goroutines in bubble are blocked".
         # TestQuickInfoForAPIStockDisplay: the bridge's quickinfo display parts
-        # equal stock's (overlay internal/ls/zz_quickinfo_display_test.go);
+        # equal stock's (overlay tsc/internal/ls/zz_quickinfo_display_test.go);
         # TestQuickInfoForAPIMatchesHover: its text equals tsgo's own hover
         # (truncation budget, no source comments; same file);
         # TestSignatureHelpAndTypeQuickInfoStockDisplay: signature help's and the
@@ -261,10 +261,21 @@ jobs:
         # the lookup locations are the names looked up, not folded paths
         # (zz_lookup_spelling_test.go; the bridge watches directories named
         # from them).
+        # ./internal/api/...: the whole package, upstream's tests with the
+        # bridge's port of it (patch 0004 + overlay) and the bridge's own
+        # zz_*_test.go — among them TestHostFedContentOfDiskFileIsPlaced: a
+        # host-fed file that exists on disk (Volar's virtual TS for a .vue
+        # file) is placed in its configured project by the snapshot request
+        # that feeds it. About a minute; no cgo.
+        # TestMarkBucketsDirtyTwoFilesInOneUpdate: two files changed in one
+        # update both reach the auto-import registry; upstream has no test of it
+        # (overlay tsc/internal/ls/autoimport/zz_markbuckets_dirty_test.go).
         run: |
           go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling)' ./internal/project/
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay)$' ./internal/ls/
-        working-directory: typescript-go
+          go test -count=1 -run '^TestMarkBucketsDirtyTwoFilesInOneUpdate$' ./internal/ls/autoimport/
+          go test -count=1 ./internal/api/...
+        working-directory: typescript-go/tsc
 
   volar-test:
     needs: build
@@ -299,21 +310,18 @@ jobs:
           key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-v5
           fail-on-cache-miss: true
 
-      # Runs on every CI run: the cached node_modules links
-      # typescript -> $GITHUB_WORKSPACE, i.e. the commit under test.
+      # The cached node_modules links the store entry to $GITHUB_WORKSPACE.
+      # Users have the package itself there, and code that recognizes
+      # TypeScript by its /node_modules/ path (volar's
+      # typescript-services-types lint rule) only does so then: put the
+      # commit under test in the store entry, as an install does.
       - name: Test volar
         run: |
-          # Volar's tsserver harness resolves typescript/lib/tsserver via a
-          # fresh module lookup from dirname(realpath(typescript/package.json)).
-          # install-volar.sh repoints the store entries here, so that realpath
-          # is this repo and `typescript`
-          # must resolve from here too — self-link it (TNB has no typescript
-          # dependency of its own; node_modules is CI-local state).
-          # node_modules may not exist at all: the root package has no
-          # dependencies, and unlike the old single job this job never installs
-          # Electron. Create it before self-linking.
-          mkdir -p "$GITHUB_WORKSPACE/node_modules"
-          ln -sfn "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/node_modules/typescript"
+          for d in "$RUNNER_TEMP"/volar/node_modules/.pnpm/typescript-native-bridge@*/node_modules/typescript-native-bridge; do
+            rm "$d"
+            mkdir "$d"
+            cp -R package.json bin lib vendor native "$d/"
+          done
           cd "$RUNNER_TEMP/volar"
           npm test
 

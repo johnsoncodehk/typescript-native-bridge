@@ -88,8 +88,12 @@ function summarizeQi(res) {
 	};
 }
 
+// A failed request carries its reason in `message`: stock's "No content
+// available." and a TNB error are both success=false, so the message is
+// compared too, or an error would pass as parity.
 function isDiff(tnb, stock) {
 	return tnb.success !== stock.success
+		|| (tnb.message ?? null) !== (stock.message ?? null)
 		|| (tnb.displayString ?? null) !== (stock.displayString ?? null);
 }
 
@@ -428,7 +432,7 @@ if (sample?.tnb?.success && sample.tnb.displayString === '' && sample?.tnb?.kind
 // ─── Summary table ───
 console.log('\n=== SUMMARY TABLE ===');
 for (const r of results) {
-	console.log(`${r.tag}\tdiff=${r.diff}\ttnb=${r.tnb.success}/${JSON.stringify(r.tnb.displayString)}\tstock=${r.stock.success}/${JSON.stringify(r.stock.displayString)}`);
+	console.log(`${r.tag}\tdiff=${r.diff}\ttnb=${r.tnb.success}/${JSON.stringify(r.tnb.message)}/${JSON.stringify(r.tnb.displayString)}\tstock=${r.stock.success}/${JSON.stringify(r.stock.message)}/${JSON.stringify(r.stock.displayString)}`);
 }
 
 console.log(`\ntmpDir=${tmpDir}`);
@@ -438,8 +442,8 @@ const gate = new Map();
 for (const r of results) {
 	if (r.diff) {
 		gate.set(r.tag, [
-			`TNB success=${r.tnb.success} display=${JSON.stringify(r.tnb.displayString)}`,
-			`STOCK success=${r.stock.success} display=${JSON.stringify(r.stock.displayString)}`,
+			`TNB success=${r.tnb.success} message=${JSON.stringify(r.tnb.message)} display=${JSON.stringify(r.tnb.displayString)}`,
+			`STOCK success=${r.stock.success} message=${JSON.stringify(r.stock.message)} display=${JSON.stringify(r.stock.displayString)}`,
 		]);
 	}
 }

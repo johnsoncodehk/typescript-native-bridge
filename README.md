@@ -71,8 +71,10 @@ overrides:
 Use the alias **and** the `$typescript` override reference as shown — putting
 `npm:typescript-native-bridge@…` directly inside `overrides` is rejected or mis-resolved
 by some npm versions (issue #8). `<version>` is an exact version
-(e.g. `6.0.3-bridge.6.tsgo.7.0.2` — pin exactly; caret ranges don't match
-prerelease versions) or the `latest` dist-tag.
+(e.g. `6.0.3-tsgo.7.1.2.bridge.0` — `<stock TypeScript>-tsgo.<TypeScript 7>.bridge.<N>`:
+the stock JS API in front, the tsgo checker behind it, the bridge's release last; pin
+exactly: `^6.0.3` matches no release, and a caret range on a full version also takes later
+releases, on a newer TypeScript 7 too) or the `latest` dist-tag.
 
 ### yarn
 
@@ -241,7 +243,7 @@ as a tsserver LS Plugin on this fork.
 
 ## Behavior and differences from tsgo
 
-The checker's behavior is **tsgo 7.0.2's** (Microsoft's Go TypeScript), not stock
+The checker's behavior is **TypeScript 7.1.2's** (Microsoft's Go TypeScript, tsgo), not stock
 TypeScript 6.0.3's — migrating from stock means inheriting tsgo's diagnostics,
 bundled libs, and display output as-is.
 
@@ -249,8 +251,6 @@ TNB's own changes to tsgo behavior — the complete list, enforced by CI:
 
 | Change | Why | Upstream | Removal |
 |---|---|---|---|
-| `getTypeFromTypeNodeWorker` resolves type-position entity names (identifier / qualified name / property access) | Silent wrong result on the headline path: hover on `P` in `[P, (typeof OBJ)[P][number]]` read `any` instead of the type parameter (issue #30) | repro branch `repro/type-position-entity-reads-any` (issue pending) | When the upstream fix lands |
-| `tsgo-symbolflags-typealias-display`: typeParametersToTypeParameterDeclarations checks `Class|Interface|TypeAlias` (stock's `SymbolFlags.TypeAlias`) instead of `Class|Interface|Alias`, so type parameters now appear in type-alias display | Upstream mistranslated stock's `SymbolFlags.TypeAlias` as `SymbolFlagsAlias` (import alias), dropping `<P>` from type-alias display | upstream issue pending | When upstream fixes the mistranslation |
 | `tsgo-immaliased-nil` — bridge-only guard (no tsgo behavior change): getImmediateAliasedSymbol returns nil instead of panicking for declaration-less synthetic aliases; only the bridge's exposed API can hit the branch — tsgo's own callers already nil-check the result | A Go panic on the bridge's NAPI boundary is process-fatal where stock's failure is a catchable JS throw | — | — |
 | `tsgo-instsymbol-active-guard` — bridge-only guard (no tsgo behavior change): getTypeOfInstantiatedSymbol/getWriteTypeOfInstantiatedSymbol dispatch by flags when cross-checker reuse yields a nil target or a cyclic instantiation chain; the guards never fire on stock-shaped data | Per-checker valueSymbolLinks go empty/cyclic only when the bridge reuses a SymbolHandle across checkers | — | — |
 | `tsgo-ctx-initializer-nil-guard` — bridge-only guard (no tsgo behavior change): getContextualType returns nil for a parentless node instead of nil-dereferencing; parsed trees always parent non-root nodes, so only the bridge's GetContextualType RPC can supply one | The bridge runs stock-derived callers that can pass synthetic/parentless nodes | — | — |
@@ -262,14 +262,19 @@ TNB's own changes to tsgo behavior — the complete list, enforced by CI:
 | `tsgo-typeat-nil-parent-guard` — bridge-only guard (no tsgo behavior change): GetTypeOfSymbolAtLocation nil-checks location.Parent before JSX/set-accessor classification; parsed trees always parent non-root nodes, so only the bridge's GetTypeOfSymbolAtLocation RPC can supply a parentless location | A Go nil-dereference on the bridge's NAPI boundary is process-fatal where stock's failure is a catchable JS throw | — | — |
 | `tsgo-osvfs-executable-fallback` — isFileSystemCaseSensitive silently falls back (case-insensitive on darwin/windows, case-sensitive elsewhere) when os.Executable fails, instead of panicking | Forked Node workers (vitest pool=forks) may not resolve argv0 on macOS, and the panic is process-fatal on the bridge where stock's sys.ts is equally best-effort about __filename | upstream issue pending | When upstream lands a non-panicking fallback |
 | `bridge-host-case-sensitivity` — the bridge session's file system answers UseCaseSensitiveFileNames with the host's rule (stock sys.ts: does the typescript bundle's own file exist under swapped case), handed over at session creation, instead of osvfs's probe of os.Executable(); tsgo's code is unchanged | In-process, os.Executable() is node or the editor's Electron helper, not the package, so a project and package on a case-sensitive APFS volume under macOS's case-insensitive /Volumes got two answers: the host kept `/Volumes/X/…` while tsgo folded paths to `/volumes/x/…`, tsserver filed the folded spelling as a second file and the open file fell into an inferred project (issue #84). Pristine tsgo probes its own binary inside the package — stock's question — so one host-made answer is what both engines would decide on their own | — (bridge embedding; pristine tsgo is unaffected) | — |
-| `tsgo-autoimport-markbuckets-dirty` — markBucketsDirty keeps a bucket in the markFilesDirty worklist until it actually goes multiple-files-dirty (pristine ejected it after the first mark, before `multipleFilesDirty` was set, so a second same-batch file's dirty mark was eaten) | When two project files change in one update batch, the second file's invalidation was lost on ~50% of runs (map iteration order), leaving its exports stale in auto-import completions (volar #5847); pinned by `TestMarkBucketsDirtyTwoFileBatchBothLand` | volar #5847; upstream issue pending | When upstream fixes the worklist ejection |
 | `tsgo-declaredtype-nil-symbol` — bridge-only guard (no tsgo behavior change): tryGetDeclaredTypeOfSymbol returns nil for a nil symbol instead of nil-dereferencing; a type-only ImportClause is an IsTypeDeclaration node the binder never gives a symbol, and only the bridge's GetTypeAtLocation RPC supplies such nodes — tsgo's own LSP routes hover types through shouldGetType's kind allowlist, which excludes ImportClause (issue #71) | A Go panic on the bridge's NAPI boundary is process-fatal where stock's failure is a catchable JS throw | — | — |
 | `tsgo-tuple-base-type-target` — bridge-only guard (no tsgo behavior change): getBaseTypes resolves a tuple through its target and getTupleBaseType reads the readonly modifier off the type the caller asked about, so the arity-0 array-literal clone (Tuple in its own objectFlags, *TypeReference data — no tuple data, no readonly field, exactly what stock reads as undefined) answers the mutable `never[]` while a declared `readonly []` keeps `readonly never[]`; the nil-data arm returns no base types instead of dereferencing nil | A Go panic on the bridge's NAPI boundary is process-fatal where stock answers, and the exposed GetBaseTypes RPC accepts any type — tsgo's own callers only pass types they already know to be class or interface (issue #73) | [microsoft/TypeScript#63869](https://github.com/microsoft/TypeScript/issues/63869) — fixed by the merged [#64080](https://github.com/microsoft/TypeScript/pull/64080), which guards tuple data at the proto SERIALIZER only and leaves getBaseTypes untouched; the getBaseTypes hole is unfixed upstream at main. The unmerged [typescript-go#4803](https://github.com/microsoft/typescript-go/pull/4803) / [#4870](https://github.com/microsoft/typescript-go/pull/4870) proposed the same target read | When `tools/check-pristine-attribution.mjs` reports UPSTREAM-FIXED for this key — i.e. the pristine clone at the pin no longer panics on the repro test |
-| `tsgo-relater-recursion-identity` — backport of upstream's relater change: recursion identities see through indexed accesses and homomorphic mapped types, `isDeeplyNestedType` checks each intersection constituent, so deep structural chains are cut as deeply nested before the stack limit; the separate stack-depth overflow kind (TS2321) is gone, a remaining overflow is the complexity one | Silent wrong result on the headline path: one deep comparison (e.g. a `PartialDeep` helper over a large class) reported a false TS2321 and left its failed sub-relations cached, so later unrelated assignments failed too — stock 6.0.3 and tsgo main report nothing (issue #77) | [typescript-go#4913](https://github.com/microsoft/typescript-go/pull/4913) (merged 2026-08-18, fixes [typescript-go#4807](https://github.com/microsoft/typescript-go/issues/4807)); not on the 7.0 release branch | At the base bump past upstream 12548e2a1 — `tools/check-pristine-attribution.mjs` reports UPSTREAM-FIXED once the pin carries it |
 | `tsgo-clone-missing-directories` — when an edit lets a project clone its program (file contents changed, imports did not), the new program's host keeps the old host's missing directories, as it already kept its seen files | Silent wrong result on the headline path: after one edit to any open file, installing a missing package into a missing `node_modules` no longer dirtied the project, and `Cannot find module` (TS2307) stayed until a restart — stock clears it. Pristine tsgo's own LSP (typescript@next 7.2.0-dev.20261204.2) shows the same with the client's file events delivered | upstream issue pending | When upstream keeps the missing directories across a clone |
-| `tsgo-emit-writefile-source-file` — backport of upstream's `WriteFileData.SourceFile`: every emitted file and source map names the source file it was emitted from; the emitted text is unchanged | Silent wrong result on the headline path: the bridge could not pass stock's `sourceFiles` to `writeFile` on a whole-program emit, so `@volar/typescript` left the source maps `vue-tsc -p` wrote for `.vue` files (`.d.ts.map`, `.js.map`) in generated-code positions; stock 6.0.3 names the file | [typescript-go#4699](https://github.com/microsoft/typescript-go/pull/4699) (merged 2026-07-24, upstream 5d9209b01e); not on the 7.0 release branch | At the base bump past upstream 5d9209b01e |
+| `tsgo-autoimport-requested-project` — an API request that names its project (completions, import-adder edits) prepares the auto-import registry for that project instead of the file's default project, and the registry keeps that project's bucket while the project has a program (a default project's bucket stays while its file is open) | With a file in two projects, a request for the project that is not the file's default stayed unprepared after the retry: completions failed with "completion list needs auto imports" (no entries, no replacement span); dropped on the next snapshot, the bucket was built again for every completion | upstream issue pending | When upstream's API prepares the requested project |
 
-Anything that looks like a difference from stock 6.0.3 but isn't listed here is
+TypeScript 7 behavior that differs from stock 6.0.3 where TNB's own checks compare
+the two (not a TNB change; the check expects exactly this difference):
+
+| TypeScript 7 behavior | Stock 6.0.3 | Shown on `typescript@7.1.2` |
+|---|---|---|
+| `ts7-deprecated-default-export` — the auto-import completion of a `@deprecated` `export default <expression>` is marked deprecated (modifier `deprecated`, struck through in editors) and keeps the auto-import sort text `16` | No `deprecated` modifier, and sort text `z16`: listed last, not struck through | `tsc --lsp --stdio`: the completion item has `tags: [1]` (deprecated) and `sortText: "16"` |
+
+Anything else that looks like a difference from stock 6.0.3 but isn't listed here is
 tsgo's own behavior, not TNB's. Found an actual TNB-only divergence? File an
 issue with a minimal repro.
 
@@ -334,7 +339,7 @@ then `npm run setup`; requires Go + a C toolchain).
 
 ### Type errors differ from stock
 
-Expected — the checker's behavior is tsgo 7.0.2's, not stock 6.0.3's, so output
+Expected — the checker's behavior is TypeScript 7.1.2's, not stock 6.0.3's, so output
 can differ from stock (see [Behavior and differences from
 tsgo](#behavior-and-differences-from-tsgo)). What **is** a bug: output that
 differs from tsgo itself — file an issue with a minimal repro.
@@ -377,8 +382,8 @@ No source changes required.
 `typescript`; one override covers them.
 
 **Is this the same as TypeScript 7 / tsgo?** Same engine, different package. TNB pins
-tsgo 7.x as its checker (the version string ends in `tsgo.7.0.2`), but keeps the classic
-`typescript` API and `tsserver` in front of it. `typescript@7` gives you the new tsgo
+tsgo 7.x as its checker (the version names both, e.g. `6.0.3-tsgo.7.1.2.bridge.0`:
+stock 6.0.3's API in front of TypeScript 7.1.2's checker), but keeps the classic `typescript` API and `tsserver` in front of it. `typescript@7` gives you the new tsgo
 API and its own LSP instead — see [Why not just use TypeScript 7?](#why-not-just-use-typescript-7-tsgo)
 
 **How much faster is it?** See [Performance](#performance) — biggest on `vue-tsc`-style

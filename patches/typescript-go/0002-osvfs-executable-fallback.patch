@@ -1,18 +1,18 @@
-diff --git a/internal/vfs/osvfs/os.go b/internal/vfs/osvfs/os.go
-index 7db6f338b8..a2b8c5bb98 100644
---- a/internal/vfs/osvfs/os.go
-+++ b/internal/vfs/osvfs/os.go
-@@ -60,7 +60,12 @@ var isFileSystemCaseSensitive = func() bool {
+diff --git a/tsc/internal/vfs/osvfs/os.go b/tsc/internal/vfs/osvfs/os.go
+index 9f3f954be6..2f34264fc6 100644
+--- a/tsc/internal/vfs/osvfs/os.go
++++ b/tsc/internal/vfs/osvfs/os.go
+@@ -60,7 +60,12 @@ var fileSystemCaseSensitivity = func() tspath.CaseSensitivity {
  	// but this is largely good enough for our purposes (and what sys.ts used to do with __filename).
- 	exe, err := os.Executable()
+ 	exe, err := osutil.Executable()
  	if err != nil {
 -		panic(fmt.Sprintf("vfs: failed to get executable path: %v", err))
 +		// Ledger(tsgo-osvfs-executable-fallback) — README behavior table row.
 +		// Forked Node workers (e.g. vitest pool=forks) may not resolve argv0 on macOS.
 +		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-+			return false
++			return tspath.CaseInsensitive
 +		}
-+		return true
++		return tspath.CaseSensitive
  	}
  
  	// If the current executable exists under a different case, we must be case-insensitive.

@@ -19,17 +19,20 @@
 import * as ts from "./_namespaces/ts.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
+import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall } from "./utilities.js";
-import { getParseTreeNode, isFunctionLike, isExternalModuleNameRelative } from "./utilitiesPublic.js";
+import { getParseTreeNode, isFunctionLike, isFunctionLikeKind, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
 import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
 import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
-import { BridgeClient, MiniSourceFileCache, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
+import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
+import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
+import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
+import type { SymbolReference as TsgoSymbolReference } from "../../../vendor/native-preview/dist/api/proto.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
 
 // ── JSDoc provider injection ──
@@ -130,7 +133,7 @@ type TnbProgramShape = {
 };
 
 let _bridgeAddon: any;
-let _sync: any;
+let _sync: typeof TsgoSync;
 let _bridgeFns: any;
 /** Thin program from createTsgoProgram — wired after getOrCreateSourceFile exists. */
 let _hostProgramRef: { getSourceFile?: (fileName: string) => any | undefined } | undefined;
@@ -186,12 +189,11 @@ function getNativePreviewDir(): string {
  */
 function hydrateBridgeModuleLocals(proc: TnbBridgeProcessState): void {
     _bridgeAddon = proc.bridgeAddon;
-    _sync = proc.sync;
+    _sync = proc.sync!;
     _bridgeFns = proc.bridgeFns;
     if (!proc.client) return;
     _client = proc.client;
-    _api = proc.api;
-    _sourceFileCache = proc.sourceFileCache;
+    _api = proc.api!;
     _tsgoUseCaseSensitive = proc.useCaseSensitive!;
     _tsgoVersion = proc.version;
     if (proc.debugAnnounced) _tnbDebugAnnounced = true;
@@ -373,14 +375,79 @@ function isTsgoBridgeSymbol(symbol: any): boolean {
 
 // Module-level session pool — one NAPI bridge client + tsgo API per process,
 // shared across all Programs. Projects are cached per tsconfig path.
-let _client: any;
-let _api: any;
-let _sourceFileCache: any;
+let _client: BridgeClient;
+let _api: TsgoSync.API<true>;
+
+// The adapter's reaches past the client's types, each in one place:
+/** The client's per-project object registry: the adapter wraps its prototype
+ * (patchRegistryWireShapes), batch-materializes through it and keys
+ * per-snapshot host state on it. Client-private state, not API.
+ * It is also where the adapter fetches what the client's Checker answers by
+ * asking the object (getSignaturesOfType → type.getCallSignatures(),
+ * getPropertiesOfType, getBaseTypes, getNonNullableType,
+ * getReturnTypeOfSignature, getDefaultFromTypeParameter): patchTypeProto and
+ * patchSignatureProto replace those object methods with calls into this
+ * adapter, so going through the client's Checker would come back here
+ * without end. */
+function objectRegistryOf(checker: TsgoSync.Checker): any {
+    return (checker as any).objectRegistry;
+}
+/** Stock IndexInfo (toStockIndexInfo) → the client NodeHandle of its declaration. */
+const stockIndexInfoDeclarationHandles = new WeakMap<object, NonNullable<TsgoSync.IndexInfo["declaration"]>>();
+/** A tsgo project carrying its generation's checker facade for the prototype
+ * hooks (checkerForBridgeObject). It rides on the project object because both
+ * bundle copies share that object, not this module's state. */
+type TnbFacadeProject = TsgoSync.Project & { __tnbTypeChecker?: TypeChecker };
+/** The stock-shaped `exports` Map patchSymbolProto installs on bridge symbols. */
+function bridgeSymbolExports(symbol: TsgoSync.Symbol | undefined): Map<string, any> | undefined {
+    return (symbol as any)?.exports;
+}
 /** Previous LS snapshot per opened project — disposed on the next generation flip. */
-const _lastSnapshotByProject = new Map<string, any>();
+const _lastSnapshotByProject = new Map<string, TsgoSync.Snapshot>();
+/** The last language-server snapshot: the base of the next request while it is live, so unchanged files keep their decoded AST. */
+let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
+
+/**
+ * The one way to a new Go snapshot: the language server's current snapshot
+ * after adopting this request's changes (tsgo 7.1's getCurrentLanguageServerSnapshot;
+ * createSnapshot/updateSnapshot clone a root without the session's overlays).
+ * TNB's session state — host overlays, extra extensions, disk changes, the
+ * diagnostics prefetch — rides beside the changes.
+ */
+function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): TsgoSync.Snapshot {
+    const { openProject, openFiles, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const changes = {
+        openProjects: [openProject.fileName],
+        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions }],
+        ...(openFiles?.length ? { openFiles } : {}),
+        ...(additionalFiles?.length ? { additionalFiles } : {}),
+        ...(closeFiles?.length ? { closeFiles } : {}),
+        ...(closeProjects?.length ? { closeProjects } : {}),
+    };
+    const base = _lastLanguageServerSnapshot && !_lastLanguageServerSnapshot.isDisposed() ? _lastLanguageServerSnapshot : undefined;
+    const snapshot = _api.getCurrentLanguageServerSnapshot(changes, base, {
+        ...(openFilesWithContent?.length ? { openFilesWithContent } : {}),
+        ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
+        ...(fileChanges ? { fileChanges } : {}),
+        ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
+    });
+    _lastLanguageServerSnapshot = snapshot;
+    evictChangedLightStubs(snapshot.changes);
+    noteProjectEpochs(snapshot);
+    // LS generations flip per program rebuild: dispose the previous
+    // generation of the same project so its decoded RemoteSourceFiles and
+    // Go-side snapshot state are released instead of accumulating forever
+    // (issue #6). Build mode keeps its own lifecycle via
+    // releaseStaleBuildSnapshots. structureIsReused compares shape data
+    // (not the old snapshot), so disposing here is safe.
+    const prev = _lastSnapshotByProject.get(openProject.fileName);
+    if (prev && prev !== snapshot && !prev.isDisposed()) prev.dispose();
+    _lastSnapshotByProject.set(openProject.fileName, snapshot);
+    return snapshot;
+}
 // Process-global (see TnbBridgeProcessState.projectCache) — both bundles must
 // see the same Project snapshot per tsconfig.
-const _projectCache: Map<string, any> = tnbBridgeProcessState().projectCache ??= new Map();
+const _projectCache: Map<string, TsgoSync.Project> = tnbBridgeProcessState().projectCache ??= new Map();
 // Shape of the last thin program per (LanguageServiceHost, tsconfig) — the next
 // createTsgoProgram for the same host+config compares against it to report
 // structureIsReused. Keyed per host, not just per tsconfig: tsserver runs
@@ -411,26 +478,33 @@ const _programShapeNoHost = new Map<string, TnbProgramShape>();
 // on-disk declaration set.
 const _hostSfStableGlobal = new Map<string, { version: string; sf: any }>();
 /**
- * Host-parsed SourceFiles of one Go snapshot (keyed by its object registry),
- * by host file name. A snapshot's wire symbols are registry singletons that
- * every program over the snapshot shares, and refineNavSymbol remaps their
- * declarations onto host nodes in place (remapSymbolDeclarationsToHost) — so
- * those programs must serve one host SourceFile per file. A second program
- * over an unchanged snapshot (a createProgram after a language service over
- * the same config, a language service rebuilt for a version bump that changed
- * no text) parsed its own, the shared symbols' declarations stayed in the
- * first program's, and find-all-references' SourceFile identity checks failed
- * there. An entry is reused only for the same text and parse options; the
- * map dies with the registry (the next snapshot of the config).
+ * Host-parsed SourceFiles by host file name, one per file text and parse
+ * options, shared by every program that serves that text. refineNavSymbol
+ * remaps a wire symbol's declarations onto host nodes in place
+ * (remapSymbolDeclarationsToHost), and a wire symbol is shared as widely as
+ * its owner: a file-owned symbol by every snapshot and project whose program
+ * has that file's content (the client's source-file cache keeps one record
+ * per content). So those programs must serve one host SourceFile per file: a
+ * second program (a language service after a createProgram over the same
+ * config, a language service rebuilt for a version bump that changed no text,
+ * another project with the same file) parsed its own, the shared symbols'
+ * declarations stayed in the first program's, and find-all-references'
+ * SourceFile identity checks failed there. Held weakly: an entry lives while
+ * a program serves it or a remapped declaration points into it, the same
+ * lifetime as the symbols that need it.
  */
-const _hostSfBySnapshot = new WeakMap<object, Map<string, any>>();
+const _hostSfByName = new Map<string, WeakRef<any>>();
+declare class WeakRef<T extends object> {
+    constructor(target: T);
+    deref(): T | undefined;
+}
 function isStableHostSfPath(p: string): boolean {
     return p.endsWith(".d.ts") && (p.includes("/node_modules/") || isHostLibFile(p));
 }
 
 // Cross-generation node index reuse, keyed by the tsgo RemoteSourceFile
 // object. The checker adapter (and its per-generation nodeIndexCache) is
-// recreated per program, but MiniSourceFileCache hands back the same decoded
+// recreated per program, but the client's SourceFileCache hands back the same decoded
 // RemoteSourceFile object for disk-stable declaration files across snapshots,
 // so a full-file position index keyed by that object stays valid until the
 // file's content changes (which yields a new object). Auto-import codefix
@@ -448,14 +522,15 @@ const _nodeIndexBySf = new WeakMap<object, Map<number, any[]>>();
 const _nodeIndexGenStampByPath = new Map<string, number>();
 let _nodeIndexGenCounter = 0;
 /** Hot files that proved cross-generation index demand (see _nodeIndexBySf).
- * Keyed by path — hot stays hot across content changes, and no shell object
- * is pinned. The idle shell drain (dropDecodedAstExcept) spares exactly these. */
+ * Keyed by the tsgo file's own name (the name the client's source-file cache
+ * holds) — hot stays hot across content changes, and no shell object is
+ * pinned. The idle shell drain (dropDecodedAstExcept) spares exactly these. */
 const _nodeIndexPromotedPaths = new Set<string>();
 /** Idle drain for cross-generation shell decode populations (issue #11
  * residue) — registered into the same B-3 eviction batch as the per-gen
  * index drain, so both drop in one fire. */
 function dropUnpromotedShellDecodedAst(): void {
-    _sourceFileCache?.dropDecodedAstExcept(_nodeIndexPromotedPaths);
+    _api?.sourceFileCache.dropDecodedAstExcept(_nodeIndexPromotedPaths);
 }
 
 // ── Cross-generation program-file metadata (issue #11) ─────────────────
@@ -472,9 +547,9 @@ function dropUnpromotedShellDecodedAst(): void {
 // never re-queried (estree reads back only its own file's AST).
 type TnbBuilderMeta = { version: string; affectsGlobalScope: true | undefined; impliedFormat: number | undefined; referencedPaths: readonly string[] | undefined };
 /** Per-config builder-graph state — one live generation, replaced when the content epoch advances. */
-const _builderMetaByConfig = new Map<string, { epoch: number | undefined; proj: any; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> }>();
+const _builderMetaByConfig = new Map<string, { epoch: number | undefined; proj: TsgoSync.Project; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> }>();
 /** Per-config program file-name list + membership set, replaced when the content epoch advances. */
-const _namesByConfig = new Map<string, { epoch: number | undefined; proj: any; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
+const _namesByConfig = new Map<string, { epoch: number | undefined; proj: TsgoSync.Project; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
 /** Latest per-file version/format, merged on every fetch — read by shared stub version getters. */
 const _latestMetaByPath = new Map<string, { version: string; impliedFormat: number | undefined }>();
 /** Advances on every write to what a shared stub's version is computed from:
@@ -507,14 +582,23 @@ const _lightSfHostNameByRawPath = new Map<string, string>();
  * WeakSet). Kept past an edit, the stub served the pre-edit text through
  * every later generation's getSourceFiles / getSourceFileByPath while
  * getSourceFile served the new one. Go's snapshot change report is the
- * version event — the same one that drops the transport's stable blob
- * entries (MiniSourceFileCache.invalidateChangedPaths) — so a changed or
+ * version event — the same one on which the client's SourceFileCache stops
+ * carrying the file into the new snapshot (retainForSnapshot) — so a changed or
  * deleted file's stub goes and the next request builds it from current
  * content. Unchanged files keep theirs (identity across generations, as
  * stock's oldProgram reuse keeps the SourceFile).
  */
-function evictChangedLightStubs(changes: any): void {
-    for (const c of Object.values<any>(changes?.changedProjects ?? {})) {
+function evictChangedLightStubs(changes: TsgoSync.Snapshot["changes"]): void {
+    if (!changes) {
+        // A snapshot requested without a live base carries no change report:
+        // nothing proves any stub's content current.
+        for (const stubs of _lightSfByConfig.values()) {
+            _lightStubEvictions += stubs.size;
+            stubs.clear();
+        }
+        return;
+    }
+    for (const c of Object.values(changes.changedProjects ?? {})) {
         for (const stubs of _lightSfByConfig.values()) {
             for (const p of c?.changedFiles ?? []) if (stubs.delete(p)) _lightStubEvictions++;
             for (const p of c?.deletedFiles ?? []) if (stubs.delete(p)) _lightStubEvictions++;
@@ -523,7 +607,7 @@ function evictChangedLightStubs(changes: any): void {
 }
 
 /** Fetch (or return the cached) builder file graph for a config's current tsgo project. */
-function ensureBuilderMetaCurrent(configFilePath: string, proj: any): { epoch: number | undefined; proj: any; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> } | undefined {
+function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): { epoch: number | undefined; proj: TsgoSync.Project; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> } | undefined {
     // The answer is a pure function of the Go program: reuse it until the
     // content epoch advances (Go-reported changes), not until the vendored
     // Project wrapper flips. Falls back to proj-keying when the epoch is
@@ -838,10 +922,13 @@ function internNameString(s: string): string {
 // first open. Same epoch ⇒ same program ⇒ same answer.
 const _projectEpochByConfig = new Map<string, { epoch: number; optionsJson: string | undefined }>();
 let _projectEpochSeq = 0;
-function noteProjectEpochs(data: any): void {
-    const changedProjects = data?.changes?.changedProjects;
-    for (const projData of data?.projects ?? []) {
-        const cfg = projData.id;
+function noteProjectEpochs(snapshot: TsgoSync.Snapshot): void {
+    // No change report (no live base): every project may have changed. A
+    // dirty project (a change reached it, its program is not rebuilt until a
+    // request opens it) is not in the report either, and has changed.
+    const changedProjects = snapshot.changes ? snapshot.changes.changedProjects ?? {} : undefined;
+    for (const project of snapshot.getProjects()) {
+        const cfg = project.configFileName;
         if (typeof cfg !== "string") continue;
         // Go reports the canonical (case-folded) project id; callers look the
         // epoch up by host-cased configFilePath. Key both sides by the shared
@@ -849,14 +936,14 @@ function noteProjectEpochs(data: any): void {
         // (Windows drive letters always mismatch), silently disabling the
         // epoch memos.
         const key = canonicalSourceFilePath(cfg);
-        const optionsJson = projData.compilerOptions === undefined ? undefined : JSON.stringify(projData.compilerOptions);
+        const optionsJson = JSON.stringify(project.parsedCommandLine?.options);
         const prev = _projectEpochByConfig.get(key);
-        if (!prev || prev.optionsJson !== optionsJson || (changedProjects && cfg in changedProjects)) {
+        if (!prev || prev.optionsJson !== optionsJson || !changedProjects || project.dirty || project.id in changedProjects) {
             _projectEpochByConfig.set(key, { epoch: ++_projectEpochSeq, optionsJson });
             _stubVersionInputsSeq++;
         }
     }
-    for (const removed of data?.changes?.removedProjects ?? []) {
+    for (const removed of snapshot.changes?.removedProjects ?? []) {
         if (_projectEpochByConfig.delete(canonicalSourceFilePath(removed))) _stubVersionInputsSeq++;
     }
 }
@@ -874,15 +961,14 @@ function projectEpoch(configFilePath: string): number | undefined {
 // openProject entry sends them; forgetting to bridge a flag is impossible by
 // construction.
 //
-// tsgo numbers three compiler-option enums differently from the fork (the
-// remaining option enums — ModuleKind, ModuleResolutionKind, ScriptTarget —
-// are identical and pass through). Guarded by tools/check-enum-remap.mjs,
-// which diffs both enum sources and fails when these tables go stale:
-//   jsx (JsxEmit):                       fork React=2/ReactNative=3  ↔ tsgo ReactNative=2/React=3
+// tsgo numbers two compiler-option enums differently from the fork (the
+// remaining option enums — JsxEmit (renumbered to stock's in TypeScript 7.1),
+// ModuleKind, ModuleResolutionKind, ScriptTarget — are identical and pass
+// through). Guarded by tools/check-enum-remap.mjs, which diffs both enum
+// sources and fails when these tables go stale:
 //   newLine (NewLineKind):               fork CRLF=0/LF=1 (no None)  → tsgo None=0/CRLF=1/LF=2
 //   moduleDetection (ModuleDetectionKind): fork Legacy=1/Auto=2      ↔ tsgo Auto=1/Legacy=2
 const _wireOptionEnumRemap: Record<string, Record<number, number>> = {
-    jsx: { 2: 3, 3: 2 },
     newLine: { 0: 1, 1: 2 },
     moduleDetection: { 1: 2, 2: 1 },
 };
@@ -953,7 +1039,7 @@ function steadySyncParams(configFilePath: string, options: any, useSourceOfProje
 
 /** Last landed steady params + the project they yielded, per config, and the
  * config's content epoch at that send (see syncSnapshot's skip). */
-const _lastSyncByConfig = new Map<string, { steady: SteadySyncParams; project: any; epoch: number | undefined }>();
+const _lastSyncByConfig = new Map<string, { steady: SteadySyncParams; project: TsgoSync.Project; epoch: number | undefined }>();
 
 function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean {
     const names = (x: readonly string[] | undefined, y: readonly string[] | undefined): boolean =>
@@ -973,10 +1059,10 @@ function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean
 const _sessionSentOpenTabs = new Set<string>();
 
 /** Per-program fallback list: old generations keep their own names — their snapshots are disposed. */
-const _namesByProj = new WeakMap<object, { epoch: number | undefined; proj: any; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
+const _namesByProj = new WeakMap<object, { epoch: number | undefined; proj: TsgoSync.Project; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
 
 /** Program file names for a config's current project — memoized per content epoch (see noteProjectEpochs). */
-function tsgoSourceFileNames(configFilePath: string, proj: any): { epoch: number | undefined; proj: any; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] } {
+function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): { epoch: number | undefined; proj: TsgoSync.Project; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] } {
     const epoch = projectEpoch(configFilePath);
     const ent = _namesByConfig.get(configFilePath);
     // Hit on the program's own live entry or on same-epoch content.
@@ -1024,7 +1110,7 @@ function tsgoSourceFileNames(configFilePath: string, proj: any): { epoch: number
 // and one field's RPC never pays for another's.
 type TnbProgramInfo = {
     epoch: number | undefined;
-    proj: any;
+    proj: TsgoSync.Project;
     /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
     missingFilePaths?: Map<string, string>;
     /** Wrapper because the fetched value itself can be undefined (tristate). */
@@ -1041,7 +1127,7 @@ type TnbProgramInfo = {
 const _programInfoByConfig = new Map<string, TnbProgramInfo>();
 const _programInfoByProj = new WeakMap<object, TnbProgramInfo>();
 
-function tnbProgramInfo(configFilePath: string, proj: any): TnbProgramInfo {
+function tnbProgramInfo(configFilePath: string, proj: TsgoSync.Project): TnbProgramInfo {
     const epoch = projectEpoch(configFilePath);
     const ent = _programInfoByConfig.get(configFilePath);
     // Hit on the program's own live entry or on same-epoch content.
@@ -1072,7 +1158,7 @@ function ensureBridgeSession(): void {
     }
     loadBridgeDeps();
     const cwd = process.cwd();
-    _client = new BridgeClient(cwd, ts.sys.useCaseSensitiveFileNames, _bridgeFns);
+    _client = new BridgeClient(cwd, ts.sys.useCaseSensitiveFileNames, _bridgeFns, _sync.unpackSourceFileDescriptor);
     const init = _client.apiRequest("initialize", null) || {};
     if (!_tnbDebugAnnounced) {
         _tnbDebugAnnounced = true;
@@ -1083,62 +1169,17 @@ function ensureBridgeSession(): void {
         const text = "\u258e TNB ACTIVE \u2014 \`typescript\` is the tsgo-backed fork";
         process.stderr.write(`${c}${text}${off}\n`);
     }
-    const useCaseSensitive = !!init.useCaseSensitiveFileNames;
+    // initialize answers the session's case rule (tspath.CaseSensitivity:
+    // 1 = sensitive), the one tsgo keys fileInfos with.
+    const useCaseSensitive = init.caseSensitivity === 1;
     _tsgoUseCaseSensitive = useCaseSensitive;
     _tsgoVersion = typeof init.version === "string" && init.version ? init.version : undefined;
-    // Match TS's toPath semantics: paths are compared in forward-slash form,
-    // lowercased only on case-insensitive hosts. Go echoes configFileName with
-    // forward slashes while tsc on Windows hands us backslash paths — without
-    // slash normalization the snapshot projectMap lookup misses on every
-    // Windows project open ("tsgoChecker: project not found").
-    const toPath = (f: string) => {
-        const normalized = f.replace(/\\/g, "/");
-        return useCaseSensitive ? normalized : normalized.toLowerCase();
-    };
-    _sourceFileCache = new MiniSourceFileCache();
-    _api = {
-        updateSnapshot(params: any) {
-            const { openProject, openProjects, ...rest } = params || {};
-            const merged = openProject != null ? [openProject, ...(openProjects || [])] : openProjects;
-            const wireParams = { ...rest, ...(merged != null ? { openProjects: merged } : {}) };
-            const data = _client.apiRequest("updateSnapshot", wireParams);
-            // Changed/deleted files invalidate the cross-snapshot stable
-            // caches (see MiniSourceFileCache.getRetained).
-            if (data?.changes) {
-                _sourceFileCache.invalidateChangedPaths(data.changes);
-                evictChangedLightStubs(data.changes);
-            }
-            noteProjectEpochs(data);
-            const snapshot = new _sync.Snapshot(data, _client, _sourceFileCache, toPath, () => {
-                _sourceFileCache.releaseSnapshot(snapshot.id);
-            });
-            // LS generations flip per program rebuild: dispose the previous
-            // generation of the same project so its decoded RemoteSourceFiles
-            // and Go-side snapshot state are released instead of accumulating
-            // forever (issue #6). Only single-openProject calls are tracked —
-            // build mode (closeParams) keeps its own lifecycle via
-            // releaseStaleBuildSnapshots. structureIsReused compares shape data
-            // (not the old snapshot), so disposing here is safe.
-            // Entries are string | { fileName, compilerOptions } — key by name.
-            const only = merged?.length === 1 ? merged[0] : undefined;
-            const key = typeof only === "string" ? only : only?.fileName;
-            if (key) {
-                const prev = _lastSnapshotByProject.get(key);
-                if (prev && prev !== snapshot) {
-                    try { prev.dispose(); } catch { /* already released */ }
-                }
-                _lastSnapshotByProject.set(key, snapshot);
-            }
-            return snapshot;
-        },
-        close() {
-            try { _client.close(); } catch {}
-            _sourceFileCache.clear();
-        },
-    };
+    // The client's own API over the bridge client: snapshots, projects and
+    // their registries, and the source-file cache that shares a decoded file
+    // across snapshots by its exact AST (descriptor), are upstream's.
+    _api = new _sync.API<true>({ client: _client });
     proc.client = _client;
     proc.api = _api;
-    proc.sourceFileCache = _sourceFileCache;
     proc.useCaseSensitive = _tsgoUseCaseSensitive;
     proc.version = _tsgoVersion;
 }
@@ -1398,7 +1439,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     // computed from carries nothing and leaves them as they are — computing
     // them costs a stat per looked-up file (~35 ms per update on 1,700
     // lookups), sending them ~2 ms.
-    let readProject: any;
+    let readProject: TsgoSync.Project | undefined;
     let readKey: string | undefined;
     const isUnderMissingDirectory = (path: Path): boolean => {
         for (let p = path; ; p = ts.getDirectoryPath(p)) {
@@ -1603,7 +1644,7 @@ function traceOverlaySync(openFilesWithContent: readonly any[]): void {
  * superseded generation that no later delta of its own would replace.
  * The overlay mirror commits here, right after Go accepted the content.
  */
-function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: SyncDelta): { project: any; snapshot: any } {
+function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: SyncDelta): { project: TsgoSync.Project; snapshot: TsgoSync.Snapshot | undefined } {
 	const content = delta.openFilesWithContent ?? [];
 	const prev = _lastSyncByConfig.get(configFilePath);
 	if (content.length === 0 && !delta.fileChanges && !delta.closeFiles?.length && !delta.closeProjects?.length
@@ -1611,7 +1652,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 		return { project: prev.project, snapshot: undefined };
 	}
 	traceOverlaySync(content);
-	const snapshot: any = _api.updateSnapshot({
+	const snapshot = requestLanguageServerSnapshot({
 		...steady,
 		...(content.length > 0 ? { openFilesWithContent: content } : {}),
 		...(delta.fileChanges ? { fileChanges: delta.fileChanges } : {}),
@@ -1623,7 +1664,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	trackBuildProjectSnapshot(configFilePath, snapshot, [...(steady.openFiles ?? []), ...content.map(f => f.fileName)]);
 	// Every send opens this config, so a missing project is a broken
 	// invariant, not a state to carry on from.
-	const project = snapshot.getProject(configFilePath);
+	const project = snapshot.getConfiguredProject(configFilePath);
 	if (!project) throw new Error(`tsgoChecker: project not found for ${configFilePath}`);
 	_lastSyncByConfig.set(configFilePath, { steady, project, epoch: projectEpoch(configFilePath) });
 	return { project, snapshot };
@@ -1664,7 +1705,7 @@ export function tnbGetTsgoBuildInfoVersion(): string | undefined {
 // on tsgo NodeHandles, which need the project to resolve). Process-global:
 // the prototype hooks live on shared native-preview prototypes and may have
 // been installed by the other bundle's copy of this module.
-const _currentProjectRef: { project: any } = tnbBridgeProcessState().currentProjectRef ??= { project: undefined };
+const _currentProjectRef: { project: TsgoSync.Project | undefined } = tnbBridgeProcessState().currentProjectRef ??= { project: undefined };
 
 // Solution-build active-project tracker (see TnbBridgeProcessState.buildModeRef).
 const _buildModeRef: { active?: TnbActiveBuildProject } = tnbBridgeProcessState().buildModeRef ??= {};
@@ -1705,7 +1746,7 @@ function beginBuildProject(configFilePath: string): { closeParams: any; staleSna
 }
 
 /** Track files/snapshots owned by the active build project (no-op outside build mode). */
-function trackBuildProjectSnapshot(configFilePath: string, snapshot: any, openedFiles: Iterable<string>): void {
+function trackBuildProjectSnapshot(configFilePath: string, snapshot: TsgoSync.Snapshot, openedFiles: Iterable<string>): void {
     const active = _buildModeRef.active;
     if (!active || active.configFilePath !== configFilePath) return;
     for (const f of openedFiles) active.openedFiles.add(f);
@@ -2225,6 +2266,18 @@ function displayPartsFromDocText(text: string): any[] {
 //    live project only at call time — through the object's own registry
 //    (projectForBridgeObject) or _currentProjectRef — and the live checker
 //    through project.__tnbTypeChecker.
+/**
+ * Puts an adapter method on a client prototype. The TypeScript 7 client
+ * defines its methods as getters that cache a function bound to the object
+ * they are read from (cacheGeneratorMethod): reading one off the prototype
+ * binds it to the prototype and stores that on the prototype for every
+ * instance, and assigning over one throws (getter only). So the adapter's
+ * method replaces the property outright, without reading it.
+ */
+function defineProtoMethod(proto: object, name: string, fn: (this: any, ...args: any[]) => unknown): void {
+    Object.defineProperty(proto, name, { configurable: true, writable: true, value: fn });
+}
+
 function getTypePrototype(sample: any): any {
     let proto = Object.getPrototypeOf(sample);
     while (proto && Object.getPrototypeOf(proto) !== Object.prototype) {
@@ -2282,7 +2335,7 @@ function projectForBridgeObject(obj: any): any {
 // it dies with its generation.
 function checkerForBridgeObject(obj: any): any {
     const proj = projectForBridgeObject(obj) ?? _currentProjectRef.project;
-    return proj?.__tnbTypeChecker;
+    return (proj as TnbFacadeProject | undefined)?.__tnbTypeChecker;
 }
 
 // Raw nested wire handles (type.target = id 73, not the TypeObject) and
@@ -2326,66 +2379,48 @@ function patchTypeProto(sample: any, s: any): void {
         TF.StringLiteral | TF.NumberLiteral | TF.BooleanLiteral |
         TF.BigIntLiteral | TF.EnumLiteral | TF.TemplateLiteral |
         TF.StringMapping | TF.UniqueESSymbol | TF.Enum;
-    if (!proto.getCallSignatures) {
-        proto.getCallSignatures = function () {
-            if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
-            return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Call) ?? [];
-        };
-    }
-    if (!proto.getConstructSignatures) {
-        proto.getConstructSignatures = function () {
-            if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
-            return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Construct) ?? [];
-        };
-    }
+    defineProtoMethod(proto, "getCallSignatures", function () {
+        if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
+        return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Call) ?? [];
+    });
+    defineProtoMethod(proto, "getConstructSignatures", function () {
+        if (typeof this.flags === "number" && (this.flags & noSigMask) !== 0) return [];
+        return checkerForBridgeObject(this)?.getSignaturesOfType(this, SK.Construct) ?? [];
+    });
     // getProperties / getProperty / getApparentProperties — delegate to
     // checker.getPropertiesOfType (memoized in the owning project's
     // adapter). Rule code reads these directly off Type objects (e.g.
     // no-unnecessary-type-assertion's hasSameProperties).
-    if (!proto.getProperties) {
-        proto.getProperties = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return [];
-            return checker.getPropertiesOfType(this) ?? [];
-        };
-    }
-    if (!proto.getProperty) {
-        proto.getProperty = function (name: string) {
-            return checkerForBridgeObject(this)?.getPropertyOfType(this, name);
-        };
-    }
-    if (!proto.getApparentProperties) {
-        proto.getApparentProperties = function () {
-            return checkerForBridgeObject(this)?.getAugmentedPropertiesOfType(this) ?? [];
-        };
-    }
-    if (!proto.getBaseTypes) {
-        proto.getBaseTypes = function () {
-            return checkerForBridgeObject(this)?.getBaseTypes(this) ?? [];
-        };
-    }
-    if (!proto.getNonNullableType) {
-        proto.getNonNullableType = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return this;
-            return checker.getNonNullableType(this) ?? this;
-        };
-    }
-    if (!proto.getNonOptionalType) {
-        proto.getNonOptionalType = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return this;
-            return checker.getNonOptionalType(this) ?? this;
-        };
-    }
+    defineProtoMethod(proto, "getProperties", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return [];
+        return checker.getPropertiesOfType(this) ?? [];
+    });
+    defineProtoMethod(proto, "getProperty", function (name: string) {
+        return checkerForBridgeObject(this)?.getPropertyOfType(this, name);
+    });
+    defineProtoMethod(proto, "getApparentProperties", function () {
+        return checkerForBridgeObject(this)?.getAugmentedPropertiesOfType(this) ?? [];
+    });
+    defineProtoMethod(proto, "getBaseTypes", function () {
+        return checkerForBridgeObject(this)?.getBaseTypes(this) ?? [];
+    });
+    defineProtoMethod(proto, "getNonNullableType", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return this;
+        return checker.getNonNullableType(this) ?? this;
+    });
+    defineProtoMethod(proto, "getNonOptionalType", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return this;
+        return checker.getNonOptionalType(this) ?? this;
+    });
     // getDefault — stock Type.getDefault is
-    // checker.getDefaultFromTypeParameter(type). The vendored TypeObject
-    // has no own getDefault; install it like getConstraint.
-    if (!proto.getDefault) {
-        proto.getDefault = function () {
-            return checkerForBridgeObject(this)?.getDefaultFromTypeParameter(this);
-        };
-    }
+    // checker.getDefaultFromTypeParameter(type), which applies the adapter's
+    // fixups; the client's own getDefault does not.
+    defineProtoMethod(proto, "getDefault", function () {
+        return checkerForBridgeObject(this)?.getDefaultFromTypeParameter(this);
+    });
     // getConstraint — stock Type.getConstraint is
     // checker.getBaseConstraintOfType(type) for every type (type parameter
     // → declared constraint, substitution → its constraint, otherwise the
@@ -2394,29 +2429,23 @@ function patchTypeProto(sample: any, s: any): void {
     // parameters (issue #23: T.getConstraint() → undefined on the tsgo
     // path). Overwrite unconditionally (exactly once — the proc gate above
     // is what makes overwriting safe).
-    proto.getConstraint = function () {
+    defineProtoMethod(proto, "getConstraint", function () {
         return checkerForBridgeObject(this)?.getBaseConstraintOfType(this);
-    };
+    });
     // getNumberIndexType / getStringIndexType — stock Type path:
     // checker.getIndexTypeOfType(this, IndexKind.String|Number).
-    if (!proto.getNumberIndexType) {
-        proto.getNumberIndexType = function () {
-            return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 1 /* IndexKind.Number */);
-        };
-    }
-    if (!proto.getStringIndexType) {
-        proto.getStringIndexType = function () {
-            return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 0 /* IndexKind.String */);
-        };
-    }
+    defineProtoMethod(proto, "getNumberIndexType", function () {
+        return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 1 /* IndexKind.Number */);
+    });
+    defineProtoMethod(proto, "getStringIndexType", function () {
+        return checkerForBridgeObject(this)?.getIndexTypeOfType(this, 0 /* IndexKind.String */);
+    });
     // isNullableType — stock Type path: checker.isNullableType(this).
-    if (!proto.isNullableType) {
-        proto.isNullableType = function () {
-            const checker = checkerForBridgeObject(this);
-            if (!checker) return false;
-            return !!checker.isNullableType(this);
-        };
-    }
+    defineProtoMethod(proto, "isNullableType", function () {
+        const checker = checkerForBridgeObject(this);
+        if (!checker) return false;
+        return !!checker.isNullableType(this);
+    });
 }
 
 // ── Signature prototype patch ────────────────────────────────────
@@ -2429,23 +2458,19 @@ function patchSignatureProto(s: any): void {
     proc.signatureProtoPatched = true;
     // getReturnType — delegate to checker.getReturnTypeOfSignature (the
     // adapter applies fixupType and the `.symbol` backfill).
-    if (!proto.getReturnType) {
-        proto.getReturnType = function () {
-            return checkerForBridgeObject(this)?.getReturnTypeOfSignature(this);
-        };
-    }
+    defineProtoMethod(proto, "getReturnType", function () {
+        return checkerForBridgeObject(this)?.getReturnTypeOfSignature(this);
+    });
     // getTypeParameterAtPosition — stock SignatureObject delegates to
-    // checker.getParameterType; bridge Signature implements it via registry
-    // RPC. Wrap to fixupType for LS consumers. Installed exactly once (proc
-    // gate), so origGetTypeParameterAtPosition is always the bundle
-    // original — a second wrap would chain onto the first and pin the first
-    // installer's scope.
-    const origGetTypeParameterAtPosition = proto.getTypeParameterAtPosition;
-    proto.getTypeParameterAtPosition = function (pos: number) {
-        const t = origGetTypeParameterAtPosition.call(this, pos);
+    // checker.getParameterType; the client's Signature fetches it through its
+    // registry. Same fetch, plus fixupType for LS consumers. The client's own
+    // member is a caching getter bound to the object it is read from, so it
+    // cannot be taken off the prototype and wrapped.
+    defineProtoMethod(proto, "getTypeParameterAtPosition", function (pos: number) {
+        const t = this.objectRegistry.fetchTypeParameterAtPosition(this, pos);
         if (t) fixupType(t);
         return t;
-    };
+    });
     // getDeclaration — tsgo stores it as `this.declaration` (a NodeHandle).
     if (!proto.getDeclaration) {
         proto.getDeclaration = function () { return this.declaration; };
@@ -2456,7 +2481,7 @@ function patchSignatureProto(s: any): void {
     // tsgo has no signature-level doc RPC, so the only source is the JSDoc on
     // signature.declaration. Memoise only non-empty results: a transient empty
     // read (e.g. declaration not yet resolvable) must not be cached permanently.
-    proto.getDocumentationComment = function (_checker: any) {
+    defineProtoMethod(proto, "getDocumentationComment", function (_checker: any) {
         if (this.__tnbDocComment) return this.__tnbDocComment;
         const decl = resolveDocDeclaration(this.declaration);
         if (!decl) return [];
@@ -2467,8 +2492,8 @@ function patchSignatureProto(s: any): void {
         catch { parts = []; }
         if (parts.length) this.__tnbDocComment = parts;
         return parts;
-    };
-    proto.getJsDocTags = function (_checker: any) {
+    });
+    defineProtoMethod(proto, "getJsDocTags", function (_checker: any) {
         if (this.__tnbJsDocTags) return this.__tnbJsDocTags;
         const decl = resolveDocDeclaration(this.declaration);
         if (!decl) return [];
@@ -2479,7 +2504,7 @@ function patchSignatureProto(s: any): void {
         catch { tags = []; }
         if (tags.length) this.__tnbJsDocTags = tags;
         return tags;
-    };
+    });
 }
 
 // ── SignatureFlags boundary remap ─────────────────────────────────
@@ -2549,33 +2574,34 @@ function patchSignatureFlagsRemap(s: any, project: any): void {
 // never throw, so neither do these.
 const convertedWireObjects = new WeakSet<object>();
 
-// Raw wire payload stash for symbols. convertSymbolWireShape needs fields the
-// vendored Symbol ctor drops (hasGlobalExports) and incremental-upgrade
-// handles (exportSymbol) that getOrCreateSymbol only applies to freshly
-// created instances — the symbol object itself carries neither. The entry is
-// replaced on every getOrCreateSymbol pass, so a later full payload upgrades
-// a light-first symbol.
+// Raw wire payload stash for symbols. convertSymbolWireShape needs a field
+// the client's Symbol drops (hasGlobalExports). The entry is replaced on
+// every payload the client applies to the symbol (creation and a full
+// payload completing a light-first symbol), so a later payload upgrades it.
 const _symbolRawPayload = new WeakMap<object, any>();
 
-// [own property, registry fetch method] — method names mirror the
-// vendored TypeObject getters (and the Go dispatcher).
-const NESTED_TYPE_SINGLE: ReadonlyArray<readonly [string, string]> = [
-    ["target", "getTargetOfType"],
-    ["thisType", "getThisTypeOfType"],
-    ["freshType", "getFreshTypeOfType"],
-    ["regularType", "getRegularTypeOfType"],
-    ["objectType", "getObjectTypeOfType"],
-    ["indexType", "getIndexedAccessIndexType"],
-    ["checkType", "getCheckTypeOfType"],
-    ["extendsType", "getExtendsTypeOfType"],
-    ["baseType", "getBaseTypeOfType"],
-    ["substConstraint", "getConstraintOfType"],
+// [stock property, client wire-id field, registry fetch method] — the client
+// keeps a type's references as ids under `<name>Handle(s)` and answers the
+// stock name with a getter that fetches on every read; the loops below lay a
+// memoizing accessor over the stock name, reading only the id field (reading
+// the stock name here would fire the fetch at wrap time).
+const NESTED_TYPE_SINGLE: ReadonlyArray<readonly [string, string, string]> = [
+    ["target", "targetHandle", "getTargetOfType"],
+    ["thisType", "thisTypeHandle", "getThisTypeOfType"],
+    ["freshType", "freshTypeHandle", "getFreshTypeOfType"],
+    ["regularType", "regularTypeHandle", "getRegularTypeOfType"],
+    ["objectType", "objectTypeHandle", "getObjectTypeOfType"],
+    ["indexType", "indexTypeHandle", "getIndexTypeOfType"],
+    ["checkType", "checkTypeHandle", "getCheckTypeOfType"],
+    ["extendsType", "extendsTypeHandle", "getExtendsTypeOfType"],
+    ["baseType", "baseTypeHandle", "getBaseTypeOfType"],
+    ["substConstraint", "substConstraintHandle", "getConstraintOfType"],
 ];
-const NESTED_TYPE_ARRAY: ReadonlyArray<readonly [string, string]> = [
-    ["typeParameters", "getTypeParametersOfType"],
-    ["outerTypeParameters", "getOuterTypeParametersOfType"],
-    ["localTypeParameters", "getLocalTypeParametersOfType"],
-    ["aliasTypeArguments", "getAliasTypeArgumentsOfType"],
+const NESTED_TYPE_ARRAY: ReadonlyArray<readonly [string, string, string]> = [
+    ["typeParameters", "typeParameterHandles", "getTypeParametersOfType"],
+    ["outerTypeParameters", "outerTypeParameterHandles", "getOuterTypeParametersOfType"],
+    ["localTypeParameters", "localTypeParameterHandles", "getLocalTypeParametersOfType"],
+    ["aliasTypeArguments", "aliasTypeArgumentHandles", "getAliasTypeArgumentsOfType"],
 ];
 
 function memoizedOwnValue(obj: any, prop: string, value: any): any {
@@ -2583,7 +2609,7 @@ function memoizedOwnValue(obj: any, prop: string, value: any): any {
     return value;
 }
 
-function convertTypeWireShape(t: any, data?: any): void {
+function convertTypeWireShape(t: any): void {
     if (convertedWireObjects.has(t)) return;
     convertedWireObjects.add(t);
     // ObjectFlags cross in the tsgo bit layout; fork consumers read the
@@ -2593,20 +2619,6 @@ function convertTypeWireShape(t: any, data?: any): void {
     if (typeof t.objectFlags === "number") t.objectFlags = remapObjectFlags(t.objectFlags);
     const registry = t.objectRegistry;
     if (!registry) return;
-    // labeledElementDeclarations (issue #52) crosses as a full-length handle
-    // array (null holes at unlabeled positions) on both transports, but the
-    // vendored TypeObject ctor doesn't know the TNB-only field — copy it off
-    // the wire record and materialize NodeHandles, the same construction the
-    // vendored Symbol ctor applies to symbol declarations. Stock elements
-    // are declaration nodes, so holes read back as undefined.
-    const labels = data?.labeledElementDeclarations;
-    if (Array.isArray(labels)) {
-        const NodeHandleCtor = tnbBridgeProcessState().NodeHandleCtor;
-        if (NodeHandleCtor) {
-            const project = registry.project;
-            t.labeledElementDeclarations = labels.map((h: any) => h == null ? undefined : new NodeHandleCtor(h, project));
-        }
-    }
     // Stock derives minLength/combinedFlags/hasRestElement from elementFlags
     // at tuple creation (createTupleTargetType); tsgo carries elementFlags
     // only, so the public TupleType scalars read back undefined (issue #53).
@@ -2624,16 +2636,9 @@ function convertTypeWireShape(t: any, data?: any): void {
         t.combinedFlags = combinedFlags;
         t.hasRestElement = (combinedFlags & Variable) !== 0;
     }
-    // thisType (issue #53) is a TNB-only wire field — the vendored TypeObject
-    // ctor drops it, so copy the raw id off the wire record and let the
-    // NESTED_TYPE_SINGLE loop below lay the lazy accessor over it.
-    if (typeof data?.thisType === "number") t.thisType = data.thisType;
-    // escapedName (unique-symbol types) is likewise TNB-only on the wire; a
-    // plain string, copied straight off the record.
-    if (typeof data?.escapedName === "string") t.escapedName = data.escapedName;
     const descs: Record<string, PropertyDescriptor> = {};
-    for (const [prop, method] of NESTED_TYPE_SINGLE) {
-        const raw = t[prop];
+    for (const [prop, field, method] of NESTED_TYPE_SINGLE) {
+        const raw = t[field];
         if (typeof raw !== "number") continue;
         descs[prop] = {
             configurable: true,
@@ -2654,22 +2659,12 @@ function convertTypeWireShape(t: any, data?: any): void {
             },
         };
     }
-    for (const [prop, method] of NESTED_TYPE_ARRAY) {
-        const raw = t[prop];
-        if (!Array.isArray(raw)) continue;
-        if (raw.length === 0) {
-            // tsgo emits aliasTypeArguments: [] on reference/array types
-            // where stock leaves the property absent. Rule helpers
-            // (no-unnecessary-type-assertion's containsAny) branch on
-            // `type.aliasTypeArguments ?? checker.getTypeArguments(type)`
-            // — an empty array is truthy for ?? and suppresses the
-            // fallback, misclassifying any[]. Drop the empty slot; the
-            // other array props keep the wire [] (consumers and the
-            // field audit treat empty ≡ absent there).
-            if (prop === "aliasTypeArguments") delete t[prop];
-            continue;
-        }
-        if (typeof raw[0] !== "number") continue;
+    for (const [prop, field, method] of NESTED_TYPE_ARRAY) {
+        const raw = t[field];
+        // Empty: the client's getter answers (aliasTypeArguments undefined,
+        // like stock — an empty array would suppress rule helpers'
+        // `type.aliasTypeArguments ?? checker.getTypeArguments(type)`).
+        if (!Array.isArray(raw) || raw.length === 0) continue;
         descs[prop] = {
             configurable: true,
             enumerable: true,
@@ -2689,8 +2684,8 @@ function convertTypeWireShape(t: any, data?: any): void {
             },
         };
     }
-    const aliasSym = t.aliasSymbol;
-    if (typeof aliasSym === "number") {
+    const aliasSym = t.aliasSymbolReference;
+    if (aliasSym !== undefined) {
         descs.aliasSymbol = {
             configurable: true,
             enumerable: true,
@@ -2718,14 +2713,14 @@ function convertTypeWireShape(t: any, data?: any): void {
     // only on Substitution flags. No audit fixture triggers SubstitutionType
     // (no reliable source-level trigger — see triage-type-field-audit notes),
     // so this is code-path parity without gate coverage.
-    if (data && (t.flags & ts.TypeFlags.Substitution) !== 0 && typeof data.substConstraint === "number") {
+    if ((t.flags & ts.TypeFlags.Substitution) !== 0 && typeof t.substConstraintHandle === "number") {
         const method = "getConstraintOfType";
         descs.constraint = {
             configurable: true,
             enumerable: true,
             get() {
                 let resolved: any;
-                try { resolved = registry.fetchType(t, method, data.substConstraint); }
+                try { resolved = registry.fetchType(t, method, t.substConstraintHandle); }
                 catch (e) {
                     // A failed RPC must not memoize: it would pin a transient
                     // registry failure as the permanent value. Keep the
@@ -2743,53 +2738,33 @@ function convertTypeWireShape(t: any, data?: any): void {
 }
 
 function convertSymbolWireShape(sym: any): void {
-    const registry = sym.objectRegistry;
     const data = _symbolRawPayload.get(sym);
 
     // exportSymbol — descriptor-based incremental install (no WeakSet gate).
-    // The vendored Symbol class field initializer always creates an own
-    // `exportSymbol: undefined` (light payloads included), so the install
-    // signal is the raw NUMBER handle, not property presence. A light-first
-    // symbol re-receiving a full payload gets its exportSymbol handle taken
-    // from the stashed payload and surfaced as an own raw number, then
-    // wrapped like a fresh one. Installed accessors (get) and already
-    // resolved values (object) skip naturally.
-    const esDesc = Object.getOwnPropertyDescriptor(sym, "exportSymbol");
-    if (esDesc && (typeof esDesc.get === "function" || (esDesc.value !== undefined && typeof esDesc.value !== "number"))) {
-        // accessor installed or already resolved — leave it
-    }
-    else {
-        const esRaw = esDesc && typeof esDesc.value === "number"
-            ? esDesc.value
-            : typeof data?.exportSymbol === "number" ? data.exportSymbol : undefined;
-        if (esRaw !== undefined && registry) {
-            if (!esDesc || typeof esDesc.value !== "number") {
-                Object.defineProperty(sym, "exportSymbol", {
-                    configurable: true,
-                    enumerable: true,
-                    writable: true,
-                    value: esRaw,
-                });
-            }
-            const raw = esRaw;
-            Object.defineProperty(sym, "exportSymbol", {
-                configurable: true,
-                enumerable: true,
-                get() {
-                    let resolved: any;
-                    try { resolved = registry.fetchSymbol(sym, "getExportSymbolOfSymbol", raw, sym.canonicalProject?.id); }
-                    catch (e) {
-                        // A failed RPC must not memoize: it would pin a transient
-                        // registry failure as the permanent value. Keep the
-                        // accessor live (next read retries); TNB_TRACE_THROW
-                        // rethrows for diagnosis.
-                        if (_traceThrowEnabled) throw e;
-                        return undefined;
-                    }
-                    return memoizedOwnValue(sym, "exportSymbol", resolved);
-                },
-            });
-        }
+    // The client keeps the wire reference in exportSymbolReference (a
+    // light-first symbol gains it from the full payload that completes it)
+    // and answers the stock name with an unmemoized getter that throws on a
+    // failed fetch; the accessor installed here memoizes a success and keeps
+    // a failed read live (undefined, retried on the next read). An installed
+    // accessor or a resolved value is left alone.
+    if (sym.exportSymbolReference !== undefined && !Object.prototype.hasOwnProperty.call(sym, "exportSymbol")) {
+        Object.defineProperty(sym, "exportSymbol", {
+            configurable: true,
+            enumerable: true,
+            get() {
+                let resolved: any;
+                try { resolved = sym.getExportSymbol(); }
+                catch (e) {
+                    // A failed RPC must not memoize: it would pin a transient
+                    // registry failure as the permanent value. Keep the
+                    // accessor live (next read retries); TNB_TRACE_THROW
+                    // rethrows for diagnosis.
+                    if (_traceThrowEnabled) throw e;
+                    return undefined;
+                }
+                return memoizedOwnValue(sym, "exportSymbol", resolved);
+            },
+        });
     }
 
     // globalExports — same incremental mechanism, installed only when the
@@ -2799,14 +2774,15 @@ function convertSymbolWireShape(sym: any): void {
     // own property is the install condition; the accessor stays until its
     // first successful read memoizes the stock-shaped Map keyed by escaped
     // name (consumers use `.get(name)`).
-    if (data?.hasGlobalExports && registry && !Object.prototype.hasOwnProperty.call(sym, "globalExports")) {
+    if (data?.hasGlobalExports && !Object.prototype.hasOwnProperty.call(sym, "globalExports")) {
         Object.defineProperty(sym, "globalExports", {
             configurable: true,
             enumerable: true,
             get() {
                 let resolved: any;
                 try {
-                    resolved = registry.fetchSymbols(sym, "getGlobalExportsOfSymbol", undefined, sym.canonicalProject?.id);
+                    // The client's own fetch: it interns by the symbol's owner (file or snapshot).
+                    resolved = sym.fetchSymbols("getGlobalExportsOfSymbol");
                 }
                 catch (e) {
                     // A failed RPC must not memoize: it would pin a transient
@@ -2824,33 +2800,25 @@ function convertSymbolWireShape(sym: any): void {
     }
 }
 
-// Wrap the two registry creation sites so every bridge object is
-// converted no matter which RPC delivered it — one path, no reliance on
-// consumers passing through an adapter method first. The registry
-// classes are not exported; reach their prototypes through live
-// instances (same pattern as patchSignatureFlagsRemap).
-function patchRegistryWireShapes(project: any): void {
+// Wrap the client's creation points so every bridge object is converted
+// no matter which RPC delivered it — one path, no reliance on consumers
+// passing through an adapter method first. Types are created only by a
+// project registry (not exported; reached through a live instance, same
+// pattern as patchSignatureFlagsRemap); symbols only by Symbol.create, whatever
+// their owner, and a later payload reaches an existing symbol only through
+// applyDeclarationPayload (patchSymbolProto).
+function patchRegistryWireShapes(project: TsgoSync.Project): void {
     const proc = tnbBridgeProcessState();
     if (proc.wireShapeWrapApplied) return;
-    const registry = project?.checker?.objectRegistry;
+    const registry = objectRegistryOf(project.checker);
     const registryProto = registry ? Object.getPrototypeOf(registry) : undefined;
-    const snapshotRegistryProto = registry?.snapshotRegistry ? Object.getPrototypeOf(registry.snapshotRegistry) : undefined;
-    if (!registryProto?.getOrCreateType || !snapshotRegistryProto?.getOrCreateSymbol) return;
+    if (!registryProto?.getOrCreateType) return;
     proc.wireShapeWrapApplied = true;
     const origGetOrCreateType = registryProto.getOrCreateType;
     registryProto.getOrCreateType = function (this: any, data: any) {
         const t = origGetOrCreateType.call(this, data);
-        if (t) convertTypeWireShape(t, data);
+        if (t) convertTypeWireShape(t);
         return t;
-    };
-    const origGetOrCreateSymbol = snapshotRegistryProto.getOrCreateSymbol;
-    snapshotRegistryProto.getOrCreateSymbol = function (this: any, data: any) {
-        const s = origGetOrCreateSymbol.call(this, data);
-        if (s) {
-            if (data && typeof data === "object") _symbolRawPayload.set(s, data);
-            convertSymbolWireShape(s);
-        }
-        return s;
     };
 }
 
@@ -2861,8 +2829,21 @@ function patchSymbolProto(s: any): void {
     if (!SymbolCtor?.prototype) return;
     const proto = SymbolCtor.prototype;
     proc.symbolProtoPatched = true;
+    const origCreate = SymbolCtor.create;
+    SymbolCtor.create = function (this: any, data: any, ...rest: any[]) {
+        const sym = origCreate.call(this, data, ...rest);
+        _symbolRawPayload.set(sym, data);
+        convertSymbolWireShape(sym);
+        return sym;
+    };
+    const origApplyDeclarationPayload = proto.applyDeclarationPayload;
+    proto.applyDeclarationPayload = function (this: any, data: any) {
+        origApplyDeclarationPayload.call(this, data);
+        if (data) _symbolRawPayload.set(this, data);
+        convertSymbolWireShape(this);
+    };
     if (!proto.getName) proto.getName = function () { return this.name; };
-    if (!proto.getEscapedName) proto.getEscapedName = function () { return this.name; };
+    if (!proto.getEscapedName) proto.getEscapedName = function () { return this.escapedName; };
     if (!proto.getFlags) proto.getFlags = function () { return this.flags; };
     if (!proto.getDeclarations) proto.getDeclarations = function () { return this.declarations; };
     if (!Object.getOwnPropertyDescriptor(proto, "escapedName")) {
@@ -2893,12 +2874,11 @@ function patchSymbolProto(s: any): void {
             },
         });
     }
-    // Memoize Symbol.parent across repeated reads in one snapshot epoch.
-    // Covers confirmed-none (RPC null) so omitzero symbols pay one lazy
-    // getParentOfSymbol, not per-entry FFI. Invalidate on: parentHandle
-    // upgrade (ph key) or overlay content refresh (_tnbParentMemoEpoch).
-    // Soft-P′ instance data properties still shadow this getter.
-    // parentHandle===0 ("unfilled") stays lazy — do not seal undefined.
+    // Memoize Symbol.parent across repeated reads in one snapshot epoch; a
+    // failed fetch reads undefined (stock property reads never throw).
+    // Invalidate on: a parent reference gained from a later payload (ph key)
+    // or overlay content refresh (_tnbParentMemoEpoch). Soft-P′ instance data
+    // properties still shadow this getter.
     // Wrapped exactly once (the proc gate above): a second wrap would
     // capture the previous wrap's getter closure and pin its defining
     // scope through the closure context chain.
@@ -2909,7 +2889,7 @@ function patchSymbolProto(s: any): void {
             configurable: true,
             enumerable: parentDesc.enumerable ?? true,
             get() {
-                const ph = this.parentHandle;
+                const ph = this.parentReference?.id ?? 0;
                 if (
                     Object.prototype.hasOwnProperty.call(this, "__tnbParentMemo")
                     && this.__tnbParentMemoPh === ph
@@ -2949,7 +2929,7 @@ function patchSymbolProto(s: any): void {
 
     // Stock TransientSymbol carries `links.checkFlags`; getCheckFlags reads
     // it whenever SymbolFlags.Transient is set. tsgo symbols expose raw
-    // `checkFlags` (bit layout audited identical) but no `links` object, so
+    // `checkFlags` (tsgo's bit layout, remapped here) but no `links` object, so
     // a Transient-flagged tsgo symbol flowing into stock services
     // (find-all-refs fromRoot, SymbolDisplay getSymbolKind) would crash on
     // `links.checkFlags`. Satisfy the contract at the prototype.
@@ -2961,7 +2941,7 @@ function patchSymbolProto(s: any): void {
             get() {
                 if (this.__tnbLinks) return this.__tnbLinks;
                 const self = this;
-                const links: any = { checkFlags: this.checkFlags ?? 0 };
+                const links: any = { checkFlags: remapCheckFlags(this.checkFlags ?? 0) };
                 Object.defineProperty(links, "type", {
                     configurable: true,
                     enumerable: true,
@@ -2994,7 +2974,7 @@ function patchSymbolProto(s: any): void {
     // resort, resolve a tsgo declaration handle and parse its JSDoc. Each step
     // only "wins" on a non-empty result so a barren host node still falls
     // through to the RPC for hybrid symbols carrying both.
-    proto.getDocumentationComment = function (checker: any) {
+    defineProtoMethod(proto, "getDocumentationComment", function (checker: any) {
         const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
         if (decls?.length && isHostSyntaxNode(decls[0])) {
             try {
@@ -3021,7 +3001,7 @@ function patchSymbolProto(s: any): void {
             }
         }
         return [];
-    };
+    });
     if (!proto.getContextualDocumentationComment) {
         proto.getContextualDocumentationComment = function (context: any) {
             try {
@@ -3044,7 +3024,7 @@ function patchSymbolProto(s: any): void {
             return [];
         };
     }
-    proto.getJsDocTags = function (checker: any) {
+    defineProtoMethod(proto, "getJsDocTags", function (checker: any) {
         const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
         if (decls?.length && isHostSyntaxNode(decls[0])) {
             try {
@@ -3070,7 +3050,7 @@ function patchSymbolProto(s: any): void {
             }
         }
         return [];
-    };
+    });
 }
 
 let _removeCommentsPrinter: any;
@@ -3747,81 +3727,30 @@ function bridgeSymbolConfirmedLibOnlyNoHostRemap(
 }
 
 /**
- * Batch-seal `.parent` for scope wire symbols that carry a real parentHandle.
- *
- * Three-state parent semantics (omitzero ≠ none):
- * 1. parentHandle > 0 and materializable → seal data property (no per-entry RPC).
- * 2. parentHandle omitted / 0 ("unfilled") → leave native-preview lazy getter;
- *    first read RPCs via fetchSymbol(getParentOfSymbol); proto memo caches the
- *    result (including confirmed undefined) until snapshot epoch bumps.
- * 3. Confirmed no parent (lazy RPC returned null) → memoized undefined; not
- *    sealed here (payload omission alone must not invent "no parent").
+ * Intern, in one request, the parents scope symbols name but the client does
+ * not hold yet: completion's getSymbolKind reads `.parent` for every entry,
+ * and each miss would otherwise be one getParentOfSymbol round-trip. A
+ * payload names its symbol's parent whenever it has one, so a symbol without
+ * a parentReference has none and costs nothing.
  */
-function hydrateScopeSymbolParents(symbols: readonly any[]): void {
-    if (!symbols?.length) return;
-    let registry: any;
-    const missingParentIds: number[] = [];
+function hydrateScopeSymbolParents(registry: any, symbols: readonly any[]): void {
+    const missing: TsgoSymbolReference[] = [];
     const seen = new Set<number>();
     for (const sym of symbols) {
-        if (!isBridgeWireSymbol(sym)) continue;
-        if (!registry) registry = sym.objectRegistry;
-        const own = Object.getOwnPropertyDescriptor(sym, "parent");
-        if (own && !own.get && !own.set) continue;
-        const ph = sym.parentHandle;
-        if (typeof ph === "number" && ph !== 0) {
-            if (registry?.getSymbol?.(ph)) continue;
-            if (!seen.has(ph)) {
-                seen.add(ph);
-                missingParentIds.push(ph);
-            }
-        }
+        const ref = isBridgeWireSymbol(sym) ? sym.parentReference : undefined;
+        if (!ref || seen.has(ref.id) || registry.getCachedSymbol(ref)) continue;
+        // A file-owned symbol's parent is owned by the same file (Go's
+        // buildSymbolResponse asserts it), so its reference is the child's with
+        // the parent's id. Any other parent has no reference the client can
+        // name; its getter fetches it through the child.
+        const own: TsgoSymbolReference = sym.reference;
+        if (!own.file || ref.file !== own.file.nodeId) continue;
+        seen.add(ref.id);
+        missing.push({ ...own, id: ref.id });
     }
-    if (registry && missingParentIds.length && typeof registry.materializeSymbols === "function") {
-        try { registry.materializeSymbols(missingParentIds); }
-        catch { /* parent getter falls back to RPC */ }
-    }
-    const unfilled: any[] = [];
-    for (const sym of symbols) {
-        if (!isBridgeWireSymbol(sym)) continue;
-        const own = Object.getOwnPropertyDescriptor(sym, "parent");
-        if (own && !own.get && !own.set) continue;
-        const ph = sym.parentHandle;
-        // omitzero / missing handle: not "no parent" — batch-resolve below.
-        if (typeof ph !== "number" || ph === 0) {
-            if (
-                !Object.prototype.hasOwnProperty.call(sym, "__tnbParentMemo")
-                || sym.__tnbParentMemoPh !== ph
-                || sym.__tnbParentMemoEpoch !== _tnbParentMemoEpoch
-            ) {
-                unfilled.push(sym);
-            }
-            continue;
-        }
-        const parent = registry?.getSymbol?.(ph);
-        if (!parent) continue; // leave lazy getter
-        try {
-            Object.defineProperty(sym, "parent", { value: parent, configurable: true });
-        }
-        catch { /* read-only */ }
-    }
-    // Batch the "unfilled" remainder: each would otherwise pay one lazy
-    // getParentOfSymbol RPC on first .parent read (completion's getSymbolKind
-    // reads it for every entry — ~1k FFI round-trips per keystroke). The batch
-    // reads the same sd.symbol.Parent the lazy path reads, so writing the
-    // result (including confirmed "no parent") into the memo fields is
-    // observationally identical, just one RPC.
-    if (registry && unfilled.length && typeof registry.fetchParentsOfSymbols === "function") {
-        try {
-            const parents = registry.fetchParentsOfSymbols(unfilled.map(s => s.id));
-            for (let i = 0; i < unfilled.length; i++) {
-                const sym = unfilled[i];
-                sym.__tnbParentMemo = parents[i];
-                sym.__tnbParentMemoPh = sym.parentHandle;
-                sym.__tnbParentMemoEpoch = _tnbParentMemoEpoch;
-            }
-        }
-        catch { /* lazy getter fallback */ }
-    }
+    if (!missing.length) return;
+    try { registry.materializeSymbols(missing); }
+    catch { /* each parent getter fetches on its own */ }
 }
 /**
  * Stock symbolToString/writeSymbol include the accessible parent chain only
@@ -3836,10 +3765,6 @@ function hydrateScopeSymbolParents(symbols: readonly any[]): void {
  * `createPropertyAccessExpression(enumExpr, symbolToString(member))` in
  * fixAddMissingMember does not become an illegal Identifier.
  */
-// CheckFlags.Late — late-bound symbol for a computed property with a dynamic
-// name. Identical bit (1<<12) in the fork and tsgo enums (ast/checkflags.go),
-// so the raw bridge `symbol.checkFlags` can be tested directly.
-const CHECKFLAGS_LATE_BIT = 1 << 12;
 
 // Stock getNameOfSymbolAsWritten (checker.ts:11293-11310): for a symbol whose
 // first named declaration has a ComputedPropertyName, the display name is the
@@ -3854,7 +3779,7 @@ function symbolDisplayNameWithComputedDecl(symbol: any, getHostSf?: (fileName: s
     const fallback = symbolDisplayNameOf(symbol);
     if (!fallback || !getHostSf) return fallback;
     const rawName = String(symbol?.escapedName ?? symbol?.name ?? "");
-    const lateLike = ((symbol?.checkFlags ?? 0) & CHECKFLAGS_LATE_BIT) !== 0 || rawName === "__computed";
+    const lateLike = (remapCheckFlags(symbol?.checkFlags ?? 0) & CheckFlags.Late) !== 0 || rawName === "__computed";
     let decls: readonly any[];
     try {
         decls = symbol?.declarations;
@@ -4143,9 +4068,8 @@ function isLocallyInvisibleModuleExportSymbol(symbol: any): boolean {
  * the module default-export symbol). Stock copyLocallyVisibleExportSymbols
  * excludes escapedName === InternalSymbolName.Default unconditionally.
  *
- * Wire scope symbols often arrive with parentHandle omitted/0 (unfilled). After
- * hydrate leaves the lazy getter, `.parent` may still be unresolved until first
- * read; a Module-parent-only filter misses that window and the `default`
+ * A wire scope symbol's `.parent` may fail to resolve (it reads undefined
+ * then); a Module-parent-only filter misses that case and the `default`
  * keyword completion (sortText 15) is displaced by property/export (sortText 11)
  * — vue-script-global parity witness. Only keep a "default" member when its
  * parent is a class/interface/type/object container (those appear via
@@ -4551,7 +4475,7 @@ function sourceFileStatementsHaveStringAmbientModule(sf: any): boolean {
     catch { return true; } // fail open — keep the climb
 }
 // "File contains a string ambient module" memo. node_modules declarations are
-// path-keyed (content-stable in a session; MiniSourceFileCache reuses their
+// path-keyed (content-stable in a session; the client's SourceFileCache reuses their
 // decoded objects on the same assumption). Everything else keys on the
 // SourceFile object so edited project files can never serve a stale flag.
 const _stringAmbientByPath = new Map<string, boolean>();
@@ -5030,12 +4954,17 @@ function shouldSendHostOverlay(fileName: string, hostText: string): boolean {
     const disk = readDiskTextForOverlayCompare(fileName);
     return disk !== hostText;
 }
+// A relation error's elaboration crosses as `messageChain`: the head's
+// messageText becomes stock's DiagnosticMessageChain with the chain as `next`.
+function convertTsgoMessageChain(d: any): any {
+    return { messageText: d.text, category: d.category, code: d.code, next: d.messageChain?.length ? d.messageChain.map(convertTsgoMessageChain) : undefined };
+}
 function convertTsgoDiagnostic(d: any, getSourceFile: (fileName: string) => any): any {
     return {
         file: d.fileName ? getSourceFile(wireFileNameToHost(d.fileName)) : undefined,
         start: d.pos,
         length: (d.end ?? d.pos) - d.pos,
-        messageText: d.text,
+        messageText: d.messageChain?.length ? convertTsgoMessageChain(d) : d.text,
         category: d.category,
         code: d.code,
         reportsUnnecessary: d.reportsUnnecessary,
@@ -5178,7 +5107,7 @@ if (process.env.TSGO_PROFILE === "1") {
 /**
  * Canonical program path key — mirrors tsgo client `toPath` from initialize()
  * EXACTLY: case-fold only when the host is case-insensitive, no normalization.
- * tsgo keys MiniSourceFileCache / fileInfos with this rule; adding normalize()
+ * tsgo keys the client's SourceFileCache / fileInfos with this rule; adding normalize()
  * here would diverge from tsgo. Callers MUST pass a resolveHostFileName-
  * normalized (absolute, forward-slash) host name so the key is format-stable
  * across every materialization of the same logical file.
@@ -5204,21 +5133,22 @@ function canonicalSourceFilePath(filePath: string): string {
 //   • fork enums — the runtime enum objects on the `ts` namespace. The fork
 //     compiles with preserveConstEnums, so SyntaxKind/NodeFlags/ObjectFlags
 //     exist as name→value objects (the same objects Debug.format* reads);
-//   • tsgo enums — the native-preview generated enum modules (dist/enums/*).
+//   • tsgo enums — the client package's generated enum modules (enums/*).
 
-// Lazily-required tsgo enum objects (native-preview dist). Resolved from the
+// Lazily-required tsgo enum objects (the client package's enums/). Resolved from the
 // vendored copy under vendor/native-preview/.
-let _tsgoEnums: { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any } | undefined;
-function loadTsgoEnums(): { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any } {
+let _tsgoEnums: { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } | undefined;
+function loadTsgoEnums(): { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } {
     if (_tsgoEnums) return _tsgoEnums;
     const path = require("path") as typeof import("path");
-    const enumsDir = path.join(getNativePreviewDir(), "dist", "enums");
+    const enumsDir = path.join(getNativePreviewDir(), "enums");
     const load = (file: string, name: string) => require(path.join(enumsDir, file))[name];
     _tsgoEnums = {
         SyntaxKind: load("syntaxKind.js", "SyntaxKind"),
         NodeFlags: load("nodeFlags.js", "NodeFlags"),
         ObjectFlags: load("objectFlags.js", "ObjectFlags"),
         SignatureFlags: load("signatureFlags.js", "SignatureFlags"),
+        CheckFlags: load("checkFlags.js", "CheckFlags"),
     };
     return _tsgoEnums;
 }
@@ -5374,6 +5304,22 @@ function signatureFlagsPairs(): ReadonlyArray<readonly [number, number]> {
     return _signatureFlagsPairs;
 }
 
+// CheckFlags: TypeScript 7.1 inserted ContainsWrite{Public,Protected,Private}
+// at bits 11-13 and shifted every later bit by three (Late, ReverseMapped,
+// Mapped, RestParameter, …), so a bridge symbol's raw checkFlags no longer
+// reads right against the fork's CheckFlags (stock getCheckFlags via links).
+let _checkFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
+const _checkFlagsRemapCache = new Map<number, number>();
+function remapCheckFlags(tsgoFlags: number): number {
+    if (!tsgoFlags) return 0;
+    const cached = _checkFlagsRemapCache.get(tsgoFlags);
+    if (cached !== undefined) return cached;
+    _checkFlagsPairs ??= buildFlagPairsByName(loadTsgoEnums().CheckFlags, (ts as any).CheckFlags);
+    const out = remapFlagsByPairs(tsgoFlags, _checkFlagsPairs);
+    _checkFlagsRemapCache.set(tsgoFlags, out);
+    return out;
+}
+
 function remapSignatureFlags(tsgoFlags: number): number {
     if (!tsgoFlags) return 0;
     const cached = _signatureFlagsRemapCache.get(tsgoFlags);
@@ -5470,7 +5416,13 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     patchFlagsGetter();
 }
 
-/** RemoteNode/RemoteSourceFile expose forEachChild but not getChildren; LS token walks need both. */
+/** Stock token walks (getTokenAtPosition, getTouchingPropertyName ← FAR keyword
+ * references, formatting) read getChildren/getFirstToken/getLastToken. The
+ * client's own versions synthesize tokens and syntax lists with tsgo's kinds
+ * and test `kind` — fork-remapped on RemoteNode — against tsgo's SyntaxKind,
+ * so stock saw mislabeled children (an interface's member list as a JSDoc
+ * tag) and missed every keyword inside a member's JSDoc. installRemoteNodeTraversalHooks
+ * replaces them with walks over fork kinds. */
 // jsDoc memo per RemoteNode instance (immutable per blob generation). The
 // vendored getter walks the node's whole child chain — JSDoc is encoded
 // trailing by the Go encoder — so repeat token walks re-scanned it per call.
@@ -5511,71 +5463,63 @@ function installRemoteNodeTraversalHooks(): void {
             },
         });
     }
-    if (typeof RemoteNode.prototype.getChildren !== "function") {
-        RemoteNode.prototype.getChildren = function (this: any, _sourceFile?: any) {
-            // Token walks (getTokenAtPosition ← FAR keyword references) descend
-            // from the SourceFile root per candidate, re-walking the same upper
-            // nodes thousands of times per file; memoize per RemoteNode instance
-            // (immutable per blob generation).
-            if (this.__tnbChildrenMemo) return this.__tnbChildrenMemo;
-            // Stock getChildren includes jsDoc children (forEachChild does
-            // not) — FAR follows {@link} references inside JSDoc comments
-            // (sim-nav lib.es2015.iterable {@link Iterator} cluster, #6).
-            const jd = tnbJsDocOf(this);
-            const children: any[] = jd ? [...jd] : [];
-            const jsDocCount = children.length;
-            // RemoteNode.forEachChild stops when the visitor returns truthy;
-            // Array.push does, so token walks must not return push's length.
-            this.forEachChild((child: any) => { children.push(child); });
-            // Stock children include the leading operator keyword token of
-            // TypeQuery (`typeof x`)/TypeOperator (`keyof T`)/InferType
-            // (`infer U`); tsgo encodes the operator as a scalar (or implies
-            // it from the node kind) and emits no child token, so token
-            // walks (getTokenAtPosition ← FAR keyword references) can never
-            // land on the keyword and typeof refs vanish from lib files
-            // (sim-nav typeof-keyword cluster, issue #6). Synthesize it.
-            // Position order is jsDoc < keyword < real children; the
-            // token's pos is the parent's (first-child convention), so it
-            // must sit after jsDoc to keep child ends ascending for
-            // getTokenAtPosition's binary search.
-            const kwKind = tnbLeadingOperatorKeywordKind(this);
-            if (kwKind !== undefined) {
-                const token = tnbSynthesizeKeywordToken(this, kwKind);
-                if (token) children.splice(jsDocCount, 0, token);
+    defineProtoMethod(RemoteNode.prototype, "getChildren", function (this: any, _sourceFile?: any) {
+        // Token walks (getTokenAtPosition ← FAR keyword references) descend
+        // from the SourceFile root per candidate, re-walking the same upper
+        // nodes thousands of times per file; memoize per RemoteNode instance
+        // (immutable per blob generation).
+        if (this.__tnbChildrenMemo) return this.__tnbChildrenMemo;
+        // Stock getChildren includes jsDoc children (forEachChild does
+        // not) — FAR follows {@link} references inside JSDoc comments
+        // (sim-nav lib.es2015.iterable {@link Iterator} cluster, #6).
+        const jd = tnbJsDocOf(this);
+        const children: any[] = jd ? [...jd] : [];
+        const jsDocCount = children.length;
+        // RemoteNode.forEachChild stops when the visitor returns truthy;
+        // Array.push does, so token walks must not return push's length.
+        this.forEachChild((child: any) => { children.push(child); });
+        // Stock children include the leading operator keyword token of
+        // TypeQuery (`typeof x`)/TypeOperator (`keyof T`)/InferType
+        // (`infer U`); tsgo encodes the operator as a scalar (or implies
+        // it from the node kind) and emits no child token, so token
+        // walks (getTokenAtPosition ← FAR keyword references) can never
+        // land on the keyword and typeof refs vanish from lib files
+        // (sim-nav typeof-keyword cluster, issue #6). Synthesize it.
+        // Position order is jsDoc < keyword < real children; the
+        // token's pos is the parent's (first-child convention), so it
+        // must sit after jsDoc to keep child ends ascending for
+        // getTokenAtPosition's binary search.
+        const kwKind = tnbLeadingOperatorKeywordKind(this);
+        if (kwKind !== undefined) {
+            const token = tnbSynthesizeKeywordToken(this, kwKind);
+            if (token) children.splice(jsDocCount, 0, token);
+        }
+        this.__tnbChildrenMemo = children;
+        return children;
+    });
+    defineProtoMethod(RemoteNode.prototype, "getFirstToken", function (this: any, sourceFile?: any) {
+        const children = this.getChildren(sourceFile);
+        if (!children.length) return undefined;
+        for (const child of children) {
+            if (child.kind < SyntaxKind.FirstJSDocNode || child.kind > SyntaxKind.LastJSDocNode) {
+                return child.kind < SyntaxKind.FirstNode
+                    ? child
+                    : child.getFirstToken?.(sourceFile);
             }
-            this.__tnbChildrenMemo = children;
-            return children;
-        };
-    }
-    if (typeof RemoteNode.prototype.getFirstToken !== "function") {
-        RemoteNode.prototype.getFirstToken = function (this: any, sourceFile?: any) {
-            const children = this.getChildren(sourceFile);
-            if (!children.length) return undefined;
-            for (const child of children) {
-                if (child.kind < SyntaxKind.FirstJSDocNode || child.kind > SyntaxKind.LastJSDocNode) {
-                    return child.kind < SyntaxKind.FirstNode
-                        ? child
-                        : child.getFirstToken?.(sourceFile);
-                }
-            }
-            return undefined;
-        };
-    }
-    if (typeof RemoteNode.prototype.getLastToken !== "function") {
-        RemoteNode.prototype.getLastToken = function (this: any, sourceFile?: any) {
-            const children = this.getChildren(sourceFile);
-            const child = children[children.length - 1];
-            if (!child) return undefined;
-            return child.kind < SyntaxKind.FirstNode
-                ? child
-                : child.getLastToken?.(sourceFile);
-        };
-    }
-    if (typeof RemoteNode.prototype.getChildCount !== "function") {
-        RemoteNode.prototype.getChildCount = function (this: any, sourceFile?: any) {
-            return this.getChildren(sourceFile).length;
-        };
-    }
+        }
+        return undefined;
+    });
+    defineProtoMethod(RemoteNode.prototype, "getLastToken", function (this: any, sourceFile?: any) {
+        const children = this.getChildren(sourceFile);
+        const child = children[children.length - 1];
+        if (!child) return undefined;
+        return child.kind < SyntaxKind.FirstNode
+            ? child
+            : child.getLastToken?.(sourceFile);
+    });
+    defineProtoMethod(RemoteNode.prototype, "getChildCount", function (this: any, sourceFile?: any) {
+        return this.getChildren(sourceFile).length;
+    });
     // RemoteNode.getStart delegates to the vendored getTokenPosOfNode,
     // which classifies `node.kind` against TSGO SyntaxKind — but `kind`
     // is the fork-remapped getter (patchRemoteNodeKinds), and fork
@@ -5906,9 +5850,12 @@ function tnbComputeNamedDeclarations(sourceFile: any): Map<string, any[]> {
  * module-level lsnav wire entry (tsgoLsApiRequest) can sync on demand. */
 const _overlaySyncByConfig = new Map<string, (requestedFileName?: string) => void>();
 
-export function tsgoLsApiRequest(program: any, method: string, params: any): any {
+/** The bridge's language-service methods: scoped to a project's snapshot, asked about one file. */
+type LsFileMethod = { [K in TsgoSync.ProjectScopedMethod]: TsgoApiMethodInfo[K]["params"] extends { file: TsgoSync.DocumentIdentifier; } ? K : never }[TsgoSync.ProjectScopedMethod];
+
+export function tsgoLsApiRequest<K extends LsFileMethod>(program: any, method: K, params: Omit<TsgoApiMethodInfo[K]["params"], "snapshot" | "project"> & { file: string; }): TsgoApiMethodInfo[K]["result"] | undefined {
     const configFilePath = program?.getCompilerOptions?.()?.configFilePath;
-    let proj = configFilePath && _projectCache.get(configFilePath);
+    let proj = configFilePath ? _projectCache.get(configFilePath) : undefined;
     if (!proj?.checker) return undefined;
     // The RPC reads the cached project's snapshotId, which only advances on
     // thin-program rebuilds; a host edit that hasn't triggered one yet serves
@@ -5917,7 +5864,7 @@ export function tsgoLsApiRequest(program: any, method: string, params: any): any
     // requesting file's overlay first (skip when already synced; delta when
     // edit-shaped). Checker-adapter queries already do this via
     // pushHostOverlayToTsgo; the lsnav wire path was the gap.
-    if (params?.file != null && isOverlayCandidatePath(params.file)) {
+    if (isOverlayCandidatePath(params.file)) {
         _overlaySyncByConfig.get(configFilePath!)?.(params.file);
         // The sync swaps in a fresh project (and disposes the stale snapshot
         // the captured proj references) — re-read before the RPC. A miss here
@@ -5929,12 +5876,7 @@ export function tsgoLsApiRequest(program: any, method: string, params: any): any
             throw new Error(`tsgoLsApiRequest(${method}): project for ${configFilePath} not found after overlay sync — refusing to serve a stale snapshot handle`);
         }
     }
-    return proj.checker.client.apiRequest(method, {
-        snapshot: proj.checker.snapshotId,
-        project: proj.checker.project.id,
-        ...params,
-        ...(params?.file != null ? { file: toTsgoFileName(params.file) } : {}),
-    });
+    return proj.request(method, { ...params, file: toTsgoFileName(params.file) });
 }
 
 /** @internal — Go-computed stock-shaped RenameInfo (issue #12 batch 2). */
@@ -5986,7 +5928,10 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
         ...(options?.triggerCharacter != null ? { triggerCharacter: options.triggerCharacter } : {}),
         ...(options?.includeSymbol ? { includeSymbol: true } : {}),
         preferences: {
-            includeCompletionsForModuleExports: options?.includeCompletionsForModuleExports ?? options?.includeExternalModuleExports,
+            // Always sent: stock reads an absent value as off (services.ts
+            // `options.includeCompletionsForModuleExports || …`), where Go
+            // falls back to the session's preference, on by default.
+            includeCompletionsForModuleExports: !!(options?.includeCompletionsForModuleExports || options?.includeExternalModuleExports),
             includeCompletionsForImportStatements: options?.includeCompletionsForImportStatements,
             includeAutomaticOptionalChainCompletions: options?.includeAutomaticOptionalChainCompletions,
             includeCompletionsWithClassMemberSnippets: options?.includeCompletionsWithClassMemberSnippets,
@@ -6298,7 +6243,7 @@ export function createTsgoProgram(
     // wrapper fails with "snapshot N not found". A cache miss after
     // construction is a broken invariant — fail loudly instead of serving the
     // stale handle.
-    const liveProject = (): any => {
+    const liveProject = (): TsgoSync.Project => {
         const proj = _projectCache.get(configFilePath!);
         if (!proj?.program) {
             throw new Error(`tsgoChecker: project for ${configFilePath} not found — refusing to serve a stale snapshot handle`);
@@ -6588,9 +6533,6 @@ export function createTsgoProgram(
             // have replaced the tagged SF — never drop a registration that
             // isn't ours (the sim-xfile identity class).
             if (sf !== undefined && fullSfByName.get(name) === sf) dropFullSf(name);
-            // The snapshot's store must not keep alive what eviction frees.
-            const store = hostSfStore();
-            if (sf !== undefined && store && store.get(name) === sf) store.delete(name);
         }
         scanSfRecords.clear();
     };
@@ -6606,26 +6548,16 @@ export function createTsgoProgram(
     };
 
     /** Every host parse of a program file: one SourceFile per file and
-     * text for all programs over the same Go snapshot (_hostSfBySnapshot).
-     * A program whose config's project is gone (a finished project of a
-     * solution build) has no snapshot left to share with. */
-    const hostSfStore = (): Map<string, any> | undefined => {
-        const registry = _projectCache.get(configFilePath)?.checker.objectRegistry;
-        if (!registry) return undefined;
-        let byName = _hostSfBySnapshot.get(registry);
-        if (!byName) _hostSfBySnapshot.set(registry, byName = new Map());
-        return byName;
-    };
+     * text for every program that serves that text (_hostSfByName). */
     const parseHostSourceFile = (hostFileName: string, text: string, scriptKind: ScriptKind): any => {
-        const byName = hostSfStore();
         const languageVersion = options.target ?? 99;
-        const held = byName?.get(hostFileName);
+        const held = _hostSfByName.get(hostFileName)?.deref();
         if (held && held.text === text && held.scriptKind === scriptKind && held.languageVersion === languageVersion) return held;
         const sf = attachHostSourceFileMetadata(
             createSourceFile(hostFileName, text, hostSourceFileOptions(languageVersion), /*setParentNodes*/ true, scriptKind),
             hostFileName,
         );
-        byName?.set(hostFileName, sf);
+        _hostSfByName.set(hostFileName, new WeakRef(sf));
         return sf;
     };
 
@@ -6828,7 +6760,7 @@ export function createTsgoProgram(
             } catch {}
         }
         ensureFileModuleMeta(result);
-        // Lib shells wrap the shared (MiniSourceFileCache) RemoteSourceFile;
+        // Lib shells wrap the shared (client SourceFileCache) RemoteSourceFile;
         // a scan walk tags the per-program wrapper for eviction like any
         // other scan materialization — re-wrapping is a cache hit, not a
         // re-decode.
@@ -6995,6 +6927,16 @@ export function createTsgoProgram(
         return hit;
     };
 
+    // Go loads the lib files its table names and skips any other entry of
+    // `lib` without a report (fileloader.go, "error on unknown name"). A
+    // tsconfig or CLI name is checked by the option parser, but createProgram
+    // takes `lib` as file names: one Go does not know answers stock's
+    // "File not found" here. The two sides share one table (tsgoLibEntries.ts),
+    // so this is Go's own rule, GetLibFileName: a lib name or a lib file name.
+    const unknownLibDiagnostics = options.noLib ? [] : ((options.lib ?? []) as string[])
+        .filter(lib => !ts.libMap.has(lib.toLowerCase()) && !ts.contains(ts.arrayFrom(ts.libMap.values()), lib.toLowerCase()))
+        .map(lib => ts.createCompilerDiagnostic(ts.Diagnostics.File_0_not_found, ts.combinePaths(bundledLibPathToHostPath("bundled:///libs/"), lib)));
+
     // Whole-program diagnostics memo, keyed on the tsgo project object (same
     // invalidation rule as the names set: a snapshot refresh replaces
     // the project object). A tsgo snapshot is immutable, so these results are
@@ -7005,26 +6947,26 @@ export function createTsgoProgram(
     // ensureHasErrorsForState walk (the overlay intentionally surfaces the
     // whole-program result regardless of the file argument), so one RPC per
     // project replaces thousands of identical ones.
-    let programDiagnosticsCache: { proj: any; result: readonly any[] } | undefined;
+    let programDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
     // Build-mode (tsc -b) global diagnostics: the solution builder asks twice
     // per project (emitFilesAndReportErrors + buildInfo hasSyntaxOrGlobalErrors).
     // The wire call joins the whole-program pass updateSnapshot's prefetch
     // already started (Go singleflight) and memoizes it — the warm memo is
     // what getDiagnosticsBatch and emitBuildInfo then consume.
-    let globalDiagnosticsCache: { proj: any; result: readonly any[] } | undefined;
+    let globalDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
     // Declaration diagnostics: the builder asks per file (buildinfo state) and
     // once whole-program (emitFilesAndReportErrors). One whole-program RPC —
     // which tsgo computes with per-file concurrency — is memoized and per-file
     // requests are served by filtering, replacing 2-3 sequential RPCs per
     // project. Declaration diagnostics always carry their source file, so
     // filtering by file matches stock per-file semantics.
-    let declarationDiagnosticsCache: { proj: any; result: readonly any[] } | undefined;
+    let declarationDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
     // Per-file syntactic/semantic diagnostics memo (same invalidation rule).
     // Stock Program caches bind-and-check diagnostics per file for its
     // lifetime; the builder re-asks several times per file (buildinfo walk +
     // emitFilesAndReportErrors), so this converts repeat RPCs into hits.
-    let perFileDiagCache: { proj: any; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]> } | undefined;
-    const getPerFileDiagCache = (proj: any) => {
+    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]> } | undefined;
+    const getPerFileDiagCache = (proj: TsgoSync.Project) => {
         if (!perFileDiagCache || perFileDiagCache.proj !== proj) {
             perFileDiagCache = { proj, syntactic: new Map(), semantic: new Map() };
             // Build mode: the builder asks for both kinds for every program
@@ -7054,7 +6996,7 @@ export function createTsgoProgram(
         }
         return perFileDiagCache;
     };
-    const getSyntacticDiagnosticsForFile = (proj: any, fileName: string): readonly any[] => {
+    const getSyntacticDiagnosticsForFile = (proj: TsgoSync.Project, fileName: string): readonly any[] => {
         const cache = getPerFileDiagCache(proj);
         let result = cache.syntactic.get(fileName);
         if (!result) {
@@ -7063,7 +7005,7 @@ export function createTsgoProgram(
         }
         return result;
     };
-    const getSemanticDiagnosticsForFile = (proj: any, fileName: string): readonly any[] => {
+    const getSemanticDiagnosticsForFile = (proj: TsgoSync.Project, fileName: string): readonly any[] => {
         const cache = getPerFileDiagCache(proj);
         let result = cache.semantic.get(fileName);
         if (!result) {
@@ -7521,11 +7463,11 @@ export function createTsgoProgram(
         },
         resolveCompletionItemTsgo: (fileName: string, position: number, name: string, source: string | undefined, data: any, formatOptions: any, preferences: any) => {
             const proj = liveProject();
-            const result = proj.checker.client.apiRequest("resolveCompletionItem", {
-                snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+            const result = proj.request("resolveCompletionItem", {
                 data: { fileName: tsgoFileArg(fileName), position, name, source, ...data },
-                preferences: { unstable: { ...formatOptions, ...preferences } },
+                // lsutil.UserPreferences decodes stock's raw `unstable` section
+                // (UnmarshalJSONFrom); its generated type names only the parsed fields.
+                preferences: { unstable: { ...formatOptions, ...preferences } } as TsgoSync.UserPreferences,
             });
             if (!result) throw new Error(`resolveCompletionItem: file not found: ${fileName}`);
             return {
@@ -7577,7 +7519,7 @@ export function createTsgoProgram(
             ? () => {
                 const proj = liveProject();
                 if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
-                    globalDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getGlobalDiagnostics?.(), getDiagnosticSourceFile) };
+                    globalDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getGlobalDiagnostics?.(), getDiagnosticSourceFile)] };
                 }
                 return globalDiagnosticsCache.result;
             }
@@ -7621,7 +7563,7 @@ export function createTsgoProgram(
         getProgramDiagnostics: () => {
             const proj = liveProject();
             if (!programDiagnosticsCache || programDiagnosticsCache.proj !== proj) {
-                programDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile) };
+                programDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
             }
             return programDiagnosticsCache.result;
         },
@@ -7664,7 +7606,7 @@ export function createTsgoProgram(
         getModuleSpecifiersBatch: (importingFileName: string, moduleSymbols: readonly any[] | undefined, preferences: any) => {
             const proj = liveProject();
             return proj.checker.getModuleSpecifiersBatch(
-                tsgoFileArg(importingFileName),
+                toTsgoFileName(importingFileName),
                 moduleSymbols,
                 preferences && {
                     importModuleSpecifierPreference: preferences.importModuleSpecifierPreference,
@@ -7680,9 +7622,7 @@ export function createTsgoProgram(
         getQuickInfoAtPositionTsgo: (fileName: string, position: number, maximumHoverLength?: number, verbosityLevel?: number) => {
             const proj = syncedProjectForQuery(fileName);
             if (!proj?.checker) return undefined;
-            const r = proj.checker.client.apiRequest("quickinfo", {
-                snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+            const r = proj.request("quickinfo", {
                 file: tsgoFileArg(fileName),
                 position,
                 maximumHoverLength: maximumHoverLength ?? 0,
@@ -7709,9 +7649,7 @@ export function createTsgoProgram(
         findReferencesTsgo: (fileName: string, position: number) => {
             const proj = syncedProjectForQuery(fileName);
             if (!proj?.checker) return undefined;
-            const symbols = proj.checker.client.apiRequest("references", {
-                snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+            const symbols = proj.request("references", {
                 file: tsgoFileArg(fileName),
                 position,
             });
@@ -7729,9 +7667,7 @@ export function createTsgoProgram(
         getDefinitionAndBoundSpanTsgo: (fileName: string, position: number) => {
             const proj = syncedProjectForQuery(fileName);
             if (!proj?.checker) return undefined;
-            const r = proj.checker.client.apiRequest("definitionAndBoundSpan", {
-                snapshot: proj.checker.snapshotId,
-                project: proj.checker.project.id,
+            const r = proj.request("definitionAndBoundSpan", {
                 file: tsgoFileArg(fileName),
                 position,
             });
@@ -7781,8 +7717,9 @@ export function createTsgoProgram(
             // maps the per-call emitOnlyDtsFiles builder state.
             // DocumentIdentifier wire format is plain path string or { uri }, not { fileName }.
             const file = targetSourceFile?.fileName ? tsgoFileArg(targetSourceFile.fileName) : undefined;
-            const emitOnly = forceDtsEmit ? 3 : (emitOnlyDtsFiles ? 2 : undefined);
-            const res = liveProject().program?.emit?.({ file, emitOnly, forceDtsEmit: !!forceDtsEmit });
+            // A forced declaration emit is forceDtsEmit; emitOnly is 0..2 (All/Js/Dts).
+            const emitOnly = emitOnlyDtsFiles ? 2 : undefined;
+            const res = liveProject().program?.emitToHost?.({ file, emitOnly, forceDtsEmit: !!forceDtsEmit });
             const outputs = res?.outputFiles ?? [];
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
             // Match stock emitter.ts — see emitBuildInfo comment above.
@@ -7947,7 +7884,7 @@ export function createTsgoProgram(
             const id = programFileId(file);
             const pos = usagePosition(usage);
             if (!id || typeof pos !== "number") return undefined;
-            try { return goProgram()?.getModeForUsageLocation?.(id, pos); } catch { return undefined; }
+            try { return goProgram()?.getModeForUsageLocationAtPosition?.(id, pos); } catch { return undefined; }
         },
         getModeForResolutionAtIndex: (file: any, index: number) => {
             if (!file) return undefined;
@@ -8586,12 +8523,18 @@ function installNodeHandleHooks(s: any): void {
     // handles to check if a symbol is from a lib file. Short-circuit to
     // project.program.getSourceFile(path) without full Node materialisation.
     if (typeof proto.getSourceFile !== "function") {
-        proto.getSourceFile = function () {
+        proto.getSourceFile = function (this: any) {
+            // A file-owned symbol's declaration (7.1: a file's own symbols are
+            // shared by every program holding that file) names its exact file
+            // and no project; the current project can be unset or a sibling
+            // without the file.
+            const owner = this.fileOwner;
+            if (owner) return owner.record.file ?? this.fetchOwnerFile(owner);
             // Prefer the handle's producing project (v7.0.2 canonicalProject):
             // the global _currentProjectRef may point at a sibling project that
             // doesn't contain this handle's file.
             try {
-                const own = (this as any).canonicalProject?.program?.getSourceFile(this.path);
+                const own = this.canonicalProject?.program?.getSourceFile(this.path);
                 if (own) return own;
             } catch { /* best-effort */ }
             const project = _currentProjectRef.project;
@@ -8836,9 +8779,10 @@ export function createTsgoChecker(program: any): any {
     let bridgeAddon = _bridgeAddon;
     let sync = _sync;
     let bridgeFns = _bridgeFns;
-    let project: any;
+    // Set by ensureProject(), which every entry into this checker runs first.
+    let project!: TsgoSync.Project;
 
-    function ensureProject(): any {
+    function ensureProject(): TsgoSync.Project {
         if (project) {
             // Re-point the module-global active-project ref at THIS checker's
             // project. With several configured projects in one tsserver
@@ -9191,6 +9135,34 @@ export function createTsgoChecker(program: any): any {
         nodeAtPosCache.clear();
     };
 
+    /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration
+     * resolved to a node carrying its binder symbol, which
+     * createDefinitionFromSignatureDeclaration reads (the decoded AST has none). */
+    function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
+        fixupType(info.valueType);
+        fixupType(info.keyType);
+        const resolved: any = info.declaration?.resolve(project);
+        if (!resolved) return { ...info, type: info.valueType };
+        if (info.declarationSymbol && !resolved.symbol) {
+            Object.defineProperty(resolved, "symbol", { value: info.declarationSymbol, configurable: true });
+        }
+        const stockInfo = { ...info, type: info.valueType, declaration: resolved };
+        stockIndexInfoDeclarationHandles.set(stockInfo, info.declaration!);
+        return stockInfo;
+    }
+
+    /** The client's IndexInfo for a stock one toStockIndexInfo made: the client
+     * reads `valueType` and resolves `declaration` as a NodeHandle, where the
+     * stock info carries `type` and the resolved node. */
+    function toClientIndexInfo(info: any): TsgoSync.IndexInfo {
+        return {
+            keyType: info.keyType,
+            valueType: info.type ?? info.valueType,
+            isReadonly: !!info.isReadonly,
+            declaration: stockIndexInfoDeclarationHandles.get(info),
+        };
+    }
+
     function resolveTsgoModuleSymbol(moduleSymbol: any, hostFileName: string): any {
         pushHostOverlayToTsgo(hostFileName);
         const tsgoChecker = project.checker;
@@ -9349,7 +9321,7 @@ export function createTsgoChecker(program: any): any {
     function getPropertiesOfTypeForExportEquals(type: any): readonly any[] {
         if (!type) return [];
         ensureProject();
-        return memoGet(gen.propertiesCache, type, () => project.checker.getPropertiesOfType(type) ?? []);
+        return memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
     }
 
     function forEachExportEqualsProperties(moduleSymbol: any, cb: (symbol: any, key: string) => void): void {
@@ -9402,7 +9374,7 @@ export function createTsgoChecker(program: any): any {
         // Wire objects route prototype API calls through their registry's
         // project, so a replacement generation must own the live checker
         // before it becomes reachable through the process-global caches.
-        project.__tnbTypeChecker = checkerProxyRef;
+        (project as TnbFacadeProject).__tnbTypeChecker = checkerProxyRef;
         _projectCache.set(ctx.configFilePath, refreshed);
         _currentProjectRef.project = refreshed;
         installTsgoBackedSourceFileLoader(() => project);
@@ -9433,7 +9405,7 @@ export function createTsgoChecker(program: any): any {
 
     function getAmbientModuleBatch(): any {
         if (gen.ambientModuleBatchCache !== undefined) return gen.ambientModuleBatchCache ?? undefined;
-        gen.ambientModuleBatchCache = project.checker.getAmbientModules() ?? null;
+        gen.ambientModuleBatchCache = project.checker.getAmbientModuleIndex() ?? null;
         return gen.ambientModuleBatchCache ?? undefined;
     }
 
@@ -9490,7 +9462,7 @@ export function createTsgoChecker(program: any): any {
             const stamped = _nodeIndexGenStampByPath.get(fileName);
             if (stamped !== undefined && stamped !== nodeIndexGen) {
                 _nodeIndexBySf.set(sf, idx);
-                _nodeIndexPromotedPaths.add(fileName);
+                _nodeIndexPromotedPaths.add(sf.fileName);
             }
             _nodeIndexGenStampByPath.set(fileName, nodeIndexGen);
         }
@@ -9763,10 +9735,10 @@ export function createTsgoChecker(program: any): any {
                     const modStart = modName.getStart(sf);
                     const tsgoModName = findTsgoNodeAtPosition(sf.fileName, modStart, modName.kind, modName.getEnd(sf));
                     const ambientSym = tsgoModName && project.checker.getSymbolAtLocation(tsgoModName);
-                    return ambientSym?.exports?.get?.(memberName) ?? undefined;
+                    return bridgeSymbolExports(ambientSym || undefined)?.get(memberName);
                 }
                 const moduleSym = project.checker.getSymbolAtLocation(tsgoSf);
-                return moduleSym?.exports?.get?.(memberName) ?? undefined;
+                return bridgeSymbolExports(moduleSym)?.get(memberName);
             } catch {
                 return undefined;
             }
@@ -10074,7 +10046,7 @@ export function createTsgoChecker(program: any): any {
         // One getPropertiesOfType RPC per type replaces many getPropertyOfType RPCs.
         if (!gen.propertyBulkLoaded.has(type)) {
             gen.propertyBulkLoaded.add(type);
-            const props = memoGet(gen.propertiesCache, type, () => proj.checker.getPropertiesOfType(type) ?? []);
+            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(proj.checker).fetchPropertiesOfType(type));
             for (const p of props) {
                 if (p?.name) byName.set(p.name, p);
             }
@@ -10092,7 +10064,7 @@ export function createTsgoChecker(program: any): any {
         if (!byKind) { byKind = new Map(); gen.signaturesByKindCache.set(type, byKind); }
         const hit = byKind.get(kind);
         if (hit !== undefined) return hit;
-        const r = proj.checker.getSignaturesOfType(type, kind) ?? [];
+        const r = objectRegistryOf(proj.checker).fetchSignaturesOfType(type, kind);
         byKind.set(kind, r);
         return r;
     };
@@ -10100,7 +10072,7 @@ export function createTsgoChecker(program: any): any {
     const getBaseTypesCached = (type: any): readonly any[] => {
         const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
         if (!proj) return [];
-        return memoGet(gen.baseTypesCache, type, () => proj.checker.getBaseTypes(type) ?? []);
+        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(proj.checker).fetchBaseTypes(type));
     };
 
     // Faithful forward: tsgo GetTypeAtLocation (checker getTypeOfNode) handles
@@ -10985,7 +10957,8 @@ export function createTsgoChecker(program: any): any {
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             const node = project.checker.typeParameterToDeclaration(parameter, tsgoLocation, flags);
             if (node?.name && parameter?.symbol) {
-                node.name.symbol = parameter.symbol;
+                // The decoded AST has no binder symbols; stock's declaration name carries one.
+                (node.name as any).symbol = parameter.symbol;
             }
             return applySingleLineEmitFlagsToDeclaration(node);
         },
@@ -11044,7 +11017,7 @@ export function createTsgoChecker(program: any): any {
                         // (type-tree plugin probes transient property symbols whose parent
                         // is a TypeLiteral — stock never calls getSignatureFromDeclaration
                         // here, this enrichment is bridge-only).
-                        if (tsgoParent && isFunctionLike(tsgoParent)) {
+                        if (tsgoParent && isFunctionLikeKind(tsgoParent.kind)) {
                             const sig = project.checker.getSignatureFromDeclaration(tsgoParent);
                             typeParams = sig?.typeParameters ?? sig?.target?.typeParameters;
                             if (typeParams) for (const t of typeParams) fixupType(t);
@@ -11201,7 +11174,7 @@ export function createTsgoChecker(program: any): any {
         getPropertiesOfType(type: any): readonly any[] {
             ensureProject();
             if (!type) return [];
-            return memoGet(gen.propertiesCache, type, () => project.checker.getPropertiesOfType(type) ?? []);
+            return memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
         },
         getPropertyOfType(type: any, name: string): any {
             ensureProject();
@@ -11214,7 +11187,7 @@ export function createTsgoChecker(program: any): any {
         },
         getNonNullableType(type: any): any {
             ensureProject();
-            const t = project.checker.getNonNullableType(type);
+            const t = objectRegistryOf(project.checker).fetchType(type, "getNonNullableType", false);
             if (t) fixupType(t);
             return t;
         },
@@ -11261,7 +11234,7 @@ export function createTsgoChecker(program: any): any {
             if (t) fixupType(t);
             return t;
         },
-        getAllPossiblePropertiesOfTypes(types: readonly any[]): any[] {
+        getAllPossiblePropertiesOfTypes(types: readonly any[]): readonly any[] {
             ensureProject();
             if (!types?.length) return [];
             const batch = activeObjCompletionBatch();
@@ -11318,7 +11291,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             if (!signature) return undefined;
             try {
-                const t = project.checker.getReturnTypeOfSignature(signature);
+                const t = objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false);
                 if (t) {
                     fixupType(t);
                     // Some tsgo return types omit `.symbol`; definitionFromType
@@ -11384,7 +11357,7 @@ export function createTsgoChecker(program: any): any {
         getDefaultFromTypeParameter(type: any): any {
             ensureProject();
             if (!type) return undefined;
-            const t = project.checker.getDefaultFromTypeParameter(type);
+            const t = objectRegistryOf(project.checker).fetchOptionalType(type, "getDefaultFromTypeParameter", false);
             if (t) fixupType(t);
             return t;
         },
@@ -11481,7 +11454,7 @@ export function createTsgoChecker(program: any): any {
         getIndexInfosOfType(type: any): readonly any[] {
             ensureProject();
             if (!type) return [];
-            return project.checker.getIndexInfosOfType(type) ?? [];
+            return project.checker.getIndexInfosOfType(type).map(toStockIndexInfo);
         },
         // goToDefinition / references / rename: index-signature infos at a
         // property-access name. Host Identifier → tsgo mirror; undefined vs []
@@ -11503,22 +11476,7 @@ export function createTsgoChecker(program: any): any {
             const infos = project.checker.getIndexInfosAtLocation(tsgoNode);
             // Stock returns undefined (not []) for non-PA-name; preserve that.
             if (infos == null) return undefined;
-            // Declaration NodeHandles carry .symbol from IndexInfoResponse.symbol
-            // (attached in native-preview materializeIndexInfo). Resolve to RemoteNode
-            // so createDefinitionFromSignatureDeclaration can read positions/name.
-            return infos.map((info: any) => {
-                const decl = info?.declaration;
-                if (decl && typeof decl.resolve === "function") {
-                    const resolved = decl.resolve(project);
-                    if (resolved) {
-                        if (decl.symbol && !resolved.symbol) {
-                            Object.defineProperty(resolved, "symbol", { value: decl.symbol, configurable: true });
-                        }
-                        return { ...info, declaration: resolved };
-                    }
-                }
-                return info;
-            });
+            return infos.map(toStockIndexInfo);
         },
         getTypeArguments(type: any): readonly any[] {
             ensureProject();
@@ -11565,27 +11523,12 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             if (!type) return undefined;
             const info = project.checker.getIndexInfoOfType(type, kind);
-            if (!info) return undefined;
-            // Stock IndexInfo.type; bridge materializeIndexInfo uses valueType.
-            const typeField = info.type ?? info.valueType;
-            if (typeField) fixupType(typeField);
-            if (info.keyType) fixupType(info.keyType);
-            const decl = info?.declaration;
-            if (decl && typeof decl.resolve === "function") {
-                const resolved = decl.resolve(project);
-                if (resolved) {
-                    if (decl.symbol && !resolved.symbol) {
-                        Object.defineProperty(resolved, "symbol", { value: decl.symbol, configurable: true });
-                    }
-                    return { ...info, type: typeField, valueType: info.valueType ?? typeField, declaration: resolved };
-                }
-            }
-            return { ...info, type: typeField, valueType: info.valueType ?? typeField };
+            return info && toStockIndexInfo(info);
         },
         getIndexTypeOfType(type: any, kind: number): any {
             ensureProject();
             if (!type) return undefined;
-            const t = project.checker.getIndexTypeOfType(type, kind);
+            const t = project.checker.getIndexInfoOfType(type, kind)?.valueType;
             if (t) fixupType(t);
             return t;
         },
@@ -11745,40 +11688,17 @@ export function createTsgoChecker(program: any): any {
                 return { accessibility: 3 /* NotResolved */ };
             }
         },
-        getIndexInfosOfIndexSymbol(indexSymbol: any, siblingSymbols?: readonly any[]): any[] {
+        getIndexInfosOfIndexSymbol(indexSymbol: any, _siblingSymbols?: readonly any[]): any[] {
             if (!indexSymbol) return [];
             ensureProject();
             const rpcSym = resolveRpcSymbol(indexSymbol) ?? (isTsgoBridgeSymbol(indexSymbol) ? indexSymbol : undefined);
             if (!rpcSym) return [];
-            let siblings: any[] | undefined;
-            if (siblingSymbols?.length) {
-                siblings = [];
-                for (const s of siblingSymbols) {
-                    const r = resolveRpcSymbol(s) ?? (isTsgoBridgeSymbol(s) ? s : undefined);
-                    if (r) siblings.push(r);
-                }
-            }
-            let infos: any[] | undefined;
+            // The engine finds the declaration's sibling index signatures itself.
+            let infos: TsgoSync.IndexInfo[];
             try {
-                infos = project.checker.getIndexInfosOfIndexSymbol(rpcSym, siblings);
+                infos = project.checker.getIndexInfosOfIndexSymbol(rpcSym);
             } catch { return []; }
-            if (!infos) return [];
-            return infos.map((info: any) => {
-                const typeField = info?.type ?? info?.valueType;
-                if (typeField) fixupType(typeField);
-                if (info?.keyType) fixupType(info.keyType);
-                const decl = info?.declaration;
-                if (decl && typeof decl.resolve === "function") {
-                    const resolved = decl.resolve(project);
-                    if (resolved) {
-                        if (decl.symbol && !resolved.symbol) {
-                            Object.defineProperty(resolved, "symbol", { value: decl.symbol, configurable: true });
-                        }
-                        return { ...info, type: typeField, valueType: info.valueType ?? typeField, declaration: resolved };
-                    }
-                }
-                return { ...info, type: typeField, valueType: info?.valueType ?? typeField };
-            });
+            return infos.map(toStockIndexInfo);
         },
         containsArgumentsReference(node: any): boolean {
             if (!node) return false;
@@ -11875,14 +11795,14 @@ export function createTsgoChecker(program: any): any {
                 return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentSymbol(tsgoNode, name, meaning >>> 0));
             } catch { return undefined; }
         },
-        symbolToExpression(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
+        symbolToExpression(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             try {
-                const node = project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags);
+                const node = project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags);
                 if (!node) return undefined;
                 applySingleLineEmitFlagsToDeclaration(node);
                 stampIdentifierEscapedText(node);
@@ -11932,14 +11852,14 @@ export function createTsgoChecker(program: any): any {
                 return hostifyDecodedPropertyName(node) ?? hostifyDecodedExpression(node) ?? node;
             } catch { return undefined; }
         },
-        symbolToEntityName(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
+        symbolToEntityName(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             try {
-                const node = project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags);
+                const node = project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags);
                 if (!node) return undefined;
                 applySingleLineEmitFlagsToDeclaration(node);
                 stampIdentifierEscapedText(node);
@@ -11955,7 +11875,7 @@ export function createTsgoChecker(program: any): any {
                 if (!node) return undefined;
                 applySingleLineEmitFlagsToDeclaration(node);
                 // Shape fixup: decoded parameterName Identifier may lack escapedText.
-                const pn = node.parameterName;
+                const pn: any = node.parameterName;
                 const predKind = predicate.kind as number;
                 if (pn && (predKind === 1 || predKind === 3)) {
                     const name = String(predicate.parameterName ?? pn.text ?? pn.escapedText ?? "");
@@ -11976,13 +11896,12 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             try {
-                // Pass IndexInfo shape through; sync API reconstructs from key/value/readonly/declaration.
                 const keyId = info.keyType?.id;
                 const valId = (info.type ?? info.valueType)?.id;
                 if (typeof keyId !== "number" || typeof valId !== "number") {
                     return undefined;
                 }
-                const node = project.checker.indexInfoToIndexSignatureDeclaration(info, tsgoLocation, flags);
+                const node = project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoLocation, flags);
                 if (!node) {
                     return undefined;
                 }
@@ -12455,8 +12374,8 @@ export function createTsgoChecker(program: any): any {
                 tsgoNode = getTsgoSourceFile(sf.fileName);
             }
             if (tsgoNode) {
-                const raw = project.checker.getSymbolsInScope(tsgoNode, meaning >>> 0) ?? [];
-                hydrateScopeSymbolParents(raw);
+                const raw = project.checker.getSymbolsInScopeDedup(tsgoNode, meaning >>> 0) ?? [];
+                hydrateScopeSymbolParents(objectRegistryOf(project.checker), raw);
                 let result = raw.map(refineNavSymbol);
                 // Host-bound overlays and Soft-P′ soft-bound open files: prefer
                 // host binder locals so completion sortText uses === sourceFile.
@@ -12825,7 +12744,9 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, parameter.kind, end);
             if (!tsgoNode) return [];
-            return project.checker.getSymbolsOfParameterPropertyDeclaration(tsgoNode, parameterName) ?? [];
+            // The engine names the pair from the declaration itself.
+            const { parameter: parameterSymbol, property } = project.checker.getSymbolsOfParameterPropertyDeclaration(tsgoNode);
+            return [parameterSymbol, property];
         },
         // Completions (`this.` member lists, #8811): type of `this` at a node.
         tryGetThisTypeAt(node: any, includeGlobalThis: boolean = true, container?: any): any {
@@ -13029,14 +12950,15 @@ export function createTsgoChecker(program: any): any {
             }
             if (typeof prop !== "string") return undefined;
             ensureProject();
-            if (typeof project.checker[prop] === "function") {
+            const forward = (project.checker as any)[prop];
+            if (typeof forward === "function") {
                 // Direct forward — symbol-free by construction. Every tsgo
                 // checker method that accepts a Symbol argument is covered by
                 // an explicit adapter method above that routes through rpc();
                 // what reaches here are node/type/signature queries, which
                 // must not pay the facade's per-call argument scan (the
                 // checker hot path during whole-program lint).
-                return wrapCheckerCall(project.checker[prop].bind(project.checker));
+                return wrapCheckerCall(forward.bind(project.checker));
             }
             // Missing on both adapter and native checker — throw instead of
             // silently returning undefined (which hid quick-fix gaps like
@@ -13052,7 +12974,7 @@ export function createTsgoChecker(program: any): any {
     // stock-API calls on wire objects to this checker without capturing its
     // generation scope (checkerForBridgeObject). Island-internal: the proxy
     // closes over the adapter, which closes over this project.
-    project.__tnbTypeChecker = checkerProxyRef;
+    (project as TnbFacadeProject).__tnbTypeChecker = checkerProxyRef;
     return checkerProxyRef;
 }
 

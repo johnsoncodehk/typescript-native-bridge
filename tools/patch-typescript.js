@@ -6,10 +6,13 @@
 // Delta (see tools/patch-common.js for the convention):
 //   patches/typescript/overlay/   net-new files (src/compiler/tsgo*.ts)
 //   patches/typescript/*.patch    in-place hooks (program/parser/_namespaces)
+//   src/compiler/tsgoLibEntries.ts  the lib name table, generated from the
+//                                   typescript-go submodule (generate-lib-entries.js)
 
 const path = require("path");
 const fs = require("fs");
 const { applyOverlay, applyPatchFiles } = require("./patch-common.js");
+const { applyLibEntries } = require("./generate-lib-entries.js");
 
 const repoRoot = path.resolve(__dirname, "..");
 const subDir = path.join(repoRoot, "typescript");
@@ -23,3 +26,4 @@ if (!fs.existsSync(path.join(subDir, ".git"))) {
 
 applyOverlay(subDir, path.join(patchDir, "overlay"), checkOnly);
 applyPatchFiles(subDir, patchDir, checkOnly);
+applyLibEntries(subDir, checkOnly);

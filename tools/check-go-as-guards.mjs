@@ -4,18 +4,20 @@
  *
  * TNB's Go-side additions (patches/typescript-go/overlay + the added lines of
  * patches/typescript-go/*.patch) cast *checker.Type values through the As*()
- * families defined in typescript-go/internal/checker/types.go:
+ * families defined in typescript-go/tsc/internal/checker/types.go:
  *
  *   - nil-returning — `func (t *TypeBase) AsX() *X { return nil }`: a cast on
  *     the wrong data shape returns nil, so a chained deref (`AsX().field`) or
  *     an unguarded assignment deref is a nil-pointer crash;
- *   - panicking — `func (t *Type) AsX() *X { return t.data.(*X) }`: the cast
- *     itself panics on the wrong data shape.
+ *   - panicking — `func (t *Type) AsX() *X { return castType[X](t, kind) }`:
+ *     the cast itself panics on the wrong type kind.
  *
  * Stock JS reads the same accessors as undefined no-ops (issues #69/#70, where
  * `t.AsInterfaceType().thisType` nil-deref'd on a cloned tuple reference), so
  * either failure mode is a bridge-introduced crash. The two families are
- * derived from types.go (post-patch working tree) — never hardcoded.
+ * derived from types.go (post-patch working tree) — never hardcoded, and an
+ * empty family fails the gate: a cast form the derivation no longer matches
+ * would otherwise shrink the scan silently.
  *
  * Rules (each skipped when the flagged line carries `// asguard:exempt <reason>`;
  * for Rule B the flagged line is the assignment line):
@@ -42,7 +44,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TYPES_GO = path.join(repoRoot, 'typescript-go', 'internal', 'checker', 'types.go');
+const TYPES_GO = path.join(repoRoot, 'typescript-go', 'tsc', 'internal', 'checker', 'types.go');
 const OVERLAY_DIR = path.join(repoRoot, 'patches', 'typescript-go', 'overlay');
 const PATCH_DIR = path.join(repoRoot, 'patches', 'typescript-go');
 
@@ -53,14 +55,14 @@ for (const m of typesSrc.matchAll(/func \(t \*TypeBase\) (As\w+)\(\)\s*\*\w+\s*\
     nilFamily.add(m[1]);
 }
 const panicFamily = new Set();
-for (const m of typesSrc.matchAll(/func \(t \*Type\) (As\w+)\(\)\s*\*\w+\s*\{\s*return t\.data\.\(\*/g)) {
+for (const m of typesSrc.matchAll(/func \(t \*Type\) (As\w+)\(\)\s*\*\w+\s*\{\s*return castType\[/g)) {
     panicFamily.add(m[1]);
 }
-const familyNames = [...new Set([...nilFamily, ...panicFamily])];
-if (familyNames.length === 0) {
-    console.error(`FAIL: no As* cast families derived from ${path.relative(repoRoot, TYPES_GO)}`);
+if (nilFamily.size === 0 || panicFamily.size === 0) {
+    console.error(`FAIL: an As* cast family derived from ${path.relative(repoRoot, TYPES_GO)} is empty (nil-returning ${nilFamily.size}, panicking ${panicFamily.size}): the cast form changed, fix the derivation`);
     process.exit(1);
 }
+const familyNames = [...new Set([...nilFamily, ...panicFamily])];
 
 const familyAlt = familyNames.join('|');
 const nilAlt = [...nilFamily].join('|');

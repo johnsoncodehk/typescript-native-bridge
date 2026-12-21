@@ -1,16 +1,16 @@
 package checker_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/microsoft/typescript-go/internal/bundled"
-	"github.com/microsoft/typescript-go/internal/compiler"
-	"github.com/microsoft/typescript-go/internal/tsoptions"
-	"github.com/microsoft/typescript-go/internal/vfs/vfstest"
+	"github.com/microsoft/TypeScript/tsc/internal/bundled"
+	"github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/vfstest"
 )
 
 // Unused type parameters must be reported with the same diagnostic codes as
@@ -37,20 +37,24 @@ func TestUnusedTypeParameterDiagnosticCode(t *testing.T) {
 	for k := range files {
 		keys = append(keys, k)
 	}
-	fs := vfstest.FromMap(files, false)
+	fs := vfstest.FromMap(files, tspath.CaseSensitive)
 	fs = bundled.WrapFS(fs)
-	host := compiler.NewCompilerHost("/", fs, bundled.LibPath(), nil, nil)
+	host := compiler.NewCompilerHost(fs, bundled.LibPath(), nil, nil, nil)
 	jsonText := fmt.Sprintf(`{"compilerOptions":{"strict":true,"noUnusedLocals":true,"noUnusedParameters":true},"files":[%q]}`, strings.Join(keys, `","`))
 	var parsed any
 	if err := json.Unmarshal([]byte(jsonText), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	config := tsoptions.ParseJsonConfigFileContent(parsed, host, "/", nil, "/tsconfig.json", nil, nil, nil)
-	program := compiler.NewProgram(compiler.ProgramOptions{Config: config, Host: host})
-	_, done := program.GetTypeChecker(context.Background())
+	config := tsoptions.ParseJsonConfigFileContent(parsed, tsoptions.NewDefaultParseConfigHost(fs), "/", nil, "/tsconfig.json", nil, nil)
+	program, err := compiler.NewProgram(t.Context(), compiler.ProgramOptions{Config: config, Host: host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, done := program.GetTypeChecker(t.Context())
 	defer done()
 
-	diags := program.GetSuggestionDiagnostics(context.Background(), program.GetSourceFile("/a.ts"))
+	// An error, not a suggestion: the config turns noUnusedParameters on.
+	diags := program.GetSemanticDiagnostics(t.Context(), program.GetSourceFile("/a.ts"))
 	if len(diags) != 1 {
 		t.Fatalf("expected exactly 1 diagnostic, got %d: %v", len(diags), diags)
 	}

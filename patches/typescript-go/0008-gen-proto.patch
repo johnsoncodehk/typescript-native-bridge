@@ -1,0 +1,40 @@
+diff --git a/tools/gen-proto/main.go b/tools/gen-proto/main.go
+index 1b9f5d7812..ff08b6adb5 100644
+--- a/tools/gen-proto/main.go
++++ b/tools/gen-proto/main.go
+@@ -7,6 +7,7 @@ import (
+ 	"go/ast"
+ 	"go/constant"
+ 	"go/types"
++	"maps"
+ 	"os"
+ 	"path/filepath"
+ 	"reflect"
+@@ -76,6 +77,16 @@ func generate(inputPath string, outputPath string) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	// typescript-native-bridge: its RPC methods are declared in proto_bridge.go
++	// beside the input and dispatched from handleBridgeRequest.
++	if bridgeFile := findSyntaxFile(pkg, filepath.Join(filepath.Dir(absInput), "proto_bridge.go")); bridgeFile != nil {
++		bridgeMethods, bridgeObjects, err := declaredMethods(pkg, bridgeFile)
++		if err != nil {
++			return err
++		}
++		methods = append(methods, bridgeMethods...)
++		maps.Copy(methodObjects, bridgeObjects)
++	}
+ 	resultTypeOverrides, nullableResults, err := discoverResultMetadata(pkg)
+ 	if err != nil {
+ 		return err
+@@ -223,7 +234,9 @@ func discoverSessionMethods(pkg *packages.Package, methodObjects map[types.Objec
+ 	for _, file := range pkg.Syntax {
+ 		for _, decl := range file.Decls {
+ 			fn, isFuncDecl := decl.(*ast.FuncDecl)
+-			if !isFuncDecl || fn.Name.Name != "HandleRequest" || fn.Recv == nil || fn.Body == nil {
++			// typescript-native-bridge: its RPC methods dispatch from
++			// handleBridgeRequest (HandleRequest's default case).
++			if !isFuncDecl || (fn.Name.Name != "HandleRequest" && fn.Name.Name != "handleBridgeRequest") || fn.Recv == nil || fn.Body == nil {
+ 				continue
+ 			}
+ 			ast.Inspect(fn.Body, func(node ast.Node) bool {
