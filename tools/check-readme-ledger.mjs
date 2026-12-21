@@ -13,6 +13,10 @@
  * The gate fails on either direction of drift:
  *   - a Ledger(<key>) annotation with no matching README row;
  *   - a README row key with no Ledger(<key>) annotation in patches/.
+ * A `ts7-` key is TypeScript 7's own behavior, not a TNB change: no patch
+ * hunk carries it, the witness (tools/triage-*.mjs) that expects the
+ * difference from stock does, at its known entry. Both directions hold there
+ * too: no known entry of that kind without a row, no row without its witness.
  * A row whose stopgap gets removed disappears from the table; the gate then
  * demands the annotation die with it (and vice versa).
  *
@@ -62,6 +66,11 @@ function walk(dir) {
 	}
 }
 walk(path.join(repoRoot, 'patches'));
+const witnessed = new Map(); // ts7- key -> witness
+for (const name of fs.readdirSync(path.join(repoRoot, 'tools')).filter((f) => /^triage-.*\.mjs$/.test(f))) {
+	const text = fs.readFileSync(path.join(repoRoot, 'tools', name), 'utf8');
+	for (const m of text.matchAll(/Ledger\((ts7-[^)]+)\)/g)) witnessed.set(m[1], path.join('tools', name));
+}
 
 let bad = 0;
 for (const [key, file] of annotated) {
@@ -70,7 +79,20 @@ for (const [key, file] of annotated) {
 		console.error(`FAIL: Ledger(${key}) at ${file} has no README behavior-table row — list it or remove the stopgap`);
 	}
 }
+for (const [key, file] of witnessed) {
+	if (!rowKeys.has(key)) {
+		bad++;
+		console.error(`FAIL: Ledger(${key}) at ${file} has no README behavior-table row — list it or drop the known entry`);
+	}
+}
 for (const key of rowKeys) {
+	if (key.startsWith('ts7-')) {
+		if (!witnessed.has(key)) {
+			bad++;
+			console.error(`FAIL: README behavior-table row \`${key}\` has no Ledger(${key}) in a witness (tools/triage-*.mjs) — drop the row or name the check that expects it`);
+		} else console.log(`ok ${key} — row ↔ ${witnessed.get(key)}`);
+		continue;
+	}
 	if (!annotated.has(key)) {
 		bad++;
 		console.error(`FAIL: README behavior-table row \`${key}\` has no Ledger(${key}) annotation in patches/ — annotate the change site or drop the row`);

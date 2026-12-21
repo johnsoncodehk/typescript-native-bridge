@@ -266,7 +266,14 @@ TNB's own changes to tsgo behavior — the complete list, enforced by CI:
 | `tsgo-clone-missing-directories` — when an edit lets a project clone its program (file contents changed, imports did not), the new program's host keeps the old host's missing directories, as it already kept its seen files | Silent wrong result on the headline path: after one edit to any open file, installing a missing package into a missing `node_modules` no longer dirtied the project, and `Cannot find module` (TS2307) stayed until a restart — stock clears it. Pristine tsgo's own LSP (typescript@next 7.2.0-dev.20261204.2) shows the same with the client's file events delivered | upstream issue pending | When upstream keeps the missing directories across a clone |
 | `tsgo-autoimport-requested-project` — an API request that names its project (completions, import-adder edits) prepares the auto-import registry for that project instead of the file's default project, and the registry keeps that project's bucket while the project has a program (a default project's bucket stays while its file is open) | With a file in two projects, a request for the project that is not the file's default stayed unprepared after the retry: completions failed with "completion list needs auto imports" (no entries, no replacement span); dropped on the next snapshot, the bucket was built again for every completion | upstream issue pending | When upstream's API prepares the requested project |
 
-Anything that looks like a difference from stock 6.0.3 but isn't listed here is
+TypeScript 7 behavior that differs from stock 6.0.3 where TNB's own checks compare
+the two (not a TNB change; the check expects exactly this difference):
+
+| TypeScript 7 behavior | Stock 6.0.3 | Shown on `typescript@7.1.2` |
+|---|---|---|
+| `ts7-deprecated-default-export` — the auto-import completion of a `@deprecated` `export default <expression>` is marked deprecated (modifier `deprecated`, struck through in editors) and keeps the auto-import sort text `16` | No `deprecated` modifier, and sort text `z16`: listed last, not struck through | `tsc --lsp --stdio`: the completion item has `tags: [1]` (deprecated) and `sortText: "16"` |
+
+Anything else that looks like a difference from stock 6.0.3 but isn't listed here is
 tsgo's own behavior, not TNB's. Found an actual TNB-only divergence? File an
 issue with a minimal repro.
 
