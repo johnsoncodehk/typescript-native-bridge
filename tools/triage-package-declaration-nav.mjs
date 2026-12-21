@@ -9,6 +9,9 @@
  *     search reads (triage-remote-ast-shape compares the shapes). The search
  *     reads that file once from the declaration and once from the program's
  *     list; it must be the same object both times, or a class comes twice.
+ *   - `findSourceDefinition` into such a file runs a second program, over the
+ *     package's JavaScript, with the project's options. The project's own
+ *     requests after it answer as before.
  *
  * Each list of requests runs in a fresh server, on both engines.
  * Stock side: STOCK_TSSERVER_PATH (CI), else /tmp/stock-ts-p3/package/lib/tsserver.js.
@@ -29,6 +32,7 @@ const files = {
 		'import { Shape, use, ns } from "pkg";',
 		'export class C implements Shape { area() { return 1; } name = "x"; }',
 		'export function call(s: Shape, q: ns.Round): string { return use(s) + q.r; }',
+		'export const wrong: number = use(new C());',
 		'',
 	].join('\n'),
 	'b.ts': [
@@ -59,6 +63,15 @@ const RUNS = [
 	[['implementation', 'Shape, use']],
 	[['implementation', 'Round']],
 	[['implementation', 'Shape, q'], ['implementation', 'Round'], ['implementation', 'use(s)']],
+	[
+		['findSourceDefinition', 'use(s)'],
+		['references', 'use(s)'],
+		['definition', 'use(s)'],
+		['implementation', 'Shape, use'],
+		['semanticDiagnosticsSync', 'use(s)'],
+		['findSourceDefinition', 'use, ns'],
+		['references', 'C implements'],
+	],
 ];
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-package-declaration-nav-')));
@@ -72,6 +85,7 @@ function answerOf(response) {
 	if (!response?.success) return `FAILED ${String(response?.message).split('\n')[0]}`;
 	const body = response.body;
 	const at = (name, span) => `${path.relative(dir, name).replaceAll('\\', '/')}:${span.start.line}:${span.start.offset}`;
+	if (response.command === 'semanticDiagnosticsSync') return body.map(d => `${d.start.line}:${d.start.offset} ${d.text}`).join(' | ');
 	const locations = Array.isArray(body) ? body : body?.refs ?? body?.definitions;
 	return locations ? locations.map(l => at(l.file, l)).sort().join(' ') || 'nothing' : JSON.stringify(body);
 }
@@ -96,7 +110,7 @@ try {
 		for (const [i, [command, text]] of run.entries()) {
 			const ok = tnb[i] === stock[i];
 			if (!ok) failed++;
-			console.log(`${ok ? 'ok  ' : 'FAIL'} ${run.slice(0, i).map(([c]) => `${c} > `).join('')}${command} at ${JSON.stringify(text)}: ${ok ? stock[i] : `\n    tnb:   ${tnb[i]}\n    stock: ${stock[i]}`}`);
+			console.log(`${ok ? 'ok  ' : 'FAIL'} ${i ? `after ${run[0][0]}: ` : ''}${command} at ${JSON.stringify(text)}: ${ok ? stock[i] : `\n    tnb:   ${tnb[i]}\n    stock: ${stock[i]}`}`);
 		}
 	}
 }

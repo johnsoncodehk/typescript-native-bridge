@@ -1,5 +1,5 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..5b9d3086c7 100644
+index 88fa23c1bc..a4e7acb85b 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
 @@ -25,6 +25,7 @@ import {
@@ -180,7 +180,20 @@ index 88fa23c1bc..5b9d3086c7 100644
          this.writeLog(`Project '${this.projectName}' (${ProjectKind[this.projectKind]})`);
          this.writeLog(this.filesToStringWorker(
              writeProjectFileNames && this.projectService.logger.hasLevel(LogLevel.verbose),
-@@ -2646,7 +2708,8 @@ export class AutoImportProviderProject extends Project {
+@@ -2375,6 +2437,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+             types: ts.emptyArray,
+             lib: ts.emptyArray,
+             noLib: true,
++            // tsgo has one project per config file, so a program with these
++            // options and roots would take the place of the project's own:
++            // every later request in it then fails or answers from the wrong
++            // files. Without a config path this is stock's program.
++            configFilePath: undefined,
++            configFile: undefined,
+         };
+     }
+ }
+@@ -2646,7 +2714,8 @@ export class AutoImportProviderProject extends Project {
              }
          }
  
@@ -190,7 +203,7 @@ index 88fa23c1bc..5b9d3086c7 100644
          let referencesAddded = 0;
          if (references?.length && hostProject.projectService.getHostPreferences().includeCompletionsForModuleExports) {
              // Add direct referenced projects to rootFiles names
-@@ -2729,6 +2792,27 @@ export class AutoImportProviderProject extends Project {
+@@ -2729,6 +2798,27 @@ export class AutoImportProviderProject extends Project {
                  }
              });
          }
@@ -218,7 +231,7 @@ index 88fa23c1bc..5b9d3086c7 100644
      }
  
      /** @internal */
-@@ -2751,10 +2835,20 @@ export class AutoImportProviderProject extends Project {
+@@ -2751,10 +2841,20 @@ export class AutoImportProviderProject extends Project {
              return undefined;
          }
  
@@ -243,7 +256,7 @@ index 88fa23c1bc..5b9d3086c7 100644
  
          const rootNames = this.getRootFileNames(dependencySelection, hostProject, host, compilerOptions);
          if (!rootNames.length) {
-@@ -2815,7 +2909,13 @@ export class AutoImportProviderProject extends Project {
+@@ -2815,7 +2915,13 @@ export class AutoImportProviderProject extends Project {
          this.rootFileNames = rootFileNames;
          const oldProgram = this.getCurrentProgram();
          const hasSameSetOfFiles = super.updateGraph();
