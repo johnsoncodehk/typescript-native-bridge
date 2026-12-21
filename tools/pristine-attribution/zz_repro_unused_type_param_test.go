@@ -45,7 +45,7 @@ func TestUnusedTypeParameterDiagnosticCode(t *testing.T) {
 	if err := json.Unmarshal([]byte(jsonText), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	config := tsoptions.ParseJsonConfigFileContent(parsed, tsoptions.NewDefaultParseConfigHost(fs), "/", nil, "/tsconfig.json", nil, nil, nil)
+	config := tsoptions.ParseJsonConfigFileContent(parsed, tsoptions.NewDefaultParseConfigHost(fs), "/", nil, "/tsconfig.json", nil, nil)
 	program, err := compiler.NewProgram(t.Context(), compiler.ProgramOptions{Config: config, Host: host})
 	if err != nil {
 		t.Fatal(err)
