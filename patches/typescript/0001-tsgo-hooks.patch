@@ -2639,6 +2639,47 @@ index dfd00ce2e9..db82cf9534 100644
      }
      catch (err) {
          // Ensure cache is reset if operation is cancelled
+diff --git a/src/services/findAllReferences.ts b/src/services/findAllReferences.ts
+index a2ed0feb79..9db15771d7 100644
+--- a/src/services/findAllReferences.ts
++++ b/src/services/findAllReferences.ts
+@@ -1326,7 +1326,8 @@ export namespace Core {
+     function getReferencesInContainerOrFiles(symbol: Symbol, state: State, search: Search): void {
+         // Try to get the smallest valid scope that we can limit our search to;
+         // otherwise we'll need to search globally (i.e. include each file).
+-        const scope = getSymbolScope(symbol);
++        const symbolScope = getSymbolScope(symbol);
++        const scope = symbolScope && isSourceFile(symbolScope) ? state.searchedFile(symbolScope) : symbolScope;
+         if (scope) {
+             getReferencesInContainer(scope, scope.getSourceFile(), search, state, /*addReferencesHere*/ !(isSourceFile(scope) && !contains(state.sourceFiles, scope)));
+         }
+@@ -1455,6 +1456,17 @@ export namespace Core {
+             return this.sourceFilesSet.has(sourceFile.fileName);
+         }
+ 
++        private sourceFilesByName: Map<string, SourceFile> | undefined;
++        /**
++         * TNB: a declaration in a file no request has served is a node of
++         * tsgo's decoded AST, so its getSourceFile() is not the program's
++         * object. Searching both reports one place as two nodes.
++         */
++        searchedFile(sourceFile: SourceFile): SourceFile {
++            this.sourceFilesByName ??= new Map(this.sourceFiles.map(f => [f.fileName, f]));
++            return this.sourceFilesByName.get(sourceFile.fileName) ?? sourceFile;
++        }
++
+         private importTracker: ImportTracker | undefined;
+         /** Gets every place to look for references of an exported symbols. See `ImportsResult` in `importTracker.ts` for more documentation. */
+         getImportSearches(exportSymbol: Symbol, exportInfo: ExportInfo): ImportsResult {
+@@ -1599,7 +1611,7 @@ export namespace Core {
+         if (!symbol.declarations) return;
+ 
+         for (const declaration of symbol.declarations) {
+-            const exportingFile = declaration.getSourceFile();
++            const exportingFile = state.searchedFile(declaration.getSourceFile());
+             // Need to search in the file even if it's not in the search-file set, because it might export the symbol.
+             getReferencesInSourceFile(exportingFile, state.createSearch(declaration, symbol, ImportExport.Import), state, state.includesSourceFile(exportingFile));
+         }
 diff --git a/src/services/goToDefinition.ts b/src/services/goToDefinition.ts
 index 0a45cc3e3e..a25ff3b71e 100644
 --- a/src/services/goToDefinition.ts

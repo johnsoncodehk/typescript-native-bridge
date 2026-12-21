@@ -5332,6 +5332,46 @@ function remapSignatureFlags(tsgoFlags: number): number {
     return out;
 }
 
+/**
+ * TypeScript 7.1 parses what a type refers to in `implements X` and in an
+ * interface's `extends X` as a TypeReference (`typeName`, a QualifiedName for
+ * `A.B`); stock's node there is an ExpressionWithTypeArguments (`expression`,
+ * a PropertyAccessExpression for `A.B`), as it still is in both for a class's
+ * `extends`. The texts, ranges, children and their order are the same, so the
+ * same RemoteNode answers under stock's kind and property names; handles sent
+ * to Go carry the node's index and `_rawKind` and do not change. The kind is
+ * also what maps a host node to its tsgo node (findTsgoNodeAtPosition), so
+ * without this an open file's heritage type found the wrong node.
+ */
+function patchHeritageTypeShape(sampleNode: any): void {
+    const { SyntaxKind: TsgoSyntaxKind } = loadTsgoEnums();
+    const { TypeReference, QualifiedName, HeritageClause } = TsgoSyntaxKind;
+    const isHeritageType = (node: any): boolean => node._rawKind === TypeReference && node.parent?._rawKind === HeritageClause;
+    const isHeritageQualifiedName = (node: any): boolean => {
+        if (node._rawKind !== QualifiedName) return false;
+        let parent = node.parent;
+        while (parent?._rawKind === QualifiedName) parent = parent.parent;
+        return !!parent && isHeritageType(parent);
+    };
+    const proto: any = Object.getPrototypeOf(sampleNode);
+    const patchGetter = (name: string, get: (node: any, value: any) => any) => {
+        let owner = proto;
+        while (!Object.getOwnPropertyDescriptor(owner, name)) owner = Object.getPrototypeOf(owner);
+        const original = Object.getOwnPropertyDescriptor(owner, name)!.get!;
+        Object.defineProperty(owner, name, {
+            configurable: true,
+            get(this: any) { return get(this, original.call(this)); },
+        });
+    };
+    patchGetter("kind", (node, kind) =>
+        kind === SyntaxKind.TypeReference && isHeritageType(node) ? SyntaxKind.ExpressionWithTypeArguments
+            : kind === SyntaxKind.QualifiedName && isHeritageQualifiedName(node) ? SyntaxKind.PropertyAccessExpression
+            : kind);
+    patchGetter("expression", (node, expression) =>
+        expression ?? (isHeritageType(node) ? node.typeName : isHeritageQualifiedName(node) ? node.left : undefined));
+    patchGetter("name", (node, name) => name ?? (isHeritageQualifiedName(node) ? node.right : undefined));
+}
+
 function patchRemoteNodeKinds(sampleNode: any): void {
     // Process-global flag: the RemoteNode prototypes are shared across bundles
     // (same require cache), so a second bundle re-wrapping the kind getters
@@ -5375,6 +5415,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
         }
     };
     patchKindGetter("kind");
+    patchHeritageTypeShape(sampleNode);
     patchKindGetter("operator");
     patchKindGetter("keywordToken");
     // `token` is a scalar SyntaxKind on HeritageClause (Extends/Implements) and
