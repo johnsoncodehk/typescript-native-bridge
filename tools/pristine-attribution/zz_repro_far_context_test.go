@@ -30,7 +30,7 @@ func TestModuleSpecifierContextNode(t *testing.T) {
 	text := "import { x } from \"./b\";\nx;\n"
 	sourceFile := parser.ParseSourceFile(ast.SourceFileParseOptions{
 		FileName: "/a.ts",
-		Path:     "/a.ts",
+		PathKey:  "/a.ts",
 	}, text, core.ScriptKindTS)
 
 	var literal *ast.Node

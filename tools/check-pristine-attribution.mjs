@@ -92,6 +92,10 @@ function runGoTest(cwd, r) {
 		code = e.status ?? 1;
 		out = (e.stdout ?? '') + (e.stderr ?? '');
 	}
+	// A repro written against an older API answers nothing about the bug.
+	if (/\[(build|setup) failed\]/.test(out)) {
+		throw new Error(`${r.test} does not compile in ${cwd} — port tools/pristine-attribution/${path.basename(r.file)} to the pinned version:\n${out}`);
+	}
 	return { pass: code === 0, out };
 }
 
