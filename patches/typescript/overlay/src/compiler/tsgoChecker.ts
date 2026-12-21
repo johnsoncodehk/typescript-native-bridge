@@ -8513,12 +8513,18 @@ function installNodeHandleHooks(s: any): void {
     // handles to check if a symbol is from a lib file. Short-circuit to
     // project.program.getSourceFile(path) without full Node materialisation.
     if (typeof proto.getSourceFile !== "function") {
-        proto.getSourceFile = function () {
+        proto.getSourceFile = function (this: any) {
+            // A file-owned symbol's declaration (7.1: a file's own symbols are
+            // shared by every program holding that file) names its exact file
+            // and no project; the current project can be unset or a sibling
+            // without the file.
+            const owner = this.fileOwner;
+            if (owner) return owner.record.file ?? this.fetchOwnerFile(owner);
             // Prefer the handle's producing project (v7.0.2 canonicalProject):
             // the global _currentProjectRef may point at a sibling project that
             // doesn't contain this handle's file.
             try {
-                const own = (this as any).canonicalProject?.program?.getSourceFile(this.path);
+                const own = this.canonicalProject?.program?.getSourceFile(this.path);
                 if (own) return own;
             } catch { /* best-effort */ }
             const project = _currentProjectRef.project;
