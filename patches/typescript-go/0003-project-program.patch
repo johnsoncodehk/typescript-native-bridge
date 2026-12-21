@@ -721,7 +721,7 @@ index 609985e2c8..c6629079a0 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..1592a819b2 100644
+index 60c59b19a4..958126c1f2 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
@@ -791,7 +791,25 @@ index 60c59b19a4..1592a819b2 100644
  	if apiRequest.CloseFiles != nil {
  		for path := range apiRequest.CloseFiles.Keys() {
  			if entry, ok := b.apiState.openFiles[path]; ok {
-@@ -276,10 +313,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -256,6 +293,17 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 		}
+ 	}
+ 
++	// Fork-added: mirror API hosts whose script file list extends the tsconfig
++	// root set. An API-opened file whose nearest config project (also API-opened)
++	// does not include it — e.g. component.tsx shadowed by component.ts through
++	// wildcard extension priority — is added as an extra root of that project,
++	// matching the client LanguageService whose getScriptFileNames() defines the
++	// program roots. LSP-driven projects are unaffected (apiState is API-only).
++	// Before the placement below, so a newly opened file of a loaded project is
++	// a root when it is placed (a .vue file has no inferred project to fall back
++	// to); again after it, for the projects the placement loads.
++	b.updateAPIRootFiles(logger)
++
+ 	// Projects that are still the default for API-opened files must be retained.
+ 	for path, file := range b.apiState.openFiles {
+ 		if entry := b.findDefaultConfiguredProject(file.fileName, path); entry != nil {
+@@ -276,10 +324,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  		var retain collections.Set[tspath.PathKey]
  		ensureInferredProject := false
  		for path, fileName := range apiRequest.OpenFiles {
@@ -807,24 +825,18 @@ index 60c59b19a4..1592a819b2 100644
  				continue
  			}
  			result := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
-@@ -298,6 +336,16 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -298,6 +347,10 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	} else if apiRequest.CloseFiles != nil {
  		b.cleanupConfiguredProjects(nil, logger)
  	}
 +
-+	// Fork-added: mirror API hosts whose script file list extends the tsconfig
-+	// root set. An API-opened file whose nearest config project (also API-opened)
-+	// does not include it — e.g. component.tsx shadowed by component.ts through
-+	// wildcard extension priority — is added as an extra root of that project,
-+	// matching the client LanguageService whose getScriptFileNames() defines the
-+	// program roots. LSP-driven projects are unaffected (apiState is API-only).
-+	// After the placement above: it loads the projects of newly opened files,
-+	// and a project whose config is not loaded yet gets no roots.
++	// Fork-added: the API root files again, for the projects the placement
++	// above loaded: a project whose config was not loaded got no roots before.
 +	b.updateAPIRootFiles(logger)
  	seenReconfiguredPrograms := collections.Set[SyntheticProjectID]{}
  	for _, request := range apiRequest.ReconfigurePrograms {
  		if seenReconfiguredPrograms.Has(request.ProgramID) {
-@@ -402,7 +450,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
+@@ -402,7 +455,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
  }
  
  func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, logger *logging.LogTree) {
@@ -833,7 +845,7 @@ index 60c59b19a4..1592a819b2 100644
  
  	toPaths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
  		paths := make([]tspath.PathKey, 0, uris.Len())
-@@ -479,9 +527,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
+@@ -479,9 +532,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
  		return true
  	})
  
@@ -854,7 +866,7 @@ index 60c59b19a4..1592a819b2 100644
  		path := b.toPathKey(fileName)
  		openFileResult := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
  		b.cleanupConfiguredProjects(&openFileResult.retain, logger)
-@@ -1594,6 +1650,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1655,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
@@ -879,7 +891,7 @@ index 60c59b19a4..1592a819b2 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1721,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1726,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program
