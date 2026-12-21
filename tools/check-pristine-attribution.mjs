@@ -178,6 +178,7 @@ try {
 		} else if (!r.signature.test(pristine.out)) {
 			bad++;
 			console.error(`FAIL ${r.test}: pristine failed without signature ${r.signature}`);
+			console.error(pristine.out.split('\n').slice(0, 10).join('\n'));
 		} else {
 			console.log(`ok ${r.test} — pristine=FAIL (archival; ${r.note})`);
 		}

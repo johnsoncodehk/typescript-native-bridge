@@ -53,7 +53,8 @@ func TestUnusedTypeParameterDiagnosticCode(t *testing.T) {
 	_, done := program.GetTypeChecker(t.Context())
 	defer done()
 
-	diags := program.GetSuggestionDiagnostics(t.Context(), program.GetSourceFile("/a.ts"))
+	// An error, not a suggestion: the config turns noUnusedParameters on.
+	diags := program.GetSemanticDiagnostics(t.Context(), program.GetSourceFile("/a.ts"))
 	if len(diags) != 1 {
 		t.Fatalf("expected exactly 1 diagnostic, got %d: %v", len(diags), diags)
 	}
