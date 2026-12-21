@@ -478,19 +478,26 @@ const _programShapeNoHost = new Map<string, TnbProgramShape>();
 // on-disk declaration set.
 const _hostSfStableGlobal = new Map<string, { version: string; sf: any }>();
 /**
- * Host-parsed SourceFiles of one Go snapshot (keyed by its object registry),
- * by host file name. A snapshot's wire symbols are registry singletons that
- * every program over the snapshot shares, and refineNavSymbol remaps their
- * declarations onto host nodes in place (remapSymbolDeclarationsToHost) — so
- * those programs must serve one host SourceFile per file. A second program
- * over an unchanged snapshot (a createProgram after a language service over
- * the same config, a language service rebuilt for a version bump that changed
- * no text) parsed its own, the shared symbols' declarations stayed in the
- * first program's, and find-all-references' SourceFile identity checks failed
- * there. An entry is reused only for the same text and parse options; the
- * map dies with the registry (the next snapshot of the config).
+ * Host-parsed SourceFiles by host file name, one per file text and parse
+ * options, shared by every program that serves that text. refineNavSymbol
+ * remaps a wire symbol's declarations onto host nodes in place
+ * (remapSymbolDeclarationsToHost), and a wire symbol is shared as widely as
+ * its owner: a file-owned symbol by every snapshot and project whose program
+ * has that file's content (the client's source-file cache keeps one record
+ * per content). So those programs must serve one host SourceFile per file: a
+ * second program (a language service after a createProgram over the same
+ * config, a language service rebuilt for a version bump that changed no text,
+ * another project with the same file) parsed its own, the shared symbols'
+ * declarations stayed in the first program's, and find-all-references'
+ * SourceFile identity checks failed there. Held weakly: an entry lives while
+ * a program serves it or a remapped declaration points into it, the same
+ * lifetime as the symbols that need it.
  */
-const _hostSfBySnapshot = new WeakMap<object, Map<string, any>>();
+const _hostSfByName = new Map<string, WeakRef<any>>();
+declare class WeakRef<T extends object> {
+    constructor(target: T);
+    deref(): T | undefined;
+}
 function isStableHostSfPath(p: string): boolean {
     return p.endsWith(".d.ts") && (p.includes("/node_modules/") || isHostLibFile(p));
 }
@@ -6528,9 +6535,6 @@ export function createTsgoProgram(
             // have replaced the tagged SF — never drop a registration that
             // isn't ours (the sim-xfile identity class).
             if (sf !== undefined && fullSfByName.get(name) === sf) dropFullSf(name);
-            // The snapshot's store must not keep alive what eviction frees.
-            const store = hostSfStore();
-            if (sf !== undefined && store && store.get(name) === sf) store.delete(name);
         }
         scanSfRecords.clear();
     };
@@ -6546,27 +6550,16 @@ export function createTsgoProgram(
     };
 
     /** Every host parse of a program file: one SourceFile per file and
-     * text for all programs over the same Go snapshot (_hostSfBySnapshot).
-     * A program whose config's project is gone (a finished project of a
-     * solution build) has no snapshot left to share with. */
-    const hostSfStore = (): Map<string, any> | undefined => {
-        const checker = _projectCache.get(configFilePath)?.checker;
-        const registry = checker && objectRegistryOf(checker);
-        if (!registry) return undefined;
-        let byName = _hostSfBySnapshot.get(registry);
-        if (!byName) _hostSfBySnapshot.set(registry, byName = new Map());
-        return byName;
-    };
+     * text for every program that serves that text (_hostSfByName). */
     const parseHostSourceFile = (hostFileName: string, text: string, scriptKind: ScriptKind): any => {
-        const byName = hostSfStore();
         const languageVersion = options.target ?? 99;
-        const held = byName?.get(hostFileName);
+        const held = _hostSfByName.get(hostFileName)?.deref();
         if (held && held.text === text && held.scriptKind === scriptKind && held.languageVersion === languageVersion) return held;
         const sf = attachHostSourceFileMetadata(
             createSourceFile(hostFileName, text, hostSourceFileOptions(languageVersion), /*setParentNodes*/ true, scriptKind),
             hostFileName,
         );
-        byName?.set(hostFileName, sf);
+        _hostSfByName.set(hostFileName, new WeakRef(sf));
         return sf;
     };
 
