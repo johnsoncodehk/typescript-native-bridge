@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  VOLAR_SHA: db3e632871a84e934ed303ed9aa684332482f9d2 # vuejs/language-tools@master
+  VOLAR_SHA: df5598fb059e15a6fd62892da7708142ad002744 # vuejs/language-tools@chore/tnb-7.1.2
   BASELINE: test/baselines/nav-results-8c26673-t1.json
 
 jobs:

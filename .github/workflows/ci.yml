@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  VOLAR_SHA: db3e632871a84e934ed303ed9aa684332482f9d2 # vuejs/language-tools@master
+  VOLAR_SHA: df5598fb059e15a6fd62892da7708142ad002744 # vuejs/language-tools@chore/tnb-7.1.2
   BASELINE: test/baselines/nav-results-8c26673-t1.json # sim-nav baseline gate (same as nightly)
 
 jobs:
@@ -306,21 +306,18 @@ jobs:
           key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-v5
           fail-on-cache-miss: true
 
-      # Runs on every CI run: the cached node_modules links
-      # typescript -> $GITHUB_WORKSPACE, i.e. the commit under test.
+      # The cached node_modules links the store entry to $GITHUB_WORKSPACE.
+      # Users have the package itself there, and code that recognizes
+      # TypeScript by its /node_modules/ path (volar's
+      # typescript-services-types lint rule) only does so then: put the
+      # commit under test in the store entry, as an install does.
       - name: Test volar
         run: |
-          # Volar's tsserver harness resolves typescript/lib/tsserver via a
-          # fresh module lookup from dirname(realpath(typescript/package.json)).
-          # install-volar.sh repoints the store entries here, so that realpath
-          # is this repo and `typescript`
-          # must resolve from here too — self-link it (TNB has no typescript
-          # dependency of its own; node_modules is CI-local state).
-          # node_modules may not exist at all: the root package has no
-          # dependencies, and unlike the old single job this job never installs
-          # Electron. Create it before self-linking.
-          mkdir -p "$GITHUB_WORKSPACE/node_modules"
-          ln -sfn "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/node_modules/typescript"
+          for d in "$RUNNER_TEMP"/volar/node_modules/.pnpm/typescript-native-bridge@*/node_modules/typescript-native-bridge; do
+            rm "$d"
+            mkdir "$d"
+            cp -R package.json bin lib vendor native "$d/"
+          done
           cd "$RUNNER_TEMP/volar"
           npm test
 
