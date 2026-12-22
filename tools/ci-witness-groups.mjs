@@ -49,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 111;
+const TOTAL = 112;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -217,6 +217,7 @@ const groups = [
 			'triage-external-dts-flags', // ~3s (issue #82)
 			'triage-project-reference-redirect', // ~3s (issues #78, #86)
 			'triage-vue-watch-overlay-text', // ~3s (issue #88)
+			'triage-build-second-project', // ~10s (issue #141; four vue-tsc runs)
 		],
 	},
 	{
