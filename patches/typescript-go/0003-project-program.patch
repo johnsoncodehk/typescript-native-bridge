@@ -419,10 +419,10 @@ index eed2faa087..91106131f0 100644
  	}
  	return nil
 diff --git a/tsc/internal/project/configfileregistrybuilder.go b/tsc/internal/project/configfileregistrybuilder.go
-index d9c002ac57..b0db4bb9eb 100644
+index d9c002ac57..90dd7381e3 100644
 --- a/tsc/internal/project/configfileregistrybuilder.go
 +++ b/tsc/internal/project/configfileregistrybuilder.go
-@@ -31,6 +31,7 @@ type configFileRegistryBuilder struct {
+@@ -31,11 +31,13 @@ type configFileRegistryBuilder struct {
  	snapshotID                   uint64
  	sessionOptions               *SessionOptions
  	customConfigFileName         string
@@ -430,7 +430,13 @@ index d9c002ac57..b0db4bb9eb 100644
  
  	base                        *ConfigFileRegistry
  	configs                     *dirty.SyncMap[tspath.PathKey, *configFileEntry]
-@@ -49,6 +50,7 @@ func newConfigFileRegistryBuilder(
+ 	configFileNames             *dirty.Map[tspath.PathKey, *configFileNames]
+ 	customConfigFileNameChanged bool
++	evictUnretained             bool
+ 	contentMappersMu            sync.Mutex
+ 	allConfiguredContentMappers *configuredContentMappers
+ }
+@@ -49,6 +51,7 @@ func newConfigFileRegistryBuilder(
  	snapshotID uint64,
  	sessionOptions *SessionOptions,
  	customConfigFileName string,
@@ -438,7 +444,7 @@ index d9c002ac57..b0db4bb9eb 100644
  	logger *logging.LogTree,
  ) *configFileRegistryBuilder {
  	return &configFileRegistryBuilder{
-@@ -62,6 +64,7 @@ func newConfigFileRegistryBuilder(
+@@ -62,6 +65,7 @@ func newConfigFileRegistryBuilder(
  		customConfigFileName:         customConfigFileName,
  		customConfigFileNameChanged:  customConfigFileName != oldConfigFileRegistry.customConfigFileName,
  		allConfiguredContentMappers:  oldConfigFileRegistry.contentMappers(),
@@ -446,7 +452,18 @@ index d9c002ac57..b0db4bb9eb 100644
  
  		configs:         dirty.NewSyncMap(oldConfigFileRegistry.configs),
  		configFileNames: dirty.NewMap(oldConfigFileRegistry.configFileNames),
-@@ -152,7 +155,20 @@ func (c *configFileRegistryBuilder) reloadIfNeeded(entry *configFileEntry, fileN
+@@ -71,6 +75,10 @@ func newConfigFileRegistryBuilder(
+ // Finalize creates a new configFileRegistry based on the changes made in the builder.
+ // If no changes were made, it returns the original base registry.
+ func (c *configFileRegistryBuilder) Finalize() *ConfigFileRegistry {
++	if c.evictUnretained {
++		c.evictUnretainedConfigs()
++	}
++
+ 	var changed bool
+ 	newRegistry := c.base
+ 	ensureCloned := func() {
+@@ -152,7 +160,20 @@ func (c *configFileRegistryBuilder) reloadIfNeeded(entry *configFileEntry, fileN
  		entry.commandLine = entry.commandLine.ReloadFileNamesOfParsedCommandLine(c.fs)
  	case PendingReloadFull:
  		logger.Log("Loading config file: " + fileName.AsString())
@@ -468,6 +485,25 @@ index d9c002ac57..b0db4bb9eb 100644
  		c.updateExtendingConfigs(path, entry.commandLine, oldCommandLine)
  		c.updateRootFilesWatch(fileName, entry)
  		logger.Log("Finished loading config file")
+@@ -841,7 +862,18 @@ func (c *configFileRegistryBuilder) GetExtendedConfig(fileName tspath.RootedFile
+ 	}).ExtendedConfigCacheEntry
+ }
+ 
++// Cleanup has the configs that nothing retains evicted from the new registry.
++// Ledger(tsgo-config-eviction-at-finalize) — README behavior table row.
++// The eviction waits for Finalize, when nothing can acquire a config anymore:
++// an entry deleted from `configs` cannot be stored again by the same builder
++// (SyncMap.LoadOrStore answers nil), and what follows a cleanup in the same
++// request may acquire one — the config of a project the request opens, or one
++// that project references.
+ func (c *configFileRegistryBuilder) Cleanup() {
++	c.evictUnretained = true
++}
++
++func (c *configFileRegistryBuilder) evictUnretainedConfigs() {
+ 	changed := false
+ 	c.configs.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *configFileEntry]) bool {
+ 		entry.DeleteIf(func(value *configFileEntry) bool {
 diff --git a/tsc/internal/project/filechange.go b/tsc/internal/project/filechange.go
 index 341fdbf953..ba2c019f81 100644
 --- a/tsc/internal/project/filechange.go
