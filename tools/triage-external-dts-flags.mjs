@@ -74,7 +74,7 @@ function fixture(ext) {
 	return dir;
 }
 function run(tsPath, dir) {
-	const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir], { encoding: 'utf8', env: { ...process.env, GODEBUG: 'asyncpreemptoff=1' } });
+	const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir], { encoding: 'utf8' });
 	if (r.status !== 0) return `exit ${r.status ?? r.signal}: ${r.stderr.slice(-500)}`;
 	return r.stdout.split('\n').find(l => l.startsWith('{')) ?? `no result: ${r.stdout.slice(-500)}`;
 }

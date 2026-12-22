@@ -80,30 +80,15 @@ function parseStdoutFramed(onMsg) {
 	};
 }
 
-/**
- * IDE-like env: GODEBUG set so tnb-godebug skips re-exec (re-exec breaks IPC).
- * Deliberately omits TNB_PARENT_PID — that path is harness-only.
- */
-function ideEnv(extra = {}) {
-	return {
-		...process.env,
-		...extra,
-		GODEBUG: 'asyncpreemptoff=1',
-		TNB_GODEBUG_REEXEC: '1',
-	};
-}
-
 async function withServer({ label, tsserverPath, mode }, fn) {
 	const args = ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'];
 	const child = mode === 'ipc'
 		? fork(tsserverPath, ['--useNodeIpc', ...args], {
 			stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-			env: ideEnv(),
 			execArgv: [],
 		})
 		: spawn(process.execPath, [tsserverPath, ...args], {
 			stdio: ['pipe', 'pipe', 'pipe'],
-			env: ideEnv(),
 		});
 
 	let stderr = '';

@@ -1,3 +1,2 @@
 #!/usr/bin/env node
-require("../lib/tnb-godebug.js");
 require("../lib/tsserver.js");

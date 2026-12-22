@@ -11,11 +11,11 @@ export TNB_TRACE_RPC="${TNB_TRACE_RPC:-1}"
 export GOGC=5
 
 if [[ "${REPRO:-}" == "1" ]]; then
-	export TNB_SKIP_ASYNC_PREEMPT_OFF=1
-	echo "repro-hang: REPRO mode — guard disabled"
+	export GODEBUG=asyncpreemptoff=0
+	echo "repro-hang: REPRO mode — async preemption on"
 else
-	unset TNB_SKIP_ASYNC_PREEMPT_OFF
-	echo "repro-hang: regression mode — guard enabled"
+	unset GODEBUG
+	echo "repro-hang: regression mode — async preemption off, as built"
 fi
 
 for i in {1..60}; do

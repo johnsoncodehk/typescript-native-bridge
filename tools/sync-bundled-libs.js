@@ -10,8 +10,6 @@
  * lib.esnext.array.d.ts is 7.1's lib.es2026.array.d.ts) is removed: no lib name
  * leads to it (generate-lib-entries.js).
  *
- * Separate from patch-lib-shims.js (GODEBUG guards only) so each step stays single-purpose.
- *
  * Usage: node tools/sync-bundled-libs.js
  * Output: sync-bundled-libs: copied=N changed=M removed=[...]
  */

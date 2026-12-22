@@ -292,28 +292,6 @@ function loadBridgeDeps(): void {
             `From a source checkout, build it: npm run build:bridge`,
         );
     }
-    // The cgo bridge embeds the Go runtime into this Node process. Go's
-    // signal-based async preemption (SIGURG) collides with Node's fatal-signal
-    // handler: SIGURG gets routed into node::SignalExit -> ResetStdio, which
-    // storms tcsetattr/ioctl on a TTY until the CPU is pinned and the process
-    // won't even die on SIGTERM.
-    //
-    // This process.env write does NOT reach the Go runtime in THIS process:
-    // GODEBUG is parsed from the original process-spawn environment — proven
-    // by a GODEBUG=inittrace A/B (JS setenv immediately before koffi.load
-    // yields zero init trace; spawn-env yields a full one). That is why
-    // bin/tsc, bin/tsserver, and lib/tsserver.js re-exec through
-    // tools/tnb-godebug.js instead. The write is still useful: child processes
-    // spawned later inherit it. Entrypoints that load the bridge WITHOUT the
-    // re-exec (programmatic require of typescript) run unprotected — non-TTY
-    // hosts have not shown the SIGURG storm.
-    // TNB_SKIP_ASYNC_PREEMPT_OFF=1 disables this guard for hang repro only.
-    if (process.env.TNB_SKIP_ASYNC_PREEMPT_OFF !== "1"
-        && !/(?:^|,)asyncpreemptoff=1(?:,|$)/.test(process.env.GODEBUG ?? "")) {
-        process.env.GODEBUG = process.env.GODEBUG
-            ? `${process.env.GODEBUG},asyncpreemptoff=1`
-            : "asyncpreemptoff=1";
-    }
     // The bridge is a NAPI addon (bridge.node) — Node dlopens it directly via
     // require(); no FFI library. napi_shim.c exposes plain JS functions
     // (strings/Buffer/bool/null/int64 in and out; errors are thrown).
@@ -356,7 +334,7 @@ function loadBridgeDeps(): void {
     // NOTE: never touch SIGURG from JS — that would replace the Go runtime's
     // own handler. Harness parent-watch (TNB_PARENT_PID) is independent.
     installSignalExitBypass(proc);
-    rpcTraceEvent("BRIDGE_LOAD", `pid=${process.pid} GODEBUG=${process.env.GODEBUG ?? ""} lib=${resolvedBridge}`);
+    rpcTraceEvent("BRIDGE_LOAD", `pid=${process.pid} lib=${resolvedBridge}`);
 }
 
 /**
