@@ -28,6 +28,7 @@ import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
 import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
 import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
+import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
@@ -292,28 +293,6 @@ function loadBridgeDeps(): void {
             `From a source checkout, build it: npm run build:bridge`,
         );
     }
-    // The cgo bridge embeds the Go runtime into this Node process. Go's
-    // signal-based async preemption (SIGURG) collides with Node's fatal-signal
-    // handler: SIGURG gets routed into node::SignalExit -> ResetStdio, which
-    // storms tcsetattr/ioctl on a TTY until the CPU is pinned and the process
-    // won't even die on SIGTERM.
-    //
-    // This process.env write does NOT reach the Go runtime in THIS process:
-    // GODEBUG is parsed from the original process-spawn environment — proven
-    // by a GODEBUG=inittrace A/B (JS setenv immediately before koffi.load
-    // yields zero init trace; spawn-env yields a full one). That is why
-    // bin/tsc, bin/tsserver, and lib/tsserver.js re-exec through
-    // tools/tnb-godebug.js instead. The write is still useful: child processes
-    // spawned later inherit it. Entrypoints that load the bridge WITHOUT the
-    // re-exec (programmatic require of typescript) run unprotected — non-TTY
-    // hosts have not shown the SIGURG storm.
-    // TNB_SKIP_ASYNC_PREEMPT_OFF=1 disables this guard for hang repro only.
-    if (process.env.TNB_SKIP_ASYNC_PREEMPT_OFF !== "1"
-        && !/(?:^|,)asyncpreemptoff=1(?:,|$)/.test(process.env.GODEBUG ?? "")) {
-        process.env.GODEBUG = process.env.GODEBUG
-            ? `${process.env.GODEBUG},asyncpreemptoff=1`
-            : "asyncpreemptoff=1";
-    }
     // The bridge is a NAPI addon (bridge.node) — Node dlopens it directly via
     // require(); no FFI library. napi_shim.c exposes plain JS functions
     // (strings/Buffer/bool/null/int64 in and out; errors are thrown).
@@ -356,7 +335,7 @@ function loadBridgeDeps(): void {
     // NOTE: never touch SIGURG from JS — that would replace the Go runtime's
     // own handler. Harness parent-watch (TNB_PARENT_PID) is independent.
     installSignalExitBypass(proc);
-    rpcTraceEvent("BRIDGE_LOAD", `pid=${process.pid} GODEBUG=${process.env.GODEBUG ?? ""} lib=${resolvedBridge}`);
+    rpcTraceEvent("BRIDGE_LOAD", `pid=${process.pid} lib=${resolvedBridge}`);
 }
 
 /**
@@ -3060,174 +3039,6 @@ let _removeCommentsPrinter: any;
 function getRemoveCommentsPrinter(): any {
     return _removeCommentsPrinter ??= createPrinterWithRemoveComments();
 }
-/** True when `pos` is assignable — host AST nodes, not RemoteNodeBase. */
-function isMutableHostAstNode(node: any): boolean {
-    if (!node) return false;
-    try {
-        const prev = node.pos;
-        node.pos = prev;
-        return true;
-    } catch {
-        return false;
-    }
-}
-/**
- * Shape-transform a decoded tsgo TypeNode (RemoteNode) into a mutable host
- * TypeNode so stock factory/textChanges can nest/replace it. Semantics come
- * from the printed type text; no checker reimplementation.
- */
-function hostifyDecodedTypeNode(typeNode: any): any {
-    if (!typeNode) return undefined;
-    if (isMutableHostAstNode(typeNode)) return typeNode;
-    const text = usingSingleLineStringWriter(writer => {
-        getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, typeNode, /*sourceFile*/ undefined, writer);
-    });
-    if (!text) return undefined;
-    const sf = createSourceFile(
-        "__tnb_typeToTypeNode.ts",
-        `type __T = ${text};`,
-        hostSourceFileOptions(/*languageVersion*/ 99),
-        /*setParentNodes*/ true,
-        /*scriptKind*/ 3 /* ScriptKind.TS */,
-    );
-    const stmt: any = sf.statements?.[0];
-    return stmt?.type;
-}
-
-/** Hostify a decoded declaration-like node (index signature, etc.) for textChanges. */
-function hostifyDecodedDeclarationNode(node: any): any {
-    if (!node) return undefined;
-    if (isMutableHostAstNode(node)) return node;
-    stampIdentifierEscapedText(node);
-    const text = usingSingleLineStringWriter(writer => {
-        getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, node, /*sourceFile*/ undefined, writer);
-    });
-    if (!text) return undefined;
-    const sf = createSourceFile(
-        "__tnb_declNode.ts",
-        `interface __D { ${text} }`,
-        hostSourceFileOptions(/*languageVersion*/ 99),
-        /*setParentNodes*/ true,
-        /*scriptKind*/ 3 /* ScriptKind.TS */,
-    );
-    const stmt: any = sf.statements?.[0];
-    const member = stmt?.members?.[0];
-    return member;
-}
-/** Hostify signature declarations for completions/codefix (kind-sensitive parse). */
-function hostifyDecodedSignatureDeclaration(node: any, kind: number): any {
-    if (!node) return undefined;
-    if (isMutableHostAstNode(node)) return node;
-    stampIdentifierEscapedText(node);
-    let text = usingSingleLineStringWriter(writer => {
-        getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, node, /*sourceFile*/ undefined, writer);
-    });
-    if (!text) return undefined;
-    // Nodebuilder often emits nameless methods (`(): T`); inject a placeholder so
-    // the reparse is legal. Callers replace the name via factory.update*.
-    if (/^\s*[\(<]/.test(text)) {
-        text = `__m${text}`;
-    }
-    // MethodDeclaration must be reparsed as a class member (interface wrap yields MethodSignature).
-    if (kind === SyntaxKind.MethodDeclaration) {
-        const sf = createSourceFile(
-            "__tnb_methodDecl.ts",
-            `class __C { ${text} }`,
-            hostSourceFileOptions(/*languageVersion*/ 99),
-            /*setParentNodes*/ true,
-            /*scriptKind*/ 3 /* ScriptKind.TS */,
-        );
-        const stmt: any = sf.statements?.[0];
-        return stmt?.members?.[0];
-    }
-    if (kind === SyntaxKind.FunctionDeclaration) {
-        if (/^\s*(async\s+)?function\b/.test(text) === false) {
-            text = `function ${text}`;
-        }
-        const sf = createSourceFile(
-            "__tnb_fnDecl.ts",
-            text,
-            hostSourceFileOptions(/*languageVersion*/ 99),
-            /*setParentNodes*/ true,
-            /*scriptKind*/ 3 /* ScriptKind.TS */,
-        );
-        return sf.statements?.[0];
-    }
-    // FunctionExpression / ArrowFunction
-    const sf = createSourceFile(
-        "__tnb_fnExpr.ts",
-        `const __e = (${text});`,
-        hostSourceFileOptions(/*languageVersion*/ 99),
-        /*setParentNodes*/ true,
-        /*scriptKind*/ 3 /* ScriptKind.TS */,
-    );
-    const stmt: any = sf.statements?.[0];
-    let init = stmt?.declarationList?.declarations?.[0]?.initializer;
-    while (init?.kind === SyntaxKind.ParenthesizedExpression) init = init.expression;
-    return init;
-}
-/** Hostify a decoded expression (symbolToExpression) for factory/textChanges. */
-function hostifyDecodedExpression(node: any): any {
-    if (!node) return undefined;
-    if (isMutableHostAstNode(node)) return node;
-    stampIdentifierEscapedText(node);
-    const text = usingSingleLineStringWriter(writer => {
-        getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, node, /*sourceFile*/ undefined, writer);
-    });
-    if (!text) return undefined;
-    const sf = createSourceFile(
-        "__tnb_exprNode.ts",
-        `const __e = (${text});`,
-        hostSourceFileOptions(/*languageVersion*/ 99),
-        /*setParentNodes*/ true,
-        /*scriptKind*/ 3 /* ScriptKind.TS */,
-    );
-    const stmt: any = sf.statements?.[0];
-    let init = stmt?.declarationList?.declarations?.[0]?.initializer;
-    // Unwrap the synthetic parens from `const __e = (…);`.
-    while (init?.kind === SyntaxKind.ParenthesizedExpression) init = init.expression;
-    return init;
-}
-/** Hostify a decoded property name (symbolToNode ComputedPropertyName / Identifier). */
-function hostifyDecodedPropertyName(node: any): any {
-    if (!node) return undefined;
-    if (isMutableHostAstNode(node)) return node;
-    stampIdentifierEscapedText(node);
-    const text = usingSingleLineStringWriter(writer => {
-        getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, node, /*sourceFile*/ undefined, writer);
-    });
-    if (!text) return undefined;
-    const sf = createSourceFile(
-        "__tnb_propName.ts",
-        `const __o = { ${text}: 0 };`,
-        hostSourceFileOptions(/*languageVersion*/ 99),
-        /*setParentNodes*/ true,
-        /*scriptKind*/ 3 /* ScriptKind.TS */,
-    );
-    const stmt: any = sf.statements?.[0];
-    const init = stmt?.declarationList?.declarations?.[0]?.initializer;
-    return init?.properties?.[0]?.name;
-}
-/** Hostify a TypePredicateNode via function return-type position (legal syntax). */
-function hostifyDecodedTypePredicateNode(node: any): any {
-    if (!node) return undefined;
-    if (isMutableHostAstNode(node)) return node;
-    stampIdentifierEscapedText(node);
-    const text = usingSingleLineStringWriter(writer => {
-        getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, node, /*sourceFile*/ undefined, writer);
-    });
-    if (!text) return undefined;
-    const sf = createSourceFile(
-        "__tnb_predNode.ts",
-        `function __f(x: unknown): ${text} { return true as any; }`,
-        hostSourceFileOptions(/*languageVersion*/ 99),
-        /*setParentNodes*/ true,
-        /*scriptKind*/ 3 /* ScriptKind.TS */,
-    );
-    const stmt: any = sf.statements?.[0];
-    return stmt?.type;
-}
-
 function attachTypeParameterNameSymbols(typeNode: any, typeParameters: readonly any[] | undefined): void {
     if (!typeNode || !typeParameters?.length) return;
     const symByName = new Map<string, any>();
@@ -3386,31 +3197,9 @@ function applySingleLineEmitFlagsToDeclaration(node: any): any {
     return node;
 }
 
-/**
- * Decoded RemoteNode Identifiers expose `.text` but older native-preview builds
- * omit `.escapedText`. Stock printer `idText` reads `escapedText` only — stamp
- * an own property so emit/textChanges do not crash on undefined.length.
- */
-function stampIdentifierEscapedText(node: any, fallbackName?: string): void {
-    if (!node || typeof node !== "object") return;
-    const kind = node.kind;
-    // Accept stock (80/81) and raw tsgo (79/80) Identifier kinds — remap may not
-    // have run yet when NodeBuilder first returns a decoded node.
-    if (kind === SyntaxKind.Identifier || kind === SyntaxKind.PrivateIdentifier || kind === 79) {
-        const text = node.escapedText ?? node.text ?? fallbackName;
-        if (text != null && text !== "") {
-            const s = String(text);
-            try {
-                Object.defineProperty(node, "escapedText", { value: s, configurable: true, writable: true, enumerable: true });
-            } catch { /* prototype may block; best-effort */ }
-            try {
-                if (node.text == null) {
-                    Object.defineProperty(node, "text", { value: s, configurable: true, writable: true, enumerable: true });
-                }
-            } catch { /* ignore */ }
-        }
-    }
-    ts.forEachChild(node, (child: any) => stampIdentifierEscapedText(child));
+/** What the builder RPCs return, as stock's node builder returns it; undefined when Go built nothing. */
+function builtNode(decoded: any): any {
+    return decoded && applySingleLineEmitFlagsToDeclaration(toFactoryNode(decoded));
 }
 
 function applySingleLineEmitFlagsRecursive(node: any): any {
@@ -5618,6 +5407,16 @@ function installRemoteNodeTraversalHooks(): void {
             configurable: true,
             get(this: any) {
                 return origQuestionTokenGet.call(this) ?? this.postfixToken;
+            },
+        });
+    }
+    // tsgo names the list of ImportAttributes `attributes`, stock `elements`.
+    const origElementsGet = Object.getOwnPropertyDescriptor(RemoteNode.prototype, "elements")?.get;
+    if (origElementsGet) {
+        Object.defineProperty(RemoteNode.prototype, "elements", {
+            configurable: true,
+            get(this: any) {
+                return this.kind === SyntaxKind.ImportAttributes ? this.attributes : origElementsGet.call(this);
             },
         });
     }
@@ -10969,19 +10768,17 @@ export function createTsgoChecker(program: any): any {
         // stubs section below (getShorthandAssignmentValueSymbol etc.).
 
         // Host enclosingDeclaration → tsgo mirror (getNodeId needs RemoteNode).
-        // Decoded RemoteNode is hostified so factory/textChanges can mutate pos.
         typeToTypeNode(type: any, enclosingDeclaration?: any, flags?: number): any {
             if (!type) return undefined;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            const typeNode = project.checker.typeToTypeNode(type, tsgoLocation, flags);
-            if (!typeNode) return undefined;
+            const decoded = project.checker.typeToTypeNode(type, tsgoLocation, flags);
+            if (!decoded) return undefined;
+            const typeNode = toFactoryNode(decoded);
             attachTypeReferenceSymbols(project.checker, type, typeNode);
-            // MultilineObjectLiterals gate of stock NodeBuilder (applyWriteTypeEmitFlagsForFormat).
-            // hostifyDecodedTypeNode re-parses via a single-line string writer for
-            // mutable AST; emit flags still matter for callers that print before hostify.
+            // MultilineObjectLiterals gate of stock NodeBuilder.
             applyWriteTypeEmitFlagsForFormat(typeNode, flags);
-            return hostifyDecodedTypeNode(typeNode);
+            return typeNode;
         },
         // Stock typeToString → NodeBuilder uses enclosingDeclaration for
         // alias/`typeof`/indexed-access reuse (UseAliasDefinedOutsideCurrentScope
@@ -10999,11 +10796,11 @@ export function createTsgoChecker(program: any): any {
             if (!parameter) return undefined;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            const node = project.checker.typeParameterToDeclaration(parameter, tsgoLocation, flags);
-            if (node?.name && parameter?.symbol) {
-                // The decoded AST has no binder symbols; stock's declaration name carries one.
-                (node.name as any).symbol = parameter.symbol;
-            }
+            const decoded = project.checker.typeParameterToDeclaration(parameter, tsgoLocation, flags);
+            if (!decoded) return undefined;
+            const node = toFactoryNode(decoded);
+            // The decoded AST has no binder symbols; stock's declaration name carries one.
+            if (parameter.symbol) node.name.symbol = parameter.symbol;
             return applySingleLineEmitFlagsToDeclaration(node);
         },
         applySingleLineEmitFlags(node: any): any {
@@ -11020,7 +10817,7 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapEnclosingToTsgoWithSymbolFallback(enclosingDeclaration, rpcSym);
-            const nodes = project.checker.symbolToTypeParameterDeclarations(rpcSym, tsgoLocation, flags) ?? [];
+            const nodes = (project.checker.symbolToTypeParameterDeclarations(rpcSym, tsgoLocation, flags) ?? []).map(toFactoryNode);
             if (nodes.length) {
                 // Stock builds each declaration from the symbol's local type
                 // parameters in order, its name carrying the parameter's
@@ -11046,8 +10843,10 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapEnclosingToTsgoWithSymbolFallback(enclosingDeclaration, rpcSym);
-            const node = project.checker.symbolToParameterDeclaration(rpcSym, tsgoLocation, flags);
-            if (node?.type) {
+            const decoded = project.checker.symbolToParameterDeclaration(rpcSym, tsgoLocation, flags);
+            if (!decoded) return undefined;
+            const node = toFactoryNode(decoded);
+            if (node.type) {
                 let typeParams: readonly any[] | undefined;
                 const paramDecl = rpcSym.valueDeclaration ?? rpcSym.declarations?.[0];
                 const parent = paramDecl?.parent;
@@ -11106,9 +10905,8 @@ export function createTsgoChecker(program: any): any {
             if (!predicate || !writer) return;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            const typeNode = predicate.type
-                ? project.checker.typeToTypeNode(predicate.type, tsgoLocation, flags)
-                : undefined;
+            const decoded = predicate.type && project.checker.typeToTypeNode(predicate.type, tsgoLocation, flags);
+            const typeNode = decoded && toFactoryNode(decoded);
             const predicateNode = bridgeTypePredicateToHostNode(predicate, typeNode);
             const sourceFile = enclosingDeclaration?.getSourceFile?.();
             getRemoveCommentsPrinter().writeNode(EmitHint.Unspecified, predicateNode, sourceFile, writer);
@@ -11845,13 +11643,11 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            let decoded: any;
             try {
-                const node = project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags);
-                if (!node) return undefined;
-                applySingleLineEmitFlagsToDeclaration(node);
-                stampIdentifierEscapedText(node);
-                return hostifyDecodedExpression(node) ?? node;
+                decoded = project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags);
             } catch { return undefined; }
+            return builtNode(decoded);
         },
         // Unlocks class-member snippet completions (addNewNodeForMemberSymbol →
         // createSignatureDeclarationFromSignature) which pass a host ClassLike as
@@ -11867,20 +11663,17 @@ export function createTsgoChecker(program: any): any {
             if (!signature) return undefined;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            let decoded: any;
             try {
-                const node = project.checker.signatureToSignatureDeclaration(
+                decoded = project.checker.signatureToSignatureDeclaration(
                     signature,
                     kind,
                     tsgoLocation,
                     flags,
                 );
-                if (!node) return undefined;
-                applySingleLineEmitFlagsToDeclaration(node);
-                stampIdentifierEscapedText(node);
-                // Never fall back to the decoded node — factory.update* needs mutable pos.
-                return hostifyDecodedSignatureDeclaration(node, kind);
             }
             catch { return undefined; }
+            return builtNode(decoded);
         },
         symbolToNode(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
             if (!symbol) return undefined;
@@ -11888,13 +11681,11 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            let decoded: any;
             try {
-                const node = project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags);
-                if (!node) return undefined;
-                applySingleLineEmitFlagsToDeclaration(node);
-                stampIdentifierEscapedText(node);
-                return hostifyDecodedPropertyName(node) ?? hostifyDecodedExpression(node) ?? node;
+                decoded = project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags);
             } catch { return undefined; }
+            return builtNode(decoded);
         },
         symbolToEntityName(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
@@ -11902,60 +11693,38 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            let decoded: any;
             try {
-                const node = project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags);
-                if (!node) return undefined;
-                applySingleLineEmitFlagsToDeclaration(node);
-                stampIdentifierEscapedText(node);
-                return hostifyDecodedExpression(node) ?? node;
+                decoded = project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags);
             } catch { return undefined; }
+            return builtNode(decoded);
         },
         typePredicateToTypePredicateNode(predicate: any, enclosingDeclaration?: any, flags?: number): any {
             if (!predicate) return undefined;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            let decoded: any;
             try {
-                const node = project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags);
-                if (!node) return undefined;
-                applySingleLineEmitFlagsToDeclaration(node);
-                // Shape fixup: decoded parameterName Identifier may lack escapedText.
-                const pn: any = node.parameterName;
-                const predKind = predicate.kind as number;
-                if (pn && (predKind === 1 || predKind === 3)) {
-                    const name = String(predicate.parameterName ?? pn.text ?? pn.escapedText ?? "");
-                    if (name) {
-                        try {
-                            Object.defineProperty(pn, "escapedText", { value: name, configurable: true, writable: true, enumerable: true });
-                            Object.defineProperty(pn, "text", { value: name, configurable: true, writable: true, enumerable: true });
-                        } catch { stampIdentifierEscapedText(pn, name); }
-                    }
-                }
-                stampIdentifierEscapedText(node);
-                // Type predicates are illegal in `type T = …`; reparse as a return type.
-                return hostifyDecodedTypePredicateNode(node) ?? node;
+                decoded = project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags);
             } catch { return undefined; }
+            return builtNode(decoded);
         },
         indexInfoToIndexSignatureDeclaration(info: any, enclosingDeclaration?: any, flags?: number): any {
             if (!info) return undefined;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            let decoded: any;
             try {
                 const keyId = info.keyType?.id;
                 const valId = (info.type ?? info.valueType)?.id;
                 if (typeof keyId !== "number" || typeof valId !== "number") {
                     return undefined;
                 }
-                const node = project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoLocation, flags);
-                if (!node) {
-                    return undefined;
-                }
-                applySingleLineEmitFlagsToDeclaration(node);
-                stampIdentifierEscapedText(node);
-                // textChanges.insertMemberAtStart needs a mutable host AST node.
-                return hostifyDecodedDeclarationNode(node) ?? node;
+                decoded = project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoLocation, flags);
             } catch {
                 return undefined;
             }
+            return builtNode(decoded);
         },
         // ── Misc batch 2+5+6 (Promise / B-combo / JSX / inlay) ──
         getPromiseType(): any {

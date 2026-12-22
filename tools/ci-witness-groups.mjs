@@ -49,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 109;
+const TOTAL = 111;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -140,6 +140,7 @@ const groups = [
 			'triage-defineprops-refs',
 			'triage-program-info',
 			'triage-ghost-close',
+			'triage-tsserver-in-host', // ~2s (issue #133)
 			'triage-external-edits', // ~8s (self-provisions stock + estree fixture)
 			'triage-unsaved-plugin-files', // ~5s
 			'triage-rpcsym-adversarial',
@@ -148,6 +149,7 @@ const groups = [
 			'triage-lib-names', // ~28s
 			'triage-remote-ast-shape', // ~10s
 			'triage-type-field-audit',
+			'triage-node-builder-text', // ~5s
 			'triage-arena-parity',
 			'triage-worker-libpath',
 			'triage-parent-watch-acceptance',

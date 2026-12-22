@@ -72,10 +72,8 @@ function pidAlive(pid) {
 }
 
 async function withServer(label, tsserverPath, fn) {
-	// GODEBUG at spawn so tnb-godebug skips the re-exec (it would detach stdin).
 	const child = spawn(process.execPath, [tsserverPath, '--disableAutomaticTypingAcquisition'], {
 		stdio: ['pipe', 'pipe', 'pipe'],
-		env: { ...process.env, GODEBUG: 'asyncpreemptoff=1', TNB_GODEBUG_REEXEC: '1' },
 	});
 	let stderr = '';
 	child.stderr.on('data', d => { stderr += d; });

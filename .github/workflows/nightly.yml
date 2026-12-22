@@ -95,6 +95,9 @@ jobs:
       - name: Build bridge (cgo, linux-x64)
         run: npm run build:bridge
 
+      - name: Go runtime setting of the bridge
+        run: npm run check:bridge-runtime
+
       # This job is the only place the volar cache is populated: shard jobs
       # restore it with fail-on-cache-miss, and their needs: build guarantees
       # this job's post-job save has landed.
@@ -465,6 +468,9 @@ jobs:
       - name: Build bridge (cgo, darwin-arm64)
         run: npm run build:bridge
 
+      - name: Go runtime setting of the bridge
+        run: npm run check:bridge-runtime
+
       - name: Load bridge
         run: node tools/check-bridge-load.mjs
 
@@ -664,8 +670,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Checker type query keeps proto methods (component-meta class)
-        env:
-          GODEBUG: asyncpreemptoff=1
         run: |
           @'
           const ts = require('./staging/lib/typescript.js');
@@ -705,8 +709,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Host-overlay module resolves (Volar .vue shape)
-        env:
-          GODEBUG: asyncpreemptoff=1
         run: |
           @'
           const ts = require('./staging/lib/typescript.js');

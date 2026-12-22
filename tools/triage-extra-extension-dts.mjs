@@ -78,7 +78,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-extra-ext-dts-'));
 function run(tsPath, ext, layout) {
 	const dir = fs.mkdtempSync(path.join(root, `${ext.slice(1)}-${layout}-`));
 	fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{}');
-	const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir, ext, layout], { encoding: 'utf8', env: { ...process.env, GODEBUG: 'asyncpreemptoff=1' } });
+	const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir, ext, layout], { encoding: 'utf8' });
 	if (r.status !== 0) return `exit ${r.status ?? r.signal}: ${r.stderr.slice(-500)}`;
 	return r.stdout.split('\n').find(l => l.startsWith('{')) ?? `no result: ${r.stdout.slice(-500)}`;
 }

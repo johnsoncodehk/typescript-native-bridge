@@ -224,7 +224,7 @@ index 0567712f11..a62d6339c1 100644
              const declaration = getParseTreeNode(declarationIn, isFunctionLike);
              return declaration ? getSignatureFromDeclaration(declaration) : undefined;
 diff --git a/src/compiler/commandLineParser.ts b/src/compiler/commandLineParser.ts
-index c17cc4ef9c..70f939e81a 100644
+index c17cc4ef9c..582d4a5bbc 100644
 --- a/src/compiler/commandLineParser.ts
 +++ b/src/compiler/commandLineParser.ts
 @@ -122,6 +122,7 @@ import {
@@ -366,6 +366,14 @@ index c17cc4ef9c..70f939e81a 100644
  /**
   * An array of supported "lib" reference file names used to determine the order for inclusion
   * when referenced, as well as for spelling suggestions. This ensures the correct ordering for
+@@ -587,6 +464,7 @@ export const targetOptionDeclaration: CommandLineOptionOfCustomType = {
+         es2023: ScriptTarget.ES2023,
+         es2024: ScriptTarget.ES2024,
+         es2025: ScriptTarget.ES2025,
++        es2026: ScriptTarget.ES2026,
+         esnext: ScriptTarget.ESNext,
+     })),
+     affectsSourceFile: true,
 diff --git a/src/compiler/moduleSpecifiers.ts b/src/compiler/moduleSpecifiers.ts
 index 8860677e6c..bd7d001556 100644
 --- a/src/compiler/moduleSpecifiers.ts
@@ -496,7 +504,7 @@ index 04ca4db0fd..e1ed32c9eb 100644
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
 diff --git a/src/compiler/types.ts b/src/compiler/types.ts
-index 4d8d22afb5..cff37abb30 100644
+index 4d8d22afb5..5647aa87c2 100644
 --- a/src/compiler/types.ts
 +++ b/src/compiler/types.ts
 @@ -5260,6 +5260,19 @@ export interface TypeChecker {
@@ -519,6 +527,39 @@ index 4d8d22afb5..cff37abb30 100644
      /** Follow all aliases to get the original symbol. */
      getAliasedSymbol(symbol: Symbol): Symbol;
      /** Follow a *single* alias to get the immediately aliased symbol. */
+@@ -7684,10 +7697,11 @@ export const enum ScriptTarget {
+     ES2023 = 10,
+     ES2024 = 11,
+     ES2025 = 12,
++    ES2026 = 13,
+     ESNext = 99,
+     JSON = 100,
+     Latest = ESNext,
+-    LatestStandard = ES2025,
++    LatestStandard = ES2026,
+ }
+ 
+ export const enum LanguageVariant {
+diff --git a/src/compiler/utilitiesPublic.ts b/src/compiler/utilitiesPublic.ts
+index 07242439c3..9a9393cda4 100644
+--- a/src/compiler/utilitiesPublic.ts
++++ b/src/compiler/utilitiesPublic.ts
+@@ -311,6 +311,7 @@ export function sortAndDeduplicateDiagnostics<T extends Diagnostic>(diagnostics:
+ //       compiler/utilitiesPublic.ts, and the contents of each lib/esnext.*.d.ts file.
+ export const targetToLibMap: Map<ScriptTarget, string> = new Map([
+     [ScriptTarget.ESNext, "lib.esnext.full.d.ts"],
++    [ScriptTarget.ES2026, "lib.es2026.full.d.ts"],
+     [ScriptTarget.ES2025, "lib.es2025.full.d.ts"],
+     [ScriptTarget.ES2024, "lib.es2024.full.d.ts"],
+     [ScriptTarget.ES2023, "lib.es2023.full.d.ts"],
+@@ -328,6 +329,7 @@ export function getDefaultLibFileName(options: CompilerOptions): string {
+     const target = getEmitScriptTarget(options);
+     switch (target) {
+         case ScriptTarget.ESNext:
++        case ScriptTarget.ES2026:
+         case ScriptTarget.ES2025:
+         case ScriptTarget.ES2024:
+         case ScriptTarget.ES2023:
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
 index 4bcedabb7e..b566022ffb 100644
 --- a/src/compiler/watchPublic.ts
@@ -893,6 +934,23 @@ index aa578c7ed0..2c923eb041 100644
                  (existingOpenScriptInfos ??= []).push(this.getScriptInfoForPath(normalizedPathToPath(
                      toNormalizedPath(file.fileName),
                      file.projectRootPath ? this.getNormalizedAbsolutePath(file.projectRootPath) : this.currentDirectory,
+diff --git a/src/server/protocol.ts b/src/server/protocol.ts
+index dbcbfb3e17..8d680588b5 100644
+--- a/src/server/protocol.ts
++++ b/src/server/protocol.ts
+@@ -3302,10 +3302,11 @@ export const enum ScriptTarget {
+     ES2023 = "es2023",
+     ES2024 = "es2024",
+     ES2025 = "es2025",
++    ES2026 = "es2026",
+     ESNext = "esnext",
+     JSON = "json",
+     Latest = ESNext,
+-    LatestStandard = ES2025,
++    LatestStandard = ES2026,
+ }
+ 
+ {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
 index 8635d543cd..99cad4cab8 100644
 --- a/src/server/scriptInfo.ts
