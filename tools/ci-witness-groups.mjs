@@ -49,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 108;
+const TOTAL = 109;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -147,6 +147,7 @@ const groups = [
 			'triage-lib-names', // ~28s
 			'triage-remote-ast-shape', // ~10s
 			'triage-type-field-audit',
+			'triage-node-builder-text', // ~5s
 			'triage-arena-parity',
 			'triage-worker-libpath',
 			'triage-parent-watch-acceptance',
