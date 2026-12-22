@@ -87,6 +87,18 @@ releases, on a newer TypeScript 7 too) or the `latest` dist-tag.
 }
 ```
 
+```yaml
+# .yarnrc.yml — Yarn 2 and later
+nodeLinker: node-modules
+```
+
+`nodeLinker` is needed because Plug'n'Play, Yarn's default, does not work: TypeScript 7
+does not read packages through it, so every import of a dependency would be an error.
+
+Yarn 4 may print `YN0066: … Cannot apply hunk` for `typescript@patch:…`. This is only a
+warning: Yarn tries its own Plug'n'Play patch for TypeScript, and installs the package
+unchanged when the patch does not fit.
+
 ### Local path (pinning a git checkout)
 
 ```yaml
@@ -168,7 +180,8 @@ Compiler API.
 
 ## Performance
 
-Measured on this repo's benchmarks (Apple Silicon; your repo will differ — measure):
+Measured in August 2026 with `6.0.3-bridge.8.tsgo.7.0.2` on Apple Silicon. Not measured
+again since the move to TypeScript 7.1. Your repo will differ — measure:
 
 | Workload | Stock `typescript` | TNB | |
 |---|---|---|---|
