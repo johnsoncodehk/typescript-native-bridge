@@ -181,7 +181,7 @@ try {
 		compilerOptions: { noLib: true, noEmit: true, types: [], target: 'esnext', module: 'esnext', moduleResolution: 'bundler', jsx: 'preserve', allowJs: true, experimentalDecorators: true },
 		include: ['*'],
 	}));
-	const out = execFileSync(process.execPath, [self, '--child', dir], { encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, GODEBUG: 'asyncpreemptoff=1' } });
+	const out = execFileSync(process.execPath, [self, '--child', dir], { encoding: 'utf8', maxBuffer: 1 << 28 });
 	result = JSON.parse(out.split('\n').find(l => l.startsWith('{"queries"')));
 }
 finally {

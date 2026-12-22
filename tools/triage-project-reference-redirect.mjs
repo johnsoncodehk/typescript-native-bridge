@@ -171,15 +171,14 @@ function fixture(cell, side) {
 }
 function run(tsPath, cell, side) {
 	const dir = fixture(cell, side);
-	const env = { ...process.env, GODEBUG: 'asyncpreemptoff=1' };
 	const tsc = path.join(path.dirname(tsPath), 'tsc.js');
 	const r = cell === 'tsc -p'
-		? spawnSync(process.execPath, [tsc, '-p', path.join(dir, 'app', 'tsconfig.json'), '--listFilesOnly'], { encoding: 'utf8', env })
+		? spawnSync(process.execPath, [tsc, '-p', path.join(dir, 'app', 'tsconfig.json'), '--listFilesOnly'], { encoding: 'utf8' })
 		: cell === 'tsc -b'
-		? spawnSync(process.execPath, [tsc, '-b', path.join(dir, 'app', 'tsconfig.json'), '--listFiles'], { encoding: 'utf8', env })
+		? spawnSync(process.execPath, [tsc, '-b', path.join(dir, 'app', 'tsconfig.json'), '--listFiles'], { encoding: 'utf8' })
 		: cell === extraExtensionCell
-		? spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--solution-builder', tsPath, dir, extraExtension], { encoding: 'utf8', env })
-		: spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir, cell], { encoding: 'utf8', env });
+		? spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--solution-builder', tsPath, dir, extraExtension], { encoding: 'utf8' })
+		: spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir, cell], { encoding: 'utf8' });
 	if (r.status !== 0) return `exit ${r.status ?? r.signal}: ${(r.stdout + r.stderr).slice(-500)}`;
 	if (cell.startsWith('tsc')) return JSON.stringify(relFiles(dir, r.stdout.split('\n').map(l => l.trim())));
 	return r.stdout.split('\n').find(l => l.startsWith('[')) ?? `no result: ${r.stdout.slice(-500)}`;

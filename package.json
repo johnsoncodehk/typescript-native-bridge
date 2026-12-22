@@ -34,6 +34,7 @@
 		"save-ts-patches": "node tools/save-typescript-patches.js",
 		"bump:version": "node tools/bump-version.mjs",
 		"check:enums": "node tools/check-enum-remap.mjs",
+		"check:bridge-runtime": "node tools/check-bridge-runtime.mjs",
 		"check:go-as-guards": "node tools/check-go-as-guards.mjs",
 		"check:lib-sync": "node tools/check-lib-sync.mjs",
 		"check:bundle-shape": "node tools/check-bundle-shape.mjs",
@@ -42,8 +43,8 @@
 		"check:lib": "node tools/check-lib-sync.mjs && node tools/check-bundle-shape.mjs && node tools/check-skeleton-imports.mjs",
 		"refresh": "npm run patch:ts && npm run patch:tsgo && npm run check:lib",
 		"build:js": "node tools/patch-tsgo.js && node tools/generate-tsgo-client.js && cd typescript-go/packages/typescript && ../../node_modules/.bin/tsc -b && cd ../../.. && node tools/sync-vendor-native-preview.js",
-		"build:lib": "npm run patch:ts && cd typescript && npm run build:compiler && npx hereby lkg && cd .. && node tools/patch-lib-shims.js && node tools/sync-bundled-libs.js && npm run check:bundle-shape",
-		"build:ts": "node tools/patch-typescript.js && cd typescript && npm install && npm run build:compiler && npx hereby lkg && cd .. && node tools/patch-lib-shims.js && node tools/sync-bundled-libs.js",
+		"build:lib": "npm run patch:ts && cd typescript && npm run build:compiler && npx hereby lkg && cd .. && node tools/sync-bundled-libs.js && npm run check:bundle-shape",
+		"build:ts": "node tools/patch-typescript.js && cd typescript && npm install && npm run build:compiler && npx hereby lkg && cd .. && node tools/sync-bundled-libs.js",
 		"build:bridge": "node tools/patch-tsgo.js && node tools/build-bridge.js"
 	},
 	"dependencies": {}
