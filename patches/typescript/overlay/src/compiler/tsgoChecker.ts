@@ -5432,6 +5432,16 @@ function installRemoteNodeTraversalHooks(): void {
             },
         });
     }
+    // tsgo names the list of ImportAttributes `attributes`, stock `elements`.
+    const origElementsGet = Object.getOwnPropertyDescriptor(RemoteNode.prototype, "elements")?.get;
+    if (origElementsGet) {
+        Object.defineProperty(RemoteNode.prototype, "elements", {
+            configurable: true,
+            get(this: any) {
+                return this.kind === SyntaxKind.ImportAttributes ? this.attributes : origElementsGet.call(this);
+            },
+        });
+    }
     // tsgo's nodebuilder leaves RawText empty on synthesized TemplateHead/
     // Middle/Tail; the decoder surfaces that as rawText="" (present, not
     // undefined). Stock getLiteralText prefers rawText over text with `??`,

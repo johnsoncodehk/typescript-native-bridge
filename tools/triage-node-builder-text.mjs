@@ -45,6 +45,7 @@ declare let predicate: (x: unknown) => x is ("p" | "q")[];
 declare let assertion: (this: Date, x: unknown) => asserts x;
 declare let query: typeof N.M;
 declare let qualified: N.M.C<"t">[];
+declare let attributes: import("dual", { with: { "resolution-mode": "import" } }).Dual[];
 namespace N { export namespace M { export class C<T extends "t" | "u" = "t"> { value!: T; static s: 1 } } }
 interface Shape<K extends "a" | "b"> { kind: "a" | "b"; list: readonly ("y" | "z")[]; call(x: "l", ...cb: (() => K)[]): x is "l"; [k: \`x\${string}\`]: unknown }
 `;
@@ -62,7 +63,7 @@ if (process.argv[2] === '--child') {
 	const isStock = tsPath !== path.join(repoRoot, 'lib', 'typescript.js');
 	const ts = createRequire(import.meta.url)(tsPath);
 	const files = ['types.ts', 'fixes.ts'].map(f => path.join(dir, f));
-	const options = { strict: true, isolatedDeclarations: true, declaration: true, target: ts.ScriptTarget.ES2022, configFilePath: path.join(dir, 'tsconfig.json') };
+	const options = { strict: true, isolatedDeclarations: true, declaration: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, configFilePath: path.join(dir, 'tsconfig.json') };
 	const service = ts.createLanguageService({
 		getScriptFileNames: () => files,
 		getScriptVersion: () => '1',
@@ -99,6 +100,7 @@ if (process.argv[2] === '--child') {
 		record(name.text, checker.typeToTypeNode(checker.getTypeAtLocation(name), undefined, flags));
 	}
 	record('single quotes', checker.typeToTypeNode(typeOf('readonlyUnion'), undefined, flags | F.UseSingleQuotesForStringLiteralType));
+	record('import attributes', checker.typeToTypeNode(typeOf('attributes'), types, flags | F.UseFullyQualifiedType));
 	record('multiline', checker.typeToTypeNode(typeOf('members'), undefined, flags | F.MultilineObjectLiterals));
 
 	const shape = types.statements.find(ts.isInterfaceDeclaration);
@@ -137,7 +139,11 @@ const stock = process.env.STOCK_TYPESCRIPT_PATH
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-node-builder-')));
 fs.writeFileSync(path.join(dir, 'types.ts'), TYPES);
 fs.writeFileSync(path.join(dir, 'fixes.ts'), FIXES);
-fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "isolatedDeclarations": true, "declaration": true, "target": "es2022" }, "files": ["types.ts", "fixes.ts"] }');
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "isolatedDeclarations": true, "declaration": true, "target": "es2022", "module": "nodenext" }, "files": ["types.ts", "fixes.ts"] }');
+fs.mkdirSync(path.join(dir, 'node_modules/dual'), { recursive: true });
+fs.writeFileSync(path.join(dir, 'node_modules/dual/package.json'), '{ "name": "dual", "version": "1.0.0", "exports": { "import": { "types": "./dual.d.mts" }, "require": { "types": "./dual.d.cts" } } }');
+fs.writeFileSync(path.join(dir, 'node_modules/dual/dual.d.mts'), 'export interface Dual { from: "import" }\n');
+fs.writeFileSync(path.join(dir, 'node_modules/dual/dual.d.cts'), 'export interface Dual { from: "require" }\n');
 const run = tsPath => {
 	const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', tsPath, dir], { encoding: 'utf8' });
 	const line = r.stdout.split('\n').find(l => l.startsWith('{'));
