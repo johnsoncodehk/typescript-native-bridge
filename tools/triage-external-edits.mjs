@@ -88,8 +88,6 @@ function ensureStock() {
 const stockPkg = path.join(stockDir, 'package');
 const tnbEnv = {
 	...process.env,
-	GODEBUG: 'asyncpreemptoff=1',
-	TNB_GODEBUG_REEXEC: '1',
 	TNB_PARENT_PID: String(process.pid),
 };
 

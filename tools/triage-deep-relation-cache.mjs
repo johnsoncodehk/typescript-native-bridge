@@ -86,7 +86,7 @@ const cases = [
 // Diagnostic headers only (tsgo renders shallower elaborations than stock by
 // design); a clean run is exit 0 with no headers, so a crash never reads clean.
 function run(tscJs, cwd) {
-	const r = spawnSync(process.execPath, [tscJs, '-p', 'tsconfig.json'], { cwd, encoding: 'utf8', env: { ...process.env, GODEBUG: 'asyncpreemptoff=1' } });
+	const r = spawnSync(process.execPath, [tscJs, '-p', 'tsconfig.json'], { cwd, encoding: 'utf8' });
 	if (r.error) throw r.error;
 	const out = (r.stdout ?? '').replaceAll(cwd.replaceAll('\\', '/'), '.').replaceAll('\\', '/');
 	const headers = out.split('\n').filter(l => l.trim() && !/^\s/.test(l)).join('\n');

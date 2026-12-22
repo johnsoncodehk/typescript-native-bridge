@@ -102,25 +102,6 @@ for (const lib of [libTs, libTsc]) {
 	}
 }
 
-// 2.5 SIGURG signal-storm guard must be compiled into BOTH bundles.
-// A bundle that carries the bridge loader but not the GODEBUG guard can
-// dlopen bridge.node with async preemption enabled — the 23h orphan bug.
-for (const lib of [libTs, libTsc]) {
-	if (!fs.existsSync(lib)) continue;
-	const text = fs.readFileSync(lib, "utf8");
-	if (text.includes("bridge.node") && !text.includes("asyncpreemptoff=1")) {
-		fail(`${path.relative(root, lib)}: has bridge loader but no GODEBUG asyncpreemptoff guard — stale build, run npm run build:lib`);
-	}
-}
-
-// 2.75 lib shims: patch-lib-shims.js must have run. bin/tsc and bin/tsserver
-// require lib/tnb-godebug.js as their first line, so its absence crashes the
-// CLI after a plain build:ts. build:ts carries the shim step (package.json),
-// so this is a gate that the build produced shims, not a manual-copy check.
-if (!fs.existsSync(path.join(root, "lib", "tnb-godebug.js"))) {
-	fail("missing lib/tnb-godebug.js — run npm run build:ts (or build:lib) so the lib shims are produced");
-}
-
 // 3. both bundles carry the same dimmed one-line banner (not divergent hand patches)
 if (fs.existsSync(libTs) && fs.existsSync(libTsc)) {
 	const ts = fs.readFileSync(libTs, "utf8");

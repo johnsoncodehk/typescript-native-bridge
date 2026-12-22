@@ -123,20 +123,13 @@ if (!globalThis.__tnbTsserverHarnessHooksInstalled) {
 }
 
 /**
- * Default env for TNB harness runs (prevents tnb-godebug re-exec orphan) and
- * parent-watch (tsserver exits when this process dies). TNB_PARENT_PID is
- * always forced to this process — it must not be overridden.
+ * Default env for harness runs: parent-watch (tsserver exits when this process
+ * dies). TNB_PARENT_PID is always this process — it must not be overridden.
  */
 export function tnbHarnessEnv(extra = {}) {
-	const godebug = process.env.GODEBUG ?? '';
-	const mergedGodebug = /(?:^|,)asyncpreemptoff=1(?:,|$)/.test(godebug)
-		? godebug
-		: (godebug ? `${godebug},asyncpreemptoff=1` : 'asyncpreemptoff=1');
 	return {
 		...process.env,
 		...extra,
-		GODEBUG: mergedGodebug || undefined,
-		TNB_GODEBUG_REEXEC: '1',
 		TNB_PARENT_PID: String(process.pid),
 	};
 }
