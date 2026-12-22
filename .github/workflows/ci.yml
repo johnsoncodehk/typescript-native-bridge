@@ -265,6 +265,9 @@ jobs:
         # the lookup locations are the names looked up, not folded paths
         # (zz_lookup_spelling_test.go; the bridge watches directories named
         # from them).
+        # TestProjectCollectionBuilder: upstream's own, for the configs nothing
+        # holds anymore being gone after a request; the bridge changes when they
+        # are evicted (README row tsgo-config-eviction-at-finalize).
         # ./internal/api/...: the whole package, upstream's tests with the
         # bridge's port of it (patch 0004 + overlay) and the bridge's own
         # zz_*_test.go — among them TestHostFedContentOfDiskFileIsPlaced: a
@@ -275,7 +278,7 @@ jobs:
         # update both reach the auto-import registry; upstream has no test of it
         # (overlay tsc/internal/ls/autoimport/zz_markbuckets_dirty_test.go).
         run: |
-          go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling)' ./internal/project/
+          go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling|TestProjectCollectionBuilder$)' ./internal/project/
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay|TestFindReferencesForAPITripleSlash)$' ./internal/ls/
           go test -count=1 -run '^TestMarkBucketsDirtyTwoFilesInOneUpdate$' ./internal/ls/autoimport/
           go test -count=1 ./internal/api/...
