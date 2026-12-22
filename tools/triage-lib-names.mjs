@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Every lib name loads the lib files TypeScript 7.1.2 loads for it.
+ * Every lib name and every target loads the lib files TypeScript 7.1.2 loads for it.
  *
  * The JS side turns a `lib` name into a file name, tsgo loads the file and
  * skips one it does not know without a report: with 6.0.3's table,
@@ -8,13 +8,15 @@
  *
  * The oracle is pristine `typescript@7.1.2` (its platform package, fetched from
  * npm once per machine):
- *   names    `tsc --lib <unknown>` prints the same TS6046 text, which lists
- *            every name the option takes;
+ *   names    `tsc --lib <unknown>` and `tsc --target <unknown>` print the same
+ *            TS6046 text, which lists every name the option takes;
  *   files    for each of those names, and for no `lib` at each `target`, the
  *            program holds the same lib files in the same order as pristine's
  *            `--listFilesOnly`, and each file's text is pristine's. That covers
  *            more than the global names a lib brings: lib.es2026.array.d.ts adds
- *            Array.fromAsync to a global that is already there;
+ *            Array.fromAsync to a global that is already there. For each
+ *            `target` and for none, getDefaultLibFileName names the file that
+ *            pristine starts from;
  *   refs     `/// <reference lib="name" />` loads the same files, and go to
  *            definition on it (getLibFileFromReference) opens the name's file;
  *   unknown  a lib file name tsgo does not have, given to createProgram, is
@@ -85,12 +87,18 @@ function compareProgram(what, options, args, file) {
 }
 
 // ── names ──
-const unknownArgs = ['--ignoreConfig', '--pretty', 'false', '--lib', 'nonsense', plain];
-const pristineText = spawnSync(tsc, unknownArgs, { cwd: dir, encoding: 'utf8' }).stdout.trim();
-const tnbText = spawnSync(process.execPath, [path.join(tnbLib, 'tsc.js'), ...unknownArgs], { cwd: dir, encoding: 'utf8' }).stdout.trim();
-check('names', tnbText === pristineText, `TNB prints\n  ${tnbText}\npristine prints\n  ${pristineText}`);
-const names = [...pristineText.replace(/^.*? must be: /, '').matchAll(/'([^']+)'/g)].map(m => m[1]);
-if (names.length < 100) throw new Error(`cannot read the lib names from pristine's error text: ${pristineText}`);
+/** The names pristine takes for an option, and that TNB takes the same. */
+function namesOf(option, atLeast) {
+	const args = ['--ignoreConfig', '--pretty', 'false', `--${option}`, 'nonsense', plain];
+	const pristineText = spawnSync(tsc, args, { cwd: dir, encoding: 'utf8' }).stdout.trim();
+	const tnbText = spawnSync(process.execPath, [path.join(tnbLib, 'tsc.js'), ...args], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+	check(`${option} names`, tnbText === pristineText, `TNB prints\n  ${tnbText}\npristine prints\n  ${pristineText}`);
+	const names = [...pristineText.replace(/^.*? must be: /, '').matchAll(/'([^']+)'/g)].map(m => m[1]);
+	if (names.length < atLeast) throw new Error(`cannot read the ${option} names from pristine's error text: ${pristineText}`);
+	return names;
+}
+const names = namesOf('lib', 100);
+const targets = namesOf('target', 10);
 
 // ── files, refs ──
 for (const name of names) {
@@ -105,10 +113,15 @@ for (const name of names) {
 	const target = program.getLibFileFromReference(program.getSourceFile(ref).libReferenceDirectives[0]);
 	check(`reference lib ${name}`, target && path.basename(target.fileName) === parsed.options.lib[0], `opens ${target?.fileName}`);
 }
-for (const target of [undefined, ...ts.optionDeclarations.find(o => o.name === 'target').type.keys()]) {
-	if (target === 'es3' || target === 'es5') continue; // removed in TypeScript 7 (TS5108)
-	const { options } = ts.convertCompilerOptionsFromJson(target ? { target } : {}, dir);
-	compareProgram(`no lib, target ${target ?? 'unset'}`, options, target ? ['--target', target] : [], plain);
+for (const target of [undefined, ...targets]) {
+	const what = `no lib, target ${target ?? 'unset'}`;
+	const args = target ? ['--target', target] : [];
+	const { options, errors } = ts.convertCompilerOptionsFromJson(target ? { target } : {}, dir);
+	check(what, !errors.length, errors.map(e => ts.flattenDiagnosticMessageText(e.messageText, ' ')).join());
+	if (errors.length) continue;
+	compareProgram(what, options, args, plain);
+	const file = ts.getDefaultLibFileName(options);
+	check(what, pristineFiles(args, plain).includes(file), `getDefaultLibFileName says ${file}, which pristine does not load`);
 }
 
 for (const f of fs.readdirSync(pristineLib).filter(f => /^lib\..*\.d\.ts$|^lib\.d\.ts$/.test(f))) {
@@ -130,4 +143,4 @@ if (failures.length) {
 	for (const f of failures) console.error(`  ${f}`);
 	process.exit(1);
 }
-console.log(`PASS: ${names.length} lib names (option and reference), the default libs of every target and the lib text equal typescript@${PRISTINE}`);
+console.log(`PASS: ${names.length} lib names (option and reference), the default libs of all ${targets.length} targets and the lib text equal typescript@${PRISTINE}`);
