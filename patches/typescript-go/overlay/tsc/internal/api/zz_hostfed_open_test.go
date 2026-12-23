@@ -56,6 +56,58 @@ func TestHostFedContentOfDiskFileIsPlaced(t *testing.T) {
 	assert.Equal(t, sf.Text(), fed)
 }
 
+// `vue-tsc -p tsconfig.app.json`: the search for the project of a file starts at
+// the nearest tsconfig.json, which leaves the file out here or does not exist.
+// The project that the request opens has the file, and no other one is loaded.
+func TestHostFedContentOfProjectWithAnotherConfigName(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const configFileName = "/home/projects/w/tsconfig.app.json"
+	const vueFileName = "/home/projects/w/src/main.vue"
+	const extraFileName = "/home/projects/extra/other.vue"
+	for name, nearest := range map[string]string{
+		"left out by the nearest tsconfig.json": `{ "compilerOptions": { "noEmit": true }, "include": ["vite.config.ts"] }`,
+		"in the nearest tsconfig.json too":      `{ "compilerOptions": { "noEmit": true }, "include": ["**/*"] }`,
+		"no tsconfig.json":                      "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]any{
+				configFileName:                    `{ "compilerOptions": { "noEmit": true }, "include": ["src"] }`,
+				"/home/projects/w/vite.config.ts": "export {};\n",
+				vueFileName:                       "<template></template>\n",
+				extraFileName:                     "<template></template>\n",
+			}
+			if nearest != "" {
+				files["/home/projects/w/tsconfig.json"] = nearest
+			}
+			projectSession, _ := projecttestutil.Setup(files)
+			defer projectSession.Close()
+			session := NewLSPSession(projectSession, nil)
+			defer session.Close()
+
+			payload := `{"changes":{"openProjects":["` + configFileName + `"],` +
+				`"openFiles":["` + vueFileName + `","` + extraFileName + `"],"additionalFiles":["` + extraFileName + `"]},` +
+				`"openFilesWithContent":[{"fileName":"` + vueFileName + `","content":"export {};\n","scriptKind":3},` +
+				`{"fileName":"` + extraFileName + `","content":"export {};\n","scriptKind":3}],` +
+				`"extraFileExtensions":[{"extension":".vue","scriptKind":7}]}`
+			parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(payload))
+			assert.NilError(t, err)
+			_, err = session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
+			assert.NilError(t, err)
+
+			projects := projectSession.Snapshot().ProjectCollection.ConfiguredProjects()
+			assert.Equal(t, len(projects), 1)
+			assert.Equal(t, string(projects[0].ConfigFileName()), configFileName)
+			for _, fileName := range []tspath.RootedFilePath{vueFileName, extraFileName} {
+				assert.Assert(t, projects[0].GetProgram().GetSourceFile(fileName) != nil, "the program does not contain %s", fileName)
+			}
+		})
+	}
+}
+
 // A host-fed file under no tsconfig (Volar's win32 drive-letter overlay) goes
 // to the inferred project like a didOpen'ed file; that it is "supported in an
 // inferred project" does not mean it is in one.
