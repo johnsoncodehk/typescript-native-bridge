@@ -14,11 +14,16 @@
 // Baseline check: fail when the current run has ANY key absent from the
 // baseline in any channel (new divergence). Convergences (baseline keys now
 // matching) are reported but pass — refresh the baseline file to absorb them.
+// A key of the baseline fails as well when the bridge's answer changed:
+// - `facts`, always: what the answer says apart from how TypeScript prints it;
+// - `answer`, a hash of the whole answer, while the TypeScript 7 release is the
+//   one of the baseline. Another release prints types in another way.
 //
-// --slim writes the committed-baseline form of a merged run: keys, counters
-// and classification labels only — bulky tnb/stock snippets, locs and replay
-// payloads stay in the (uncommitted) merged JSON for triage.
+// --slim writes the committed-baseline form of a merged run: keys, counters,
+// classification labels and the two pins — bulky tnb/stock snippets, locs and
+// replay payloads stay in the (uncommitted) merged JSON for triage.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 
 const args = process.argv.slice(2);
@@ -29,6 +34,46 @@ const CHANNELS = ["diffs", "docdiffs", "diagmsgs"];
 // Keys are test-workspace-relative; legacy baselines embedded absolute paths.
 // Strip everything up to the last test-workspace/ so old and new compare equal.
 const normKey = (key) => String(key ?? "").replace(/^((?:nav|diag):).*test-workspace\//, "$1");
+
+const typescript7 = /tsgo\.(.+)\.bridge/.exec(read(new URL("../package.json", import.meta.url)).version)[1];
+
+// The checkout and the versions in pnpm's folder names are no part of an answer.
+const portable = (text) => text
+	.replace(/[^"\s]*\/node_modules\//g, "node_modules/")
+	.replace(/[^"\s]*\/test-workspace\//g, "");
+const keywords = "alias|class|const|constructor|enum|function|import|interface|let|module|namespace|new|parameter|type|using|var";
+const hoverName = new RegExp(`^(?:\\([^)]*\\) )?(?:(?:abstract|await|${keywords}) )*([^\\s:<(=?!;,]+)`);
+
+// Whether the hover is stock's but for types that it shows as `any`.
+function lostType(tnb, stock) {
+	const parts = tnb.split(/\bany\b/);
+	const last = parts.pop();
+	if (!parts.length || tnb === stock || !stock.startsWith(parts[0])) return false;
+	let at = parts.shift().length;
+	for (const part of parts) {
+		const found = stock.indexOf(part, at + 1);
+		if (found < 0) return false;
+		at = found + part.length;
+	}
+	return stock.endsWith(last) && stock.length - last.length > at;
+}
+
+function pins(d) {
+	const text = portable(d.tnb);
+	const answer = createHash("sha256").update(text).digest("hex").slice(0, 12);
+	if (d.cmd === "geterr") return { answer };
+	const tnb = JSON.parse(text);
+	if (tnb.error) return { facts: ["error"], answer };
+	if (d.cmd !== "quickinfo") {
+		// The lines of a dependency and of TypeScript's libs move with their version, those of the corpus do not.
+		const places = (tnb.locs ?? []).map((l) => /^(?:node_modules\/|LIB:)/.test(l) ? l.split("|")[0] : l);
+		return { facts: [...new Set(places)].sort(), answer };
+	}
+	const hover = tnb.displayString ?? "";
+	const facts = [tnb.kind ?? "", hoverName.exec(hover)?.[1] ?? ""];
+	if (lostType(hover, JSON.parse(portable(d.stock)).displayString ?? "")) facts.push("lost to any");
+	return { facts, answer };
+}
 
 if (mode === "--out") {
 	const out = args[1];
@@ -85,12 +130,32 @@ if (mode === "--out") {
 			rc = 1;
 		}
 	}
+	const sameRelease = base.typescript7 === typescript7;
+	const pinned = new Map(base.diffs.map((d) => [normKey(d.key), d]));
+	const changed = [];
+	for (const d of cur.diffs) {
+		const was = pinned.get(normKey(d.key));
+		if (!was) continue;
+		const now = pins(d);
+		if (JSON.stringify(was.facts) !== JSON.stringify(now.facts)) {
+			changed.push(`${normKey(d.key)}\n    was ${JSON.stringify(was.facts)}\n    now ${JSON.stringify(now.facts)}`);
+		} else if (sameRelease && was.answer !== now.answer) {
+			changed.push(`${normKey(d.key)}\n    now ${portable(d.tnb).slice(0, 300)}`);
+		}
+	}
+	console.log(`answers: changed=${changed.length} (TypeScript ${base.typescript7} -> ${typescript7}, ${sameRelease ? "whole answers" : "facts only"})`);
+	if (changed.length) {
+		console.error(`CHANGED answers of known divergences (${changed.length}); read each against stock before the baseline is refreshed:`);
+		for (const c of changed.slice(0, 50)) console.error(`  ${c}`);
+		if (changed.length > 50) console.error(`  ... ${changed.length - 50} more`);
+		rc = 1;
+	}
 	console.log(`units ${base.compareKeys} -> ${cur.compareKeys}, total ${base.total} -> ${cur.total}`);
 	if ((base.compareKeys ?? 0) !== (cur.compareKeys ?? 0)) {
 		console.log("note: probed unit count changed (corpus/pin drift — review before accepting)");
 	}
 	if (rc === 0) {
-		console.log("sim-nav baseline check ok — no new divergences");
+		console.log("sim-nav baseline check ok — no new divergences, no changed answers");
 	}
 	process.exit(rc);
 } else if (mode === "--slim") {
@@ -103,10 +168,10 @@ if (mode === "--out") {
 	const slim = {
 		summaryLine: j.summaryLine,
 		total: j.total, match: j.match, diff: j.diff, docdiff: j.docdiff, diagmsg: j.diagmsg, skip: j.skip,
-		compareKeys: j.compareKeys,
+		compareKeys: j.compareKeys, typescript7,
 		diffs: (j.diffs ?? []).map((d) => ({
 			key: d.key, file: d.file, line: d.line, offset: d.offset, cmd: d.cmd,
-			detail: d.detail, locClass: d.locClass, seqClass: d.seqClass,
+			detail: d.detail, locClass: d.locClass, seqClass: d.seqClass, ...pins(d),
 		})),
 		docdiffs: (j.docdiffs ?? []).map((d) => ({ key: d.key })),
 		diagmsgs: (j.diagmsgs ?? []).map((d) => ({ key: d.key })),

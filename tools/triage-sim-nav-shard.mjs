@@ -325,7 +325,7 @@ function normalizeNavResult(cmd, resp, side) {
 		return {
 			summary,
 			locs: [],
-			rawSnippet: truncate({
+			rawSnippet: JSON.stringify({
 				success,
 				displayString: summary.displayString,
 				kind: summary.kind,
@@ -341,7 +341,7 @@ function normalizeNavResult(cmd, resp, side) {
 		summary,
 		locs,
 		tnbBad,
-		rawSnippet: truncate({ success, locs: summary.locs.slice(0, 40), message: summary.message }),
+		rawSnippet: JSON.stringify({ success, locs: summary.locs, message: summary.message }),
 	};
 }
 
