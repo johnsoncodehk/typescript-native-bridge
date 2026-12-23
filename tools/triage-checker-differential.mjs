@@ -295,7 +295,10 @@ const FULLWALK_KNOWN = new Map((() => {
 		["js/consumer.js:0:SourceFile", "js/plain.js:0:SourceFile"]);
 	add(JS_MODEL,
 		["getSymbolAtLocation", "getTypeOfSymbolAtLocation"],
-		["js/consumer.js:126:Identifier", "js/consumer.js:126:PropertyAccessExpression", "js/consumer.js:134:Identifier", "js/plain.js:282:Identifier", "js/plain.js:282:PropertyAccessExpression", "js/plain.js:290:Identifier"]);
+		["js/consumer.js:126:PropertyAccessExpression", "js/consumer.js:134:Identifier", "js/plain.js:282:PropertyAccessExpression", "js/plain.js:290:Identifier"]);
+	add(JS_MODEL,
+		["getTypeOfSymbolAtLocation"],
+		["js/consumer.js:126:Identifier", "js/plain.js:282:Identifier"]);
 	add(JS_MODEL,
 		["getTypeAtLocation", "typeToString", "typeToString[NoTrunc]", "getApparentType", "getPropertiesOfType", "getApparentProperties"],
 		["js/consumer.js:126:BinaryExpression", "js/consumer.js:126:Identifier", "js/consumer.js:126:PropertyAccessExpression", "js/consumer.js:134:Identifier", "js/plain.js:282:BinaryExpression", "js/plain.js:282:Identifier", "js/plain.js:282:PropertyAccessExpression", "js/plain.js:290:Identifier", "js/consumer.js:5:ObjectBindingPattern", "js/consumer.js:39:CallExpression"]);
@@ -1611,6 +1614,7 @@ const COVERAGE = new Map([
 	['getParentOfSymbol', 'exempt: Symbol.parent — services path'],
 	['getExportSymbolOfSymbol', 'exempt: services helper (tsserver)'],
 	['getGlobalExportsOfSymbol', 'exempt: triage-symbol-global-exports'],
+	['getSymbolOfDeclarationForChecker', 'exempt: declarations without a name — triage-type-of-symbol-hostonly'],
 	['getDocumentationComment', 'exempt: quickinfo/docs path'],
 	['resolveExternalModuleSymbol', 'exempt: host-side module resolution internals'],
 	['symbolIsValue', 'exempt: services helper'],

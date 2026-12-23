@@ -1,8 +1,8 @@
 {
-  "summaryLine": "SUMMARY total=43866 match=42206 diff=1656 docdiff=2 diagmsg=2 skip=0",
+  "summaryLine": "SUMMARY total=43866 match=42215 diff=1647 docdiff=2 diagmsg=2 skip=0",
   "total": 43866,
-  "match": 42206,
-  "diff": 1656,
+  "match": 42215,
+  "diff": 1647,
   "docdiff": 2,
   "diagmsg": 2,
   "skip": 0,
@@ -3324,18 +3324,6 @@
         "function"
       ],
       "answer": "bcb7ac5f3b7b"
-    },
-    {
-      "key": "nav:tsc/#6280/js.vue:8:18:typeDefinition",
-      "file": "tsc/#6280/js.vue",
-      "line": 8,
-      "offset": 18,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
     },
     {
       "key": "nav:tsc/#6307/child.vue:1:34:quickinfo",
@@ -9073,18 +9061,6 @@
       "answer": "7a569698ad2d"
     },
     {
-      "key": "nav:tsc/#6280/main.vue:33:18:typeDefinition",
-      "file": "tsc/#6280/main.vue",
-      "line": 33,
-      "offset": 18,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
-    },
-    {
       "key": "nav:tsc/#6307/main.vue:2:10:quickinfo",
       "file": "tsc/#6307/main.vue",
       "line": 2,
@@ -9797,18 +9773,6 @@
         "function"
       ],
       "answer": "68db16035714"
-    },
-    {
-      "key": "nav:tsc/closure-param-defaults/main.vue:32:19:typeDefinition",
-      "file": "tsc/closure-param-defaults/main.vue",
-      "line": 32,
-      "offset": 19,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
     },
     {
       "key": "nav:tsc/components/script-setup-default-props.vue:2:8:definitionAndBoundSpan",
@@ -11287,18 +11251,6 @@
       "answer": "6dd744d0e8a4"
     },
     {
-      "key": "nav:tsc/rfcs#836/main.vue:9:2:typeDefinition",
-      "file": "tsc/rfcs#836/main.vue",
-      "line": 9,
-      "offset": 2,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
-    },
-    {
       "key": "nav:tsc/script-and-define-options-name/main.vue:2:18:quickinfo",
       "file": "tsc/script-and-define-options-name/main.vue",
       "line": 2,
@@ -11902,18 +11854,6 @@
         "add"
       ],
       "answer": "6be33e046f4f"
-    },
-    {
-      "key": "nav:component-meta/reference-type-exposed/component-options-api-methods.vue:21:10:typeDefinition",
-      "file": "component-meta/reference-type-exposed/component-options-api-methods.vue",
-      "line": 21,
-      "offset": 10,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
     },
     {
       "key": "nav:component-meta/reference-type-model/component.vue:5:1:quickinfo",
@@ -14649,18 +14589,6 @@
       "answer": "4843d7d8992c"
     },
     {
-      "key": "nav:tsc/#6237/js.vue:18:15:typeDefinition",
-      "file": "tsc/#6237/js.vue",
-      "line": 18,
-      "offset": 15,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
-    },
-    {
       "key": "nav:tsc/#6237/js.vue:19:44:definitionAndBoundSpan",
       "file": "tsc/#6237/js.vue",
       "line": 19,
@@ -14673,18 +14601,6 @@
         "tsc/#6237/js.vue|19|48"
       ],
       "answer": "bc2d6368407d"
-    },
-    {
-      "key": "nav:tsc/#6237/js.vue:20:11:typeDefinition",
-      "file": "tsc/#6237/js.vue",
-      "line": 20,
-      "offset": 11,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
     },
     {
       "key": "nav:tsc/#6237/readonly-union.vue:2:15:quickinfo",
@@ -17885,10 +17801,12 @@
       "offset": 22,
       "cmd": "typeDefinition",
       "detail": "loc-set-mismatch",
-      "locClass": "missing",
+      "locClass": "mixed",
       "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
+      "facts": [
+        "component-meta/reference-type-props/component-block-default.vue|14|2"
+      ],
+      "answer": "7d00d4b41fc0"
     },
     {
       "key": "nav:component-meta/reference-type-props/component-block-default.vue:18:1:quickinfo",
@@ -17925,10 +17843,12 @@
       "offset": 2,
       "cmd": "typeDefinition",
       "detail": "loc-set-mismatch",
-      "locClass": "missing",
+      "locClass": "mixed",
       "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
+      "facts": [
+        "component-meta/reference-type-props/component-block-default.vue|19|2"
+      ],
+      "answer": "d8b813bfc684"
     },
     {
       "key": "nav:component-meta/reference-type-props/component-js.vue:2:10:quickinfo",
@@ -20633,18 +20553,6 @@
       "answer": "4843d7d8992c"
     },
     {
-      "key": "nav:tsc/#6237/main.vue:18:15:typeDefinition",
-      "file": "tsc/#6237/main.vue",
-      "line": 18,
-      "offset": 15,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
-    },
-    {
       "key": "nav:tsc/#6237/main.vue:19:44:definitionAndBoundSpan",
       "file": "tsc/#6237/main.vue",
       "line": 19,
@@ -20657,18 +20565,6 @@
         "tsc/#6237/main.vue|19|48"
       ],
       "answer": "c9b7fa78f37f"
-    },
-    {
-      "key": "nav:tsc/#6237/main.vue:20:11:typeDefinition",
-      "file": "tsc/#6237/main.vue",
-      "line": 20,
-      "offset": 11,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "missing",
-      "seqClass": "ALWAYS",
-      "facts": [],
-      "answer": "892f29227d00"
     },
     {
       "key": "nav:tsc/#6237/symbol.vue:2:1:definitionAndBoundSpan",
