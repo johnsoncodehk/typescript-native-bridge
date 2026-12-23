@@ -377,10 +377,6 @@ const stockIndexInfoDeclarationHandles = new WeakMap<object, NonNullable<TsgoSyn
  * hooks (checkerForBridgeObject). It rides on the project object because both
  * bundle copies share that object, not this module's state. */
 type TnbFacadeProject = TsgoSync.Project & { __tnbTypeChecker?: TypeChecker };
-/** The stock-shaped `exports` Map patchSymbolProto installs on bridge symbols. */
-function bridgeSymbolExports(symbol: TsgoSync.Symbol | undefined): Map<string, any> | undefined {
-    return (symbol as any)?.exports;
-}
 /** Previous LS snapshot per opened project — disposed on the next generation flip. */
 const _lastSnapshotByProject = new Map<string, TsgoSync.Snapshot>();
 /** The last language-server snapshot: the base of the next request while it is live, so unchanged files keep their decoded AST. */
@@ -9552,46 +9548,10 @@ export function createTsgoChecker(program: any): any {
                 return undefined;
             }
         }
-        // Nameless module default-export declarations — `export default …`
-        // ExportAssignment (host binder symbol re-anchored by
-        // resolveHostExportDefaultSymbol) and anonymous `export default
-        // class/function` declarations. There is no name node to anchor on and
-        // the checker returns no symbol for the statement/declaration node
-        // itself — recover the tsgo member through the module symbol's exports
-        // table instead (the host binder names these symbols "default" /
-        // "export=", matching the exports-table key).
-        const isNamelessDefaultExport = decl.kind === SyntaxKind.ExportAssignment
-            || (!decl.name && !!(decl.modifiers?.some?.((m: any) => m.kind === SyntaxKind.DefaultKeyword)));
-        if (isNamelessDefaultExport) {
-            const tsgoSf = getTsgoSourceFile(sf.fileName);
-            if (!tsgoSf || tsgoSf.kind !== SyntaxKind.SourceFile) return undefined;
-            try {
-                const memberName = decl.kind === SyntaxKind.ExportAssignment && decl.isExportEquals ? "export=" : "default";
-                // Ambient-module export assignments (`declare module '*.foo' {
-                // export default … }`) live in the ambient module's exports
-                // table, not the file's — resolve the enclosing module
-                // declaration first (issue #27).
-                for (let p = decl.parent; p; p = p.parent) {
-                    if (p.kind !== SyntaxKind.ModuleDeclaration) continue;
-                    const modName = p.name;
-                    if (modName?.kind !== SyntaxKind.StringLiteral) break;
-                    const modStart = modName.getStart(sf);
-                    const tsgoModName = findTsgoNodeAtPosition(sf.fileName, modStart, modName.kind, modName.getEnd(sf));
-                    const ambientSym = tsgoModName && project.checker.getSymbolAtLocation(tsgoModName);
-                    return bridgeSymbolExports(ambientSym || undefined)?.get(memberName);
-                }
-                const moduleSym = project.checker.getSymbolAtLocation(tsgoSf);
-                return bridgeSymbolExports(moduleSym)?.get(memberName);
-            } catch {
-                return undefined;
-            }
-        }
         // Anchor on the declaration's name node when present — identifiers sit
         // at identical offsets in the tsgo AST (host text is the overlay
         // source of truth for tsgo).
-        const node = decl.kind !== SyntaxKind.SourceFile && decl.name && typeof decl.name.getStart === "function"
-            ? decl.name
-            : decl;
+        const node = decl.name && typeof decl.name.getStart === "function" ? decl.name : decl;
         let start: number | undefined;
         let end: number | undefined;
         try {
@@ -9612,7 +9572,9 @@ export function createTsgoChecker(program: any): any {
             if (hostText != null && remoteText != null && String(hostText) !== String(remoteText)) return undefined;
         }
         try {
-            return project.checker.getSymbolAtLocation(tsgoNode) ?? undefined;
+            // A declaration without a name (a function or class expression, a type
+            // literal, `export default …`) has no symbol "at" its node.
+            return (node === decl ? project.checker.getSymbolOfDeclaration(tsgoNode) : project.checker.getSymbolAtLocation(tsgoNode)) ?? undefined;
         } catch {
             return undefined;
         }

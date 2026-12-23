@@ -13,6 +13,11 @@
  * declaration-less shape (flags 0 → stock fallthrough) and the honest "unknown"
  * sentinel otherwise.
  *
+ * A symbol whose declaration has no name (a function or class expression, an
+ * arrow function, `export default function`) does have a tsgo counterpart and
+ * gets its type: with the error type, "go to type definition" on `class` or
+ * `function` found nothing.
+ *
  * Usage: node tools/triage-type-of-symbol-hostonly.mjs [path/to/typescript.js]
  */
 import { createRequire } from 'node:module';
@@ -33,7 +38,11 @@ function write(relativePath, content) {
 }
 
 write('tsconfig.json', JSON.stringify({ compilerOptions: { strict: true }, include: ['main.ts'] }));
-const mainFile = write('main.ts', 'export const value = 1;\n');
+const mainText = `export const value = 1;
+export const nameless = [function () { return 1; }, class { field = 1; }, (x: string) => x];
+export default function () { return ""; }
+`;
+const mainFile = write('main.ts', mainText);
 
 const logger = {
     hasLevel: () => false,
@@ -79,7 +88,7 @@ function isTypeLike(value) {
 }
 
 try {
-    service.openClientFile(mainFile, 'export const value = 1;\n', ts.ScriptKind.TS);
+    service.openClientFile(mainFile, mainText, ts.ScriptKind.TS);
     const [project] = [...service.configuredProjects.values()];
     const languageService = project.getLanguageService();
     const program = languageService.getProgram();
@@ -96,6 +105,14 @@ try {
     }
     if (!isTypeLike(realType)) {
         throw new Error(`getTypeOfSymbol returned non-Type for a real symbol: ${typeof realType}`);
+    }
+
+    // Stock's answers.
+    const nameless = [...sf.statements[1].declarationList.declarations[0].initializer.elements, sf.statements[2]]
+        .map(node => checker.typeToString(checker.getTypeOfSymbol(node.symbol)));
+    const expected = ['() => number', 'typeof (Anonymous class)', '(x: string) => string', '() => string'];
+    if (nameless.join('\n') !== expected.join('\n')) {
+        throw new Error(`types of symbols without a name: ${JSON.stringify(nameless)}, expected ${JSON.stringify(expected)}`);
     }
 
     // Host-only symbol: no declarations / valueDeclaration to map to a tsgo
