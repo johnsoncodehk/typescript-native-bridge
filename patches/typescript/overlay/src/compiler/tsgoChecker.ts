@@ -2449,6 +2449,14 @@ function patchSignatureProto(s: any): void {
         if (t) fixupType(t);
         return t;
     });
+    // getTypeParameters — stock answers undefined for a signature that is not
+    // generic, the client an empty list.
+    const typeParameters = Object.getOwnPropertyDescriptor(proto, "getTypeParameters")!.get!;
+    const noTypeParameters = () => undefined;
+    Object.defineProperty(proto, "getTypeParameters", {
+        configurable: true,
+        get(this: any) { return this.typeParameterHandles.length ? typeParameters.call(this) : noTypeParameters; },
+    });
     // getDeclaration — tsgo stores it as `this.declaration` (a NodeHandle).
     if (!proto.getDeclaration) {
         proto.getDeclaration = function () { return this.declaration; };
@@ -9412,6 +9420,8 @@ export function createTsgoChecker(program: any): any {
         return result;
     }
 
+    const isBelowSourceFile = (node: any): boolean => node.kind !== SyntaxKind.SourceFile;
+
     /**
      * Map a host AST node to its tsgo mirror. Stock TypeChecker entry points
      * (getTypeAtLocation / getSignatureFromDeclaration) call getParseTreeNode
@@ -9423,7 +9433,9 @@ export function createTsgoChecker(program: any): any {
         if (!node) return undefined;
         const parseNode = getParseTreeNode(node, nodeTest as any);
         const target = parseNode ?? (!nodeTest ? node : undefined);
-        if (!target) return undefined;
+        // getParseTreeNode answers a parse tree node untested. Stock goes on and
+        // throws; tsgo panics on a kind that it does not expect, which ends the process.
+        if (!target || nodeTest && !nodeTest(target)) return undefined;
         const sf = target.getSourceFile?.();
         if (!sf?.fileName) return undefined;
         // Synthesized nodes that never linked an original have no source span.
@@ -9438,7 +9450,9 @@ export function createTsgoChecker(program: any): any {
             return undefined;
         }
         if (typeof start !== "number" || typeof end !== "number" || start < 0) return undefined;
-        return findTsgoNodeAtPosition(sf.fileName, start, target.kind, end);
+        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, target.kind, end);
+        // The two parsers differ in JSDoc: the node found may be of another kind.
+        return tsgoNode && nodeTest && !nodeTest(tsgoNode) ? undefined : tsgoNode;
     }
 
     /**
@@ -10554,9 +10568,7 @@ export function createTsgoChecker(program: any): any {
         },
         getResolvedSignature(node: any): any {
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
+            const tsgoNode = resolveHostNodeToTsgo(node, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             return project.checker.getResolvedSignature(tsgoNode);
         },
@@ -10566,11 +10578,9 @@ export function createTsgoChecker(program: any): any {
         // the resolved signature.
         getResolvedSignatureForSignatureHelp(node: any, candidatesOutArray?: any[], argumentCount?: number): any {
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
+            const tsgoNode = resolveHostNodeToTsgo(node, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
-            const { resolved, candidates } = project.checker.getResolvedSignatureForSignatureHelp(tsgoNode, argumentCount);
+            const { resolved, candidates } = project.checker.getResolvedSignatureForSignatureHelp(tsgoNode, argumentCount ?? node.arguments?.length ?? 0);
             if (candidatesOutArray) {
                 candidatesOutArray.length = 0;
                 for (const c of candidates) candidatesOutArray.push(c);
@@ -10590,9 +10600,7 @@ export function createTsgoChecker(program: any): any {
         getContextualTypeForObjectLiteralElement(element: any, _contextFlags?: number): any {
             if (!element) return undefined;
             ensureProject();
-            const sf = element.getSourceFile?.();
-            if (!sf) return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, element.getStart(sf), element.kind, element.getEnd(sf));
+            const tsgoNode = resolveHostNodeToTsgo(element, n => ts.isObjectLiteralElement(n) && !ts.isJsxSpreadAttribute(n));
             if (!tsgoNode) return undefined;
             // LS callers omit flags; Go defaults to ContextFlagsNone.
             const t = project.checker.getContextualTypeForObjectLiteralElement(tsgoNode, 0);
@@ -10640,17 +10648,8 @@ export function createTsgoChecker(program: any): any {
         // tsgo RemoteNode — bare getConstantValue RPC dies in getNodeId.
         getConstantValue(node: any): string | number | undefined {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isEnumMember(n) || ts.isExpression(n));
             if (!tsgoNode || tsgoNode.kind !== node.kind) return undefined;
             try {
                 return project.checker.getConstantValue(tsgoNode);
@@ -10671,6 +10670,8 @@ export function createTsgoChecker(program: any): any {
         getTypeFromTypeNode(typeNode: any): any {
             // Host type nodes (e.g. async return annotations) must be mapped to
             // RemoteNode before the RPC — getNodeId requires a tsgo node.
+            // No type node is the file or its end, and tsgo looks for the statement around it.
+            if (typeNode?.kind === SyntaxKind.SourceFile || typeNode?.kind === SyntaxKind.EndOfFileToken) return errorOrAny();
             ensureProject();
             let node = typeNode;
             if (typeNode && typeof typeNode.getStart === "function") {
@@ -10737,7 +10738,7 @@ export function createTsgoChecker(program: any): any {
             const decoded = project.checker.typeToTypeNode(type, tsgoLocation, flags);
             if (!decoded) return undefined;
             const typeNode = toFactoryNode(decoded);
-            attachTypeReferenceSymbols(project.checker, type, typeNode);
+            attachTypeReferenceSymbols(adapter, type, typeNode);
             // MultilineObjectLiterals gate of stock NodeBuilder.
             applyWriteTypeEmitFlagsForFormat(typeNode, flags);
             return typeNode;
@@ -11284,10 +11285,12 @@ export function createTsgoChecker(program: any): any {
         },
         getTypeArguments(type: any): readonly any[] {
             ensureProject();
-            if (!type) return [];
+            // Stock answers any type, with none for one that is no reference.
+            // TypeScript 7's request takes references only.
+            if (!type || !(ts.getObjectFlags(type) & ts.ObjectFlags.Reference)) return [];
             const args = project.checker.getTypeArguments(type);
-            if (args) fixupType(args);
-            return args ?? [];
+            fixupType(args);
+            return args;
         },
         getWidenedType(type: any): any {
             ensureProject();
@@ -11407,17 +11410,8 @@ export function createTsgoChecker(program: any): any {
         // Go export takes the parameter node only; enclosing is unused on the RPC.
         requiresAddingImplicitUndefined(node: any, _enclosing?: any): boolean {
             if (!node) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isParameter(n) || ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isJSDocPropertyLikeTag(n));
             if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
             return !!project.checker.requiresAddingImplicitUndefined(tsgoNode);
         },
@@ -11454,17 +11448,8 @@ export function createTsgoChecker(program: any): any {
         },
         getPropertySymbolOfDestructuringAssignment(location: any): any {
             if (!location) return undefined;
-            const sf = location.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = location.getStart(sf);
-                end = location.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(location, ts.isIdentifier);
             if (!tsgoNode) return undefined;
             try {
                 return refineNavSymbol(project.checker.getPropertySymbolOfDestructuringAssignment(tsgoNode));
@@ -11530,16 +11515,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             // Stock accepts MemberName | string; Go takes *ast.Node. LS always passes a node.
             if (typeof name === "string") return undefined;
-            const sf = name.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = name.getStart(sf);
-                end = name.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, name.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
             try {
                 return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentProperty(tsgoNode, containingType));
@@ -11566,16 +11542,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcMod = resolveRpcSymbol(targetModule) ?? (isTsgoBridgeSymbol(targetModule) ? targetModule : undefined);
             if (!rpcMod) return undefined;
-            const sf = name.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = name.getStart(sf);
-                end = name.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, name.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
             try {
                 return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentModule(tsgoNode, rpcMod));
@@ -11945,17 +11912,7 @@ export function createTsgoChecker(program: any): any {
             // cannot be mapped via findTsgoNodeAtPosition — extract modifier flags in JS.
             if (!node || !memberSymbol) return 0;
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return 0;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            }
-            catch { return 0; }
-            if (typeof start !== "number") return 0;
-            const tsgoClass = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoClass = resolveHostNodeToTsgo(node, ts.isClassLike);
             if (!tsgoClass) return 0;
             const rpcSym = resolveRpcSymbol(memberSymbol)
                 ?? (isTsgoBridgeSymbol(memberSymbol) ? memberSymbol : undefined);
@@ -12175,9 +12132,7 @@ export function createTsgoChecker(program: any): any {
         getExportSpecifierLocalTargetSymbol(node: any): any {
             if (!node) return undefined;
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
+            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isExportSpecifier(n) || ts.isIdentifier(n));
             if (!tsgoNode) return undefined;
             try {
                 return refineNavSymbol(project.checker.getExportSpecifierLocalTargetSymbol(tsgoNode));
@@ -12430,36 +12385,24 @@ export function createTsgoChecker(program: any): any {
         // Call-argument contextual type (object-literal member completions).
         getContextualTypeForArgumentAtIndex(callTarget: any, argIndex: number): any {
             if (!callTarget) return undefined;
-            const sf = callTarget.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = callTarget.getStart(sf);
-                end = callTarget.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, callTarget.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(callTarget, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             const t = project.checker.getContextualTypeForArgumentAtIndex(tsgoNode, argIndex);
             if (t) fixupType(t);
             return t;
         },
         // JSX attribute value contextual type. Go has no contextFlags; LS omits flags.
+        // "Extract constant" asks this about the selected expression.
+        isContextSensitive(node: any): boolean {
+            ensureProject();
+            const tsgoNode = resolveHostNodeToTsgo(node);
+            return !!tsgoNode && project.checker.isContextSensitive(tsgoNode);
+        },
         getContextualTypeForJsxAttribute(attribute: any, _contextFlags?: number): any {
             if (!attribute) return undefined;
-            const sf = attribute.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = attribute.getStart(sf);
-                end = attribute.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, attribute.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(attribute, isBelowSourceFile);
             if (!tsgoNode) return undefined;
             const t = project.checker.getContextualTypeForJsxAttribute(tsgoNode);
             if (t) fixupType(t);
@@ -12468,7 +12411,7 @@ export function createTsgoChecker(program: any): any {
         // Property-access validity by name (distinct from isValidPropertyAccessForCompletions),
         // one round trip per list like filterValidPropertyAccessesForCompletions.
         filterValidPropertyAccesses(node: any, symbols: readonly any[]): any[] {
-            if (!node) return [];
+            if (!node || !(ts.isPropertyAccessExpression(node) || ts.isQualifiedName(node) || ts.isImportTypeNode(node))) return [];
             const tsgoNode = tsgoPropertyAccessNode(node);
             if (!tsgoNode) return [...symbols];
             let valid: boolean[];
@@ -12483,24 +12426,9 @@ export function createTsgoChecker(program: any): any {
         // String-literal argument completions — candidate signatures.
         getCandidateSignaturesForStringLiteralCompletions(call: any, editingArgument: any): readonly any[] {
             if (!call || !editingArgument) return [];
-            const sf = call.getSourceFile?.();
-            if (!sf?.fileName) return [];
-            let callStart: number | undefined;
-            let callEnd: number | undefined;
-            let argStart: number | undefined;
-            let argEnd: number | undefined;
-            try {
-                callStart = call.getStart(sf);
-                callEnd = call.getEnd(sf);
-                const argSf = editingArgument.getSourceFile?.() ?? sf;
-                argStart = editingArgument.getStart(argSf);
-                argEnd = editingArgument.getEnd(argSf);
-            } catch { return []; }
-            if (typeof callStart !== "number" || typeof argStart !== "number") return [];
             ensureProject();
-            const tsgoCall = findTsgoNodeAtPosition(sf.fileName, callStart, call.kind, callEnd);
-            const argSf = editingArgument.getSourceFile?.() ?? sf;
-            const tsgoArg = findTsgoNodeAtPosition(argSf.fileName, argStart, editingArgument.kind, argEnd);
+            const tsgoCall = resolveHostNodeToTsgo(call, ts.isCallLikeExpression);
+            const tsgoArg = resolveHostNodeToTsgo(editingArgument);
             if (!tsgoCall || !tsgoArg) return [];
             return project.checker.getCandidateSignaturesForStringLiteralCompletions(tsgoCall, tsgoArg) ?? [];
         },
@@ -12526,17 +12454,8 @@ export function createTsgoChecker(program: any): any {
         // Completions (`this.` member lists, #8811): type of `this` at a node.
         tryGetThisTypeAt(node: any, includeGlobalThis: boolean = true, container?: any): any {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoNode = resolveHostNodeToTsgo(node, isBelowSourceFile);
             if (!tsgoNode) return undefined;
             let tsgoContainer: any;
             if (container) {
@@ -12838,7 +12757,7 @@ const _tnbCheckerCoverage = {
     getContextualTypeForObjectLiteralElement: "adapter",
     getContextualTypeForArgumentAtIndex: "adapter",
     getContextualTypeForJsxAttribute: "adapter",
-    isContextSensitive: "tsgo",
+    isContextSensitive: "adapter",
     getTypeOfPropertyOfContextualType: "adapter",
     getResolvedSignature: "adapter",
     getResolvedSignatureForSignatureHelp: "adapter",

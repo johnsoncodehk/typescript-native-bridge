@@ -1242,6 +1242,7 @@ function runSide(side, dir) {
 			rec('getConstructSignatures', at, tb ? tryQ(() => tb.getConstructSignatures().map(canonSig)) : null);
 			rec('getBaseConstraintOfType', at, tb ? canonType(tryQ(() => checker.getBaseConstraintOfType(tb))) : null);
 			rec('Type.getConstraint', at, tb ? canonType(tryQ(() => tb.getConstraint?.())) : null);
+			rec('getTypeArguments', at, tb ? tryQ(() => checker.getTypeArguments(tb).map(canonType)) : null);
 			// The three closures share the node label; suffix the field recs
 			// with their source ([t]/[t1]/[t2]) so a closure that converges
 			// (e.g. the declared-type closure on the Abs error node) doesn't
@@ -1557,6 +1558,7 @@ const COVERAGE = new Map([
 	['getAugmentedPropertiesOfType', 'battery'], // Type.getApparentProperties
 	['getSignaturesOfType', 'battery'], // Type.getCallSignatures/getConstructSignatures
 	['getBaseConstraintOfType', 'battery'], // + Type.getConstraint
+	['getTypeArguments', 'battery'], // of every type: stock answers none for one that is no reference
 	['typeToString', 'battery'],
 	['getReturnTypeOfSignature', 'battery'], // canonSig
 	['getParametersOfSignature', 'battery'], // canonSig
@@ -1596,7 +1598,6 @@ const COVERAGE = new Map([
 	['getContextualTypeForArgumentAtIndex', 'exempt: contextual typing — sim-nav/volar path'],
 	['getBaseTypeOfLiteralType', 'exempt: services helper — sim-nav/volar path'],
 	['getNonNullableType', 'exempt: services helper — sim-nav/volar path'],
-	['getTypeArguments', 'exempt: services helper — sim-nav/volar path'],
 	['getBaseTypes', 'exempt: services helper — sim-nav/volar path'],
 	['getSymbolOfType', 'exempt: Type.symbol backfill — sim-nav/volar path'],
 	['getTypesOfType', 'exempt: services helper — sim-nav/volar path'],
@@ -1657,6 +1658,7 @@ const COVERAGE = new Map([
 	['getContextualTypeForJsxAttribute', 'exempt: JSX path — framework-checks'],
 	['getTypeArgumentConstraint', 'exempt: services helper'],
 	['getTypeOfAssignmentPattern', 'exempt: services helper'],
+	['isContextSensitive', 'exempt: extract constant — triage-node-builder-text'],
 	['isDeclarationVisible', 'exempt: services helper'],
 	['isImplementationOfOverload', 'exempt: services helper'],
 	['isOptionalParameter', 'exempt: services helper'],
