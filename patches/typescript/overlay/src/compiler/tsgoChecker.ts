@@ -10775,7 +10775,7 @@ export function createTsgoChecker(program: any): any {
             const decoded = project.checker.typeToTypeNode(type, tsgoLocation, flags);
             if (!decoded) return undefined;
             const typeNode = toFactoryNode(decoded);
-            attachTypeReferenceSymbols(project.checker, type, typeNode);
+            attachTypeReferenceSymbols(adapter, type, typeNode);
             // MultilineObjectLiterals gate of stock NodeBuilder.
             applyWriteTypeEmitFlagsForFormat(typeNode, flags);
             return typeNode;
@@ -11322,10 +11322,12 @@ export function createTsgoChecker(program: any): any {
         },
         getTypeArguments(type: any): readonly any[] {
             ensureProject();
-            if (!type) return [];
+            // Stock answers any type, with none for one that is no reference.
+            // TypeScript 7's request takes references only.
+            if (!type || !(ts.getObjectFlags(type) & ts.ObjectFlags.Reference)) return [];
             const args = project.checker.getTypeArguments(type);
-            if (args) fixupType(args);
-            return args ?? [];
+            fixupType(args);
+            return args;
         },
         getWidenedType(type: any): any {
             ensureProject();

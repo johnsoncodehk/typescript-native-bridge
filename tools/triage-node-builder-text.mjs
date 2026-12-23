@@ -38,6 +38,7 @@ declare let conditional: <T>(x: T) => T extends string ? "a" : ("b" | "c")[];
 declare let inferred: <T>(x: T) => T extends (infer U extends string)[] ? U : never;
 declare let template: \`a\${string}b\${number}\`;
 declare let indexed: <T extends { a: 1 }>(x: T) => T["a"];
+declare let casing: Uppercase<string>;
 declare let keys: <T>(x: T) => (keyof T)[];
 declare let mapped: <T>(x: T) => { readonly [K in keyof T]?: T[K] };
 declare let intersection: ({ a: 1 } | { b: 2 }) & { c: "3" };
