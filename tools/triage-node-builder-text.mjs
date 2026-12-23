@@ -56,6 +56,7 @@ export const exported = { kind: "a" as const, list: ["y", "z"] as readonly ("y" 
 function returned(b: boolean) { return b ? { kind: "a" as const, all: [() => "x" as const] } : undefined; }
 const receiver: Shape = null!;
 receiver.missing("a" as const, [] as ("y" | "z")[]);
+export function extracted(b: boolean): (n: number) => "x" { return ((cb: (n: number) => "x", _: boolean) => cb)(n => "x", b && !b); }
 `;
 
 if (process.argv[2] === '--child') {
@@ -119,7 +120,7 @@ if (process.argv[2] === '--child') {
 	record('entity name', checker.symbolToEntityName(C, S.Type, undefined, flags));
 	record('expression', checker.symbolToExpression(C, S.Value, undefined, flags));
 
-	// The edits of every quick fix and of the return type refactoring.
+	// The edits of every quick fix and of the return type and constant refactorings.
 	const format = ts.getDefaultFormatCodeSettings('\n');
 	const edits = changes => changes.flatMap(c => c.textChanges.map(t => `${t.span.start}+${t.span.length} ${t.newText}`));
 	for (const d of [...service.getSemanticDiagnostics(files[1]), ...service.getSuggestionDiagnostics(files[1])]) {
@@ -130,6 +131,11 @@ if (process.argv[2] === '--child') {
 	const at = fixes.text.indexOf('returned');
 	const refactor = service.getEditsForRefactor(files[1], format, at, 'Infer function return type', 'Infer function return type', {});
 	result['refactor return type'] = edits(refactor?.edits ?? []);
+	for (const text of ['b && !b', 'n => "x"']) {
+		const pos = fixes.text.lastIndexOf(text);
+		const constant = service.getEditsForRefactor(files[1], format, { pos, end: pos + text.length }, 'Extract Symbol', 'constant_scope_0', {});
+		result[`extract constant ${text}`] = edits(constant?.edits ?? []);
+	}
 	console.log(JSON.stringify(result));
 	process.exit(0);
 }

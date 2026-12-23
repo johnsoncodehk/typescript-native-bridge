@@ -2453,6 +2453,14 @@ function patchSignatureProto(s: any): void {
         if (t) fixupType(t);
         return t;
     });
+    // getTypeParameters — stock answers undefined for a signature that is not
+    // generic, the client an empty list.
+    const typeParameters = Object.getOwnPropertyDescriptor(proto, "getTypeParameters")!.get!;
+    const noTypeParameters = () => undefined;
+    Object.defineProperty(proto, "getTypeParameters", {
+        configurable: true,
+        get(this: any) { return this.typeParameterHandles.length ? typeParameters.call(this) : noTypeParameters; },
+    });
     // getDeclaration — tsgo stores it as `this.declaration` (a NodeHandle).
     if (!proto.getDeclaration) {
         proto.getDeclaration = function () { return this.declaration; };
@@ -12485,6 +12493,12 @@ export function createTsgoChecker(program: any): any {
             return t;
         },
         // JSX attribute value contextual type. Go has no contextFlags; LS omits flags.
+        // "Extract constant" asks this about the selected expression.
+        isContextSensitive(node: any): boolean {
+            ensureProject();
+            const tsgoNode = resolveHostNodeToTsgo(node);
+            return !!tsgoNode && project.checker.isContextSensitive(tsgoNode);
+        },
         getContextualTypeForJsxAttribute(attribute: any, _contextFlags?: number): any {
             if (!attribute) return undefined;
             const sf = attribute.getSourceFile?.();
@@ -12876,7 +12890,7 @@ const _tnbCheckerCoverage = {
     getContextualTypeForObjectLiteralElement: "adapter",
     getContextualTypeForArgumentAtIndex: "adapter",
     getContextualTypeForJsxAttribute: "adapter",
-    isContextSensitive: "tsgo",
+    isContextSensitive: "adapter",
     getTypeOfPropertyOfContextualType: "adapter",
     getResolvedSignature: "adapter",
     getResolvedSignatureForSignatureHelp: "adapter",
