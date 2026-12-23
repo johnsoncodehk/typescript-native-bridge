@@ -16,7 +16,7 @@ permissions:
 
 env:
   VOLAR_SHA: 0e7db2293b0d4479332940f0b0458fc4035afdce # vuejs/language-tools@master
-  BASELINE: test/baselines/nav-results-df5598f-t2.json
+  BASELINE: test/baselines/nav-results-78b897c-t2.json
 
 jobs:
   build:
