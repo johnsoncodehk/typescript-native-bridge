@@ -1654,6 +1654,7 @@ const COVERAGE = new Map([
 	['getContextualTypeForJsxAttribute', 'exempt: JSX path — framework-checks'],
 	['getTypeArgumentConstraint', 'exempt: services helper'],
 	['getTypeOfAssignmentPattern', 'exempt: services helper'],
+	['isContextSensitive', 'exempt: extract constant — triage-node-builder-text'],
 	['isDeclarationVisible', 'exempt: services helper'],
 	['isImplementationOfOverload', 'exempt: services helper'],
 	['isOptionalParameter', 'exempt: services helper'],
