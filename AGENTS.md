@@ -37,7 +37,7 @@ TNB is a tsgo-backed TypeScript fork: upstream `microsoft/TypeScript` pinned twi
 - Witnesses: every `tools/triage-*.mjs` runs in ci.yml. `tools/ci-witness-groups.mjs` spreads them over its jobs; a new file needs no entry there. What a witness holds, the issue it came from and how to run it stand in the comment at the top of its file, and nowhere else: `grep -l '#85' tools/triage-*.mjs` finds the one of an issue. Before you change a part, read the headers of its family:
   - The checker API against stock: `checker-*`, `type-*`, `node-builder-text`, `remote-ast-shape`, `replaced-objects`, `rpcsym-*`, `symbol-*`
   - The wire and the process: `arena-parity`, `napi-fuzz`, `bridge-thread-race`, `wrong-kind-nodes`, `electron-abi`
-  - Programs, builds, watch and what a host hands over: `program-*`, `build*`, `external-edits`, `extra-extension-*`, `first-read`, `ls-declaration-identity`, `prototype-refresh`
+  - Programs, builds, watch and what a host hands over: `program-*`, `build*`, `external-edits`, `extra-extension-*`, `first-read`, `ls-declaration-identity`, `module-format`, `prototype-refresh`
   - The editor's requests: `editor-requests` (one table: a new case is a row, not a file), `sweep-ls-throws` (all of them, at every name of two files), `sim-edit` and `sim-xfile` (sessions), `f2*`, `completion-*`, `refactor-edits`, `import-fixes`, `*-nav`, `*-details`
   - Frameworks: `framework-checks`, `vue-watch-overlay-text`, `build-second-project`, `nuxtui-exportstar`
   - Memory: `generation-retention`, `orphan-leak`, `idle-drain`
