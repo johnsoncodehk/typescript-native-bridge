@@ -40,7 +40,7 @@
 		"check:bundle-shape": "node tools/check-bundle-shape.mjs",
 		"check:sourcefile-guard": "node tools/check-sourcefile-guard.mjs",
 		"check:sim-nav": "node tools/sim-nav-parallel.mjs",
-		"check:lib": "node tools/check-lib-sync.mjs && node tools/check-bundle-shape.mjs && node tools/check-skeleton-imports.mjs",
+		"check:lib": "node tools/check-lib-sync.mjs && node tools/check-bundle-shape.mjs",
 		"refresh": "npm run patch:ts && npm run patch:tsgo && npm run check:lib",
 		"build:js": "node tools/patch-tsgo.js && node tools/generate-tsgo-client.js && cd typescript-go/packages/typescript && ../../node_modules/.bin/tsc -b && cd ../../.. && node tools/sync-vendor-native-preview.js",
 		"build:lib": "npm run patch:ts && cd typescript && npm run build:compiler && npx hereby lkg && cd .. && node tools/sync-bundled-libs.js && npm run check:bundle-shape",

@@ -36,7 +36,7 @@ const ldflags = [`-X main.bridgeVersion=${require(path.join(repoRoot, "package.j
 // SIGTERM. Go reads this setting when the library is loaded, from GODEBUG as the
 // process was started with it or from here; here it holds for every program that
 // loads the bridge. `npm run check:bridge-runtime` proves that Go honours it.
-// GODEBUG=asyncpreemptoff=0 turns the signal on again (tools/repro-hang.sh).
+// GODEBUG=asyncpreemptoff=0 turns the signal on again.
 ldflags.push("-X runtime.godebugDefault=asyncpreemptoff=1");
 // TNB_STRIP=1: drop debug symbols for shipped binaries (release matrix).
 if (process.env.TNB_STRIP === "1") ldflags.push("-s", "-w");
