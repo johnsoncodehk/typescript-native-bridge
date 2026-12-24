@@ -91,7 +91,6 @@ interface TnbProgramContext {
      * its frozen first-read disk view and re-reads, or forgets a deleted file
      * (issue #49). */
     pendingExternalChanges?: DiskFileChanges;
-    pendingReferencedProjects?: string[];
     /** Set for a direct createProgram (no language service): stock re-reads
      * disk for every such program, so its files are disk-stamped
      * (_diskStampByFile). A language service's program instead follows its
@@ -1171,7 +1170,6 @@ let _tnbDebugAnnounced = false;
 // is empty, so ensureProject reads from this instead.
 let _pendingOverlays: any[] | undefined;
 let _pendingExtraFileExtensions: any[] | undefined;
-let _pendingReferencedProjects: string[] | undefined;
 /** Last extraFileExtensions sent to tsgo — reused when syncing late host overlays. */
 let _lastExtraFileExtensions: any[] | undefined;
 /**
@@ -5878,6 +5876,50 @@ function normalizeExportMapWireNames(batch: any): any {
     return out ? { ...batch, modules: out } : batch;
 }
 
+/**
+ * The program's project references as stock's createProgram resolves them
+ * (parseProjectReferenceConfigFile), and the release of the command lines only
+ * the old program held. tsgo reads the referenced configs itself; these are for
+ * the callers of the program: isProgramUptoDate, the watch host's and tsserver's
+ * config watches, tsserver's search for the projects of a solution. Resolved
+ * while the program is created, a language service's host answers only then.
+ */
+function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined, oldProgram: Program | undefined) {
+    const byPath = new Map<Path, ts.ResolvedProjectReference | undefined>();
+    const toPath = (fileName: string) => canonicalSourceFilePath(resolveHostFileName(fileName, host)) as Path;
+    const resolve = (ref: ts.ProjectReference): ts.ResolvedProjectReference | undefined => {
+        const fileName = ts.resolveProjectReferencePath(ref);
+        const path = toPath(fileName);
+        if (byPath.has(path)) return byPath.get(path);
+        byPath.set(path, undefined);
+        const compilerHost = host ??= ts.createCompilerHost(options);
+        let commandLine: ts.ParsedCommandLine | undefined;
+        if (compilerHost.getParsedCommandLine) {
+            commandLine = compilerHost.getParsedCommandLine(fileName);
+        }
+        else {
+            const configFile = compilerHost.getSourceFile(fileName, ts.ScriptTarget.JSON) as ts.TsConfigSourceFile | undefined;
+            commandLine = configFile && ts.parseJsonSourceFileConfigFileContent(configFile, ts.parseConfigHostFromCompilerHostLike(compilerHost), ts.getDirectoryPath(resolveHostFileName(fileName, compilerHost)), /*existingOptions*/ undefined, fileName);
+        }
+        if (!commandLine) return undefined;
+        const sourceFile = ts.Debug.checkDefined(commandLine.options.configFile);
+        sourceFile.fileName = sourceFile.originalFileName = fileName;
+        sourceFile.path = sourceFile.resolvedPath = path;
+        const resolved: ts.ResolvedProjectReference = { commandLine, sourceFile };
+        byPath.set(path, resolved);
+        if (options.configFile !== sourceFile) resolved.references = commandLine.projectReferences?.map(resolve);
+        return resolved;
+    };
+    const resolved = projectReferences?.map(resolve);
+    if (oldProgram && host?.onReleaseParsedCommandLine) {
+        ts.forEachProjectReference(oldProgram.getProjectReferences(), oldProgram.getResolvedProjectReferences(), (oldResolvedRef, parent, index) => {
+            const fileName = ts.resolveProjectReferencePath((parent?.commandLine.projectReferences ?? oldProgram.getProjectReferences()!)[index]);
+            if (!byPath.has(toPath(fileName))) host!.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
+        });
+    }
+    return { resolved, byPath };
+}
+
 /** @internal */
 export function createTsgoProgram(
     rootNames: readonly string[],
@@ -5885,6 +5927,7 @@ export function createTsgoProgram(
     host: any,
     projectReferences?: readonly any[],
     configFileParsingDiagnostics?: readonly any[],
+    oldProgram?: Program,
 ): any {
     const _tp0 = rpcTraceEnabled ? Date.now() : 0;
     let configFilePath = options.configFilePath as string;
@@ -6059,17 +6102,7 @@ export function createTsgoProgram(
         options.allowArbitraryExtensions = true;
     }
 
-    // Collect referenced project paths for tsgo to open alongside the main
-    // project — tsgo needs all referenced tsconfigs to resolve imports
-    // across project boundaries (the full TS createProgram does this via
-    // projectReferences; the thin path uses tsgo's openProjects).
-    if (projectReferences && projectReferences.length > 0) {
-        programCtx.pendingReferencedProjects = projectReferences
-            .map((ref: any) => resolveTsconfigPath(ref.path as string, host))
-            .filter((p: string) => typeof p === "string" && p.length > 0);
-    } else {
-        programCtx.pendingReferencedProjects = undefined;
-    }
+    const references = resolveProjectReferences(projectReferences, options, host, oldProgram);
 
     // Eagerly create the tsgo project (shared bridge client, kind remap, etc.)
     // by calling createTsgoChecker which sets up ensureProject + overlays.
@@ -6922,7 +6955,7 @@ export function createTsgoProgram(
         // memo dies with its snapshot generation (#41); with references the
         // per-file RPC stays (a redirected file answers its referenced
         // project's options).
-        if (projectReferences?.length || options.projectReferences?.length) {
+        if (projectReferences?.length) {
             try { return goProgram()?.getCompilerOptionsForFile?.(id) ?? options; } catch { return options; }
         }
         try {
@@ -7762,15 +7795,8 @@ export function createTsgoProgram(
         getNearestAncestorDirectoryWithPackageJson: (fileName: string, rootDir?: string) =>
             host?.getNearestAncestorDirectoryWithPackageJson?.(fileName, rootDir),
         trace: (s: string) => { host?.trace?.(s); },
-        getProjectReferences: () => options.projectReferences,
-        // Vestigial: project references are resolved by the tsgo session /
-        // build orchestrator; the JS program never holds stock
-        // ResolvedProjectReference objects. The one JS consumer that needed
-        // them (AutoImportProviderProject) synthesizes its own from
-        // hostProject.getParsedCommandLine, and Go's include-reason model has
-        // no redirect kinds, so --explainFiles never reaches the
-        // getResolvedProjectReferences branch of fileIncludeReasonToDiagnostics.
-        getResolvedProjectReferences: () => undefined,
+        getProjectReferences: () => projectReferences,
+        getResolvedProjectReferences: () => references.resolved,
         // Vestigial: thin file sets carry no redirects (see redirectTargetsMap
         // above) — undefined/false are the truthful answers, and the LS
         // redirect probes (documentHighlights, sourcemaps) behave as stock
@@ -7883,10 +7909,8 @@ export function createTsgoProgram(
             if (!programContainsFile(candidate)) return undefined;
             return getOrCreateSourceFile(candidate);
         },
-        // Vestigial: no JS-side ResolvedProjectReference objects exist (see
-        // getResolvedProjectReferences), so there is nothing to iterate.
-        forEachResolvedProjectReference: () => undefined,
-        getResolvedProjectReferenceByPath: () => undefined,
+        forEachResolvedProjectReference: (cb: (ref: ts.ResolvedProjectReference) => unknown) => ts.forEachResolvedProjectReference(references.resolved, cb),
+        getResolvedProjectReferenceByPath: (path: Path) => references.byPath.get(path),
         // Stock container (config/file-processing diagnostics + common source
         // directory + builder reuseStateFromOldProgram). tsgo owns semantic
         // diagnostics, but builder consumers need a working container for
@@ -8721,7 +8745,6 @@ export function createTsgoChecker(program: any): any {
             ...(closeFiles.length ? { closeFiles } : {}),
             prefetchDiagnostics,
         });
-        if (programCtx) programCtx.pendingReferencedProjects = undefined;
         project = synced.project;
         releaseStaleBuildSnapshots(buildClose.staleSnapshots);
         // Program files outside the overlay collect (imports, not roots) are
@@ -12931,15 +12954,11 @@ const _tnbProgramCoverage = {
     useCaseSensitiveFileNames: "adapter",
     getCanonicalFileName: "adapter",
     getProjectReferences: "adapter",
-    // Vestigial: references are resolved by the tsgo session/build
-    // orchestrator; no JS-side ResolvedProjectReference objects exist (the
-    // AutoImportProvider synthesizes its own from the host project).
-    getResolvedProjectReferences: "stub",
+    getResolvedProjectReferences: "adapter",
     // Vestigial: no redirects in thin file sets (see redirectTargetsMap).
     getRedirectFromSourceFile: "stub",
-    // Vestigial: nothing to iterate while getResolvedProjectReferences is.
-    forEachResolvedProjectReference: "stub",
-    getResolvedProjectReferenceByPath: "stub",
+    forEachResolvedProjectReference: "adapter",
+    getResolvedProjectReferenceByPath: "adapter",
     getRedirectFromOutput: "stub",
     isSourceOfProjectReferenceRedirect: "stub",
     getCompilerOptionsForFile: "adapter",
