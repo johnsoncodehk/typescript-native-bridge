@@ -5735,12 +5735,15 @@ export function tsgoLsApiRequest<K extends LsFileMethod>(program: any, method: K
 
 /** @internal — Go-computed stock-shaped RenameInfo (issue #12 batch 2). */
 export function tsgoGetRenameInfo(program: any, fileName: string, position: number, preferences: any): any {
-    return tsgoLsApiRequest(program, "getRenameInfo", {
+    const info = tsgoLsApiRequest(program, "getRenameInfo", {
         file: fileName,
         position,
         ...(preferences?.allowRenameOfImportPath !== undefined ? { allowRenameOfImportPath: preferences.allowRenameOfImportPath } : {}),
         ...(preferences?.providePrefixAndSuffixTextForRename !== undefined ? { providePrefixAndSuffixTextForRename: preferences.providePrefixAndSuffixTextForRename } : {}),
     });
+    if (info.fileToRename === undefined) return info;
+    const fileToRename = wireFileNameToHost(info.fileToRename);
+    return { ...info, fileToRename, displayName: fileToRename };
 }
 
 /** @internal — Go-computed stock-shaped rename locations (issue #12 batch 2). */
@@ -5754,9 +5757,7 @@ export function tsgoGetEditsForRename(program: any, fileName: string, position: 
     });
     if (r == null) return undefined;
     return r.map((e: any) => ({
-        fileName: e.fileName,
-        textSpan: { start: e.start, length: e.length },
-        ...(e.contextStart !== undefined ? { contextSpan: { start: e.contextStart, length: e.contextLength } } : {}),
+        ...lsNavDocumentSpanToStock(e),
         ...(e.prefixText !== undefined ? { prefixText: e.prefixText } : {}),
         ...(e.suffixText !== undefined ? { suffixText: e.suffixText } : {}),
     }));
@@ -5769,7 +5770,7 @@ export function tsgoGetSignatureHelp(program: any, fileName: string, position: n
         file: fileName,
         position,
         ...(typeof kind === "string" ? { triggerReason: kind } : {}),
-    });
+    }) ?? undefined;
 }
 
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */

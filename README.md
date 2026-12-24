@@ -288,6 +288,7 @@ the two (not a TNB change; the check expects exactly this difference):
 |---|---|---|
 | `ts7-deprecated-default-export` — the auto-import completion of a `@deprecated` `export default <expression>` is marked deprecated (modifier `deprecated`, struck through in editors) and keeps the auto-import sort text `16` | No `deprecated` modifier, and sort text `z16`: listed last, not struck through | `tsc --lsp --stdio`: the completion item has `tags: [1]` (deprecated) and `sortText: "16"` |
 | `ts7-heritage-qualifier-type` — `getTypeAtLocation` on the namespace part of a heritage type (`A` in `implements A.B`, or in an interface's `extends A.B`) answers `any`, as in any other type reference | `typeof A` | the `typescript/sync` API: `checker.getTypeAtLocation` on the same node answers `any` |
+| `ts7-rename-package-path` — renaming at the path of a package (`'pkg'` in `import … from 'pkg'`) is refused with "You cannot rename elements that are defined in a 'node_modules' folder." | Refused with "You cannot rename a module via a global import.", or "You cannot rename this element." when `allowRenameOfImportPath` is not set | `tsc --lsp --stdio`: `textDocument/prepareRename` at the path answers with this message |
 
 Anything else that looks like a difference from stock 6.0.3 but isn't listed here is
 tsgo's own behavior, not TNB's. Found an actual TNB-only divergence? File an
