@@ -447,7 +447,7 @@ index da7c2f2889..82243fb299 100644
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..e1ed32c9eb 100644
+index 04ca4db0fd..c4860d42f6 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
 @@ -112,6 +112,7 @@ import {
@@ -458,7 +458,16 @@ index 04ca4db0fd..e1ed32c9eb 100644
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -1537,17 +1538,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -434,6 +435,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+     const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
+     const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
+     setGetSourceFileAsHashVersioned(compilerHost);
++    // tsgo emits what its build info says is pending, a forced build everything.
++    (compilerHost as CompilerHost & { tnbForceBuild?: boolean; }).tnbForceBuild = !!options.force;
+     compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
+     compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
+     compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
+@@ -1537,17 +1540,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
