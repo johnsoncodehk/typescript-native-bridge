@@ -1972,12 +1972,12 @@ func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *Ge
 		return nil, err
 	}
 
-	importingSourceFile, err := s.resolveOptionalSourceFile(program, params.File)
+	if params.File == nil {
+		return &ModuleSpecifiersBatchResponse{}, nil
+	}
+	importingSourceFile, host, err := params.importingFile(program)
 	if err != nil {
 		return nil, err
-	}
-	if importingSourceFile == nil {
-		return &ModuleSpecifiersBatchResponse{}, nil
 	}
 
 	var moduleSymbols []*ast.Symbol
@@ -2001,7 +2001,7 @@ func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *Ge
 	}
 
 	preferences := toModuleSpecifiersUserPreferences(params.Preferences)
-	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, moduleSymbols, preferences, sd, params.Project)
+	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, host, moduleSymbols, preferences, sd, params.Project)
 }
 
 func resolutionModeResponse(mode core.ResolutionMode) *ResolutionModeResponse {
