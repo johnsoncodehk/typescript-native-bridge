@@ -15,6 +15,10 @@
  *             package.json lists: an ambient `declare module "ambi"` in a
  *             project file (data.ambientModuleName) and a `paths` alias. The
  *             package.json filter judges the declaring file, not the specifier.
+ *   linked    packages that the project depends on and that are linked from the
+ *             workspace, built and as sources alone. Their files are outside of
+ *             node_modules, so the entry carries no flag (stock's does); the
+ *             import and the type come all the same.
  *   node10, no-exports  packages that say where their types are only in
  *             `exports`: with .d.mts and .d.ts apart (`dual`), and with a
  *             subpath alone (`subonly/one`). TypeScript 6 does not read
@@ -83,6 +87,23 @@ const phases = [
 		query: 'sharedName',
 		expected: [['@lib/thing', false], ['ambi', false]],
 	},
+	{
+		name: 'linked',
+		files: {
+			'package.json': JSON.stringify({ dependencies: { built: 'workspace:*', sources: 'workspace:*' } }),
+			'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['*.ts'] }),
+			'packages/built/package.json': JSON.stringify({ name: 'built', main: './index.js', types: './index.d.ts' }),
+			'packages/built/index.d.ts': 'export declare const zebra: number;\n',
+			'packages/sources/package.json': JSON.stringify({ name: 'sources', main: './index.js', types: './index.d.ts' }),
+			'packages/sources/index.ts': 'export const zebra: number = 1;\n',
+			'main.ts': 'zebra;\n',
+		},
+		links: { 'node_modules/built': 'packages/built', 'node_modules/sources': 'packages/sources' },
+		preferences: {},
+		query: 'zebra',
+		expected: [['built', false], ['sources', false]],
+		shown: 'const zebra: number',
+	},
 	// Ledger(ts7-autoimport-exports): stock offers `dual`, and nothing of `subonly`.
 	...Object.entries({
 		node10: { moduleResolution: 'node10', ignoreDeprecations: '6.0' },
@@ -118,12 +139,16 @@ const phases = [
 	},
 ];
 
-const runPhase = async ({ name, files, preferences, query, expected }) => {
+const runPhase = async ({ name, files, links = {}, preferences, query, expected, shown }) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), `tnb-packagejson-autoimport-${name}-`));
 	try {
 		for (const [file, text] of Object.entries(files)) {
 			fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
 			fs.writeFileSync(path.join(root, file), text);
+		}
+		for (const [link, target] of Object.entries(links)) {
+			fs.mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
+			fs.symlinkSync(path.join(root, target), path.join(root, link), 'junction');
 		}
 		const main = path.join(root, 'main.ts');
 		const offset = query.length + 1;
@@ -162,6 +187,8 @@ const runPhase = async ({ name, files, preferences, query, expected }) => {
 					.flatMap(change => change.textChanges ?? [])
 					.find(change => change.newText.includes(`from "${source}"`));
 				if (!edit) throw new Error(`${name} ${source}: completionEntryDetails returned no import edit`);
+				const type = details.body[0].displayParts.map(part => part.text).join('');
+				if (shown !== undefined && type !== shown) throw new Error(`${name} ${source}: shows ${JSON.stringify(type)}, want ${JSON.stringify(shown)}`);
 				results.push({ source, edit: edit.newText.trim() });
 			}
 			return results;

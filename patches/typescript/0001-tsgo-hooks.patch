@@ -465,6 +465,19 @@ index a43020c735..1d78eb7713 100644
      }
  
      let statistics: Statistic[];
+diff --git a/src/compiler/moduleSpecifiers.ts b/src/compiler/moduleSpecifiers.ts
+index 8860677e6c..8f3a51c50c 100644
+--- a/src/compiler/moduleSpecifiers.ts
++++ b/src/compiler/moduleSpecifiers.ts
+@@ -465,7 +465,7 @@ function computeModuleSpecifiers(
+         forEach(
+             host.getFileIncludeReasons().get(toPath(modulePath.path, host.getCurrentDirectory(), info.getCanonicalFileName)),
+             reason => {
+-                if (reason.kind !== FileIncludeKind.Import || reason.file !== importingSourceFile.path) return undefined;
++                if (reason.kind !== FileIncludeKind.Import || reason.file !== importingSourceFile.path || reason.index < 0) return undefined;
+                 // If the candidate import mode doesn't match the mode we're generating for, don't consider it
+                 // TODO: maybe useful to keep around as an alternative option for certain contexts where the mode is overridable
+                 const existingMode = host.getModeForResolutionAtIndex(importingSourceFile, reason.index);
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts
@@ -483,7 +496,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..efb9661074 100644
+index b44a155f01..544fee2c0c 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -502,7 +515,23 @@ index b44a155f01..efb9661074 100644
      toFileNameLowerCase,
      tokenToString,
      toPath as ts_toPath,
-@@ -1229,7 +1231,8 @@ export function isProgramUptoDate(
+@@ -1177,6 +1179,7 @@ export interface ReferenceFileLocation {
+     pos: number;
+     end: number;
+     packageId: PackageId | undefined;
++    text?: string;
+ }
+ 
+ /** @internal */
+@@ -1193,6 +1196,7 @@ export function isReferenceFileLocation(location: ReferenceFileLocation | Synthe
+ 
+ /** @internal */
+ export function getReferencedFileLocation(program: Program, ref: ReferencedFile): ReferenceFileLocation | SyntheticReferenceFileLocation {
++    if (ref.location) return ref.location;
+     const file = Debug.checkDefined(program.getSourceFileByPath(ref.file));
+     const { kind, index } = ref;
+     let pos: number | undefined, end: number | undefined, packageId: PackageId | undefined;
+@@ -1229,7 +1233,8 @@ export function isProgramUptoDate(
      program: Program | undefined,
      rootFileNames: string[],
      newOptions: CompilerOptions,
@@ -512,7 +541,7 @@ index b44a155f01..efb9661074 100644
      fileExists: (fileName: string) => boolean,
      hasInvalidatedResolutions: HasInvalidatedResolutions,
      hasInvalidatedLibResolutions: HasInvalidatedLibResolutions,
-@@ -1274,7 +1277,7 @@ export function isProgramUptoDate(
+@@ -1274,7 +1279,7 @@ export function isProgramUptoDate(
      }
  
      function sourceFileVersionUptoDate(sourceFile: SourceFile) {
@@ -521,7 +550,7 @@ index b44a155f01..efb9661074 100644
      }
  
      function projectReferenceUptoDate(oldRef: ProjectReference, newRef: ProjectReference, index: number) {
-@@ -1528,6 +1531,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
+@@ -1528,6 +1533,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
          }
      }
  
@@ -876,10 +905,37 @@ index 04ca4db0fd..5aacad0925 100644
  
  function watchPackageJsonFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
 diff --git a/src/compiler/types.ts b/src/compiler/types.ts
-index 4d8d22afb5..d06d706652 100644
+index 4d8d22afb5..6bc122242f 100644
 --- a/src/compiler/types.ts
 +++ b/src/compiler/types.ts
-@@ -5260,6 +5260,19 @@ export interface TypeChecker {
+@@ -14,7 +14,9 @@ import {
+     PackageJsonInfoCache,
+     Pattern,
+     ProgramDiagnostics,
++    ReferenceFileLocation,
+     SymlinkCache,
++    SyntheticReferenceFileLocation,
+     ThisContainer,
+ } from "./_namespaces/ts.js";
+ 
+@@ -4640,6 +4642,8 @@ export interface ReferencedFile {
+     kind: ReferencedFileKind;
+     file: Path;
+     index: number;
++    /** TNB: Go tells it with the reason, so that no SourceFile is made of each file that refers to another one. */
++    location?: ReferenceFileLocation | SyntheticReferenceFileLocation;
+ }
+ 
+ /** @internal */
+@@ -4916,6 +4920,7 @@ export interface Program extends ScriptReferenceHost {
+      */
+     isEmittedFile(file: string): boolean;
+     /** @internal */ getFileIncludeReasons(): MultiMap<Path, FileIncludeReason>;
++    /** @internal TNB: the files of --explainFiles, where they are not getSourceFiles(). */ getFilesToExplain?(): readonly SourceFile[];
+     /** @internal */ useCaseSensitiveFileNames(): boolean;
+     /** @internal */ getCanonicalFileName: GetCanonicalFileName;
+ 
+@@ -5260,6 +5265,19 @@ export interface TypeChecker {
       * @internal
       */
      isValidPropertyAccessForCompletions(node: PropertyAccessExpression | ImportTypeNode | QualifiedName, type: Type, property: Symbol): boolean;
@@ -899,7 +955,7 @@ index 4d8d22afb5..d06d706652 100644
      /** Follow all aliases to get the original symbol. */
      getAliasedSymbol(symbol: Symbol): Symbol;
      /** Follow a *single* alias to get the immediately aliased symbol. */
-@@ -7684,10 +7697,11 @@ export const enum ScriptTarget {
+@@ -7684,10 +7702,11 @@ export const enum ScriptTarget {
      ES2023 = 10,
      ES2024 = 11,
      ES2025 = 12,
@@ -912,7 +968,7 @@ index 4d8d22afb5..d06d706652 100644
  }
  
  export const enum LanguageVariant {
-@@ -8128,6 +8142,13 @@ export type HasInvalidatedLibResolutions = (libFileName: string) => boolean;
+@@ -8128,6 +8147,13 @@ export type HasInvalidatedLibResolutions = (libFileName: string) => boolean;
  export type HasChangedAutomaticTypeDirectiveNames = () => boolean;
  
  export interface CompilerHost extends ModuleResolutionHost {
@@ -946,6 +1002,28 @@ index 07242439c3..9a9393cda4 100644
          case ScriptTarget.ES2025:
          case ScriptTarget.ES2024:
          case ScriptTarget.ES2023:
+diff --git a/src/compiler/watch.ts b/src/compiler/watch.ts
+index 0bb26dedff..c752cceb90 100644
+--- a/src/compiler/watch.ts
++++ b/src/compiler/watch.ts
+@@ -351,7 +351,7 @@ function listFiles<T extends BuilderProgram>(program: Program | T, write: (s: st
+ export function explainFiles(program: Program, write: (s: string) => void): void {
+     const reasons = program.getFileIncludeReasons();
+     const relativeFileName = (fileName: string) => convertToRelativePath(fileName, program.getCurrentDirectory(), program.getCanonicalFileName);
+-    for (const file of program.getSourceFiles()) {
++    for (const file of program.getFilesToExplain?.() ?? program.getSourceFiles()) {
+         write(`${toFileName(file, relativeFileName)}`);
+         reasons.get(file.path)?.forEach(reason => write(`  ${fileIncludeReasonToDiagnostics(program, reason, relativeFileName).messageText}`));
+         explainIfFileIsRedirectAndImpliedFormat(file, program.getCompilerOptionsForFile(file), relativeFileName)?.forEach(d => write(`  ${d.messageText}`));
+@@ -447,7 +447,7 @@ export function fileIncludeReasonToDiagnostics(program: Program, reason: FileInc
+     const options = program.getCompilerOptions();
+     if (isReferencedFile(reason)) {
+         const referenceLocation = getReferencedFileLocation(program, reason);
+-        const referenceText = isReferenceFileLocation(referenceLocation) ? referenceLocation.file.text.substring(referenceLocation.pos, referenceLocation.end) : `"${referenceLocation.text}"`;
++        const referenceText = isReferenceFileLocation(referenceLocation) ? referenceLocation.text ?? referenceLocation.file.text.substring(referenceLocation.pos, referenceLocation.end) : `"${referenceLocation.text}"`;
+         let message: DiagnosticMessage;
+         Debug.assert(isReferenceFileLocation(referenceLocation) || reason.kind === FileIncludeKind.Import, "Only synthetic references are imports");
+         switch (reason.kind) {
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
 index 4bcedabb7e..7a09de53d1 100644
 --- a/src/compiler/watchPublic.ts
@@ -1593,7 +1671,7 @@ index 6034c9dfc3..50b88d72a7 100644
      if (!some(fixes)) return;
      // These will always be placed first if available, and are better than other kinds
 diff --git a/src/services/completions.ts b/src/services/completions.ts
-index 28d29136da..1d27630b34 100644
+index 28d29136da..fa520bedd7 100644
 --- a/src/services/completions.ts
 +++ b/src/services/completions.ts
 @@ -2895,6 +2895,7 @@ function getSymbolCompletionFromEntryId(
@@ -1613,7 +1691,7 @@ index 28d29136da..1d27630b34 100644
      // Compute all the completion symbols again.
      const symbolCompletion = getSymbolCompletionFromEntryId(program, log, sourceFile, position, entryId, host, preferences);
      switch (symbolCompletion.type) {
-@@ -3031,6 +3034,35 @@ export function getCompletionEntryDetails(
+@@ -3031,6 +3034,37 @@ export function getCompletionEntryDetails(
      }
  }
  
@@ -1637,19 +1715,21 @@ index 28d29136da..1d27630b34 100644
 +    const { contextToken, previousToken } = getRelevantTokens(position, sourceFile);
 +    // Import statement completion: 'import c|'
 +    const isImportStatement = previousToken && getImportStatementCompletionInfo(contextToken || previousToken, sourceFile).replacementSpan;
-+    const codeActions = isImportStatement ? undefined : [(program as any).resolveCompletionItemTsgo(sourceFile.fileName, position, name, source, data.tnbCompletionData, formatContext.options, preferences)];
++    // The name and the module are not repeated in the data of each entry.
++    const autoImport = { ...data.tnbCompletionData!.autoImport, name, moduleSpecifier: data.moduleSpecifier };
++    const codeActions = isImportStatement ? undefined : [(program as any).resolveCompletionItemTsgo(sourceFile.fileName, position, name, source, { autoImport }, formatContext.options, preferences)];
 +    const sourceDisplay = [textPart(data.moduleSpecifier!)];
 +    const symbol = getAutoImportSymbolFromCompletionEntryData(name, data, program, host)?.symbol;
 +    if (!symbol) return createCompletionDetails(name, ScriptElementKindModifier.none, ScriptElementKind.unknown, [], /*documentation*/ undefined, /*tags*/ undefined, codeActions, sourceDisplay);
 +    // The checker of a tsgo-backed program knows no symbol of another program.
-+    const checker = (data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program).getTypeChecker();
++    const checker = getContainingProgram(data, program, host)!.getTypeChecker();
 +    return createCompletionDetailsForSymbol(symbol, symbol.name, checker, sourceFile, getTouchingPropertyName(sourceFile, position), cancellationToken, codeActions, sourceDisplay);
 +}
 +
  function createSimpleDetails(name: string, kind: ScriptElementKind, kind2: SymbolDisplayPartKind): CompletionEntryDetails {
      return createCompletionDetails(name, ScriptElementKindModifier.none, kind, [displayPart(name, kind2)]);
  }
-@@ -3727,7 +3759,8 @@ function getCompletionData(
+@@ -3727,7 +3761,8 @@ function getCompletionData(
                      // Extract module or enum members
                      const exportedSymbols = typeChecker.getExportsOfModule(symbol);
                      Debug.assertEachIsDefined(exportedSymbols, "getExportsOfModule() should all be defined");
@@ -1659,7 +1739,7 @@ index 28d29136da..1d27630b34 100644
                      const isValidTypeAccess = (symbol: Symbol) => symbolCanBeReferencedAtTypeLocation(symbol, typeChecker);
                      const isValidAccess: (symbol: Symbol) => boolean = isNamespaceName
                          // At `namespace N.M/**/`, if this is the only declaration of `M`, don't include `M` as a completion.
-@@ -3812,10 +3845,8 @@ function getCompletionData(
+@@ -3812,10 +3847,8 @@ function getCompletionData(
  
          const propertyAccess = node.kind === SyntaxKind.ImportType ? node as ImportTypeNode : node.parent as PropertyAccessExpression | QualifiedName;
          if (inCheckedFile) {
@@ -1672,7 +1752,7 @@ index 28d29136da..1d27630b34 100644
              }
          }
          else {
-@@ -3824,16 +3855,14 @@ function getCompletionData(
+@@ -3824,16 +3857,14 @@ function getCompletionData(
              // each individual type has. This is because we're going to add all identifiers
              // anyways. So we might as well elevate the members that were at least part
              // of the individual types to a higher status since we know what they are.
@@ -1692,7 +1772,7 @@ index 28d29136da..1d27630b34 100644
                  }
              }
          }
-@@ -4147,6 +4176,8 @@ function getCompletionData(
+@@ -4147,6 +4178,8 @@ function getCompletionData(
              // Asking for completion details for an item that is not an auto-import
              return;
          }
@@ -1701,11 +1781,25 @@ index 28d29136da..1d27630b34 100644
  
          flags |= CompletionInfoFlags.MayIncludeAutoImports;
          // import { type | -> token text should be blank
-@@ -5381,9 +5412,10 @@ function getRelevantTokens(position: number, sourceFile: SourceFile): { contextT
+@@ -5379,11 +5412,23 @@ function getRelevantTokens(position: number, sourceFile: SourceFile): { contextT
+     return { contextToken: previousToken as Node, previousToken: previousToken as Node };
+ }
  
++/**
++ * The program that has the module of an entry. An entry of a package that is
++ * linked from the workspace carries no `isPackageJsonImport`: its files are
++ * outside of node_modules.
++ */
++function getContainingProgram(data: CompletionEntryData, program: Program, host: LanguageServiceHost): Program | undefined {
++    if (data.fileName ? program.getSourceFile(data.fileName) : !data.isPackageJsonImport) return program;
++    const provider = host.getPackageJsonAutoImportProvider?.();
++    return !data.fileName || provider?.getSourceFile(data.fileName) ? provider : undefined;
++}
++
  function getAutoImportSymbolFromCompletionEntryData(name: string, data: CompletionEntryData, program: Program, host: LanguageServiceHost): { symbol: Symbol; origin: SymbolOriginInfoExport | SymbolOriginInfoResolvedExport; } | undefined {
-     const containingProgram = data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program;
-+    if (data.tnbCompletionData && (!containingProgram || data.fileName && !containingProgram.getSourceFile(data.fileName))) return undefined;
+-    const containingProgram = data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program;
++    const containingProgram = getContainingProgram(data, program, host);
++    if (!containingProgram) return undefined;
      const checker = containingProgram.getTypeChecker();
      const moduleSymbol = data.ambientModuleName ? checker.tryFindAmbientModule(data.ambientModuleName) :
 -        data.fileName ? checker.getMergedSymbol(Debug.checkDefined(containingProgram.getSourceFile(data.fileName)).symbol) :
@@ -1713,7 +1807,7 @@ index 28d29136da..1d27630b34 100644
          undefined;
  
      if (!moduleSymbol) return undefined;
-@@ -5396,6 +5428,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5396,6 +5441,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      return { symbol, origin: completionEntryDataToSymbolOriginInfo(data, name, moduleSymbol) };
  }
  
@@ -2210,10 +2304,10 @@ index 9885093ed6..8c1f0ca1d7 100644
      }
  
 diff --git a/src/services/types.ts b/src/services/types.ts
-index 5329fe901b..e3f5dde954 100644
+index 5329fe901b..01b6c14b04 100644
 --- a/src/services/types.ts
 +++ b/src/services/types.ts
-@@ -1465,6 +1465,20 @@ export interface CompletionEntryDataAutoImport {
+@@ -1465,6 +1465,18 @@ export interface CompletionEntryDataAutoImport {
      ambientModuleName?: string;
      /** True if the export was found in the package.json AutoImportProvider */
      isPackageJsonImport?: true;
@@ -2221,11 +2315,9 @@ index 5329fe901b..e3f5dde954 100644
 +    tnbCompletionData?: {
 +        autoImport: {
 +            kind?: number;
-+            name?: string;
 +            importKind: number;
 +            useRequire?: boolean;
 +            addAsTypeOnly: number;
-+            moduleSpecifier?: string;
 +            importIndex: number;
 +            usagePosition?: { line: number; character: number; };
 +            namespacePrefix?: string;
