@@ -2134,27 +2134,6 @@ func (s *Session) handleGetEmitSyntaxForUsageLocation(ctx context.Context, param
 	return resolutionModeResponse(program.GetEmitSyntaxForUsageLocation(sourceFile, usage)), nil
 }
 
-func (s *Session) handleGetRedirectTargets(ctx context.Context, params *FileQueryParams) (*RedirectTargetsResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-	sourceFile, err := s.resolveOptionalSourceFile(program, params.File)
-	if err != nil || sourceFile == nil {
-		return nil, err
-	}
-	targets := program.GetRedirectTargets(sourceFile.PathKey())
-	result := make([]string, len(targets))
-	for i, t := range targets {
-		result[i] = string(t)
-	}
-	return &RedirectTargetsResponse{Targets: result}, nil
-}
-
 // handleRequiresAddingImplicitUndefined reports whether a parameter needs implicit undefined.
 func (s *Session) handleRequiresAddingImplicitUndefined(ctx context.Context, params *CheckerNodeParams) (bool, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
@@ -2883,8 +2862,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetEmitModuleFormatOfFile(ctx, parsed.(*FileQueryParams))
 	case string(MethodGetEmitSyntaxForUsageLocation):
 		return s.handleGetEmitSyntaxForUsageLocation(ctx, parsed.(*GetModeForUsageLocationAtPositionParams))
-	case string(MethodGetRedirectTargets):
-		return s.handleGetRedirectTargets(ctx, parsed.(*FileQueryParams))
 	case string(MethodGetResolvedSignatureForSignatureHelp):
 		return s.handleGetResolvedSignatureForSignatureHelp(ctx, parsed.(*GetResolvedSignatureForSignatureHelpParams))
 	case string(MethodGetExpandedParameters):

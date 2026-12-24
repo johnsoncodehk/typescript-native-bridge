@@ -400,15 +400,6 @@ type GetCandidateSignaturesForStringLiteralCompletionsParams struct {
 	EditingArgument NodeHandle     `json:"editingArgument"`
 }
 
-// GetSymbolsOfParameterPropertyDeclarationParams are parameters for
-// getSymbolsOfParameterPropertyDeclaration.
-type GetSymbolsOfParameterPropertyDeclarationParams struct {
-	Snapshot      SnapshotID     `json:"snapshot"`
-	Project       project.Handle `json:"project"`
-	Location      NodeHandle     `json:"location"`
-	ParameterName string         `json:"parameterName"`
-}
-
 // FillMissingTypeArgumentsParams are parameters for fillMissingTypeArguments.
 type FillMissingTypeArgumentsParams struct {
 	Snapshot                SnapshotID     `json:"snapshot"`
@@ -535,11 +526,6 @@ type ModuleKindResponse struct {
 	Kind int32 `json:"kind"`
 }
 
-// RedirectTargetsResponse lists redirect target paths for a program file.
-type RedirectTargetsResponse struct {
-	Targets []string `json:"targets"`
-}
-
 // EmitToHostParams are parameters for the emit method.
 type EmitToHostParams struct {
 	Snapshot SnapshotID          `json:"snapshot"`
@@ -623,7 +609,6 @@ const (
 	MethodGetDefaultResolutionModeForFile                     Method = "getDefaultResolutionModeForFile"
 	MethodGetEmitModuleFormatOfFile                           Method = "getEmitModuleFormatOfFile"
 	MethodGetEmitSyntaxForUsageLocation                       Method = "getEmitSyntaxForUsageLocation"
-	MethodGetRedirectTargets                                  Method = "getRedirectTargets"
 	MethodGetResolvedSignatureForSignatureHelp                Method = "getResolvedSignatureForSignatureHelp"
 	MethodGetExpandedParameters                               Method = "getExpandedParameters"
 	MethodHasEffectiveRestParameter                           Method = "hasEffectiveRestParameter"
@@ -728,7 +713,6 @@ func init() {
 		MethodGetDefaultResolutionModeForFile:                     unmarshallerFor[FileQueryParams],
 		MethodGetEmitModuleFormatOfFile:                           unmarshallerFor[FileQueryParams],
 		MethodGetEmitSyntaxForUsageLocation:                       unmarshallerFor[GetModeForUsageLocationAtPositionParams],
-		MethodGetRedirectTargets:                                  unmarshallerFor[FileQueryParams],
 		MethodGetResolvedSignatureForSignatureHelp:                unmarshallerFor[GetResolvedSignatureForSignatureHelpParams],
 		MethodGetExpandedParameters:                               unmarshallerFor[GetExpandedParametersParams],
 		MethodHasEffectiveRestParameter:                           unmarshallerFor[HasEffectiveRestParameterParams],

@@ -287,19 +287,6 @@ func (a *arena) rewindStrings() {
 // the pack region — after ALL fixed records, so the JS side reads records at
 // a fixed stride.
 
-func (a *arena) u32Array(off int, vals []uint32) {
-	a.u32(off, 0)
-	a.u32(off+4, uint32(len(vals)))
-	if len(vals) == 0 {
-		return
-	}
-	p := a.pack(4 * len(vals))
-	a.u32(off, uint32(p))
-	for i, v := range vals {
-		a.u32(p+4*i, v)
-	}
-}
-
 func (a *arena) typeIDs(off int, vals []TypeID) {
 	a.u32(off, 0)
 	a.u32(off+4, uint32(len(vals)))
