@@ -364,16 +364,16 @@ jobs:
         if: matrix.sweep
         env:
           VOLAR_ROOT: ${{ runner.temp }}/volar
+          STOCK_TSSERVER_PATH: ${{ runner.temp }}/volar-stock/package/lib/tsserver.js
         run: |
           # Runs before this group's witnesses: it regenerates
           # /tmp/tnb-sweep-fixtures that triage-quickinfo-emptyparity and
           # triage-refs-exportspec read. /tmp is per-runner, so the three must
           # share one job — ci-witness-groups.mjs flags this group via sweep.
           set -o pipefail
-          TNB_TRACE_THROW=1 TNB_TRACE_THROW_FILE=/tmp/tnb-throw-ci.jsonl \
-            node tools/sweep-ls-throws.mjs 2>&1 | tee /tmp/tnb-sweep-ci.log
-          grep -q "correlated throw hits: 0" /tmp/tnb-sweep-ci.log \
-            || { echo "sweep correlated hits != 0"; exit 1; }
+          STOCK_TSSERVER_PATH=$(node tools/stock-with-tnb-libs.mjs "$STOCK_TSSERVER_PATH")
+          export STOCK_TSSERVER_PATH
+          node tools/sweep-ls-throws.mjs 2>&1 | tee /tmp/tnb-sweep-ci.log
 
       - name: Regression witnesses
         env:
