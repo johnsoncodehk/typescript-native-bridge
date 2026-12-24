@@ -8,7 +8,8 @@ jobs:
   measure:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env: { GH_TOKEN: '${{ github.token }}' }
+    strategy: { matrix: { nogc: ['', '1'] } }
+    env: { GH_TOKEN: '${{ github.token }}', NOGC: '${{ matrix.nogc }}' }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -23,7 +24,7 @@ jobs:
         run: |
           git clone -q --depth 1 -b v3.5.13 https://github.com/vuejs/core /tmp/core && cd /tmp/core && npm i -g pnpm@9 >/dev/null && pnpm install --ignore-scripts --no-frozen-lockfile >/dev/null
           node -e 'const fs=require("fs"),c=JSON.parse(fs.readFileSync("tsconfig.json","utf8"));delete c.compilerOptions.baseUrl;for(const k in c.compilerOptions.paths)c.compilerOptions.paths[k]=c.compilerOptions.paths[k].map(p=>"./"+p);fs.writeFileSync("tsconfig.json",JSON.stringify(c))'
-          cd $GITHUB_WORKSPACE && node .measure/run.cjs 3 /tmp/core 'packages/reactivity/src/ref.ts::isRef' 'unref' 'ShallowRef' -- stock=/tmp/s/node_modules/typescript/lib now=/tmp/now/lib keep=/tmp/keep/lib
+          cd $GITHUB_WORKSPACE && export NOGC=$NOGC && node .measure/run.cjs 3 /tmp/core 'packages/reactivity/src/ref.ts::isRef' 'unref' 'ShallowRef' -- stock=/tmp/s/node_modules/typescript/lib now=/tmp/now/lib keep=/tmp/keep/lib
       - name: element-plus
         run: |
           git clone -q --depth 1 -b 2.11.8 https://github.com/element-plus/element-plus /tmp/ep && cd /tmp/ep && pnpm install --ignore-scripts --no-frozen-lockfile 2>&1 | tail -3
