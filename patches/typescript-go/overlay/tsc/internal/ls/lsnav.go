@@ -14,6 +14,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
+	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
@@ -256,18 +257,14 @@ func slicesContains(list []string, s string) bool {
 // jsDocTagPayloads mirrors symbol.getJsDocTags(checker) (getJsDocTagsFromDeclarations:
 // unique declarations, typedef-skip unless param/return); each tag's text is
 // segmented per stock's getCommentDisplayParts (link segments stay flattened).
-func (l *LanguageService) jsDocTagPayloads(symbol *ast.Symbol) []JSDocTagPayload {
+// A symbol without tags has those of the comment that its documentation is from:
+// the one of the member that it overrides.
+func (l *LanguageService) jsDocTagPayloads(c *checker.Checker, symbol *ast.Symbol) []JSDocTagPayload {
 	if symbol == nil {
 		return nil
 	}
 	var out []JSDocTagPayload
-	seen := map[*ast.Node]bool{}
-	for _, decl := range symbol.Declarations() {
-		if decl == nil || seen[decl] {
-			continue
-		}
-		seen[decl] = true
-		tags := declarationJSDocTags(decl)
+	add := func(tags []*ast.Node) {
 		hasTypedef := core.Some(tags, func(t *ast.Node) bool {
 			return t.Kind == ast.KindJSDocTypedefTag || t.Kind == ast.KindJSDocCallbackTag
 		})
@@ -275,10 +272,24 @@ func (l *LanguageService) jsDocTagPayloads(symbol *ast.Symbol) []JSDocTagPayload
 			return t.Kind == ast.KindJSDocParameterTag || t.Kind == ast.KindJSDocReturnTag
 		})
 		if hasTypedef && !hasParamOrReturn {
-			continue
+			return
 		}
 		for _, tag := range tags {
 			out = append(out, JSDocTagPayload{Name: tag.TagName().Text(), Text: jsDocTagTextParts(tag)})
+		}
+	}
+	declarations := core.Deduplicate(symbol.Declarations())
+	for _, decl := range declarations {
+		if decl != nil {
+			add(declarationJSDocTags(decl))
+		}
+	}
+	if len(out) == 0 {
+		var seenSymbols collections.Set[*ast.Symbol]
+		for _, decl := range declarations {
+			if jsdoc := getJSDocOrTag(c, decl, &seenSymbols); jsdoc != nil && jsdoc.Kind == ast.KindJSDoc && jsdoc.AsJSDoc().Tags != nil {
+				add(jsdoc.AsJSDoc().Tags.Nodes)
+			}
 		}
 	}
 	return out
@@ -457,7 +468,7 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 			DisplayString:             display.String(),
 			DisplayParts:              parts,
 			Documentation:             l.documentationCommentParts(c, t.Symbol()),
-			Tags:                      l.jsDocTagPayloads(t.Symbol()),
+			Tags:                      l.jsDocTagPayloads(c, t.Symbol()),
 			CanIncreaseVerbosityLevel: canIncrease,
 			NoDocumentation:           t.Symbol() == nil,
 		}
@@ -485,10 +496,10 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 // quickInfoTags mirrors the stock display worker's tag chain: the symbol's own
 // tags, else an alias takes its target's (tagsFromAlias).
 func (l *LanguageService) quickInfoTags(c *checker.Checker, symbol *ast.Symbol) []JSDocTagPayload {
-	tags := l.jsDocTagPayloads(symbol)
+	tags := l.jsDocTagPayloads(c, symbol)
 	if len(tags) == 0 && symbol.Flags()&ast.SymbolFlagsAlias != 0 {
 		if aliased := c.GetAliasedSymbol(symbol); aliased != symbol && aliased != c.GetUnknownSymbol() && len(aliased.Declarations()) > 0 {
-			return l.jsDocTagPayloads(aliased)
+			return l.jsDocTagPayloads(c, aliased)
 		}
 	}
 	return tags
@@ -1184,7 +1195,7 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 			documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 		}
 		if sym := declaration.Symbol(); sym != nil {
-			tags = l.jsDocTagPayloads(sym)
+			tags = l.jsDocTagPayloads(c, sym)
 		}
 	}
 	if documentation == nil {
@@ -1347,7 +1358,7 @@ func (l *LanguageService) GetSignatureHelpForAPI(ctx context.Context, file *ast.
 					return signatureHelpParameterForTypeParameter(tp, enclosing, file, c)
 				}),
 				Documentation: l.documentationCommentParts(c, candidateInfo.typeInfo),
-				Tags:          l.jsDocTagPayloads(candidateInfo.typeInfo),
+				Tags:          l.jsDocTagPayloads(c, candidateInfo.typeInfo),
 			}},
 			ApplicableSpan: applicableSpan,
 			ArgumentIndex:  uint32(argumentInfo.argumentIndex),

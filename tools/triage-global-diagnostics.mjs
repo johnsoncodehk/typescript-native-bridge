@@ -12,6 +12,11 @@
  * errors of the options and of the file's syntax, and a missing global type once
  * for each of tsgo's checkers that had met it.
  *
+ * An error in a default library, from a global declaration of the project that
+ * does not fit it, is one too: a builder program (`tsc -b`, `--incremental`,
+ * watch mode) did not have the libraries among its files, reported nothing and
+ * exited 0.
+ *
  * Each project runs through stock's tsc and the fork's, with the same flags:
  * same output lines, same exit code. Then the API in one process each.
  *
@@ -89,6 +94,7 @@ const projects = {
 	olderLib: { compilerOptions: { ...base, target: 'es2017', lib: ['es2017'] }, files: lateFiles, codes: 'TS2318 ×2, TS2322 ×1' },
 	option: { compilerOptions: { ...base, isolatedDeclarations: true }, files: { 'a.ts': 'export const x = 1;\n' }, codes: 'TS5069 ×1' },
 	places: { compilerOptions: { ...base, isolatedDeclarations: true }, files: { 'a.ts': '/// <reference path="./gone.d.ts" />\nexport const a: string = 1;\n', 'b.ts': 'export const b = ;\nexport const c: string = 1;\n', 'c.ts': 'export const d = 1;\n' }, codes: 'TS1109 ×1' },
+	library: { compilerOptions: { ...base, lib: ['es5'] }, files: { 'a.ts': 'interface Function { mark: number }\ninterface CallableFunction { mark: string }\n' }, codes: 'TS2430 ×1' },
 	clean: { compilerOptions: { ...base, target: 'esnext', lib: ['esnext'] }, files: { 'a.ts': lateFiles['a.ts'] }, codes: '' },
 };
 const modes = [
@@ -103,7 +109,8 @@ const countCodes = text => {
 	for (const [code] of text.matchAll(/TS\d+/g)) counts.set(code, (counts.get(code) ?? 0) + 1);
 	return [...counts].map(([code, n]) => `${code} ×${n}`).join(', ');
 };
-const clean = text => text.split('\n').filter(l => l && !l.includes('TNB ACTIVE')).join('\n');
+// Each side has its own libraries: another folder, other lines.
+const clean = text => text.split('\n').filter(l => l && !l.includes('TNB ACTIVE')).join('\n').replace(/^\S*\/(lib\.[\w.]+\.d\.ts)\(\d+,\d+\)/gm, '$1');
 
 let failures = 0;
 function check(label, got, want) {
