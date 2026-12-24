@@ -1355,9 +1355,19 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 		targetSourceFiles = []*ast.SourceFile{sourceFile}
 	}
 
+	emit := program.Emit
+	if params.ForBuildInfo {
+		if sourceFile == nil {
+			return nil, fmt.Errorf("%w: an emit for the build info names its file", ErrClientError)
+		}
+		if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
+			emit = incrementalProgram.EmitForHost
+		}
+	}
+
 	var mu sync.Mutex
 	var outputs []*EmitToHostOutputFile
-	result := program.Emit(ctx, compiler.EmitOptions{
+	result := emit(ctx, compiler.EmitOptions{
 		TargetSourceFiles: targetSourceFiles,
 		EmitOnly:          emitOnly,
 		ForceEmit:         params.ForceDtsEmit,
@@ -1429,6 +1439,16 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 	incrementalProgram.GetSemanticDiagnostics(ctx, nil)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+
+	if program.Options().IsIncremental() {
+		for i := range params.NotWritten {
+			file, err := s.resolveOptionalSourceFile(program, &params.NotWritten[i])
+			if err != nil {
+				return nil, err
+			}
+			incrementalProgram.MarkNotWritten(file)
+		}
 	}
 
 	// The JS builder owns the emit-pending decision and only issues this RPC
