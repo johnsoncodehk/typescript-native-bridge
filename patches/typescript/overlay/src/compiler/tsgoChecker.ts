@@ -808,29 +808,37 @@ function readTextOf(file: any): string | undefined {
 function hasOwnField(file: any, field: string): boolean {
     return Object.prototype.hasOwnProperty.call(file, field);
 }
-/** What the parser puts on a file, and what the services and the bind make from it. A file without its tree reads it for them. */
-const treeFields = ["nameTable", "namedDeclarations", "__tnbHostBound"];
-/** Not said at the class: the services install their nodes after this module has run. */
-function installTreeFields(): void {
-    if (treeFields.length > 3) return;
+/** What the parser, the bind and the program make of a file's text: all of a SourceFile but what the file says without its tree
+ * (SharedLightStub), its number, and what a transformer or a redirect writes on it. */
+const treeFields = Object.keys({
+    flags: 0, modifierFlagsCache: 0, transformFlags: 0, parent: 0, symbol: 0, localSymbol: 0, locals: 0, nextContainer: 0,
+    statements: 0, endOfFileToken: 0, amdDependencies: 0, moduleName: 0, referencedFiles: 0, typeReferenceDirectives: 0,
+    libReferenceDirectives: 0, languageVariant: 0, hasNoDefaultLib: 0, languageVersion: 0, externalModuleIndicator: 0,
+    setExternalModuleIndicator: 0, commonJsModuleIndicator: 0, jsGlobalAugmentations: 0, identifiers: 0, nodeCount: 0,
+    identifierCount: 0, symbolCount: 0, parseDiagnostics: 0, bindDiagnostics: 0, bindSuggestionDiagnostics: 0,
+    jsDocDiagnostics: 0, additionalSyntacticDiagnostics: 0, classifiableNames: 0, commentDirectives: 0, imports: 0,
+    moduleAugmentations: 0, patternAmbientModules: 0, ambientModuleNames: 0, checkJsDirective: 0, pragmas: 0,
+    localJsxNamespace: 0, localJsxFragmentNamespace: 0, localJsxFactory: 0, localJsxFragmentFactory: 0, endFlowNode: 0,
+    jsDocParsingMode: 0,
+} satisfies Record<Exclude<keyof ts.SourceFile, keyof SharedLightStub | `${string}Brand` | "id" | "emitNode" | "original" | "redirectInfo" | "renamedDependencies">, 0>);
+for (const field of treeFields) {
+    Object.defineProperty(SharedLightStub.prototype, field, {
+        get(this: SharedLightStub) {
+            return this.__tnbFull()[field]; // the same object, when it has taken its tree
+        },
+        set(this: SharedLightStub, value: any) {
+            this.__tnbFull()[field] = value;
+        },
+    });
+}
+// What the services and the bridge make of the tree: nobody parses a file to see that it is not there yet.
+treeFields.push("nameTable", "namedDeclarations", "__tnbHostBound", "__tnbSoftBound");
+/** Not at the class: the services install their nodes after this module has run. */
+function installSourceFileMethods(): void {
     const sourceFile = ts.objectAllocator.getSourceFileConstructor().prototype;
+    if (Object.getPrototypeOf(parsedFilePrototype) === sourceFile) return;
     Object.setPrototypeOf(SharedLightStub.prototype, sourceFile);
     Object.setPrototypeOf(parsedFilePrototype, sourceFile);
-    const unread = new SharedLightStub("/a.ts", /*owner*/ undefined!), parsed: any = createSourceFile("/a.ts", "", ts.ScriptTarget.Latest);
-    for (const field of Object.keys(parsed)) {
-        if (hasOwnField(unread, field) || hasOwnField(parsedFilePrototype, field)) continue;
-        // Its number and what a transformer wrote are the file's, not the tree's.
-        if (field !== "id" && field !== "emitNode") treeFields.push(field);
-        if (hasOwnField(SharedLightStub.prototype, field)) continue;
-        Object.defineProperty(SharedLightStub.prototype, field, {
-            get(this: SharedLightStub) {
-                return this.__tnbFull()[field]; // the same object, when it has taken its tree
-            },
-            set(this: SharedLightStub, value: any) {
-                this.__tnbFull()[field] = value;
-            },
-        });
-    }
 }
 
 // Canonical string dedup for per-generation RPC name lists: every generation
@@ -4499,8 +4507,9 @@ export function createTsgoProgram(
     // from host content, then wrap it with the tsgo RemoteSourceFile AST via
     // getTsgoBackedSourceFile. BuilderProgram and other TS infrastructure
     // need path/resolvedPath/version on source files.
-    /** What this program has read, by path: the file's own object, or the client's of a library, and the version that the host gave it. */
-    const read = new Map<string, { file: any; version: string }>();
+    /** What this program has read, by path: the file's own object, or the client's of a library, the version that the host gave it,
+     * and whether somebody asked for it by its name. */
+    const read = new Map<string, { file: any; version: string; byName?: boolean }>();
     /** getSourceFiles()'s array; undefined until asked, and again when one of its files is another object now. */
     let sourceFilesView: { names: readonly string[]; table: TnbFiles; files: any[] } | undefined;
     const noteRead = (hostFileName: string, file: any, version: string): any => {
@@ -4705,9 +4714,11 @@ export function createTsgoProgram(
 
     const getOrCreateSourceFile = (fileName: string, walked = false): any => {
         const sf = getOrCreateSourceFileWorker(fileName);
-        if (sf) {
-            if (!walked && isFileObject(sf)) sf.__tnbAskedBy = id;
+        if (sf && !walked) {
+            if (isFileObject(sf)) sf.__tnbAskedBy = id;
             const name = hostNameForQuery(resolveHostFileName(fileName, host));
+            const entry = read.get(canonicalSourceFilePath(name));
+            if (entry) entry.byName = true;
             const missed = peekMissesByName.get(name);
             if (missed) {
                 peekMissesByName.delete(name);
@@ -4759,7 +4770,7 @@ export function createTsgoProgram(
         ? new Map<string, string>(getSourceFileNames().map(f => [f, hostVersionOf(f)]))
         : undefined;
     programCtx.hostMovedOn = () => !isTsserver && (!lsHostVersionSnapshot || !!ts.forEachEntry(lsHostVersionSnapshot, (version, f) => hostVersionOf(f) !== version));
-    installTreeFields();
+    installSourceFileMethods();
     /** Whether a program that is made now takes the file: not one that was replaced, nor one with a text that somebody wrote. */
     const isPresent = (file: any): boolean => !file.__tnbReplaced && !isWritten(file) && (!file.__tnbParsed || hasModuleFormatOf(file.fileName, file));
     const id = ++_programCount;
@@ -5088,7 +5099,8 @@ export function createTsgoProgram(
         __tnbPeekHostSourceFile: (fileName: string): any => {
             const { hostFileName, version } = versionedName(fileName);
             const held = read.get(canonicalSourceFilePath(hostFileName));
-            const sf = held?.version === version ? held.file : undefined;
+            // Not when only its object was read: the answers of one request would be the symbols of the host after it, and those of TypeScript 7 before.
+            const sf = held?.version === version && held.byName && isHostParsedSourceFile(held.file) ? held.file : undefined;
             if (!sf) {
                 let names = peekMissesByName.get(hostFileName);
                 if (!names) peekMissesByName.set(hostFileName, names = new Set());
@@ -6655,8 +6667,7 @@ export function createTsgoChecker(program: any): any {
                 && hasHostBoundSymbols(hostFileName)
                 && (hostHasScriptSnapshot(hostForOverlaySyncLocal(), hostFileName, hostFileName)
                     || _syncedOverlayContentByFile.has(hostFileName)))) {
-            const held = programCtx?.thinProgram?.__tnbPeekHostSourceFile(fileName);
-            const sf = isHostParsedSourceFile(held) ? held : null;
+            const sf = programCtx?.thinProgram?.__tnbPeekHostSourceFile(fileName) ?? null;
             gen.hostBoundSfMemo.set(fileName, sf);
             if (!sf) {
                 if (!gen.peekMissSyms.has(fileName)) gen.peekMissSyms.set(fileName, []);
