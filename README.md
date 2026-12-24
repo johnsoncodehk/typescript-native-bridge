@@ -162,8 +162,11 @@ Compiler API.
   `extraFileExtensions` contract — no hard-coded per-framework special case.
 - Host-injected **virtual content** (Volar virtual TS, glint's transformed modules,
   svelte's ambient shims) reaches the Go checker.
-- `allowArbitraryExtensions` is inferred `true` when host extra extensions are present
-  and tsconfig leaves it unset; explicit `false` opts out.
+- An import reaches a file of such an extension only where the tool's own module
+  resolution takes it there, as in stock. Volar's tools and svelte-check do. ESLint does
+  not: there `X` of `import X from "./X.vue"` has the type that a `declare module "*.vue"`
+  gives it, and is `any` without one. For the tools that do, `allowArbitraryExtensions` is
+  inferred `true` when tsconfig leaves it unset; explicit `false` opts out.
 - **Not supported:** custom `resolveModuleNames` / `resolveModuleNameLiterals` that
   remap an import to a different physical file (the bridge is synchronous JS→Go; tsgo
   cannot call back into JS resolvers).
