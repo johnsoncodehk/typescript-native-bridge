@@ -5,41 +5,44 @@ package project
 
 import (
 	"fmt"
-	"hash/fnv"
-	"runtime"
 	"slices"
 	"sync"
-	"weak"
+	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/zeebo/xxh3"
 )
 
-// LookupLocations is what the build of a project's program probed without the
-// program holding it — failed module and type-reference lookups, package.json
-// reads — and the directories the build found missing, both sorted, with Key
-// naming them (counts and FNV-64a of the lists). They are what
-// markFilesChanged keys on: a changed or deleted path dirties the project
-// when SeenFile holds it, a created one also when a missing directory is its
-// ancestor. A bridge host that has no LSP file watching (createWatchProgram,
-// tsserver) watches them so the events that dirty the project reach Go. Each
-// is the name it was looked up under (sourceFS.spelling), not its path: the
-// host's watchers are named from it, as stock's are from a failed lookup.
+// LookupLocations is what the build of a project's program looked up without
+// the program holding it — failed module and type-reference lookups,
+// package.json files — by directory. It is what markFilesChanged keys on: a
+// changed or deleted path dirties the project when SeenFile holds it, a created
+// one also when a missing directory is its ancestor. A bridge host has no LSP
+// file watching, so it finds out about them itself: createWatchProgram and
+// tsserver watch the names, and a host that creates one program after another
+// looks at the times of the directories (a directory changes when a name comes
+// or goes, and is another one when a link to it moves) and of the files in Read.
 type LookupLocations struct {
-	Key                string
-	Files              []string
-	MissingDirectories []string
+	// Key stays while the names do. Since is when the lookups began.
+	Key   string
+	Since time.Time
+	// Read are the files whose text the build took, by their full names.
+	Read    []string
+	Folders []*LookupFolder
 }
 
-// lookupSets names the tracked sets of one program build: a cloned program's
-// host takes over its predecessor's sets (updateProgram, and the
-// missing-directories stopgap), so every program of a chain of clones answers
-// from the same pair.
-type lookupSets struct {
-	seen    weak.Pointer[collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]]
-	missing weak.Pointer[collections.SyncSet[tspath.PathKey]]
+// LookupFolder has the names that were looked up in a directory, spelled as
+// they were (sourceFS.seenFiles, missingSpelling) and not as paths: the host's
+// watchers are named from them, as stock's are from a failed lookup.
+type LookupFolder struct {
+	Directory string `json:"directory"`
+	// Listed: all names in the directory were the lookup.
+	Listed             bool     `json:"listed,omitempty"`
+	Files              []string `json:"files,omitempty"`
+	MissingDirectories []string `json:"missingDirectories,omitempty"`
 }
 
 type lookupLocationsEntry struct {
@@ -47,65 +50,107 @@ type lookupLocationsEntry struct {
 	locations             *LookupLocations
 }
 
-// lookupLocationsCache holds the answer per pair of sets, so the host's ask
-// after every edit (an edit almost always clones) does not redo the walk,
-// sort and hash (~1 ms on 1,700 lookups). An entry is valid while the sets
-// have the sizes it was computed at: the sets only grow, and one may still
-// grow after an answer was served — a later builder's clone host tracks into
-// it until that snapshot freezes. The program side of the answer (seen paths
-// the program does not hold) is the same along the chain: a clone holds the
-// same files. An entry goes when its seen set is collected.
-var lookupLocationsCache sync.Map // lookupSets -> *lookupLocationsEntry
-
-// LookupLocations returns the project's lookup locations; see the type.
+// LookupLocations returns the project's lookup locations; see the type. The
+// answer is kept with the lookups, as the host asks after every edit and an edit
+// almost always clones the program, which keeps them. The sets only grow, and
+// one may still grow after an answer was served: a later builder's clone host
+// tracks into it until that snapshot freezes. The program side of the answer
+// (seen paths the program does not hold) is the same along the chain: a clone
+// holds the same files.
 func (p *Project) LookupLocations() *LookupLocations {
-	if p.host == nil || p.host.sourceFS.seenFiles == nil {
-		return newLookupLocations(nil, nil)
+	if p.host == nil || p.host.sourceFS.lookups == nil {
+		return &LookupLocations{}
 	}
-	seen, missing := p.host.sourceFS.seenFiles, p.host.sourceFS.missingDirectories
-	sets := lookupSets{weak.Make(seen), weak.Make(missing)}
-	seenSize, missingSize := seen.Size(), missing.Size()
-	if e, ok := lookupLocationsCache.Load(sets); ok {
-		if e := e.(*lookupLocationsEntry); e.seenSize == seenSize && e.missingSize == missingSize {
-			return e.locations
+	fs, lookups := p.host.sourceFS, p.host.sourceFS.lookups
+	seenSize, missingSize := fs.seenFiles.Size(), fs.missingDirectories.Size()
+	if e := lookups.locations.Load(); e != nil && e.seenSize == seenSize && e.missingSize == missingSize {
+		return e.locations
+	}
+	locations := &LookupLocations{Since: lookups.since}
+	folders := make(map[tspath.PathKey]*LookupFolder)
+	// The names come in no order.
+	var count int
+	var hash uint64
+	folderAt := func(path tspath.PathKey, directory tspath.RootedDirectoryPath) *LookupFolder {
+		folder := folders[path]
+		if folder == nil {
+			folder = &LookupFolder{Directory: directory.AsString()}
+			folders[path] = folder
+			locations.Folders = append(locations.Folders, folder)
 		}
+		return folder
 	}
-	var files, missingDirectories []string
-	seen.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
-		if p.Program == nil || p.Program.GetSourceFileByPath(path) == nil {
-			files = append(files, fileName.AsString())
+	folderOf := func(path tspath.PathKey, name tspath.RootedPath) *LookupFolder {
+		count++
+		hash += xxh3.HashString(name.AsString())
+		return folderAt(path.Parent(), name.Directory())
+	}
+	fs.seenFiles.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
+		if _, ok := lookups.listed.Load(path); ok {
+			folderAt(path, tspath.RootedDirectoryPath(fileName)).Listed = true
+			hash += xxh3.HashStringSeed(fileName.AsString(), 2)
+			return true
+		}
+		if p.Program != nil && p.Program.GetSourceFileByPath(path) != nil {
+			return true
+		}
+		folder := folderOf(path, fileName.AsPath())
+		folder.Files = append(folder.Files, fileName.BaseName())
+		if lookups.readFiles.Has(path) {
+			locations.Read = append(locations.Read, fileName.AsString())
+			hash += xxh3.HashStringSeed(fileName.AsString(), 1)
 		}
 		return true
 	})
-	missing.Range(func(path tspath.PathKey) bool {
-		missingDirectories = append(missingDirectories, p.host.sourceFS.missingSpelling(path))
+	fs.missingDirectories.Range(func(path tspath.PathKey) bool {
+		name := tspath.RootedPath(fs.missingSpelling(path))
+		folder := folderOf(path, name)
+		folder.MissingDirectories = append(folder.MissingDirectories, name.BaseName())
 		return true
 	})
-	slices.Sort(files)
-	slices.Sort(missingDirectories)
-	locations := newLookupLocations(files, missingDirectories)
-	if _, loaded := lookupLocationsCache.Swap(sets, &lookupLocationsEntry{seenSize, missingSize, locations}); !loaded {
-		runtime.AddCleanup(seen, func(sets lookupSets) { lookupLocationsCache.Delete(sets) }, sets)
-	}
+	locations.Key = fmt.Sprintf("%d:%x", count, hash)
+	lookups.locations.Store(&lookupLocationsEntry{seenSize, missingSize, locations})
 	return locations
 }
 
-func newLookupLocations(files, missingDirectories []string) *LookupLocations {
-	h := fnv.New64a()
-	for _, f := range files {
-		h.Write([]byte(f))
-		h.Write([]byte{0})
+// ChangedLookups looks up again the names in the given directories that the
+// build of the program of the snapshot's project p looked up, and returns those
+// that end otherwise now: files as changed, directories that were missing, or
+// that have other names now where all names were the lookup, as created. It does
+// not compare the text of a file.
+func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPath) (changed, created []string) {
+	if p.host == nil || p.host.sourceFS.lookups == nil {
+		return nil, nil
 	}
-	h.Write([]byte{1})
-	for _, d := range missingDirectories {
-		h.Write([]byte(d))
-		h.Write([]byte{0})
+	fs, lookups, now := p.host.sourceFS, p.host.sourceFS.lookups, s.fs.uncached()
+	in := collections.NewSetWithSizeHint[tspath.PathKey](len(folders))
+	for _, folder := range folders {
+		in.Add(fs.caseSensitivity.PathKey(folder.AsPath()))
 	}
-	return &LookupLocations{
-		Key:                fmt.Sprintf("%d:%d:%x", len(files), len(missingDirectories), h.Sum64()),
-		Files:              files,
-		MissingDirectories: missingDirectories,
-	}
+	fs.seenFiles.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
+		if names, ok := lookups.listed.Load(path); ok {
+			if in.Has(path) && !slices.Equal(names, listedNames(now.GetAccessibleEntries(tspath.RootedDirectoryPath(fileName)))) {
+				created = append(created, fileName.AsString())
+			}
+			return true
+		}
+		if !in.Has(path.Parent()) || p.Program != nil && p.Program.GetSourceFileByPath(path) != nil {
+			return true
+		}
+		if now.FileExists(fileName) == lookups.missingFiles.Has(path) {
+			changed = append(changed, fileName.AsString())
+		} else if real, ok := lookups.realpaths.Load(path); ok && now.Realpath(fileName.AsPath()) != real {
+			changed = append(changed, fileName.AsString())
+		}
+		return true
+	})
+	fs.missingDirectories.Range(func(path tspath.PathKey) bool {
+		if name := fs.missingSpelling(path); in.Has(path.Parent()) && now.DirectoryExists(tspath.RootedDirectoryPath(name)) {
+			created = append(created, name)
+		}
+		return true
+	})
+	return changed, created
 }
 
 // APIProjectOptions is what an API client gives for a project it opens, in

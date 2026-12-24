@@ -4,10 +4,13 @@ package project
 // carries only edits to upstream code.
 
 import (
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unique"
 
+	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
@@ -55,6 +58,68 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]tim
 	return stale
 }
 
+// uncached is what the snapshot looks names up in, the client's files over the
+// disk, without the answers that it keeps.
+func (s *SnapshotFS) uncached() LayeredFileSystem {
+	return s.fs.(*cachedLayeredFileSystem).layered
+}
+
+// lookupRecord is what the lookups of a program build leave for LookupLocations
+// and ChangedLookups besides upstream's seenFiles and missingDirectories.
+type lookupRecord struct {
+	// since is when the first lookup may have begun.
+	since time.Time
+	// missingFiles are the seen files that a lookup did not find. One that a
+	// later lookup of a cloned program finds stays: the resolutions that the
+	// clone keeps were made without it.
+	missingFiles collections.SyncSet[tspath.PathKey]
+	// readFiles are the seen files whose text a lookup took, not only found:
+	// each package.json, but no source file.
+	readFiles collections.SyncSet[tspath.PathKey]
+	// realpaths are the answers for seen files that may be reached by a link.
+	realpaths collections.SyncMap[tspath.PathKey, tspath.RootedPath]
+	// listed are the names that a lookup found in a directory (a type root of
+	// `"types": ["*"]`). The directory is among the seen files, so that a change
+	// of it dirties the project.
+	listed collections.SyncMap[tspath.PathKey, []string]
+	// missingSpellings keeps the name a missing directory was probed under.
+	missingSpellings collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]
+	locations        atomic.Pointer[lookupLocationsEntry]
+}
+
+func (fs *sourceFS) noteMissing(path tspath.PathKey) {
+	if fs.tracking {
+		fs.lookups.missingFiles.Add(path)
+	}
+}
+
+func (fs *sourceFS) noteRead(fileName tspath.RootedFilePath, found bool) {
+	if !fs.tracking {
+		return
+	}
+	path := fs.caseSensitivity.PathKey(fileName.AsPath())
+	if found {
+		fs.lookups.readFiles.Add(path)
+	} else {
+		fs.lookups.missingFiles.Add(path)
+	}
+}
+
+func (fs *sourceFS) noteListing(directory tspath.RootedDirectoryPath, entries vfs.Entries) vfs.Entries {
+	if fs.tracking {
+		path := fs.caseSensitivity.PathKey(directory.AsPath())
+		fs.lookups.listed.LoadOrStore(path, listedNames(entries))
+		fs.track(tspath.RootedFilePath(directory), path)
+	}
+	return entries
+}
+
+func listedNames(entries vfs.Entries) []string {
+	names := slices.Concat(entries.Files, entries.Directories)
+	slices.Sort(names)
+	return names
+}
+
 // missingSpelling is the name a missing directory was first probed under.
 // LookupLocations answers names, not paths: the host watches them with
 // stock's directory rule, which takes the directory's name from them, and a
@@ -63,7 +128,7 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]tim
 // directory no spelled event is under). Seen files keep their names upstream
 // (sourceFS.seenFiles); missing directories are a set of paths there.
 func (fs *sourceFS) missingSpelling(path tspath.PathKey) string {
-	if name, ok := fs.missingSpellings.Load(path); ok {
+	if name, ok := fs.lookups.missingSpellings.Load(path); ok {
 		return name.AsString()
 	}
 	return string(path)

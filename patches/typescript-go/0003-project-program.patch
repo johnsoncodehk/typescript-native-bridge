@@ -1160,7 +1160,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..8ca5ba2a5b 100644
+index 60c59b19a4..14d3361fee 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -19,6 +19,7 @@ import (
@@ -1474,7 +1474,7 @@ index 60c59b19a4..8ca5ba2a5b 100644
 +					// A clone keeps the old program's resolutions, so the directories
 +					// they found missing are still what an install must dirty.
 +					project.host.sourceFS.missingDirectories = oldHost.sourceFS.missingDirectories
-+					project.host.sourceFS.missingSpellings = oldHost.sourceFS.missingSpellings
++					project.host.sourceFS.lookups = oldHost.sourceFS.lookups
  				}
  				if result.UpdateKind == ProgramUpdateKindNewFiles {
  					filesChanged = true
@@ -1750,7 +1750,7 @@ index e51e9c79c8..90026ae303 100644
  	for _, project := range newSnapshot.ProjectCollection.Projects() {
  		if project.Program != nil {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..59b4559436 100644
+index 6553749c90..747c9550eb 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -15,7 +15,6 @@ import (
@@ -1910,39 +1910,85 @@ index 6553749c90..59b4559436 100644
  			}
  			s.deleteCacheEntry(entry)
  		}
-@@ -827,8 +833,11 @@ type sourceFS struct {
+@@ -827,6 +833,7 @@ type sourceFS struct {
  	tracking           bool
  	missingDirectories *collections.SyncSet[tspath.PathKey]
  	seenFiles          *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]
--	source             FileSource
--	caseSensitivity    tspath.CaseSensitivity
-+	// missingSpellings keeps the name a missing directory was probed under
-+	// (snapshotfs_bridge.go).
-+	missingSpellings *collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]
-+	source           FileSource
-+	caseSensitivity  tspath.CaseSensitivity
++	lookups            *lookupRecord // snapshotfs_bridge.go
+ 	source             FileSource
+ 	caseSensitivity    tspath.CaseSensitivity
  }
- 
- func newSourceFS(tracking bool, source FileSource) *sourceFS {
-@@ -840,6 +849,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
+@@ -840,6 +847,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
  		fs.missingDirectories = &collections.SyncSet[tspath.PathKey]{}
-+		fs.missingSpellings = &collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]{}
++		fs.lookups = &lookupRecord{since: time.Now()}
  	}
  	return fs
  }
-@@ -910,7 +920,9 @@ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.Pa
+@@ -903,14 +911,20 @@ func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
+ 
+ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
+ 	fs.track(fileName, path)
+-	return fs.source.GetFileByPath(fileName, path)
++	file := fs.source.GetFileByPath(fileName, path)
++	if file == nil {
++		fs.noteMissing(path)
++	}
++	return file
+ }
+ 
+ // DirectoryExists implements vfs.FS.
  func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  	exists := fs.source.FS().DirectoryExists(path)
  	if !exists && fs.tracking {
 -		fs.missingDirectories.Add(fs.caseSensitivity.PathKey(path.AsPath()))
 +		key := fs.caseSensitivity.PathKey(path.AsPath())
 +		fs.missingDirectories.Add(key)
-+		fs.missingSpellings.LoadOrStore(key, path)
++		fs.lookups.missingSpellings.LoadOrStore(key, path)
  	}
  	return exists
  }
+@@ -919,17 +933,23 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
+ func (fs *sourceFS) FileExists(path tspath.RootedFilePath) bool {
+ 	pathKey := fs.caseSensitivity.PathKey(path.AsPath())
+ 	fs.track(path, pathKey)
+-	return fs.source.FileExists(path, pathKey)
++	exists := fs.source.FileExists(path, pathKey)
++	if !exists {
++		fs.noteMissing(pathKey)
++	}
++	return exists
+ }
+ 
+ // GetAccessibleEntries implements vfs.FS.
+ func (fs *sourceFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) vfs.Entries {
+-	return fs.source.GetAccessibleEntries(path)
++	return fs.noteListing(path, fs.source.GetAccessibleEntries(path))
+ }
+ 
+ // ReadFile implements vfs.FS.
+ func (fs *sourceFS) ReadFile(path tspath.RootedFilePath) (contents string, ok bool) {
+-	if fh := fs.GetFile(path); fh != nil {
++	fh := fs.GetFile(path)
++	fs.noteRead(path, fh != nil)
++	if fh != nil {
+ 		return fh.Content(), true
+ 	}
+ 	return "", false
+@@ -937,7 +957,11 @@ func (fs *sourceFS) ReadFile(path tspath.RootedFilePath) (contents string, ok bo
+ 
+ // Realpath implements vfs.FS.
+ func (fs *sourceFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
+-	return fs.source.FS().Realpath(path)
++	realpath := fs.source.FS().Realpath(path)
++	if fs.tracking {
++		fs.lookups.realpaths.Store(fs.caseSensitivity.PathKey(path), realpath)
++	}
++	return realpath
+ }
+ 
+ // Stat implements vfs.FS.
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
 index 7ca6e02444..3861baa2ae 100644
 --- a/tsc/internal/project/snapshothost.go

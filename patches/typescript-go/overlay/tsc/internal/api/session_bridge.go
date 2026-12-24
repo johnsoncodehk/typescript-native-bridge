@@ -1973,13 +1973,12 @@ func (s *Session) handleGetDuplicatePackageFiles(ctx context.Context, params *Ge
 	return program.DuplicatePackageFiles(), nil
 }
 
-// handleGetLookupLocations returns what the project's program build probed
-// without the program holding it, and the directories it found missing
-// (Project.LookupLocations): a host with no LSP file watching watches them so
-// a created import target or an installed package reaches Go. The host asks
-// after every program update, and an edit usually leaves the locations as
-// they were (a cloned program keeps its build's): the key lets the answer
-// skip resending them.
+// handleGetLookupLocations returns what the project's program build looked up
+// without the program holding it (Project.LookupLocations), so that a created
+// import target or an installed package reaches Go. The host asks after every
+// program update, and an edit usually leaves the locations as they were (a
+// cloned program keeps its build's): the key lets the answer skip resending
+// them.
 func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLookupLocationsParams) (*LookupLocationsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -1991,9 +1990,28 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	}
 	locations := proj.LookupLocations()
 	if locations.Key == params.Known {
-		return &LookupLocationsResponse{Key: locations.Key}, nil
+		return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli()}, nil
 	}
-	return &LookupLocationsResponse{Key: locations.Key, Files: locations.Files, MissingDirectories: locations.MissingDirectories}, nil
+	return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli(), Read: locations.Read, Folders: locations.Folders}, nil
+}
+
+// handleGetChangedLookups returns the lookups in the folders that would end
+// otherwise now (Snapshot.ChangedLookups).
+func (s *Session) handleGetChangedLookups(ctx context.Context, params *GetChangedLookupsParams) (*ChangedLookupsResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	proj, err := sd.getProject(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	cwd := s.GetCurrentDirectory()
+	folders := core.Map(params.Folders, func(folder DocumentIdentifier) tspath.RootedDirectoryPath {
+		return tspath.RootedDirectoryPath(folder.ToFileName(cwd))
+	})
+	changed, created := sd.snapshot.ChangedLookups(proj, folders)
+	return &ChangedLookupsResponse{Changed: changed, Created: created}, nil
 }
 
 // handleGetFileIncludeReasons returns the stock-shaped include reasons for
@@ -2944,6 +2962,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetDuplicatePackageFiles(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
 		return s.handleGetLookupLocations(ctx, parsed.(*GetLookupLocationsParams))
+	case string(MethodGetChangedLookups):
+		return s.handleGetChangedLookups(ctx, parsed.(*GetChangedLookupsParams))
 	case string(MethodGetFileIncludeReasons):
 		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetProgramResolutionInfo):

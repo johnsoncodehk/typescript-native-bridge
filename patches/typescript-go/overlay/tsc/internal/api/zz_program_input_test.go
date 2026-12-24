@@ -13,6 +13,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/testutil/projecttestutil"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"gotest.tools/v3/assert"
 )
 
@@ -24,6 +25,8 @@ import (
 type programInputClient struct {
 	t       *testing.T
 	session *Session
+	// fs is the disk.
+	fs vfs.FS
 }
 
 func newProgramInputClient(t *testing.T, files map[string]any) *programInputClient {
@@ -31,11 +34,11 @@ func newProgramInputClient(t *testing.T, files map[string]any) *programInputClie
 	if !bundled.Embedded {
 		t.Skip("bundled files are not embedded")
 	}
-	projectSession, _ := projecttestutil.Setup(files)
+	projectSession, utils := projecttestutil.Setup(files)
 	t.Cleanup(projectSession.Close)
 	session := NewLSPSession(projectSession, nil)
 	t.Cleanup(session.Close)
-	return &programInputClient{t: t, session: session}
+	return &programInputClient{t: t, session: session, fs: utils.FS()}
 }
 
 func (c *programInputClient) create(changes string) (*CreateSnapshotResponse, error) {

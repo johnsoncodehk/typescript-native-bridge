@@ -134,15 +134,29 @@ type GetLookupLocationsParams struct {
 	Known    string         `json:"known,omitempty"`
 }
 
-// LookupLocationsResponse is the getLookupLocations payload: the files the
-// program build probed without the program holding them, and directories it
-// found missing, each as the name it was looked up under (not folded to its
-// path), with the key they hash to. Both lists are absent when the
-// key is the caller's Known one.
+// LookupLocationsResponse is the getLookupLocations payload
+// (project.LookupLocations). Both lists are absent when the key is the caller's
+// Known one.
 type LookupLocationsResponse struct {
-	Key                string   `json:"key"`
-	Files              []string `json:"files,omitempty"`
-	MissingDirectories []string `json:"missingDirectories,omitempty"`
+	Key string `json:"key"`
+	// Since is in milliseconds of the epoch.
+	Since   int64                   `json:"since"`
+	Read    []string                `json:"read,omitempty"`
+	Folders []*project.LookupFolder `json:"folders,omitempty"`
+}
+
+// GetChangedLookupsParams are parameters for the getChangedLookups method.
+type GetChangedLookupsParams struct {
+	Snapshot SnapshotID           `json:"snapshot"`
+	Project  project.Handle       `json:"project"`
+	Folders  []DocumentIdentifier `json:"folders"`
+}
+
+// ChangedLookupsResponse is the getChangedLookups payload
+// (project.Snapshot.ChangedLookups).
+type ChangedLookupsResponse struct {
+	Changed []string `json:"changed,omitempty"`
+	Created []string `json:"created,omitempty"`
 }
 
 // GetSymbolsInScopeResponse is the dedup response shape for getSymbolsInScope.
@@ -659,6 +673,7 @@ const (
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
+	MethodGetChangedLookups                                   Method = "getChangedLookups"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
 	MethodGetUnresolvedImports                                Method = "getUnresolvedImports"
@@ -770,6 +785,7 @@ func init() {
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
+		MethodGetChangedLookups:                                   unmarshallerFor[GetChangedLookupsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetUnresolvedImports:                                unmarshallerFor[GetProgramInfoParams],
