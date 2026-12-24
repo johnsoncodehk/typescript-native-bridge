@@ -7,6 +7,7 @@ package api
 // UTF-8 and is converted here per file position map.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -471,22 +472,31 @@ func autoImportModuleSpecifier(item *ls.CompletionItem) string {
 // (stock's full-tie reversal only matters for identical keys, which do not
 // occur in practice).
 func sortCompletionItems(items []*ls.CompletionItem) {
-	slices.SortStableFunc(items, func(a, b *ls.CompletionItem) int {
-		if c := compareCollationUI(strVal(a.SortText), strVal(b.SortText)); c != 0 {
+	// The keys side by side: read through the items they cost a cache miss each.
+	type key struct {
+		sortText, name, specifier string
+		depth, index              int
+	}
+	keys := make([]key, len(items))
+	for i, item := range items {
+		keys[i] = key{sortText: strVal(item.SortText), name: item.Label, depth: -1, index: i}
+		if specifier := autoImportModuleSpecifier(item); specifier != "" {
+			keys[i].specifier, keys[i].depth = specifier, strings.Count(specifier, "/")
+		}
+	}
+	slices.SortFunc(keys, func(a, b key) int {
+		if c := compareCollationUI(a.sortText, b.sortText); c != 0 {
 			return c
 		}
-		if c := compareCollationUI(a.Label, b.Label); c != 0 {
+		if c := compareCollationUI(a.name, b.name); c != 0 {
 			return c
 		}
-		as, bs := autoImportModuleSpecifier(a), autoImportModuleSpecifier(b)
-		if as != "" && bs != "" {
-			if c := strings.Count(as, "/") - strings.Count(bs, "/"); c != 0 {
-				return c
-			}
-			return strings.Compare(as, bs)
-		}
-		return 0
+		return cmp.Or(a.depth-b.depth, strings.Compare(a.specifier, b.specifier), a.index-b.index)
 	})
+	unsorted := slices.Clone(items)
+	for i, key := range keys {
+		items[i] = unsorted[key.index]
+	}
 }
 
 // compareCollationUI approximates stock's Intl.Collator({usage:"sort",
@@ -495,6 +505,9 @@ func sortCompletionItems(items []*ls.CompletionItem) {
 // uppercase tertiary (ICU case ordering). Exact for the ASCII identifiers and
 // sortTexts completions carry; non-ASCII accent orderings may diverge.
 func compareCollationUI(a, b string) int {
+	if a == b {
+		return 0
+	}
 	if c := compareFoldedNumeric(a, b); c != 0 {
 		return c
 	}

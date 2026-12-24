@@ -1538,7 +1538,7 @@ index 6034c9dfc3..50b88d72a7 100644
      if (!some(fixes)) return;
      // These will always be placed first if available, and are better than other kinds
 diff --git a/src/services/completions.ts b/src/services/completions.ts
-index 28d29136da..789283271e 100644
+index 28d29136da..6e5cc72e9b 100644
 --- a/src/services/completions.ts
 +++ b/src/services/completions.ts
 @@ -2979,7 +2979,9 @@ export function getCompletionEntryDetails(
@@ -1552,7 +1552,7 @@ index 28d29136da..789283271e 100644
          }
          case "literal": {
              const { literal } = symbolCompletion;
-@@ -3147,6 +3149,26 @@ function getCompletionEntryCodeActionsAndSourceDisplay(
+@@ -3147,6 +3149,27 @@ function getCompletionEntryCodeActionsAndSourceDisplay(
          return { codeActions: undefined, sourceDisplay: undefined };
      }
  
@@ -1569,7 +1569,8 @@ index 28d29136da..789283271e 100644
 +            position,
 +            name,
 +            source,
-+            data.tnbCompletionData,
++            // The name and the module are not repeated in the data of each entry.
++            { autoImport: { ...data.tnbCompletionData.autoImport, name, moduleSpecifier: data.moduleSpecifier } },
 +            formatContext.options,
 +            preferences,
 +        );
@@ -1579,7 +1580,7 @@ index 28d29136da..789283271e 100644
      const checker = origin.isFromPackageJson ? host.getPackageJsonAutoImportProvider!()!.getTypeChecker() : program.getTypeChecker();
      const { moduleSymbol } = origin;
      const targetSymbol = checker.getMergedSymbol(skipAlias(symbol.exportSymbol || symbol, checker));
-@@ -3727,7 +3749,8 @@ function getCompletionData(
+@@ -3727,7 +3750,8 @@ function getCompletionData(
                      // Extract module or enum members
                      const exportedSymbols = typeChecker.getExportsOfModule(symbol);
                      Debug.assertEachIsDefined(exportedSymbols, "getExportsOfModule() should all be defined");
@@ -1589,7 +1590,7 @@ index 28d29136da..789283271e 100644
                      const isValidTypeAccess = (symbol: Symbol) => symbolCanBeReferencedAtTypeLocation(symbol, typeChecker);
                      const isValidAccess: (symbol: Symbol) => boolean = isNamespaceName
                          // At `namespace N.M/**/`, if this is the only declaration of `M`, don't include `M` as a completion.
-@@ -3812,10 +3835,8 @@ function getCompletionData(
+@@ -3812,10 +3836,8 @@ function getCompletionData(
  
          const propertyAccess = node.kind === SyntaxKind.ImportType ? node as ImportTypeNode : node.parent as PropertyAccessExpression | QualifiedName;
          if (inCheckedFile) {
@@ -1602,7 +1603,7 @@ index 28d29136da..789283271e 100644
              }
          }
          else {
-@@ -3824,16 +3845,14 @@ function getCompletionData(
+@@ -3824,16 +3846,14 @@ function getCompletionData(
              // each individual type has. This is because we're going to add all identifiers
              // anyways. So we might as well elevate the members that were at least part
              // of the individual types to a higher status since we know what they are.
@@ -1622,7 +1623,7 @@ index 28d29136da..789283271e 100644
                  }
              }
          }
-@@ -4147,6 +4166,8 @@ function getCompletionData(
+@@ -4147,6 +4167,8 @@ function getCompletionData(
              // Asking for completion details for an item that is not an auto-import
              return;
          }
@@ -1631,7 +1632,7 @@ index 28d29136da..789283271e 100644
  
          flags |= CompletionInfoFlags.MayIncludeAutoImports;
          // import { type | -> token text should be blank
-@@ -5383,7 +5404,7 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5383,7 +5405,7 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      const containingProgram = data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program;
      const checker = containingProgram.getTypeChecker();
      const moduleSymbol = data.ambientModuleName ? checker.tryFindAmbientModule(data.ambientModuleName) :
@@ -1640,7 +1641,7 @@ index 28d29136da..789283271e 100644
          undefined;
  
      if (!moduleSymbol) return undefined;
-@@ -5396,6 +5417,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5396,6 +5418,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      return { symbol, origin: completionEntryDataToSymbolOriginInfo(data, name, moduleSymbol) };
  }
  
@@ -2138,10 +2139,10 @@ index 9885093ed6..a88b80768d 100644
      }
  
 diff --git a/src/services/types.ts b/src/services/types.ts
-index 5329fe901b..e3f5dde954 100644
+index 5329fe901b..01b6c14b04 100644
 --- a/src/services/types.ts
 +++ b/src/services/types.ts
-@@ -1465,6 +1465,20 @@ export interface CompletionEntryDataAutoImport {
+@@ -1465,6 +1465,18 @@ export interface CompletionEntryDataAutoImport {
      ambientModuleName?: string;
      /** True if the export was found in the package.json AutoImportProvider */
      isPackageJsonImport?: true;
@@ -2149,11 +2150,9 @@ index 5329fe901b..e3f5dde954 100644
 +    tnbCompletionData?: {
 +        autoImport: {
 +            kind?: number;
-+            name?: string;
 +            importKind: number;
 +            useRequire?: boolean;
 +            addAsTypeOnly: number;
-+            moduleSpecifier?: string;
 +            importIndex: number;
 +            usagePosition?: { line: number; character: number; };
 +            namespacePrefix?: string;

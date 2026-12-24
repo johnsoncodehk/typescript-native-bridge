@@ -108,21 +108,6 @@ struct ShimInstance {
 	int sessionCap;
 };
 
-// Arena-path error sentinel (mirrors bridge.go's arenaErrorPrefix): Go returns
-// malloc'd strings with this prefix for missing/foreign sessions. A genuine
-// JSON escape doc always starts with '{', so the prefix can never collide
-// with a result; fn_call_arena/fn_set_arena strip it and throw.
-#define TNB_ARENA_ERR "tnb-error:"
-
-// throw_arena_error throws msg with the TNB_ARENA_ERR prefix stripped (the
-// message body is what the JSON path's textError would have carried).
-static void throw_arena_error(napi_env env, const char* msg) {
-	if (strncmp(msg, TNB_ARENA_ERR, sizeof(TNB_ARENA_ERR) - 1) == 0) {
-		msg += sizeof(TNB_ARENA_ERR) - 1;
-	}
-	napi_throw_error(env, NULL, msg);
-}
-
 static void finalize_instance(napi_env env, void* data, void* hint) {
 	(void)hint;
 	struct ShimInstance* i = (struct ShimInstance*)data;
@@ -418,7 +403,7 @@ static napi_value fn_call_binary(napi_env env, napi_callback_info info) {
 // 3). The buffer is created JS-side (V8 memory — sandbox-legal); Go writes
 // hot-path responses into it in place. The shim refs it so the pointer Go
 // holds can never dangle, released with the session/env. A missing/foreign
-// session is a loud error (BridgeSetArena's sentinel) — the registry is only
+// session is a loud error — the registry is only
 // touched after Go accepted the pointer, so a failed call never drops an
 // existing entry while Go still points at the old buffer.
 static napi_value fn_set_arena(napi_env env, napi_callback_info info) {
@@ -435,8 +420,10 @@ static napi_value fn_set_arena(napi_env env, napi_callback_info info) {
 	if (napi_get_buffer_info(env, argv[1], &data, &len) != napi_ok) return NULL;
 	int64_t session = arg_int64(env, argv[0]);
 	struct ShimInstance* inst = instance(env);
+	int slot = 0;
+	while (slot < inst->arenaCount && inst->arenas[slot].session != session) slot++;
 	// Capacity first: a full table must fail before Go installs the pointer.
-	if (inst->arenaCount >= SHIM_MAX_ARENAS) {
+	if (slot >= SHIM_MAX_ARENAS) {
 		napi_throw_error(env, NULL, "tnb bridge: too many arena sessions");
 		return NULL;
 	}
@@ -445,22 +432,16 @@ static napi_value fn_set_arena(napi_env env, napi_callback_info info) {
 	// registry entry (and Go's installed pointer) untouched and consistent.
 	char* err = BridgeSetArena(session, data, (long long)len);
 	if (err != NULL) {
-		throw_arena_error(env, err);
+		napi_throw_error(env, NULL, err);
 		free(err);
 		return NULL;
 	}
-	for (int k = 0; k < inst->arenaCount; k++) {
-		if (inst->arenas[k].session == session) {
-			napi_delete_reference(env, inst->arenas[k].ref);
-			inst->arenas[k] = inst->arenas[--inst->arenaCount];
-			break;
-		}
-	}
 	napi_ref ref = NULL;
 	if (napi_create_reference(env, argv[1], 1, &ref) != napi_ok) return NULL;
-	inst->arenas[inst->arenaCount].session = session;
-	inst->arenas[inst->arenaCount].ref = ref;
-	inst->arenaCount++;
+	if (slot < inst->arenaCount) napi_delete_reference(env, inst->arenas[slot].ref);
+	else inst->arenaCount++;
+	inst->arenas[slot].session = session;
+	inst->arenas[slot].ref = ref;
 	napi_value undef;
 	napi_get_undefined(env, &undef);
 	return undef;
@@ -469,10 +450,8 @@ static napi_value fn_set_arena(napi_env env, napi_callback_info info) {
 // callArena(session, method): one arena-capable hot query. The request record
 // is read from the arena at offset 0; the response header is written back at
 // the arena's response offset — the JS side decodes directly out of its own
-// buffer (no copies either way). An oversize response escapes as the returned
-// JSON string. A missing/foreign session returns a sentinel-prefixed error
-// instead: it is thrown here, never surfaced to JS as a string (which the
-// caller would decode as a stale arena response).
+// buffer (no copies either way). A missing/foreign session is thrown here: the
+// caller would otherwise decode a stale arena response.
 static napi_value fn_call_arena(napi_env env, napi_callback_info info) {
 	napi_value argv[2];
 	size_t argc = 2;
@@ -481,18 +460,12 @@ static napi_value fn_call_arena(napi_env env, napi_callback_info info) {
 	bool ok, methodCached;
 	char* method = arg_method(env, argv[1], &ok, &methodCached);
 	if (!ok) return NULL;
-	char* doc = BridgeCallArena(session, method);
+	char* err = BridgeCallArena(session, method);
 	if (!methodCached) free(method);
-	if (doc != NULL) {
-		if (strncmp(doc, TNB_ARENA_ERR, sizeof(TNB_ARENA_ERR) - 1) == 0) {
-			throw_arena_error(env, doc);
-			free(doc);
-			return NULL;
-		}
-		napi_value out = NULL;
-		napi_create_string_utf8(env, doc, NAPI_AUTO_LENGTH, &out);
-		free(doc);
-		return out;
+	if (err != NULL) {
+		napi_throw_error(env, NULL, err);
+		free(err);
+		return NULL;
 	}
 	napi_value undef;
 	napi_get_undefined(env, &undef);
@@ -505,7 +478,7 @@ static napi_value fn_dispose_session(napi_env env, napi_callback_info info) {
 	size_t argc = 1;
 	napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
 	int64_t session = arg_int64(env, argv[0]);
-	// Release the session's arena ref with it — a pinned 4 MiB buffer per
+	// Release the session's arena ref with it — a pinned buffer per
 	// disposed session is a heap leak on session-churning hosts.
 	struct ShimInstance* inst = instance(env);
 	for (int k = 0; k < inst->arenaCount; k++) {
