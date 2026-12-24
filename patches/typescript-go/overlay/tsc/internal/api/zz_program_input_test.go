@@ -91,33 +91,45 @@ func (c *programInputClient) semanticErrors(response *CreateSnapshotResponse) []
 // Ledger(tsgo-extra-file-extensions) — README behavior table row.
 func TestCreatedProgramTakesExtraFileExtensions(t *testing.T) {
 	t.Parallel()
-	const program = `"createPrograms":[{"rootFiles":["/p/index.ts","/p/root.vue"],"compilerOptions":{"noLib":true,"allowArbitraryExtensions":true},"options":{"rootExtensions":[".vue"]}}]`
+	const extensions = `"extraFileExtensions":[{"extension":"vue","isMixedContent":true,"scriptKind":4}]`
+	const program = `"createPrograms":[{"rootFiles":["/p/index.ts","/p/root.vue"],"compilerOptions":{"noLib":true,"allowArbitraryExtensions":true,"jsx":1}`
+	const known = `,"options":{"importedExtensions":[".vue"],"rootExtensions":[".vue"]}}]`
 	client := newProgramInputClient(t, map[string]any{
-		"/p/index.ts": `import { imported } from "./imported.vue"; export const text: string = imported;`,
-		"/p/root.vue": `export const root = 1;`,
-		// Read as TypeScript, the kind the extension is registered with.
+		"/p/index.ts":     `import { imported } from "./imported.vue"; export const text: string = imported;`,
+		"/p/root.vue":     `export const root = 1;`,
 		"/p/imported.vue": `export const imported: number = 1;`,
 	})
-	response, err := client.create(`{"extraFileExtensions":[{"extension":"vue","isMixedContent":true,"scriptKind":7}],` + program + `}`)
+	kindOf := func(response *CreateSnapshotResponse, fileName tspath.RootedFilePath) core.ScriptKind {
+		if file := client.program(response).GetSourceFile(fileName); file != nil {
+			return file.ScriptKind
+		}
+		return core.ScriptKindUnknown
+	}
+	response, err := client.create(`{` + extensions + `,` + program + known + `}`)
 	assert.NilError(t, err)
-	assert.Assert(t, client.program(response).GetSourceFile("/p/root.vue") != nil, "the root file of a registered extension is not in the program")
-	assert.Assert(t, client.program(response).GetSourceFile("/p/imported.vue") != nil, "the imported file of a registered extension is not in the program")
+	assert.Equal(t, kindOf(response, "/p/root.vue"), core.ScriptKindTSX)
+	assert.Equal(t, kindOf(response, "/p/imported.vue"), core.ScriptKindTSX)
 	assert.DeepEqual(t, client.semanticErrors(response), []string{"Type 'number' is not assignable to type 'string'."})
 
 	// An update that does not name them keeps them.
 	kept, err := client.update(response, `{"fileNotifications":{"changed":["/p/index.ts"]}}`)
 	assert.NilError(t, err)
-	assert.Assert(t, client.program(kept).GetSourceFile("/p/imported.vue") != nil)
+	assert.Equal(t, kindOf(kept, "/p/imported.vue"), core.ScriptKindTSX)
 
 	// A registration that arrives later applies to the program already there.
-	without, err := client.create(`{` + program + `}`)
+	without, err := client.create(`{` + program + known + `}`)
 	assert.NilError(t, err)
-	assert.Assert(t, client.program(without).GetSourceFile("/p/imported.vue") == nil)
-	later, err := client.update(without, `{"extraFileExtensions":[{"extension":".vue","isMixedContent":true,"scriptKind":7}]}`)
+	assert.Equal(t, kindOf(without, "/p/imported.vue"), core.ScriptKindTS)
+	later, err := client.update(without, `{`+extensions+`}`)
 	assert.NilError(t, err)
-	assert.Assert(t, client.program(later).GetSourceFile("/p/root.vue") != nil)
-	assert.Assert(t, client.program(later).GetSourceFile("/p/imported.vue") != nil)
-	assert.DeepEqual(t, client.semanticErrors(later), []string{"Type 'number' is not assignable to type 'string'."})
+	assert.Equal(t, kindOf(later, "/p/root.vue"), core.ScriptKindTSX)
+	assert.Equal(t, kindOf(later, "/p/imported.vue"), core.ScriptKindTSX)
+
+	// The registration alone lets in neither a root file nor an import, as for stock.
+	registered, err := client.create(`{` + extensions + `,` + program + `}]}`)
+	assert.NilError(t, err)
+	assert.Equal(t, kindOf(registered, "/p/root.vue"), core.ScriptKindUnknown)
+	assert.Equal(t, kindOf(registered, "/p/imported.vue"), core.ScriptKindUnknown)
 }
 
 // The config of a referenced project is read with the host's extensions too.
@@ -208,7 +220,7 @@ func TestRequestFileTakesTheScriptKindOfItsHost(t *testing.T) {
 	}
 	const text = `"/p/a.vue":"declare const x: any; export const a = <T,>(value: T) => value;"`
 
-	disk, err := client.create(`{"extraFileExtensions":[{"extension":".vue","isMixedContent":true,"scriptKind":7}],"createPrograms":[{"rootFiles":["/p/index.ts"],` + options + `}]}`)
+	disk, err := client.create(`{"extraFileExtensions":[{"extension":".vue","isMixedContent":true,"scriptKind":7}],"createPrograms":[{"rootFiles":["/p/index.ts"],` + options + `,"options":{"importedExtensions":[".vue"]}}]}`)
 	assert.NilError(t, err)
 	assert.Equal(t, kindOf(disk), core.ScriptKindTS)
 
