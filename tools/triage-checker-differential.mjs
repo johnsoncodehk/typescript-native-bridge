@@ -1722,6 +1722,7 @@ const COVERAGE = new Map([
 	['getUsesUriStyleNodeCoreModules', 'exempt: program-info API (auto-import module specifiers)'],
 	['getProgramDiagnostics', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
 	['getGlobalDiagnostics', 'exempt: diagnostics path — triage-global-diagnostics'],
+	['getProgramStatistics', 'exempt: program-info API — triage-program-members'],
 	['getDiagnosticsBatch', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
 	['getFileProgramDiagnostics', 'exempt: diagnostics path — triage-global-diagnostics'],
 	['getBuilderFileGraph', 'exempt: builder path — triage-incremental-emit, triage-build-info-version'],

@@ -29,6 +29,7 @@ if (process.argv[2] === '--child') {
 	host.getCurrentDirectory = () => dir.replaceAll('\\', '/');
 	host.useSourceOfProjectReferenceRedirect = () => !!sources;
 	host.writeFile = name => written.push(relative(name));
+	ts.performance.enable();
 	const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host, configFileParsingDiagnostics: parsed.errors });
 	const main = program.getSourceFile(at('src/main.ts'));
 	const js = program.getSourceFile(at('src/plain.js'));
@@ -165,6 +166,8 @@ if (process.argv[2] === '--child') {
 		}
 		console.log(JSON.stringify([member, answer]));
 	}
+	// What `tsc --diagnostics` adds up as the total time.
+	console.log(JSON.stringify(['phases with a time', ['Program', 'Check', 'Emit'].filter(phase => ts.performance.getDuration(phase) > 0)]));
 	process.exit(0);
 }
 

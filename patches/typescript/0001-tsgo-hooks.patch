@@ -392,7 +392,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..e6acd13298 100644
+index b44a155f01..5efa5811a5 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -403,7 +403,15 @@ index b44a155f01..e6acd13298 100644
      createTypeReferenceDirectiveResolutionCache,
      CustomTransformers,
      Debug,
-@@ -1528,6 +1529,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
+@@ -303,6 +304,7 @@ import {
+     SyntaxKind,
+     sys,
+     System,
++    timed,
+     toFileNameLowerCase,
+     tokenToString,
+     toPath as ts_toPath,
+@@ -1528,6 +1530,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
          }
      }
  
@@ -413,7 +421,7 @@ index b44a155f01..e6acd13298 100644
 +    // createProgram overhead on self-lint. The tsgo backend is the fork's whole
 +    // purpose, so it is always taken when a tsconfig is available.
 +    if (options.configFilePath) {
-+        return createTsgoProgram(rootNames, options, createProgramOptionsHost || createCompilerHost(options), projectReferences, configFileParsingDiagnostics, oldProgram) as Program;
++        return timed("Program", createTsgoProgram)(rootNames, options, createProgramOptionsHost || createCompilerHost(options), projectReferences, configFileParsingDiagnostics, oldProgram) as Program;
 +    }
 +
      const reportInvalidIgnoreDeprecations = memoize(() => createOptionValueDiagnostic("ignoreDeprecations", Diagnostics.Invalid_value_for_ignoreDeprecations));
