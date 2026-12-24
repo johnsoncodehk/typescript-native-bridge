@@ -18,8 +18,9 @@
  *   - tsslookup: a missing import created later outside the config's
  *               directory, a package installed into a missing node_modules
  *               (also after edits to another open file let Go clone the
- *               program), and an import the client edits in before its file is
- *               created must reach the next request like stock (stock's
+ *               program, and an @types package for `"types": ["*"]`), and an
+ *               import the client edits in before its file is created must
+ *               reach the next request like stock (stock's
  *               failed-lookup watchers; the project watches Go's lookups).
  *               And what the build did find outside of the config's files: a
  *               file of another directory rewritten, replaced by one with an
@@ -318,7 +319,7 @@ if (mode === 'found') {
 	fs.writeFileSync(path.join(pkg, 'one.d.ts'), 'export declare const p: number;\\n');
 	fs.writeFileSync(path.join(pkg, 'two.d.ts'), 'export declare const p: string;\\n');
 }
-const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : mode === 'config' ? 'const unused = 1;\\nexport {};\\n' : imported;
+const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : mode === 'config' ? 'const unused = 1;\\nexport {};\\n' : mode === 'types' ? 'export const n: number = ofTypesPackage;\\n' : imported;
 fs.writeFileSync(main, initial);
 const opened = [];
 if (mode === 'config') {
@@ -329,7 +330,7 @@ if (mode === 'config') {
 		if (/[cf]$|open/.test(name)) opened.unshift({ file, fileContent: 'export {};\\n', scriptKindName: 'TS' });
 	}
 }
-fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ['src'] }));
+fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: mode === 'types' ? ['*'] : [] }, include: ['src'] }));
 
 const srv = spawn('node', [process.argv[2], '--disableAutomaticTypingAcquisition'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
 let buf = '', seq = 0; const pending = new Map();
@@ -389,6 +390,10 @@ else if (mode.startsWith('pkg')) {
 	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"index.d.ts"}');
 	fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare const o: string;\\n');
 }
+else if (mode === 'types') {
+	fs.mkdirSync(path.join(app, 'node_modules', '@types', 'auto'), { recursive: true });
+	fs.writeFileSync(path.join(app, 'node_modules', '@types', 'auto', 'index.d.ts'), 'declare const ofTypesPackage: string;\\n');
+}
 else if (mode === 'config') fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], noUnusedLocals: true }, include: ['src'] }));
 else fs.writeFileSync(path.join(dir, 'lib', 'o.ts'), "export const o = 'x';\\n");
 await changed();
@@ -397,13 +402,13 @@ srv.kill();
 process.exit(0);
 `;
 
-const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit', 'pkgedit2', 'found', 'config'];
+const TSSLOOKUP_MODES = ['outside', 'pkg', 'types', 'edit', 'pkgedit2', 'found', 'config'];
 
 function runTsslookupCase() {
 	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
 	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
-	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]' };
+	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', types: '[[2304],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]' };
 	for (const mode of TSSLOOKUP_MODES) {
 		const stage = (out) => out.match(/stage [\w-]+: (.*)/)?.[1];
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'tsserver.js'), mode], scratchRoot);
@@ -415,7 +420,7 @@ function runTsslookupCase() {
 			return fail('tsslookup', `${mode}: mismatch vs stock:\n  tnb:   ${stage(outTnb)}\n  stock: ${stage(outStock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted and a package.json naming other types reach the next request, and the files of a config that changed keep their order, stock-identical)');
+	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program, and an @types package for "types": ["*"]), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted and a package.json naming other types reach the next request, and the files of a config that changed keep their order, stock-identical)');
 	return true;
 }
 
