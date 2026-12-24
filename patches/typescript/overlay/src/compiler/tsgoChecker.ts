@@ -6620,18 +6620,6 @@ export function createTsgoProgram(
             return (sourceFilesView = view ?? collectSourceFiles(names)).files;
         },
         getTypeChecker: () => checker,
-        // Stock completion details compare these against the batch export map
-        // by object identity, so both symbols stay in the registry domain.
-        getCompletionEntryDataSymbols: (fileName: string | undefined, ambientModuleName: string | undefined, exportName: string) => {
-            const moduleSymbol = ambientModuleName
-                ? checker.tryFindAmbientModule(ambientModuleName)
-                : fileName
-                    ? checker.getModuleSymbolForSourceFile(thinProgram.getSourceFile(fileName))
-                    : undefined;
-            if (!moduleSymbol) return undefined;
-            const symbol = checker.getExportForCompletionEntryData(exportName, moduleSymbol);
-            return symbol ? { moduleSymbol, symbol } : undefined;
-        },
         resolveCompletionItemTsgo: (fileName: string, position: number, name: string, source: string | undefined, data: any, formatOptions: any, preferences: any) => {
             const proj = liveProject();
             const result = proj.request("resolveCompletionItem", {
@@ -11275,13 +11263,6 @@ export function createTsgoChecker(program: any): any {
         },
         tryGetMemberInModuleExportsAndProperties(memberName: any, moduleSymbol: any): any {
             return tryGetMemberInModuleExportsAndPropertiesImpl(memberName, moduleSymbol);
-        },
-        // Completion details match this result against the batch export map by
-        // object identity; navigation remapping would replace the registry symbol.
-        getExportForCompletionEntryData(exportName: any, moduleSymbol: any): any {
-            return exportName === InternalSymbolName.ExportEquals
-                ? resolveExternalModuleSymbolImpl(moduleSymbol)
-                : getMemberInModuleExportsAndPropertiesRaw(exportName, moduleSymbol);
         },
         resolveExternalModuleSymbol(moduleSymbol: any): any {
             return refineNavSymbol(resolveExternalModuleSymbolImpl(moduleSymbol));
