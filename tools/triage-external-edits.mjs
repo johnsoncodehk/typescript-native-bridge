@@ -28,7 +28,9 @@
  *               names other types, with no edit in between (stock's closed
  *               file and package.json watchers). And a config that changes
  *               lists its files in the same order as before, whichever of
- *               them are open.
+ *               them are open. And what Go still holds of a file the disk
+ *               took over: a file renamed from .ts to .tsx, and one saved and
+ *               then rewritten by another program, the open text following.
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
  *               must surface the new file's error, file delete must surface
  *               the importer's TS2307 (Go keeps serving its frozen read of a
@@ -48,6 +50,13 @@
  *               still read disk and have their own roots only, and the service
  *               keeps its answers. And a program answers from its own files
  *               after another one was created.
+ *   - service:  a language service whose versions follow the disk: a root,
+ *               an imported file and one that only the host names rewritten, replaced by an older one, edited
+ *               without saving, saved, closed, rewritten again and deleted move the
+ *               diagnostics like stock, and so does a deleted root that
+ *               nothing imports; and a request after an edit asks the
+ *               host for the texts of the files that may have changed, not
+ *               for each file's.
  *   - latefile: a rewritten file new to the config (imported, not a root)
  *               behind a host serving unsaved text for it must check the
  *               host text, then disk again under a plain host, like stock.
@@ -71,7 +80,7 @@
  *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
  *               stock-identical, a file read through the program one program
  *               late, an unread dependency never.
- * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tsslookup|tscwatch|stablecache|createprogram|latefile|watchreuse|hosttext...]
+ * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tsslookup|tscwatch|stablecache|createprogram|service|latefile|watchreuse|hosttext...]
  * Exit: 0 = PASS, 1 = FAIL. Network required on first run (stock pack).
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
@@ -311,7 +320,7 @@ fs.mkdirSync(path.join(app, 'src'), { recursive: true });
 fs.mkdirSync(path.join(dir, 'lib'));
 const main = path.join(app, 'src', 'main.ts');
 const imported = mode.startsWith('pkg') ? "import { o } from 'pkg';\\nexport const n: number = o;\\n" : "import { o } from '../../lib/o';\\nexport const n: number = o;\\n";
-const pkg = path.join(app, 'node_modules', 'pkg');
+const pkg = path.join(app, 'node_modules', 'pkg'), root = mode.startsWith('root-') && path.join(app, 'src', 'root.vue');
 const lib = (name, type, value) => fs.writeFileSync(path.join(dir, 'lib', name + '.ts'), 'export const ' + name + ': ' + type + ' = ' + value + ';\\n');
 const found = "import { rewritten } from '../../lib/rewritten';\\nimport { older } from '../../lib/older';\\nimport { gone } from '../../lib/gone';\\nimport { p } from 'pkg';\\nexport const a: number = rewritten;\\nexport const b: number = older;\\nexport const c: number = gone;\\nexport const d: number = p;\\n";
 if (mode === 'found') {
@@ -321,7 +330,9 @@ if (mode === 'found') {
 	fs.writeFileSync(path.join(pkg, 'one.d.ts'), 'export declare const p: number;\\n');
 	fs.writeFileSync(path.join(pkg, 'two.d.ts'), 'export declare const p: string;\\n');
 }
-const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : mode === 'config' ? 'const unused = 1;\\nexport {};\\n' : mode === 'types' ? 'export const n: number = ofTypesPackage;\\n' : imported;
+const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : mode === 'config' ? 'const unused = 1;\\nexport {};\\n' : mode === 'types' ? 'export const n: number = ofTypesPackage;\\n' : mode === 'renamed' || mode === 'saved' ? imported.replace('../../lib/o', './o') : imported;
+const o = path.join(app, 'src', 'o.ts'), number = 'export const o = 1;\\n', string = "export const o = 'x';\\n";
+if (mode === 'renamed' || mode === 'saved') fs.writeFileSync(o, number);
 fs.writeFileSync(main, initial);
 const opened = [];
 if (mode === 'config') {
@@ -332,7 +343,7 @@ if (mode === 'config') {
 		if (/[cf]$|open/.test(name)) opened.unshift({ file, fileContent: 'export {};\\n', scriptKindName: 'TS' });
 	}
 }
-fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: mode === 'types' ? ['*'] : [] }, include: ['src'] }));
+fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: mode === 'types' ? ['*'] : [], ...(mode === 'renamed' ? { jsx: 'preserve' } : {}) }, include: ['src'] }));
 
 const srv = spawn('node', [process.argv[2], '--disableAutomaticTypingAcquisition'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
 let buf = '', seq = 0; const pending = new Map();
@@ -351,11 +362,20 @@ const send = (command, args) => new Promise((res) => {
 	srv.stdin.write(JSON.stringify({ seq: s, type: 'request', command, arguments: args }) + '\\n');
 });
 const files = async () => (await send('projectInfo', { file: main, needFileNameList: true })).body.fileNames.map(f => path.basename(f)).filter(f => !/^lib\\.|json$/.test(f)).map(f => f.replace('.ts', '')).join(' ');
-const codes = async () => (mode === 'config' ? await files() + ' ' : '') + JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => mode === 'found' ? d.start.line + ':' + d.code : d.code));
+const codes = async () => (mode === 'config' || root ? await files() + ' ' : '') + JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => mode === 'found' ? d.start.line + ':' + d.code : d.code));
 
 const other = path.join(app, 'src', 'other.ts');
 fs.writeFileSync(other, 'export const k = 1;\\n');
-send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...opened, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : [])] });
+if (root) {
+	fs.writeFileSync(root, 'export {};\\n');
+	await send('configure', { extraFileExtensions: [{ extension: '.vue', isMixedContent: true, scriptKind: 7 }] });
+	if (mode.endsWith('-second')) {
+		send('updateOpen', { openFiles: [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] });
+		await send('semanticDiagnosticsSync', { file: other });
+		send('updateOpen', { closedFiles: [other] });
+	}
+}
+send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...opened, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : []), ...(mode === 'saved' ? [{ file: o, fileContent: number, scriptKindName: 'TS' }] : [])] });
 const seen = [await codes()];
 // Polled: the server learns of a change from its own watchers.
 const changed = async () => {
@@ -387,6 +407,23 @@ if (mode === 'found') {
 	await changed();
 	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"two.d.ts"}');
 }
+else if (root) {
+	if (mode.startsWith('root-deleted')) fs.rmSync(root);
+	else fs.renameSync(root, path.join(app, 'src', 'renamed.vue'));
+}
+else if (mode === 'renamed') {
+	fs.writeFileSync(o, string);
+	fs.renameSync(o, o + 'x');
+}
+else if (mode === 'saved') {
+	await send('updateOpen', { changedFiles: [{ fileName: o, textChanges: [{ start: { line: 1, offset: 1 }, end: { line: 2, offset: 1 }, newText: string }] }] });
+	seen.push(await codes());
+	fs.writeFileSync(o, string);
+	seen.push(await codes());
+	await send('quickinfo', { file: main, line: 1, offset: 10 });
+	fs.writeFileSync(o, 'export {};\\n');
+	await send('updateOpen', { changedFiles: [{ fileName: o, textChanges: [{ start: { line: 1, offset: 1 }, end: { line: 2, offset: 1 }, newText: 'export {};\\n' }] }] });
+}
 else if (mode.startsWith('pkg')) {
 	fs.mkdirSync(pkg, { recursive: true });
 	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"index.d.ts"}');
@@ -404,12 +441,12 @@ srv.kill();
 process.exit(0);
 `;
 
-const TSSLOOKUP_MODES = ['outside', 'pkg', 'types', 'edit', 'pkgedit2', 'found', 'config'];
+const TSSLOOKUP_MODES = ['outside', 'pkg', 'types', 'edit', 'pkgedit2', 'found', 'config', 'renamed', 'saved', 'root-deleted', 'root-renamed', 'root-deleted-second', 'root-renamed-second'];
 
 function runTsslookupCase() {
 	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
 	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
-	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', types: '[[2304],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]' };
+	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', types: '[[2304],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]', renamed: '[[],[2322]]', saved: '[[],[2322],[2322],[2305]]', ...Object.fromEntries(['deleted', 'renamed'].flatMap(how => ['', '-second'].map(when => ['root-' + how + when, `[main other root.vue [2307],main other${how === 'renamed' ? ' renamed.vue' : ''} [2307]]`]))) };
 	for (const mode of TSSLOOKUP_MODES) {
 		const stage = (out) => out.match(/stage [\w-]+: (.*)/)?.[1];
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'tsserver.js'), mode], scratchRoot);
@@ -421,7 +458,7 @@ function runTsslookupCase() {
 			return fail('tsslookup', `${mode}: mismatch vs stock:\n  tnb:   ${stage(outTnb)}\n  stock: ${stage(outStock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program, and an @types package for "types": ["*"]), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted and a package.json naming other types reach the next request, and the files of a config that changed keep their order, stock-identical)');
+	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program, and an @types package for "types": ["*"]), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted, a package.json naming other types, a file renamed to .tsx, a root of another extension deleted or renamed (also after a request for another file) and one saved and rewritten while open reach the next request, and the files of a config that changed keep their order, stock-identical)');
 	return true;
 }
 
@@ -693,6 +730,98 @@ function runCreateprogramCase() {
 	return true;
 }
 
+// ── Repro 5b: a language service whose files change on disk ───────────────
+// The host's version of a file is the disk's (mtime and size) or the open
+// text's. What Go holds of a file is the last text sent or its own first read,
+// so each step from one to the other has to reach it; and the texts are asked
+// for by what may have changed, so their number does not grow with the project.
+
+const SERVICE_DRIVER = `
+import { createRequire } from 'node:module';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const ts = createRequire(import.meta.url)(process.argv[2]);
+const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-svc-')));
+fs.mkdirSync(path.join(dir, 'src'));
+const root = path.join(dir, 'src', 'dep.ts'), imported = path.join(dir, 'dep.ts'), named = path.join(dir, 'named.d.ts'), main = path.join(dir, 'src', 'main.ts');
+const text = (type, f) => f === named ? 'declare const named: ' + type + ';\\n' : 'export const v: ' + type + ' = null!;\\n';
+for (const f of [root, imported, named]) fs.writeFileSync(f, text('number', f));
+fs.writeFileSync(main, "import { v as r } from './dep';\\nimport { v as i } from '../dep';\\nexport const a: number = r;\\nexport const b: number = i;\\nexport const c: number = named;\\n");
+for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(dir, 'src', 'other' + i + '.ts'), 'export const x = ' + i + ';\\n');
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['src'] }));
+const cfg = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+const open = new Map();
+let version = 0, asked = 0;
+const service = ts.createLanguageService({
+	...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+	getCompilationSettings: () => cfg.options, getScriptFileNames: () => [...cfg.fileNames, named],
+	getScriptVersion: f => {
+		if (open.has(f)) return 'open' + open.get(f).version;
+		const stat = fs.statSync(f, { throwIfNoEntry: false });
+		return stat ? stat.mtimeMs + ':' + stat.size : 'none';
+	},
+	getScriptSnapshot: f => {
+		asked++;
+		const t = open.has(f) ? open.get(f).text : ts.sys.readFile(f);
+		return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t);
+	},
+	getCurrentDirectory: () => dir, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
+});
+const stage = name => console.log('stage ' + name + ':', JSON.stringify(service.getSemanticDiagnostics(main).map(d => ts.flattenDiagnosticMessageText(d.messageText, ' ').match(/'(\\w+)'/)?.[1] ?? d.code)));
+const type = (f, t) => open.set(f, { text: t, version: ++version });
+stage('start');
+for (const [name, f] of [['root', root], ['imported', imported], ['named', named]]) {
+	fs.writeFileSync(f, text('string', f));
+	stage(name + '-rewritten');
+	fs.writeFileSync(f, text('number', f));
+	fs.utimesSync(f, new Date(0), new Date(0));
+	stage(name + '-older');
+	type(f, text('boolean', f));
+	stage(name + '-unsaved');
+	fs.writeFileSync(f, text('boolean', f));
+	open.delete(f);
+	stage(name + '-saved');
+	fs.writeFileSync(f, text('bigint', f));
+	stage(name + '-rewritten-after');
+	fs.writeFileSync(f, text('number', f));
+	stage(name + '-back');
+}
+for (const [name, f] of [['unused', path.join(dir, 'src', 'other0.ts')], ['root', root], ['imported', imported]]) {
+	fs.unlinkSync(f);
+	stage(name + '-deleted');
+}
+asked = 0;
+for (let i = 0; i < 5; i++) {
+	type(main, fs.readFileSync(main, 'utf8') + '// ' + i + '\\n');
+	service.getSemanticDiagnostics(main);
+}
+console.log('asked', asked);
+`;
+
+function runServiceCase() {
+	const driver = path.join(scratchRoot, 'service-driver.mjs');
+	fs.writeFileSync(driver, SERVICE_DRIVER);
+	const run = (lib) => {
+		const out = runNode(driver, [path.join(lib, 'typescript.js')], scratchRoot);
+		return { out, asked: +(out.match(/^asked (\d+)/m)?.[1] ?? NaN), stages: Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]])) };
+	};
+	const steps = { rewritten: '["string"]', older: '[]', unsaved: '["boolean"]', saved: '["boolean"]', 'rewritten-after': '["bigint"]', back: '[]' };
+	const expected = { start: '[]', ...Object.fromEntries(['root', 'imported', 'named'].flatMap(f => Object.entries(steps).map(([step, codes]) => [`${f}-${step}`, codes]))), 'unused-deleted': '[]', 'root-deleted': '[2307]', 'imported-deleted': '[2307,2307]' };
+	const stock = run(path.join(stockPkg, 'lib')), tnb = run(path.join(repoRoot, 'lib'));
+	if (JSON.stringify(stock.stages) !== JSON.stringify(expected)) {
+		return fail('service', `stock control diverged: ${JSON.stringify(stock.stages)} (expected ${JSON.stringify(expected)})\n${stock.out}`);
+	}
+	if (JSON.stringify(tnb.stages) !== JSON.stringify(stock.stages)) {
+		return fail('service', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb.stages)}\n  stock: ${JSON.stringify(stock.stages)}\n--- tnb output ---\n${tnb.out}`);
+	}
+	// 5 edits of one file in a project of 42: a few texts per edit, never each file's.
+	if (!(tnb.asked < 40)) return fail('service', `5 edits asked the host for ${tnb.asked} texts in a project of 42 files (stock ${stock.asked})`);
+	console.log(`[service] ok (a root, an imported file and one that only the host names rewritten, replaced by an older one, unsaved, saved, closed, rewritten again and deleted: stock-identical; 5 edits asked for ${tnb.asked} texts, stock ${stock.asked})`);
+	return true;
+}
+
 // ── Repro 6: a rewritten file new to the config, behind a divergent host ─
 // A file one config's program already listed (so it carries a disk stamp),
 // rewritten on disk, then imported — not a root — by another config whose
@@ -903,7 +1032,7 @@ function runWatchreuseCase() {
 // text for a.ts or b.ts that disk does not have, nothing else moves. Stock
 // checks the host's text in every program. TNB: without configFilePath the
 // program is stock's JS program; a host with getScriptSnapshot is compared
-// on every creation — both stock-identical; a file the caller reads through
+// on every creation, for the files that are only imported too — both stock-identical; a file the caller reads through
 // the program (b.ts, materialized by getSourceFile) reaches tsgo one program
 // late; a dependency nobody reads (a.ts) never does. A change to any row is
 // a change to the documented boundary: update AGENTS.md and the README too.
@@ -920,7 +1049,7 @@ const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-ht-')));
 const a = path.join(dir, 'a.ts'), b = path.join(dir, 'b.ts');
 fs.writeFileSync(a, 'export const a: number = 1;\\n');
 fs.writeFileSync(b, "import { a } from './a';\\nexport const n: number = a;\\n");
-fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, files: ['a.ts', 'b.ts'] }));
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, files: kind === 'imported' ? ['b.ts'] : ['a.ts', 'b.ts'] }));
 const aged = new Date(Date.now() - 60_000);
 for (const f of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, f), aged, aged);
 const cfg = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
@@ -933,8 +1062,8 @@ const build = () => {
 	const { readFile, getSourceFile } = host;
 	host.readFile = (f) => path.resolve(f) === target && text !== undefined ? text : readFile(f);
 	host.getSourceFile = (f, lang, ...rest) => path.resolve(f) === target && text !== undefined ? ts.createSourceFile(f, text, lang) : getSourceFile(f, lang, ...rest);
-	if (kind === 'snapshot') host.getScriptSnapshot = (f) => { const t = host.readFile(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); };
-	const p = ts.createProgram({ rootNames: [a, b], options, host });
+	if (kind === 'snapshot' || kind === 'imported') host.getScriptSnapshot = (f) => { const t = host.readFile(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); };
+	const p = ts.createProgram({ rootNames: cfg.fileNames, options, host });
 	const diags = kind === 'read' ? p.getSemanticDiagnostics(p.getSourceFile(b)) : ts.getPreEmitDiagnostics(p);
 	return diags.map(d => path.basename(d.file?.fileName ?? '') + ':' + d.code).sort();
 };
@@ -949,6 +1078,7 @@ console.log('stage host-3:', JSON.stringify(build()));
 const HOSTTEXT_PINNED = {
 	noconfig: null,
 	snapshot: null,
+	imported: null,
 	read: { disk: '[]', 'host-1': '[]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' },
 	dependency: { disk: '[]', 'host-1': '[]', 'host-2': '[]', 'host-3': '[]' },
 };
@@ -970,7 +1100,7 @@ function runHosttextCase() {
 			return fail('hosttext', `${kind}: ${pinned ? 'the pinned boundary moved — update the AGENTS.md tradeoff and the README with it' : 'stage mismatch vs stock'}:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(want)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[hosttext] ok (host text without configFilePath or behind getScriptSnapshot stock-identical; a file read through the program one program late, an unread dependency never — as pinned)');
+	console.log('[hosttext] ok (host text without configFilePath or behind getScriptSnapshot, of a root or an imported file, stock-identical; a file read through the program one program late, an unread dependency never — as pinned)');
 	return true;
 }
 
@@ -983,7 +1113,7 @@ function fail(name, msg) {
 
 ensureStock();
 const wanted = process.argv.slice(2);
-const CASES = { estree: runEstree, tsserver: runTsserver, tsslookup: runTsslookupCase, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase };
+const CASES = { estree: runEstree, tsserver: runTsserver, tsslookup: runTsslookupCase, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, service: runServiceCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase };
 const names = wanted.length ? wanted : Object.keys(CASES);
 let ok = true;
 for (const name of names) {
