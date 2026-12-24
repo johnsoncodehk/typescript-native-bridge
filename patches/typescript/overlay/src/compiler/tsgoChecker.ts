@@ -88,6 +88,8 @@ interface TnbProgramContext {
     ensureOwnProject?: () => void;
     /** This program's files, whatever the config's live project has. */
     ownNames?: () => TnbProgramNames;
+    /** A language service begins with this program. Nobody has watched a file for it until now, except for tsserver, which watches those of its other projects. */
+    beginsUnwatched: boolean;
     /** Makes this program the one that the config's light stubs ask (_lightStubSourceByConfig). */
     serveLightStubs?: () => void;
     /** What this program and its checker drop once scanning goes idle (scheduleScanSfEviction). */
@@ -381,7 +383,7 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  * diagnostics prefetch — rides beside the changes.
  */
 function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncDelta): TsgoSync.Snapshot {
-    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics, compareDisk } = params;
     const { fileName: file, referencedProjects, ...projectOptions } = openProject ?? {};
     // Go reads these now.
     const now = Date.now();
@@ -405,6 +407,7 @@ function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncD
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
         ...(fileChanges ? { fileChanges } : {}),
         ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
+        ...(compareDisk ? { compareDisk: true } : {}),
     });
     _lastLanguageServerSnapshot = snapshot;
     referencedProjects?.forEach(r => _syncedReferenceOptions.set(r.file, r.compilerOptions));
@@ -1017,6 +1020,8 @@ type SyncDelta = {
     closeFiles?: string[];
     closeProjects?: string[];
     prefetchDiagnostics?: boolean;
+    /** Go first compares the files that it holds with the disk. */
+    compareDisk?: boolean;
 };
 
 function steadySyncParams(ctx: TnbProgramContext["overlayHostCtx"]): SteadySyncParams {
@@ -1838,7 +1843,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	const content = delta.openFilesWithContent ?? [];
 	const prev = _lastSyncByConfig.get(configFilePath);
 	if (content.length === 0 && !delta.fileChanges && !delta.closeFiles?.length && !delta.closeProjects?.length
-		&& !delta.prefetchDiagnostics && prev && prev.epoch === projectEpoch(configFilePath) && sameSteadySyncParams(prev.steady, steady)) {
+		&& !delta.prefetchDiagnostics && !delta.compareDisk && prev && prev.epoch === projectEpoch(configFilePath) && sameSteadySyncParams(prev.steady, steady)) {
 		return { project: prev.project, snapshot: undefined };
 	}
 	traceOverlaySync(content);
@@ -1850,6 +1855,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 		...(delta.closeFiles?.length ? { closeFiles: delta.closeFiles } : {}),
 		...(delta.closeProjects?.length ? { closeProjects: delta.closeProjects } : {}),
 		...(delta.prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
+		...(delta.compareDisk ? { compareDisk: true } : {}),
 	});
 	for (const f of content) commitSyncedOverlay(f);
 	trackBuildProjectFiles(configFilePath, content.map(f => f.fileName));
@@ -4335,6 +4341,7 @@ export function createTsgoProgram(
         hostFiles: new Set(Array.from(names, n => resolveHostFileNameMemoized(n, host))),
         ownTextFiles: new Set(),
         heldByService: lsHost !== host,
+        beginsUnwatched: lsHost !== host && !oldProgram && !lsHost.projectService,
         overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.(), roots: [] },
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
@@ -6348,7 +6355,7 @@ export function createTsgoChecker(program: any): any {
         const ctx = programCtx!;
         if (!live) {
             if (!ctx.diskStampPass && !ctx.heldByService) throw outOfDate();
-            live = syncSnapshot(configFilePath!, steadySyncParams(ctx.overlayHostCtx), {}).project;
+            live = syncSnapshot(configFilePath!, steadySyncParams(ctx.overlayHostCtx), { compareDisk: ctx.heldByService }).project;
             _projectCache.set(configFilePath!, live);
             ctx.serveLightStubs!();
         }
@@ -6434,6 +6441,7 @@ export function createTsgoChecker(program: any): any {
             ...hostFiles,
             closeFiles,
             prefetchDiagnostics,
+            compareDisk: programCtx.beginsUnwatched,
         });
         project = synced.project;
         // Files the host did not name (imports, not roots) are first known here,

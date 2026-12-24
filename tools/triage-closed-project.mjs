@@ -34,7 +34,7 @@ const v = type => `export declare const v: ${type};\n`;
 const value = text => `export const v = ${text};\n`;
 const pkg = (name, more) => JSON.stringify({ name, version: '1.0.0', types: 'i.d.ts', ...more });
 
-/** `files`: beside a tsconfig.json that includes src/; `change`: files to write (null: delete), or a function; `complete`: also ask for this completion at the end of src/main.ts. */
+/** `files`: beside a tsconfig.json that includes src/; `change`: files to write (null: delete), or a function; `complete`: also ask for this completion at the end of src/main.ts; `shared`: the project that is open has the changed files too. */
 const cases = {
 	'another text, inside and outside of `include`': {
 		files: { 'app/tsconfig.json': config(), 'app/src/main.ts': main('./near', '../../shared/far'), 'app/src/near.ts': value('1'), 'shared/far.ts': value('1') },
@@ -85,6 +85,12 @@ const cases = {
 	'a file that an open project has too': {
 		files: { 'app/tsconfig.json': config(), 'app/src/main.ts': main('../../other/src/both') },
 		change: { 'other/src/both.ts': value('""') },
+		shared: true,
+	},
+	'a package that an open project has too': {
+		files: { 'app/tsconfig.json': config(), 'app/src/main.ts': main('dep', 'gone'), 'other/src/o.ts': main('./both', 'dep', 'gone'), ...Object.fromEntries(['dep', 'gone'].flatMap(name => [[`node_modules/${name}/package.json`, pkg(name)], [`node_modules/${name}/i.d.ts`, v('number')]])), 'node_modules/dep/two.d.ts': v('string') },
+		change: { 'node_modules/dep/package.json': pkg('dep', { types: 'two.d.ts' }), 'node_modules/gone': null },
+		shared: true,
 	},
 };
 /** The project that is open all the time. */
@@ -156,7 +162,7 @@ function start(tsserverPath, cwd, editor) {
 	};
 }
 
-async function runCase(tsserverPath, editor, { files, links = {}, change, complete }) {
+async function runCase(tsserverPath, editor, { files, links = {}, change, complete, shared }) {
 	const root = temporary();
 	const at = file => path.join(root, file);
 	const [file, open] = ['app/src/main.ts', 'other/src/o.ts'].map(at);
@@ -191,7 +197,7 @@ async function runCase(tsserverPath, editor, { files, links = {}, change, comple
 		else write(root, change);
 		if (editor) server.tell(before, contents(root));
 		// Only the watcher of a file that the open project has can tell. For the other changes there is nothing to wait for.
-		else if (change['other/src/both.ts']) for (let i = 0; i < 100 && !(await ask(open)).diagnostics.length; i++) await new Promise(resolve => setTimeout(resolve, 100));
+		else if (shared) for (let i = 0; i < 100 && !(await ask(open)).diagnostics.length; i++) await new Promise(resolve => setTimeout(resolve, 100));
 		server.send('open', { file });
 		return { first, again: await ask(file), open: await ask(open) };
 	}
@@ -217,6 +223,12 @@ async function withFiles(tsserverPath, files, session) {
 				return success ? body.map(d => d.code) : message.split('\n').slice(0, 2);
 			},
 			send: server.send,
+			/** Change files, and tell. */
+			write: files => {
+				const before = contents(root);
+				write(root, files);
+				server.tell(before, contents(root));
+			},
 		});
 	}
 	finally {
@@ -253,6 +265,26 @@ const sessions = {
 			answers['c, not saved'] = await ask('c/src/c.ts');
 			open('a/src/a.ts');
 			answers['a again, not saved'] = await ask('a/src/a.ts');
+			return answers;
+		}),
+	/** `both/s.ts` is in no `include`. While it is open it keeps the project that it was opened in, and hears of its changes. Then that project goes: of the last change nobody tells. */
+	'an open file that keeps a project': tsserverPath =>
+		withFiles(tsserverPath, { 'a/tsconfig.json': config(), 'a/src/a.ts': main('../../both/s', 'dep'), 'a/node_modules/dep/package.json': pkg('dep'), 'a/node_modules/dep/i.d.ts': v('number'), 'a/src/near.ts': value('1'), 'c/tsconfig.json': config(), 'c/src/c.ts': main('../../both/s'), 'c/src/c2.ts': value('1'), 'both/s.ts': `${main('../a/src/near')}${value('1')}` }, async ({ root, open, close, ask, write: change }) => {
+			const answers = {};
+			open('a/src/a.ts');
+			open('both/s.ts');
+			answers.first = [await ask('a/src/a.ts'), await ask('both/s.ts')];
+			close('a/src/a.ts');
+			open('c/src/c.ts');
+			answers['only s.ts of a'] = [await ask('c/src/c.ts'), await ask('both/s.ts')];
+			change({ 'a/src/near.ts': value('""') });
+			answers['a file of a changed'] = [await ask('c/src/c.ts'), await ask('both/s.ts')];
+			close('both/s.ts');
+			open('c/src/c2.ts');
+			await ask('c/src/c2.ts');
+			write(root, { 'a/node_modules/dep/i.d.ts': v('string') });
+			open('a/src/a.ts');
+			answers['a again'] = await ask('a/src/a.ts');
 			return answers;
 		}),
 	'language services of one process': async tsserverPath =>
@@ -312,6 +344,12 @@ function services(typescriptPath) {
 		const program = a3.getProgram();
 		a3.dispose();
 		answers['the program of a closed service'] = errors(program.getSemanticDiagnostics(program.getSourceFile(`${root}/a/src/a.ts`)));
+		write(root, { 'node_modules/dep': null });
+		const a4 = service('a');
+		answers['a, a package that b has is deleted'] = ask(a4, 'a');
+		b.cleanupSemanticCache();
+		answers['b after cleanupSemanticCache'] = ask(b, 'b');
+		a4.dispose();
 		b.dispose();
 		fs.rmSync(vue);
 		answers['a, its .vue file is deleted'] = ask(service('a'), 'a');

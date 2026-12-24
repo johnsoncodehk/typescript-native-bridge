@@ -201,6 +201,51 @@ func TestClosedProjectIsReadAgain(t *testing.T) {
 	assert.Equal(t, projectOf(a).GetProgram().GetSourceFile(packageFile).Text(), installed)
 }
 
+// A client that has watched nothing opens a project: what it shares with another one
+// is compared with the disk, and the other one is told.
+func TestOpenedProjectComparesWithDisk(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const (
+		a       = "/home/projects/a/tsconfig.json"
+		b       = "/home/projects/b/tsconfig.json"
+		changed = "/home/projects/node_modules/changed/index.d.ts"
+		deleted = "/home/projects/node_modules/deleted/index.d.ts"
+	)
+	const main = "import 'changed';\nimport 'deleted';\n"
+	projectSession, utils := projecttestutil.Setup(map[string]any{
+		a:                          `{ "files": ["main.ts"] }`,
+		"/home/projects/a/main.ts": main,
+		b:                          `{ "files": ["main.ts"] }`,
+		"/home/projects/b/main.ts": main,
+		changed:                    "export declare const v: number;\n",
+		deleted:                    "export declare const v: number;\n",
+	})
+	defer projectSession.Close()
+	session := NewLSPSession(projectSession, nil)
+	defer session.Close()
+	open := func(configFileName string, compareDisk string) *project.Project {
+		t.Helper()
+		parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(`{"changes":{"openProjects":["`+configFileName+`"]},"compareDisk":`+compareDisk+`}`))
+		assert.NilError(t, err)
+		_, err = session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
+		assert.NilError(t, err)
+		return projectSession.Snapshot().ProjectCollection.ConfiguredProject(tspath.PathKeyFromCanonical(configFileName))
+	}
+
+	assert.Assert(t, open(b, "false").GetProgram().GetSourceFile(deleted) != nil)
+	const installed = "export declare const v: string;\n"
+	assert.NilError(t, utils.FS().WriteFile(changed, installed))
+	assert.NilError(t, utils.FS().Remove(deleted))
+	for _, configFileName := range []string{a, b} {
+		program := open(configFileName, "true").GetProgram()
+		assert.Equal(t, program.GetSourceFile(changed).Text(), installed, configFileName)
+		assert.Assert(t, program.GetSourceFile(deleted) == nil, configFileName)
+	}
+}
+
 // A host-fed file under no tsconfig (Volar's win32 drive-letter overlay) goes
 // to the inferred project like a didOpen'ed file; that it is "supported in an
 // inferred project" does not mean it is in one.
