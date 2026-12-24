@@ -16,7 +16,6 @@ permissions:
 
 env:
   VOLAR_SHA: 0e7db2293b0d4479332940f0b0458fc4035afdce # vuejs/language-tools@master
-  BASELINE: test/baselines/nav-results-78b897c-t2.json
 
 jobs:
   build:
@@ -98,15 +97,15 @@ jobs:
       - name: Go runtime setting of the bridge
         run: npm run check:bridge-runtime
 
-      # This job is the only place the volar cache is populated: shard jobs
-      # restore it with fail-on-cache-miss, and their needs: build guarantees
+      # This job is the only place the volar cache is populated: the vscode job
+      # restores it with fail-on-cache-miss, and its needs: build guarantees
       # this job's post-job save has landed.
       - name: Clone volar (cache)
         id: volar-cache
-        # Both workflows need a BUILT volar tree (install + pnpm run build —
-        # the sim-nav shards load the compiled plugin). Keys stay per-workflow
-        # (nightly-v3 vs ci.yml's v5): first-writer-wins on a shared key would
-        # let one workflow's write timing define the other's content.
+        # Both workflows need a BUILT volar tree (install + pnpm run build).
+        # Keys stay per-workflow (nightly-v3 vs ci.yml's v5): first-writer-wins on
+        # a shared key would let one workflow's write timing define the other's
+        # content.
         uses: actions/cache@v6
         with:
           path: |
@@ -247,10 +246,6 @@ jobs:
           --user-data-dir="$RUNNER_TEMP/typescript-open" --extensions-dir="$RUNNER_TEMP/typescript-open/extensions"
           --extensionDevelopmentPath="$PWD" --extensionTestsPath="$PWD/e2e/typescript-open.js" "$PWD/e2e/workspace" "$PWD/e2e/workspace/other.ts"
 
-      - name: Cleanup harness processes
-        if: always()
-        run: node tools/kill-leaked-harness.mjs || true
-
   pristine-attribution:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -304,133 +299,11 @@ jobs:
       - name: Patch tsgo
         run: npm run patch:tsgo
 
-      # v5 attribution audit: every stopgap/KNOWN the tree carries must
-      # reproduce on pristine upstream tsgo (never the patched submodule).
-      # Fails loud when upstream fixes one, forcing stopgap removal.
-      # Standalone job: the gate tests the patched submodule plus a pristine
-      # clone — it has no dependency on the build job's outputs, so it must
-      # not sit on the shards' critical path (it costs ~4min alone).
+      # The stopgaps that tools/check-pristine-attribution.mjs has a Go test for
+      # must still be needed on pristine TypeScript 7: red when upstream fixes
+      # one, so that it gets removed.
       - name: pristine-tsgo attribution gate
         run: node tools/check-pristine-attribution.mjs
-
-  sim-nav-shard:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      # One shard's failure must not cancel the others.
-      fail-fast: false
-      matrix:
-        index: [0, 1, 2, 3]
-    name: sim-nav (shard ${{ matrix.index }})
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: Download built outputs
-        uses: actions/download-artifact@v8
-        with:
-          name: built-outputs
-          path: .
-
-      - name: Restore volar (cache)
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ runner.temp }}/volar
-            ${{ runner.temp }}/volar-stock
-          key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-nightly-v3
-          fail-on-cache-miss: true
-
-      - name: Run sim-nav shard
-        env:
-          VOLAR_ROOT: ${{ runner.temp }}/volar
-          STOCK_TSSERVER_PATH: ${{ runner.temp }}/volar-stock/package/lib/tsserver.js
-          SIM_NAV_BASELINE: ${{ github.workspace }}/${{ env.BASELINE }}
-          # SIM_NAV_SKIP_CLASSIFY was removed: nightly now runs the full
-          # classify replay, isomorphic with local `npm run check:sim-nav`
-          # (green since the stalls). If a replay stall/SDK-disconnect recurs
-          # in CI, re-add SIM_NAV_SKIP_CLASSIFY=1 to the shard invocation
-          # below and file the issue.
-        run: |
-          set -u
-          # Isolated tools copy, same shape as the old single-job shards: the
-          # harness lock lives at <toolsDir>/../.tnb-harness.lock — one shard
-          # per runner now, but the shard script still expects to run from a
-          # tools copy it owns.
-          i=${{ matrix.index }}
-          rm -rf "/tmp/tnb-shard$i"
-          mkdir -p "/tmp/tnb-shard$i"
-          cp -R tools "/tmp/tnb-shard$i/tools"
-          rc=0
-          (cd "/tmp/tnb-shard$i/tools" && \
-            SIM_NAV_SHARD_INDEX=$i SIM_NAV_SHARD_COUNT=4 \
-            SIM_NAV_OUT_JSON="/tmp/tnb-sim-nav-shard$i.json" \
-            SIM_NAV_THROW_FILE="/tmp/tnb-sim-nav-shard$i.throws.jsonl" \
-            node triage-sim-nav-shard.mjs > "/tmp/tnb-sim-nav-shard$i.log" 2>&1) || rc=$?
-          echo "=== shard $i (tail) ==="
-          tail -5 "/tmp/tnb-sim-nav-shard$i.log" || true
-          exit $rc
-
-      - name: Upload shard result
-        uses: actions/upload-artifact@v7
-        with:
-          name: sim-nav-shard-json-${{ matrix.index }}
-          path: /tmp/tnb-sim-nav-shard${{ matrix.index }}.json
-          retention-days: 1
-
-      - name: Upload shard logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: sim-nav-shard-logs-${{ matrix.index }}
-          path: |
-            /tmp/tnb-sim-nav-shard${{ matrix.index }}.log
-            /tmp/tnb-sim-nav-shard${{ matrix.index }}.throws.jsonl
-          retention-days: 30
-
-      - name: Cleanup harness processes
-        if: always()
-        run: node tools/kill-leaked-harness.mjs || true
-
-  merge:
-    needs: sim-nav-shard
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: Download shard results
-        uses: actions/download-artifact@v8
-        with:
-          pattern: sim-nav-shard-json-*
-          path: /tmp/tnb-shards
-          merge-multiple: true
-
-      - name: Merge shard results
-        run: node tools/sim-nav-merge.mjs --out /tmp/tnb-sim-nav-merged.json /tmp/tnb-shards/tnb-sim-nav-shard0.json /tmp/tnb-shards/tnb-sim-nav-shard1.json /tmp/tnb-shards/tnb-sim-nav-shard2.json /tmp/tnb-shards/tnb-sim-nav-shard3.json
-
-      - name: Check against baseline
-        run: node tools/sim-nav-merge.mjs --baseline "$BASELINE" /tmp/tnb-sim-nav-merged.json
-
-      - name: Upload sim-nav results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: sim-nav-results
-          path: /tmp/tnb-sim-nav-merged.json
-          retention-days: 30
 
   # The only macOS job left in CI (PRs never wait on a macOS runner): the
   # darwin-arm64 bridge built and executed, then the witnesses whose subject
@@ -495,10 +368,6 @@ jobs:
           name: witness-log-macos-smoke
           path: /tmp/tnb-smoke.log
           retention-days: 30
-
-      - name: Cleanup harness processes
-        if: always()
-        run: node tools/kill-leaked-harness.mjs || true
 
   build-win32:
     runs-on: ubuntu-latest

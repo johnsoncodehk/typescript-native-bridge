@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 119;
+const TOTAL = 120;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -114,7 +114,7 @@ const groups = [
 		witnesses: [
 			'triage-qi-delete-min', // ~65s
 			'triage-f2r6-xvue', // ~62s
-			'triage-generation-retention', // ~4s (stock calibration + 100 tnb rounds)
+			'triage-generation-retention', // ~30s (two tsserver sessions for stock and TNB each, 100 and 20 rounds)
 			'triage-napi-fuzz', // <1s
 			'triage-light-stub-closed-project', // ~15s (two tsserver sessions, each waits out the 5s scan eviction)
 		],
@@ -187,6 +187,7 @@ const groups = [
 			'triage-rpcsym-nameless',
 			// 2026-08-03 convergence audit: eleven ≤11s witnesses wired.
 			'triage-ambient-order', // ~0s
+			'triage-script-kind', // ~10s
 			'triage-custom-transformers', // ~0s
 			'triage-lazy-accessor-retry', // ~0s
 			'triage-symbol-global-exports', // ~0s
