@@ -1852,7 +1852,7 @@ func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProj
 // the graph through per-import checker RPCs — the computation is shared with
 // programToSnapshot, so the external builder invalidates exactly like tsgo's
 // own --incremental. No semantic pass runs: import resolution is alias-level.
-func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuilderFileGraphParams) ([]*BuilderFileGraphEntry, error) {
+func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuilderFileGraphParams) (*BuilderFileGraphResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -1864,18 +1864,29 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 	}
 
 	entries := sd.builderFileGraph(program)
-	result := make([]*BuilderFileGraphEntry, len(entries))
+	response := &BuilderFileGraphResponse{Files: make([]*BuilderFileGraphEntry, len(entries))}
+	indexes := make(map[string]int32, len(entries))
 	for i := range entries {
 		e := &entries[i]
-		result[i] = &BuilderFileGraphEntry{
+		refs := make([]int32, len(e.ReferencedFiles))
+		for j, path := range e.ReferencedFiles {
+			index, ok := indexes[path]
+			if !ok {
+				index = int32(len(response.Paths))
+				indexes[path] = index
+				response.Paths = append(response.Paths, path)
+			}
+			refs[j] = index
+		}
+		response.Files[i] = &BuilderFileGraphEntry{
 			FileName:           string(e.File.FileName()),
 			Version:            e.Version,
 			AffectsGlobalScope: e.AffectsGlobalScope,
 			ImpliedNodeFormat:  int32(e.ImpliedNodeFormat),
-			Refs:               e.ReferencedFiles,
+			Refs:               refs,
 		}
 	}
-	return result, nil
+	return response, nil
 }
 
 // handleGetFilesChangedOnDisk lists those of the files that the disk does not

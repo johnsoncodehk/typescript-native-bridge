@@ -570,17 +570,15 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
     if (cached && (cached.proj.deref() === proj || (epoch !== undefined && cached.epoch === epoch))) return cached;
     const byPath = new Map<string, TnbBuilderMeta>();
     const byHostFile = new Map<string, TnbBuilderMeta>();
-    // Every reference arrives as a string of its own, and this graph lives as long as the program:
-    // one string for each file, not for each of the references to it.
-    const paths = new Map<string, string>();
-    const pathOf = (ref: string) => ts.getOrUpdate(paths, ref, () => canonicalSourceFilePath(wireFileNameToHost(ref)));
-    for (const e of proj.program.getBuilderFileGraph() ?? []) {
+    const { paths, files } = proj.program.getBuilderFileGraph();
+    const referenced = paths.map(path => canonicalSourceFilePath(wireFileNameToHost(path)));
+    for (const e of files) {
         const hostFileName = wireFileNameToHost(e.fileName);
         const meta: TnbBuilderMeta = {
             version: e.version,
             affectsGlobalScope: e.affectsGlobalScope ? true : undefined,
             impliedFormat: e.impliedNodeFormat || undefined,
-            referencedPaths: e.refs?.map(pathOf),
+            referencedPaths: e.refs?.map(index => referenced[index]),
         };
         byPath.set(canonicalSourceFilePath(hostFileName), meta);
         byHostFile.set(hostFileName, meta);
