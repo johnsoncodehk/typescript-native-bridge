@@ -16,9 +16,8 @@ jobs:
         run: |
           mkdir /tmp/before /tmp/after
           gh run download $BEFORE -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/before && cp package.json /tmp/before/
-          gh run download $AFTER -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/after && cp package.json /tmp/after/
+          until gh run download $AFTER -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/after; do sleep 30; done; cp package.json /tmp/after/
           mkdir /tmp/tools && cd /tmp/tools && npm init -y >/dev/null && npm i --no-audit --no-fund --legacy-peer-deps typescript@6.0.3 vue-tsc@3.4.4 @vue/typescript-plugin@3.4.4 | tail -1
-          cp -r node_modules/typescript /tmp/stock
       - name: The projects
         run: |
           npm i -g pnpm@9 >/dev/null
@@ -27,5 +26,5 @@ jobs:
           node $GITHUB_WORKSPACE/.measure/fixture.cjs /tmp/ep/many 270
       - name: Measure
         run: |
-          node .measure/build.cjs 5 '270 small projects' /tmp/ep/many 270 -- before=/tmp/before after=/tmp/after stock=/tmp/stock
-          node .measure/build.cjs 5 'element-plus' /tmp/ep tsconfig.once.json -- before=/tmp/before after=/tmp/after stock=/tmp/stock
+          node .measure/build.cjs 5 '270 small projects' /tmp/ep/many 270 -- before=/tmp/before after=/tmp/after
+          node .measure/build.cjs 5 'element-plus' /tmp/ep tsconfig.once.json -- before=/tmp/before after=/tmp/after
