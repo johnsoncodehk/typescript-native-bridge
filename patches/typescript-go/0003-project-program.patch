@@ -860,7 +860,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..11f83e5c37 100644
+index 60c59b19a4..ece8ed87da 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
@@ -917,7 +917,7 @@ index 60c59b19a4..11f83e5c37 100644
 +		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 +			continue
 +		}
-+		resolveWireOptionPaths(options.CompilerOptions, configFileName)
++		options.CompilerOptions.ConfigFilePath = configFileName
 +		if existing, ok := b.apiState.projectOptions[configPath]; ok && reflect.DeepEqual(existing, options) {
 +			continue
 +		}
