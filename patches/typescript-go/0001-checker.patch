@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/checker/checker.go b/tsc/internal/checker/checker.go
-index e7f65be793..bff098d821 100644
+index e7f65be793..b27c3b2bae 100644
 --- a/tsc/internal/checker/checker.go
 +++ b/tsc/internal/checker/checker.go
 @@ -836,6 +836,7 @@ type Checker struct {
@@ -127,71 +127,7 @@ index e7f65be793..bff098d821 100644
  	}
  	return links.getWriteType()
  }
-@@ -19445,44 +19492,28 @@ func (c *Checker) getLazyStateOfType(t *Type) *LazyState {
- 
- func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol {
- 	d := t.AsUnionOrIntersectionType()
--	if d.resolvedProperties == nil {
--		var checked collections.Set[string]
--		props := []*ast.Symbol{}
--		types := d.types
--		if t.flags&TypeFlagsUnion != 0 {
--			// Find the constituent type of the union with the fewest properties and no index signature. This type will be used
--			// as the representative for checking properties of the union, as all properties must be present in all constituent types.
--			var smallestType *Type
--			var smallestPropertyCount int
--			for _, current := range d.types {
--				if len(c.getIndexInfosOfType(current)) == 0 {
--					if count := c.getPropertyCountOfType(current); smallestType == nil || count < smallestPropertyCount {
--						smallestType = current
--						smallestPropertyCount = count
--						if count == 0 {
--							break
--						}
--					}
--				}
--			}
--			if smallestType != nil {
--				types = []*Type{smallestType}
--			}
--		}
--		for _, current := range types {
--			for _, prop := range c.getPropertiesOfType(current) {
--				if !checked.Has(prop.Name()) {
--					checked.Add(prop.Name())
--					combinedProp := c.getPropertyOfUnionOrIntersectionType(t, prop.Name(), t.flags&TypeFlagsIntersection != 0 /*skipObjectFunctionPropertyAugment*/)
--					if combinedProp != nil {
--						props = append(props, combinedProp)
--					}
--				}
-+	if d.resolvedProperties != nil {
-+		return d.resolvedProperties
-+	}
-+
-+	// The per-type memo above is per-checker; reuse a program-level memo so the
-+	// diagnostics and API checkers do not re-materialize the same member list.
-+	if key, ok := c.resolvedPropertiesProgramKey(t); ok {
-+		if cache := c.getResolvedPropertiesCache(); cache != nil {
-+			if props := cache.load(key); props != nil {
-+				d.resolvedProperties = props
-+				return props
- 			}
-+			props := c.computePropertiesOfUnionOrIntersectionType(t, d)
-+			d.resolvedProperties = props
-+			cache.storeIfShareable(key, props)
-+			return props
- 		}
--		d.resolvedProperties = props
- 	}
--	return d.resolvedProperties
-+
-+	props := c.computePropertiesOfUnionOrIntersectionType(t, d)
-+	d.resolvedProperties = props
-+	return props
- }
- 
- func (c *Checker) getPropertyOfType(t *Type, name string) *ast.Symbol {
-@@ -19927,14 +19958,37 @@ func (c *Checker) getBaseTypes(t *Type) []*Type {
+@@ -19927,14 +19974,37 @@ func (c *Checker) getBaseTypes(t *Type) []*Type {
  	if t.objectFlags&(ObjectFlagsClassOrInterface|ObjectFlagsTuple) == 0 {
  		return nil
  	}
@@ -230,7 +166,7 @@ index e7f65be793..bff098d821 100644
  		case t.symbol.Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsInterface) != 0:
  			if t.symbol.Flags()&ast.SymbolFlagsClass != 0 {
  				c.resolveBaseTypesOfClass(t)
-@@ -19962,9 +20016,19 @@ func (c *Checker) getBaseTypes(t *Type) []*Type {
+@@ -19962,9 +20032,19 @@ func (c *Checker) getBaseTypes(t *Type) []*Type {
  	return data.resolvedBaseTypes
  }
  
@@ -253,7 +189,7 @@ index e7f65be793..bff098d821 100644
  	elementTypes := make([]*Type, len(typeParameters))
  	for i, tp := range typeParameters {
  		if elementInfos[i].flags&ElementFlagsVariadic != 0 {
-@@ -19973,7 +20037,11 @@ func (c *Checker) getTupleBaseType(t *Type) *Type {
+@@ -19973,7 +20053,11 @@ func (c *Checker) getTupleBaseType(t *Type) *Type {
  			elementTypes[i] = tp
  		}
  	}
@@ -266,7 +202,7 @@ index e7f65be793..bff098d821 100644
  }
  
  func (c *Checker) resolveBaseTypesOfClass(t *Type) {
-@@ -24668,6 +24736,14 @@ func (c *Checker) getDeclaredTypeOfSymbol(symbol *ast.Symbol) *Type {
+@@ -24668,6 +24752,14 @@ func (c *Checker) getDeclaredTypeOfSymbol(symbol *ast.Symbol) *Type {
  }
  
  func (c *Checker) tryGetDeclaredTypeOfSymbol(symbol *ast.Symbol) *Type {
@@ -281,7 +217,7 @@ index e7f65be793..bff098d821 100644
  	switch {
  	case symbol.Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsInterface) != 0:
  		return c.getDeclaredTypeOfClassOrInterface(symbol)
-@@ -30515,6 +30591,13 @@ func (c *Checker) getContextualType(node *ast.Node, contextFlags ContextFlags) *
+@@ -30515,6 +30607,13 @@ func (c *Checker) getContextualType(node *ast.Node, contextFlags ContextFlags) *
  		return c.contextualInfos[index].t
  	}
  	parent := node.Parent
