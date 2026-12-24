@@ -3072,15 +3072,17 @@ function hostResolvesImportOf(host: any, fileName: string, options: any): boolea
 
 /**
  * The extensions beyond TypeScript's that a program has: `files`, the `extraFileExtensions` field sent with
- * tsgo snapshots, and `imported`, those of them that an import resolves to.
+ * tsgo snapshots, and `imported`, the extensions that an import resolves to.
  *
  * `runTsc` (@volar/typescript) registers language-plugin extensions where
  * stock computes its input extensions, `getSupportedExtensions` — by wrapping
  * the function (2.4.32+) or by editing the tables it returns (earlier) —
  * including extensions used only by imported files: stock lets the host's
  * module resolution reach those, tsgo resolves only extensions it is given.
- * The others are the extensions of the root files. As for stock, a root file
- * is no reason for an import to find it: that is what the host resolves.
+ * The others are the extensions of the root files, which `allowNonTsExtensions`
+ * lets in (Volar's hosts, tsserver and typescript-eslint set it): without it a
+ * root file of another extension is TS6054. As for stock, a root file is no
+ * reason for an import to find it: that is what the host resolves.
  */
 function collectExtraFileExtensions(fileNames: Iterable<string>, options: any, host: any): { files: any[] | undefined; imported: string[] } {
     // Explicit opt-out in tsconfig must be respected.
@@ -3102,7 +3104,7 @@ function collectExtraFileExtensions(fileNames: Iterable<string>, options: any, h
         if (dot < 0) continue;
         const ext = fn.slice(dot).toLowerCase();
         if (builtin.has(ext) || imported.has(ext)) continue;
-        files.add(ext);
+        if (options.allowNonTsExtensions) files.add(ext);
         if (hostResolvesImportOf(host, resolveHostFileName(fn, host), options)) imported.add(ext);
     }
     return {
@@ -3940,6 +3942,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.replacementStart !== undefined ? { replacementSpan: { start: e.replacementStart, length: e.replacementLength } } : {}),
             // As in stock: `.`, `,` and `;` are part of a string and of a word that is only a guess.
             ...(e.elementKind === "string" || e.elementKind === "warning" ? { commitCharacters: [] } : {}),
+            ...(e.elementKind === "warning" ? { isFromUncheckedFile: true } : {}),
             ...(e.data !== undefined ? { data: e.data } : {}),
             ...(e.symbol !== undefined ? { symbol: publicSymbols(objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol)) } : {}),
             ...(e.hasAction ? { hasAction: true } : {}),

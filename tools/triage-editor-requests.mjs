@@ -101,6 +101,7 @@ c + c2 + button + button2 + zero + zero2 + util + pkg;
 `,
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
+const guess = 1;
 `,
 
 	// ── types ──
@@ -167,6 +168,15 @@ Brush.all();
 `,
 	'open.ts': `import type { Square } from './types';
 type Open = Pick<`,
+
+	'callbacks.ts': `type Callback = (value: number, name: string) => void;
+declare function each(callback: Callback): void;
+each(() => {});
+each(( value, name ) => {});
+each(function (value) {});
+const typed: { on: Callback } = { on( value, name) {} };
+const sequence: Callback = ( value, name);
+`,
 
 	// ── JSX ──
 	'jsx.d.ts': `declare namespace JSX {
@@ -300,6 +310,15 @@ const table = [
 	{ at: ['types.ts', "rest(1, 2, |3)"], ...invoked, expect: ['"isVariadic":true', 'the first'], why: 'a rest parameter, and the documentation of a parameter' },
 	{ at: ['types.ts', "new Square(|1)"], ...invoked, expect: '"text":"side"', why: 'a constructor' },
 	{ at: ['types.ts', "const mo|de: Mode"], ...invoked, expect: 'No content available.', why: 'nothing to show' },
+	{ at: ['types.ts', "new Square(|1)"], ...invoked, ask: 'signatureHelp-full', prefs: { displayPartsForJSDoc: true }, expect: '"tags":[]', why: 'without tags there is an empty list' },
+	// TypeScript 7 does not count the parameters of the function.
+	{ at: ['callbacks.ts', "each((|) => {})"], ...invoked, ask: 'signatureHelp-full', expect: ['"text":"Callback"', '"length":0'], why: 'the parameters of a function that is an argument: the text of an empty list is empty' },
+	{ at: ['callbacks.ts', "each((| value, name ) => {})"], ...invoked, without: ['argumentCount'], expect: '"offset":20', why: 'all of them, not the first character' },
+	{ at: ['callbacks.ts', "each(( value, |name ) => {})"], ...invoked, expect: ['"argumentIndex":1', '"offset":20'], why: 'the same from the second one' },
+	{ at: ['callbacks.ts', "each(function (|value) {})"], ...invoked, without: ['argumentCount'], expect: '"text":"Callback"', why: 'a function expression' },
+	{ at: ['callbacks.ts', "Callback } = { on(| value, name)"], ...invoked, without: ['argumentCount'], expect: '"text":"Callback"', why: 'a method' },
+	{ at: ['callbacks.ts', "Callback = (| value, name);"], ...invoked, without: ['argumentCount'], expect: '"text":"Callback"', why: 'before `=>` is typed: a parenthesis' },
+	{ at: ['callbacks.ts', "Callback = ( value, |name);"], ...invoked, expect: '"text":"Callback"', why: 'and the comma in it' },
 
 	// ── implementation ──
 	{ at: ['types.ts', "interface Sha|pe"], ask: 'implementation', expect: '"file":"/types.ts"', why: 'classes and an object literal' },
@@ -343,6 +362,7 @@ const table = [
 	{ at: ['paths.ts', "{ pkg } from '|pkg'"], ...pathCompletion, expect: ['"defaultCommitCharacters":[]', '"name":"pkg"'], why: 'the same where `./` begins' },
 	{ at: ['paths.ts', "{ util } from '@/|util'"], ...pathCompletion, expect: '"name":"util.ts"', why: 'a path of `paths`' },
 	{ at: ['legacy.cjs', "require('./|math')"], ...pathCompletion, expect: '"kindModifiers":".ts"', why: 'require() in JavaScript' },
+	{ at: ['legacy.cjs', "zero.|toFixed()"], ...completion, ask: 'completions-full', expect: ['"name":"guess"', '"kind":"warning"', '"isFromUncheckedFile":true'], why: 'the words of a JavaScript file are guesses: an editor shows them as text, not as properties' },
 	{ at: ['app.tsx', "kind=\"|big\""], ...completion, expect: ['"name":"small"', '"commitCharacters":[]'], why: 'the string of a JSX attribute' },
 	{ at: ['app.tsx', "<UI.|Button"], ...completion, expect: '"name":"Button"', why: 'a property in a tag name' },
 	{ at: ['app.tsx', "\t<|Panel"], ...completion, expect: '"name":"Panel"', why: 'a tag name' },

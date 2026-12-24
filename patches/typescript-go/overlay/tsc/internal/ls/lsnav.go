@@ -1274,15 +1274,24 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 
 // applicableSpanOf is the text that the answer is for, as stock gives it. tsgo's
 // own argumentsSpan is not that, which none of its LSP answers shows: after an
-// empty list it takes in the closing parenthesis, before a type's name the space,
-// and for JSX attributes and tagged templates its end is a length.
+// empty list it takes in the closing parenthesis, of a function's parameters only
+// that much, before a type's name the space, and for JSX attributes and tagged
+// templates its end is a length.
 func applicableSpanOf(info *argumentListInfo, file *ast.SourceFile) core.TextRange {
 	pastTrivia := func(end int) int { return scanner.SkipTrivia(file.Text(), end) }
 	if typeArgs := info.invocation.typeArgsInvocation; typeArgs != nil {
 		return core.NewTextRange(scanner.GetTokenPosOfNode(typeArgs.called.AsNode(), file, false /*includeJSDoc*/), info.argumentsSpan.End())
 	}
-	if info.invocation.callInvocation == nil {
-		return info.argumentsSpan
+	if contextual := info.invocation.contextualInvocation; contextual != nil {
+		// The parameters of a function that is itself an argument.
+		switch parent := getAdjustedNode(contextual.node).Parent; {
+		case ast.IsBinaryExpression(parent):
+			return core.NewTextRange(scanner.GetTokenPosOfNode(parent, file, false /*includeJSDoc*/), parent.End())
+		case ast.IsParenthesizedExpression(parent):
+			return core.NewTextRange(parent.Expression().Pos(), pastTrivia(parent.Expression().End()))
+		default:
+			return core.NewTextRange(parent.ParameterList().Pos(), pastTrivia(parent.ParameterList().End()))
+		}
 	}
 	call := info.invocation.callInvocation.node
 	switch {
