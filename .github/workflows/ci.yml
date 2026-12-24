@@ -1,9 +1,8 @@
-name: ci
+name: file-objects
 
 on:
   push:
-    branches: [master]
-  pull_request:
+    branches: [ci/file-objects-build]
 
 permissions:
   contents: read
@@ -238,6 +237,7 @@ jobs:
   # project, the bridge from the platform package. release.yml does the same
   # with all seven binaries before it publishes.
   packed-install:
+    if: false # not on this branch
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -276,6 +276,7 @@ jobs:
           node tools/check-packed-install.mjs staging subpkgs
 
   volar-test:
+    if: false # not on this branch
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -366,6 +367,7 @@ jobs:
   # The same shards, merge and comparison with the baseline as
   # `npm run check:sim-nav`.
   sim-nav-shard:
+    if: false # not on this branch
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -442,6 +444,7 @@ jobs:
           retention-days: 30
 
   merge:
+    if: false # not on this branch
     needs: sim-nav-shard
     runs-on: ubuntu-latest
     timeout-minutes: 5
