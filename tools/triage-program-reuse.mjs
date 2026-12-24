@@ -240,7 +240,7 @@ function checkRootNames() {
 
 function answerOf(request, project) {
     try {
-        return JSON.stringify(request(project))?.replaceAll(path.dirname(project.file('x')), '') ?? 'nothing';
+        return JSON.stringify(request(project), (key, value) => key === 'file' ? value.fileName ?? value : value)?.replaceAll(path.dirname(project.file('x')), '') ?? 'nothing';
     }
     catch (e) {
         return `threw ${e.message}`;

@@ -173,19 +173,9 @@ export interface SessionRecord {
     readonly programs: Map<string, ProgramRecord>;
     /** The last language-server snapshot: the base of the next request while it is live, so unchanged files keep their decoded AST. */
     snapshot?: TsgoSync.Snapshot;
-    /** Each copy of the bundle hears of a new snapshot, whoever asked for it: it drops the files of its own that changed.
-     * Undefined: Go had no base to report changes against, and each file may have changed. */
-    readonly onSnapshot: ((changes: TsgoSync.Snapshot["changes"]) => void)[];
     lastEpoch: number;
     /** By config: the options the bridge session holds for a referenced project. They are sent once, not with every project that references it. */
     readonly referenceOptions: Map<string, object>;
-    /** Latest per-file version, merged on every fetch — read by shared stub version getters. */
-    readonly versionByPath: Map<string, string>;
-    /** Advances on every write to what a shared stub's version is computed from:
-     * a program's epoch (noteProjectEpochs) and the builder meta
-     * (ensureBuilderMetaCurrent). Within one value a stub's version cannot move
-     * (tnbSharedStubVersion). */
-    versionInputs: number;
     /**
      * Bumped when overlay content refresh clears symbol caches: a symbol's tables
      * hold symbols of the host's trees, and an edit replaces those. The memos are
@@ -210,11 +200,8 @@ export function sessionRecord(): SessionRecord {
         texts: { content: new Map(), edits: new Map(), openTabs: new Set(), diskStamps: new Map(), diskStampMoves: 0 },
         signals: { changed: new Set(), created: new Set(), edits: new Map() },
         programs: new Map(),
-        onSnapshot: [],
         lastEpoch: 0,
         referenceOptions: new Map(),
-        versionByPath: new Map(),
-        versionInputs: 0,
         symbolTableEpoch: 0,
     };
 }

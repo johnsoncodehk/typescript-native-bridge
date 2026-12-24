@@ -1723,6 +1723,7 @@ const COVERAGE = new Map([
 	['startTracing', 'exempt: `--generateTrace` — triage-generate-trace'],
 	['stopTracing', 'exempt: `--generateTrace` — triage-generate-trace'],
 	['getMissingFilePaths', 'exempt: program-info API — triage-program-info'],
+	['getSourceFileVersions', 'exempt: program-info API — triage-file-objects'],
 	['getDuplicatePackageFiles', 'exempt: program-info API — triage-editor-requests'],
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
 	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],

@@ -191,10 +191,11 @@ try {
 			host.edit(file, ' '.repeat(i) + files['src/a.ts']);
 			assert.ok(hover());
 		}
-		assert.strictEqual(graphRequests() - before, 0, 'requests for the graph of the program in three edits of a language service');
-		// The log is what the count reads: a request has to be in it.
 		assert.ok(languageService.getProgram().getSourceFiles().every(source => source.version));
-		assert.strictEqual(graphRequests() - before, 1, 'the versions of the files ask for the graph, once');
+		assert.strictEqual(graphRequests() - before, 0, 'requests for the graph of the program in three edits of a language service, and for the versions of its files');
+		// The log is what the count reads: a request has to be in it.
+		ts.createSemanticDiagnosticsBuilderProgram(languageService.getProgram(), {});
+		assert.strictEqual(graphRequests() - before, 1, 'a builder program asks for the graph, once');
 	}
 	console.log('an edit and a hover do not ask for the graph of the program');
 
