@@ -15,6 +15,12 @@
  *             package.json lists: an ambient `declare module "ambi"` in a
  *             project file (data.ambientModuleName) and a `paths` alias. The
  *             package.json filter judges the declaring file, not the specifier.
+ *   node10, no-exports  packages that say where their types are only in
+ *             `exports`: with .d.mts and .d.ts apart (`dual`), and with a
+ *             subpath alone (`subonly/one`). TypeScript 6 does not read
+ *             `exports` for the provider there, so no program has the file that
+ *             the entry of TypeScript 7 names; the entry has to import all the
+ *             same. `stock` lists what stock offers.
  *   deep-module  pinned known divergence (engine): a non-entrypoint module of a
  *             listed package that is in the program; stock offers it, tsgo's
  *             registry indexes entrypoints only (`stock` lists stock's answer).
@@ -26,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tsserverPath = path.join(repoRoot, 'lib', 'tsserver.js');
+const tsserverPath = path.resolve(process.argv[2] ?? path.join(repoRoot, 'lib', 'tsserver.js'));
 
 const ufo = {
 	'package.json': JSON.stringify({ dependencies: { ufo: '*' } }),
@@ -46,6 +52,21 @@ const ufo = {
 	'main.ts': 'joinURL;\n',
 };
 
+const onlyInExports = compilerOptions => ({
+	'package.json': JSON.stringify({ dependencies: { dual: '*', subonly: '*' } }),
+	'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'esnext', types: [], ...compilerOptions }, include: ['*.ts'] }),
+	'node_modules/dual/package.json': JSON.stringify({
+		name: 'dual',
+		main: './dist/index.js',
+		exports: { '.': { import: { types: './dist/index.d.mts', default: './dist/index.mjs' }, require: { types: './dist/index.d.ts', default: './dist/index.js' } } },
+	}),
+	'node_modules/dual/dist/index.d.mts': 'export declare const zebra: number;\n',
+	'node_modules/dual/dist/index.d.ts': 'export declare const zebra: number;\n',
+	'node_modules/subonly/package.json': JSON.stringify({ name: 'subonly', exports: { './one': { types: './dist/one.d.ts', default: './dist/one.js' } } }),
+	'node_modules/subonly/dist/one.d.ts': 'export declare const zebra: number;\n',
+	'main.ts': 'zebra;\n',
+});
+
 const phases = [
 	{ name: 'provider', files: ufo, preferences: { includePackageJsonAutoImports: 'on' }, query: 'joinURL', expected: [['ufo', true], ['ufo/host', false]] },
 	{ name: 'off', files: ufo, preferences: { includePackageJsonAutoImports: 'off' }, query: 'joinURL', expected: [['ufo/host', false]] },
@@ -62,6 +83,18 @@ const phases = [
 		query: 'sharedName',
 		expected: [['@lib/thing', false], ['ambi', false]],
 	},
+	// Ledger(ts7-autoimport-exports): stock offers `dual`, and nothing of `subonly`.
+	...Object.entries({
+		node10: { moduleResolution: 'node10', ignoreDeprecations: '6.0' },
+		'no-exports': { moduleResolution: 'bundler', resolvePackageJsonExports: false },
+	}).map(([name, compilerOptions]) => ({
+		name,
+		files: onlyInExports(compilerOptions),
+		preferences: {},
+		query: 'zebra',
+		expected: [['dual', true], ['subonly/one', true]],
+		stock: [['dual', true]],
+	})),
 	{
 		// Known divergence, engine behaviour: stock offers every program file
 		// of a listed package, so a module only reached through the package's

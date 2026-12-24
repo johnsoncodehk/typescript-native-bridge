@@ -1593,48 +1593,63 @@ index 6034c9dfc3..50b88d72a7 100644
      if (!some(fixes)) return;
      // These will always be placed first if available, and are better than other kinds
 diff --git a/src/services/completions.ts b/src/services/completions.ts
-index 28d29136da..789283271e 100644
+index 28d29136da..1d27630b34 100644
 --- a/src/services/completions.ts
 +++ b/src/services/completions.ts
-@@ -2979,7 +2979,9 @@ export function getCompletionEntryDetails(
-             const { symbol, location, contextToken, origin, previousToken } = symbolCompletion;
-             const { codeActions, sourceDisplay } = getCompletionEntryCodeActionsAndSourceDisplay(name, location, contextToken, origin, symbol, program, host, compilerOptions, sourceFile, position, previousToken, formatContext, preferences, data, source, cancellationToken);
-             const symbolName = originIsComputedPropertyName(origin) ? origin.symbolName : symbol.name;
--            return createCompletionDetailsForSymbol(symbol, symbolName, typeChecker, sourceFile, location, cancellationToken, codeActions, sourceDisplay); // TODO: GH#18217
-+            // The checker of a tsgo-backed program knows no symbol of another program.
-+            const symbolChecker = originIsPackageJsonImport(origin) && (program as any).isTsgoBackedProgram ? host.getPackageJsonAutoImportProvider!()!.getTypeChecker() : typeChecker;
-+            return createCompletionDetailsForSymbol(symbol, symbolName, symbolChecker, sourceFile, location, cancellationToken, codeActions, sourceDisplay); // TODO: GH#18217
+@@ -2895,6 +2895,7 @@ function getSymbolCompletionFromEntryId(
+                 origin: autoImport.origin,
+             };
          }
-         case "literal": {
-             const { literal } = symbolCompletion;
-@@ -3147,6 +3149,26 @@ function getCompletionEntryCodeActionsAndSourceDisplay(
-         return { codeActions: undefined, sourceDisplay: undefined };
++        if (entryId.data.tnbCompletionData) return { type: "none" };
      }
  
-+    // Native auto-import completion entries carry tnbCompletionData so their
-+    // details resolve through tsgo's completion-resolve lifecycle instead of
-+    // stock's export-map walk. Stock's OLD getImportCompletionAction path
-+    // (data.exportMapKey === undefined) compares export-map symbols by object
-+    // identity, which tsgo proxy symbols never satisfy — it asserts instead of
-+    // resolving. The native resolver re-runs the same auto-import fix Go-side
-+    // and returns the import edit directly.
-+    if (data?.tnbCompletionData && (program as any).isTsgoBackedProgram === true) {
-+        const result = (program as any).resolveCompletionItemTsgo(
-+            sourceFile.fileName,
-+            position,
-+            name,
-+            source,
-+            data.tnbCompletionData,
-+            formatContext.options,
-+            preferences,
-+        );
-+        return { sourceDisplay: [textPart(data.moduleSpecifier!)], codeActions: [result] };
-+    }
+     const compilerOptions = program.getCompilerOptions();
+@@ -2957,6 +2958,8 @@ export function getCompletionEntryDetails(
+         return StringCompletions.getStringLiteralCompletionDetails(name, sourceFile, position, previousToken, program, host, cancellationToken, preferences);
+     }
+ 
++    if (data?.tnbCompletionData) return getTsgoAutoImportDetails(program, sourceFile, position, name, source, data, host, formatContext, preferences, cancellationToken);
 +
-     const checker = origin.isFromPackageJson ? host.getPackageJsonAutoImportProvider!()!.getTypeChecker() : program.getTypeChecker();
-     const { moduleSymbol } = origin;
-     const targetSymbol = checker.getMergedSymbol(skipAlias(symbol.exportSymbol || symbol, checker));
-@@ -3727,7 +3749,8 @@ function getCompletionData(
+     // Compute all the completion symbols again.
+     const symbolCompletion = getSymbolCompletionFromEntryId(program, log, sourceFile, position, entryId, host, preferences);
+     switch (symbolCompletion.type) {
+@@ -3031,6 +3034,35 @@ export function getCompletionEntryDetails(
+     }
+ }
+ 
++/**
++ * TypeScript 7 listed this entry, so TypeScript 7 says how to import it. The
++ * symbol only describes it: a package can have files that neither the program
++ * nor the package.json provider has.
++ */
++function getTsgoAutoImportDetails(
++    program: Program,
++    sourceFile: SourceFile,
++    position: number,
++    name: string,
++    source: string | undefined,
++    data: CompletionEntryData,
++    host: LanguageServiceHost,
++    formatContext: formatting.FormatContext,
++    preferences: UserPreferences,
++    cancellationToken: CancellationToken,
++): CompletionEntryDetails {
++    const { contextToken, previousToken } = getRelevantTokens(position, sourceFile);
++    // Import statement completion: 'import c|'
++    const isImportStatement = previousToken && getImportStatementCompletionInfo(contextToken || previousToken, sourceFile).replacementSpan;
++    const codeActions = isImportStatement ? undefined : [(program as any).resolveCompletionItemTsgo(sourceFile.fileName, position, name, source, data.tnbCompletionData, formatContext.options, preferences)];
++    const sourceDisplay = [textPart(data.moduleSpecifier!)];
++    const symbol = getAutoImportSymbolFromCompletionEntryData(name, data, program, host)?.symbol;
++    if (!symbol) return createCompletionDetails(name, ScriptElementKindModifier.none, ScriptElementKind.unknown, [], /*documentation*/ undefined, /*tags*/ undefined, codeActions, sourceDisplay);
++    // The checker of a tsgo-backed program knows no symbol of another program.
++    const checker = (data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program).getTypeChecker();
++    return createCompletionDetailsForSymbol(symbol, symbol.name, checker, sourceFile, getTouchingPropertyName(sourceFile, position), cancellationToken, codeActions, sourceDisplay);
++}
++
+ function createSimpleDetails(name: string, kind: ScriptElementKind, kind2: SymbolDisplayPartKind): CompletionEntryDetails {
+     return createCompletionDetails(name, ScriptElementKindModifier.none, kind, [displayPart(name, kind2)]);
+ }
+@@ -3727,7 +3759,8 @@ function getCompletionData(
                      // Extract module or enum members
                      const exportedSymbols = typeChecker.getExportsOfModule(symbol);
                      Debug.assertEachIsDefined(exportedSymbols, "getExportsOfModule() should all be defined");
@@ -1644,7 +1659,7 @@ index 28d29136da..789283271e 100644
                      const isValidTypeAccess = (symbol: Symbol) => symbolCanBeReferencedAtTypeLocation(symbol, typeChecker);
                      const isValidAccess: (symbol: Symbol) => boolean = isNamespaceName
                          // At `namespace N.M/**/`, if this is the only declaration of `M`, don't include `M` as a completion.
-@@ -3812,10 +3835,8 @@ function getCompletionData(
+@@ -3812,10 +3845,8 @@ function getCompletionData(
  
          const propertyAccess = node.kind === SyntaxKind.ImportType ? node as ImportTypeNode : node.parent as PropertyAccessExpression | QualifiedName;
          if (inCheckedFile) {
@@ -1657,7 +1672,7 @@ index 28d29136da..789283271e 100644
              }
          }
          else {
-@@ -3824,16 +3845,14 @@ function getCompletionData(
+@@ -3824,16 +3855,14 @@ function getCompletionData(
              // each individual type has. This is because we're going to add all identifiers
              // anyways. So we might as well elevate the members that were at least part
              // of the individual types to a higher status since we know what they are.
@@ -1677,7 +1692,7 @@ index 28d29136da..789283271e 100644
                  }
              }
          }
-@@ -4147,6 +4166,8 @@ function getCompletionData(
+@@ -4147,6 +4176,8 @@ function getCompletionData(
              // Asking for completion details for an item that is not an auto-import
              return;
          }
@@ -1686,8 +1701,11 @@ index 28d29136da..789283271e 100644
  
          flags |= CompletionInfoFlags.MayIncludeAutoImports;
          // import { type | -> token text should be blank
-@@ -5383,7 +5404,7 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5381,9 +5412,10 @@ function getRelevantTokens(position: number, sourceFile: SourceFile): { contextT
+ 
+ function getAutoImportSymbolFromCompletionEntryData(name: string, data: CompletionEntryData, program: Program, host: LanguageServiceHost): { symbol: Symbol; origin: SymbolOriginInfoExport | SymbolOriginInfoResolvedExport; } | undefined {
      const containingProgram = data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program;
++    if (data.tnbCompletionData && (!containingProgram || data.fileName && !containingProgram.getSourceFile(data.fileName))) return undefined;
      const checker = containingProgram.getTypeChecker();
      const moduleSymbol = data.ambientModuleName ? checker.tryFindAmbientModule(data.ambientModuleName) :
 -        data.fileName ? checker.getMergedSymbol(Debug.checkDefined(containingProgram.getSourceFile(data.fileName)).symbol) :
@@ -1695,7 +1713,7 @@ index 28d29136da..789283271e 100644
          undefined;
  
      if (!moduleSymbol) return undefined;
-@@ -5396,6 +5417,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5396,6 +5428,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      return { symbol, origin: completionEntryDataToSymbolOriginInfo(data, name, moduleSymbol) };
  }
  
