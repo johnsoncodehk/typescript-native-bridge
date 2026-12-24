@@ -19,7 +19,7 @@
 import * as ts from "./_namespaces/ts.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { CheckFlags, ObjectFlags, SignatureFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { CheckFlags, ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
@@ -3579,8 +3579,15 @@ function canonicalSourceFilePath(filePath: string): string {
 //     exist as name→value objects (the same objects Debug.format* reads);
 //   • tsgo enums — the client package's generated enum modules (enums/*).
 
-const forkEnums = { SyntaxKind, NodeFlags, ObjectFlags, SignatureFlags, CheckFlags };
-type RemappedEnum = keyof typeof forkEnums;
+type RemappedEnum = "SyntaxKind" | "NodeFlags" | "ObjectFlags" | "SignatureFlags" | "CheckFlags";
+// Const enums: the type checker lets no expression take one whole, although preserveConstEnums keeps their objects.
+const forkEnums: Record<RemappedEnum, Record<string, number | undefined>> = {
+    SyntaxKind: (ts as any).SyntaxKind,
+    NodeFlags: (ts as any).NodeFlags,
+    ObjectFlags: (ts as any).ObjectFlags,
+    SignatureFlags: (ts as any).SignatureFlags,
+    CheckFlags: (ts as any).CheckFlags,
+};
 
 function loadTsgoEnum(name: RemappedEnum): Record<string, number> {
     const path = require("path") as typeof import("path");
@@ -3621,7 +3628,7 @@ function enumPairs(name: RemappedEnum, single: (value: number) => boolean): Map<
     for (const [member, value] of Object.entries(loadTsgoEnum(name))) {
         if (typeof value !== "number" || pairs.has(value) || !single(value)) continue;
         const forkMember = member in tsgoOnlyMembers[name] ? tsgoOnlyMembers[name][member] : member;
-        const forkValue = forkMember === undefined ? 0 : (forkEnums[name] as any)[forkMember];
+        const forkValue = forkMember === undefined ? 0 : forkEnums[name][forkMember];
         if (forkValue === undefined) throw new Error(`TypeScript 7's ${name}.${member} has no counterpart: add it to tsgoOnlyMembers`);
         pairs.set(value, forkValue);
     }
