@@ -35,44 +35,6 @@ import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api
 import type { APIMethodInfo as TsgoApiMethodInfo, ProjectReference as TsgoProjectReference } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
 
-// ── JSDoc provider injection ──
-// getDocumentationComment / getJsDocTags need the stock JSDoc parsers in
-// services/jsDoc.ts. tsgoChecker is compiled into BOTH the compiler bundle
-// (_tsc.js) and the services bundle (typescript.js). If this file imported or
-// require()'d services/jsDoc, esbuild would pull the entire services layer into
-// _tsc.js, forming a cross-layer import cycle that flips the bundle from a flat
-// eager form to lazy __esm wrappers — which makes `sys` lazy and breaks
-// consumers (e.g. vue-tsc) that read `sys` at module load. Instead, the services
-// bundle injects the parsers at init via tnbSetJsDocProvider; the compiler
-// bundle simply never sets one (getDocumentationComment is a Language Service
-// feature and is unused on the plain `tsc` path).
-//
-// No `checker` is threaded into these parsers by design. In stock jsDoc the
-// checker is used solely by buildLinkParts to turn a resolvable `{@link X}`
-// into a *navigable* link; JSDoc *text* extraction never touches it. Feeding
-// the tsgo shim checker into that path buys nothing for our consumers (they
-// stringify the parts) while being the one place a partial checker could throw
-// and, via a catch, blank an otherwise-valid comment. Omitting it makes
-// `{@link X}` render as plain text (fully preserved) and removes the failure
-// mode structurally — JSDoc text fidelity no longer depends on the checker.
-interface TnbJsDocProvider {
-    getComments(decls: readonly any[]): any[];
-    getTags(decls: readonly any[] | undefined): any[];
-}
-let _jsDocProvider: TnbJsDocProvider | undefined;
-
-/** @internal Registered from services.ts so the compiler bundle stays services-free. */
-export function tnbSetJsDocProvider(provider: TnbJsDocProvider): void {
-    _jsDocProvider = provider;
-}
-
-function jsDocCommentsFromDeclarations(decls: readonly any[]): any[] {
-    return _jsDocProvider?.getComments(decls) ?? [];
-}
-function jsDocTagsFromDeclarations(decls: readonly any[] | undefined): any[] {
-    return _jsDocProvider?.getTags(decls) ?? [];
-}
-
 /** Per-Program host/overlay state — avoids module-level last-writer-wins when tsserver holds multiple projects. */
 interface TnbProgramContext {
     /** What createProgram's host says it serves: the language service host it was made for, else itself. */
@@ -2156,54 +2118,28 @@ function ensureHostSourceFileBound(sf: any, options: any): void {
     sf.__tnbHostBound = true;
     ensureHostSourceFileModuleRefs(sf);
 }
-// A genuine host AST node (stock-parsed + bound) vs a tsgo NodeHandle. Both
-// carry a numeric `kind` and a `getSourceFile()` (installNodeHandleHooks patches
-// the latter onto NodeHandle.prototype), so presence of those is NOT a reliable
-// discriminator. The distinguishing fact is that only host SourceFiles carry the
-// `__tnbHostBound` brand (set in ensureHostSourceFileBound); a NodeHandle's
-// getSourceFile() returns the tsgo RemoteSourceFile, which is never host-bound.
-function isHostSyntaxNode(node: any): boolean {
-    if (!node || typeof node.kind !== "number" || typeof node.getSourceFile !== "function") return false;
-    try {
-        return !!node.getSourceFile()?.__tnbHostBound;
+/**
+ * The comments and tags of a symbol or a signature are what stock's own class reads from its declarations, inherited ones
+ * included. That class is in the services: the compiler alone has none, as in stock. It gets the nodes of the
+ * declarations: a handle is not the child that its own parent has, and stock compares the two.
+ */
+function defineDocumentation(proto: object, stock: any): void {
+    for (const name of ["getDocumentationComment", "getContextualDocumentationComment", "getJsDocTags", "getContextualJsDocTags"]) {
+        if (stock[name]) {
+            defineProtoMethod(proto, name, function (...args) {
+                return stock[name].apply(this.__tnbDocumented ??= documentedObject(this), args);
+            });
+        }
     }
-    catch {
-        return false;
-    }
 }
-/** Resolve a signature/symbol declaration (host node or tsgo NodeHandle) for JSDoc reads. */
-function resolveDocDeclaration(decl: any): any | undefined {
-    // tsgo NodeHandle: resolve to a full RemoteNode which exposes .jsDoc/.parent/.kind.
-    return typeof decl?.resolve === "function" ? decl.resolve(_currentProjectRef.project) : decl;
-}
-// stock getDocumentationComment returns SymbolDisplayPart[]; component-meta only
-// concatenates .text via displayPartsToString, so a single "text" part is loss-
-// less there. Use the canonical "text" kind (not "") so other consumers that
-// switch on part.kind still classify it correctly.
-// tsgo's JSDoc extraction keeps the comment's trailing newline; stock's parser
-// strips it. Trim at the boundary so doc/tag texts match stock byte-for-byte.
-function trimDocTrailingNewlines(text: string): string {
-    return text.replace(/\n+$/, "");
-}
-function trimDocPartsTrailingNewlines(parts: any[] | undefined): any[] {
-    if (!parts?.length) return parts ?? [];
-    const last = parts[parts.length - 1];
-    if (typeof last?.text === "string" && /\n$/.test(last.text)) {
-        parts[parts.length - 1] = { ...last, text: trimDocTrailingNewlines(last.text) };
-    }
-    return parts;
-}
-function trimJsDocTagsTrailingNewlines(tags: any[] | undefined): any[] {
-    if (!tags?.length) return tags ?? [];
-    for (const tag of tags) {
-        if (Array.isArray(tag?.text)) trimDocPartsTrailingNewlines(tag.text);
-        else if (typeof tag?.text === "string") tag.text = trimDocTrailingNewlines(tag.text);
-    }
-    return tags;
-}
-function displayPartsFromDocText(text: string): any[] {
-    const trimmed = trimDocTrailingNewlines(text);
-    return trimmed ? [{ kind: "text", text: trimmed }] : [];
+function documentedObject(obj: any): any {
+    const project = projectForBridgeObject(obj) ?? _currentProjectRef.project;
+    const nodeOf = (decl: any) => typeof decl?.resolve === "function" ? decl.resolve(project) ?? decl : decl;
+    return Object.create(obj, {
+        declarations: { value: obj.declarations?.map(nodeOf) },
+        declaration: { value: nodeOf(obj.declaration) },
+        checker: { value: checkerForBridgeObject(obj) },
+    });
 }
 
 // ── Bundle-prototype hooks (installed exactly once per process) ─────
@@ -2467,36 +2403,7 @@ function patchSignatureProto(s: any): void {
     if (!proto.getDeclaration) {
         proto.getDeclaration = function () { return this.declaration; };
     }
-    // vue-component-meta reads signature docs via getDocumentationComment(checker)
-    // and getJsDocTags(checker). tsgo's Signature class omits both; stock TS
-    // resolves them from signature.declaration JSDoc.
-    // tsgo has no signature-level doc RPC, so the only source is the JSDoc on
-    // signature.declaration. Memoise only non-empty results: a transient empty
-    // read (e.g. declaration not yet resolvable) must not be cached permanently.
-    defineProtoMethod(proto, "getDocumentationComment", function (_checker: any) {
-        if (this.__tnbDocComment) return this.__tnbDocComment;
-        const decl = resolveDocDeclaration(this.declaration);
-        if (!decl) return [];
-        let parts: any[] = [];
-        try {
-            parts = trimDocPartsTrailingNewlines(jsDocCommentsFromDeclarations([decl]) ?? []);
-        }
-        catch { parts = []; }
-        if (parts.length) this.__tnbDocComment = parts;
-        return parts;
-    });
-    defineProtoMethod(proto, "getJsDocTags", function (_checker: any) {
-        if (this.__tnbJsDocTags) return this.__tnbJsDocTags;
-        const decl = resolveDocDeclaration(this.declaration);
-        if (!decl) return [];
-        let tags: any[] = [];
-        try {
-            tags = trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]) ?? []);
-        }
-        catch { tags = []; }
-        if (tags.length) this.__tnbJsDocTags = tags;
-        return tags;
-    });
+    defineDocumentation(proto, ts.objectAllocator.getSignatureConstructor().prototype);
 }
 
 // ── SignatureFlags boundary remap ─────────────────────────────────
@@ -2756,66 +2663,7 @@ function patchSymbolProto(s: any): void {
             },
         });
     }
-    // tsgo Symbol.getDocumentationComment returns plain text from RPC; stock TS
-    // and vue-component-meta expect SymbolDisplayPart[] via displayPartsToString.
-    // Resolution order: (1) genuine host AST declarations -> stock JSDoc parser
-    // (authoritative for host/.vue virtual symbols); (2) tsgo-backed symbol
-    // (id>0) -> native checker RPC (authoritative for tsgo symbols); (3) last
-    // resort, resolve a tsgo declaration handle and parse its JSDoc. Each step
-    // only "wins" on a non-empty result so a barren host node still falls
-    // through to the RPC for hybrid symbols carrying both.
-    defineProtoMethod(proto, "getDocumentationComment", function (checker: any) {
-        const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
-        if (decls?.length && isHostSyntaxNode(decls[0])) {
-            try {
-                const parts = jsDocCommentsFromDeclarations(decls) ?? [];
-                if (parts.length) return parts;
-            }
-            catch { /* fall through */ }
-        }
-        if (typeof this.id === "number" && this.id > 0 && checker?.getDocumentationCommentOfSymbol) {
-            const parts = displayPartsFromDocText(checker.getDocumentationCommentOfSymbol(this));
-            if (parts.length) return parts;
-        }
-        if (decls?.length) {
-            const decl = resolveDocDeclaration(decls[0]);
-            if (decl) {
-                return jsDocCommentsFromDeclarations([decl]);
-            }
-        }
-        return [];
-    });
-    if (!proto.getContextualDocumentationComment) {
-        proto.getContextualDocumentationComment = function (context: any) {
-            return this.getDocumentationComment(context?.checker ?? context);
-        };
-    }
-    if (!proto.getContextualJsDocTags) {
-        proto.getContextualJsDocTags = function (context: any) {
-            return this.getJsDocTags(context?.checker ?? context);
-        };
-    }
-    defineProtoMethod(proto, "getJsDocTags", function (checker: any) {
-        const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
-        if (decls?.length && isHostSyntaxNode(decls[0])) {
-            try {
-                const tags = jsDocTagsFromDeclarations(decls) ?? [];
-                if (tags.length) return tags;
-            }
-            catch { /* fall through */ }
-        }
-        if (typeof this.id === "number" && this.id > 0 && checker?.getJsDocTagsOfSymbol) {
-            const tags = trimJsDocTagsTrailingNewlines(checker.getJsDocTagsOfSymbol(this));
-            if (tags.length) return tags;
-        }
-        if (decls?.length) {
-            const decl = resolveDocDeclaration(decls[0]);
-            if (decl) {
-                return trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]));
-            }
-        }
-        return [];
-    });
+    defineDocumentation(proto, ts.objectAllocator.getSymbolConstructor().prototype);
 }
 
 let _removeCommentsPrinter: any;
@@ -7620,25 +7468,6 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = symbol.parent && resolveRpcSymbol(symbol);
             return rpcSym ? project.checker.getFullyQualifiedName(rpcSym) : checkerProxyRef.symbolToString(symbol, undefined, undefined, SymbolFormatFlags.DoNotIncludeSymbolChain | SymbolFormatFlags.AllowAnyNodeKind);
-        },
-        getDocumentationCommentOfSymbol(symbol: any): string {
-            if (!symbol) return "";
-            ensureProject();
-            return rpc().getDocumentationCommentOfSymbol(symbol) ?? "";
-        },
-        getJsDocTagsOfSymbol(symbol: any): readonly any[] {
-            if (!symbol) return [];
-            ensureProject();
-            const tags = rpc().getJsDocTagsOfSymbol(symbol) ?? [];
-            // tsgo's JSDocTagInfo renders `text` as a plain string; stock TS uses
-            // SymbolDisplayPart[]. Consumers (displayPartsToString, tsserver
-            // protocol mapping) iterate the parts, so a raw string silently
-            // flattens to "". Convert at the RPC boundary.
-            return tags.map((t: any) =>
-                typeof t?.text === "string"
-                    ? { name: t.name, text: t.text.length ? displayPartsFromDocText(t.text) : undefined }
-                    : t
-            );
         },
         signatureToString(signature: any, enclosingDeclaration?: any, flags?: number, kind?: number): string {
             ensureProject();
