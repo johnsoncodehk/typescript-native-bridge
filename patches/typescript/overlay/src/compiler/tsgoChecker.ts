@@ -6288,6 +6288,7 @@ export function createTsgoProgram(
                 forceDtsEmit: !!forceDtsEmit,
                 // A builder writes the build info afterwards; in build mode tsgo serializes it.
                 forBuildInfo: !!options.tscBuild && !!skipBuildInfo,
+                force: !!host?.tnbForceBuild,
             });
             const outputs = res?.outputFiles ?? [];
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
