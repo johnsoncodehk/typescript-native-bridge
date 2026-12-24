@@ -79,3 +79,22 @@ func (p *checkerPool) InitialGlobals(ctx context.Context) []*ast.Diagnostic {
 	defer release()
 	return c.InitialGlobals()
 }
+
+// ForEachChecker calls back while no checker works: it takes every slot. The
+// API's checker comes first and the passes last, the order in which a request
+// that holds one of them goes on to need another.
+func (p *checkerPool) ForEachChecker(cb func(idx int, c *checker.Checker)) {
+	for _, slots := range []chan struct{}{p.persistentSem, p.diagSem, p.passSem, p.querySem} {
+		for range cap(slots) {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, c := range append(slices.Clone(p.checkers), p.persistentChecker) {
+		if c != nil {
+			cb(i, c)
+		}
+	}
+}

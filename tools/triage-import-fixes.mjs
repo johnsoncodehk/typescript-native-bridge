@@ -2,11 +2,15 @@
 /**
  * The quick fixes that write an import, against stock tsserver: which fixes are
  * offered for each error, in which order, and the text each one leaves; the
- * same for "Add all missing imports" and for a paste that needs imports.
+ * same for "Add all missing imports", for a paste that needs imports, and for
+ * code that "Move to a new file" takes elsewhere. And the module names offered
+ * inside `import ""`, which start from the ambient modules.
  *
  * Then the cost of the first one in a project of 1500 modules. It asks
  * TypeScript 7 once: a walk over the modules is what made it take seconds, so
  * the number of requests is checked and the time only printed.
+ * "Move to a new file" is measured there too: it looks for the exports the moved
+ * code uses and for the files that import it, and must read only those files.
  *
  * Usage: node tools/triage-import-fixes.mjs [case…]
  */
@@ -52,6 +56,14 @@ const generated = { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val =
 
 // Ledger(ts7-import-fix-list) — README row: `known` has the places where
 // TypeScript 7 offers something else than stock, and what it offers.
+// Code that moves takes its imports along: one of each way to export.
+const moved = {
+	'src/types.ts': 'export interface Named { a: 1 }\nexport default class Def { b = 1 }\nexport class Other { c = 1 }\n',
+	'src/barrel.ts': 'export * from "./types";\nexport { default as Renamed } from "./types";\n',
+	'src/ambient.d.ts': 'declare module "ambient" { export interface Amb { d: 1 } }\ndeclare module "again" { export * from "ambient"; }\n',
+	'src/main.ts': 'import Def, { Named, Other as Alias } from "./types";\nimport type { Amb } from "again";\nexport const stays = 1;\nexport default function own() {}\nexport function moves(a: Named, b: Amb) { own(); return [stays, new Def(), new Alias(), a, b]; }\n',
+};
+
 const cases = {
 	'every kind of export': {
 		files: {
@@ -200,10 +212,21 @@ const cases = {
 	'autoImportFileExcludePatterns': { preferences: { autoImportFileExcludePatterns: ['**/gen/*'] }, files: generated },
 	'autoImportSpecifierExcludeRegexes': { preferences: { autoImportSpecifierExcludeRegexes: ['/gen/'] }, files: generated },
 	'preferTypeOnlyAutoImports': { preferences: { preferTypeOnlyAutoImports: true }, files: { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export interface Ifc {}\nexport const val = 1;\n', 'src/main.ts': 'let i: Ifc;\nval;\nexport {};\n' } },
+	'moved code': { move: 5, files: { 'tsconfig.json': tsconfig(), ...moved } },
+	'moved code, autoImportFileExcludePatterns': { move: 5, preferences: { autoImportFileExcludePatterns: ['**/types.ts'] }, files: { 'tsconfig.json': tsconfig(), ...moved } },
+	'names of modules': {
+		names: { line: 1, offset: 9 },
+		files: {
+			'tsconfig.json': tsconfig(),
+			'src/ambient.d.ts': 'declare module "own" { export const own: 1 }\ndeclare module "*.css" { const text: string; export default text }\ndeclare module "short";\n',
+			'src/other.ts': 'export const other = 1;\n',
+			'src/main.ts': 'import "";\n',
+		},
+	},
 	'quotePreference': { preferences: { quotePreference: 'single' }, files: generated },
 };
 
-const MAX_REQUESTS = 20;
+const MAX_REQUESTS = 20, MAX_MOVE_REQUESTS = 60;
 
 const only = process.argv.slice(2);
 const names = Object.keys(cases).filter(name => !only.length || only.includes(name));
@@ -236,7 +259,7 @@ async function answers(tsserverPath) {
 			return response.body;
 		};
 		for (const name of names) {
-			const { files, main = 'src/main.ts', preferences, paste } = cases[name];
+			const { files, main = 'src/main.ts', preferences, paste, move, names: at } = cases[name];
 			const dir = path.join(root, String(Object.keys(cases).indexOf(name)));
 			const file = path.join(dir, main), text = files[main];
 			await ask('configure', { preferences: { importModuleSpecifierPreference: 'shortest', importModuleSpecifierEnding: 'auto', autoImportFileExcludePatterns: [], autoImportSpecifierExcludeRegexes: [], preferTypeOnlyAutoImports: false, quotePreference: 'auto', includePackageJsonAutoImports: 'auto', ...preferences } });
@@ -254,6 +277,11 @@ async function answers(tsserverPath) {
 				const pasted = await ask('getPasteEdits', { file, pastedText: [paste], pasteLocations: [{ start: { line, offset: 1 }, end: { line, offset: 1 } }] });
 				answer.paste = applyChanges(text, pasted.edits[0]?.textChanges ?? []);
 			}
+			if (move) {
+				const { edits } = await ask('getEditsForRefactor', { file, startLine: move, startOffset: 1, endLine: move, endOffset: text.split('\n')[move - 1].length + 1, refactor: 'Move to a new file', action: 'Move to a new file' });
+				answer.move = edits.map(({ fileName, textChanges }) => [path.basename(fileName), applyChanges(fileName === file ? text : '', textChanges)]);
+			}
+			if (at) answer.names = (await ask('completionInfo', { file, ...at })).entries.map(entry => `${entry.name} (${entry.kind})`).sort();
 			await ask('updateOpen', { closedFiles: [file] });
 		}
 	});
@@ -263,7 +291,7 @@ async function answers(tsserverPath) {
 const requestLog = path.join(root, 'requests.log');
 const requests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, 'utf8').match(/ ENTER /g)?.length ?? 0 : 0;
 
-// [time, requests to TypeScript 7] of the fix for each error of main.ts
+// [time, requests to TypeScript 7] of the fix for each error of main.ts, and of moving its function to a new file
 function cost(ts, dir) {
 	const config = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n')); } });
 	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
@@ -281,14 +309,24 @@ function cost(ts, dir) {
 		fileExists, readFile, readDirectory, directoryExists, getDirectories,
 	});
 	const file = path.join(dir, 'src/main.ts');
-	return service.getSemanticDiagnostics(file).map(({ start, length, code }) => {
+	const measure = ask => {
 		const before = requests();
 		const began = performance.now(), cpu = process.cpuUsage();
-		const fixes = service.getCodeFixesAtPosition(file, start, start + length, [code], ts.getDefaultFormatCodeSettings('\n'), {});
+		const answer = ask();
 		const took = performance.now() - began, { user, system } = process.cpuUsage(cpu);
-		if (!fixes.some(fix => fix.fixName === 'import')) throw new Error('no import fix in the project of 1500 modules');
-		return [`${Math.round(took)} ms (CPU ${Math.round((user + system) / 1000)})`, requests() - before];
+		return [answer, [`${Math.round(took)} ms (CPU ${Math.round((user + system) / 1000)})`, requests() - before]];
+	};
+	const format = ts.getDefaultFormatCodeSettings('\n');
+	const fixes = service.getSemanticDiagnostics(file).map(({ start, length, code }) => {
+		const [answer, cost] = measure(() => service.getCodeFixesAtPosition(file, start, start + length, [code], format, {}));
+		if (!answer.some(fix => fix.fixName === 'import')) throw new Error('no import fix in the project of 1500 modules');
+		return cost;
 	});
+	const { pos, end } = service.getProgram().getSourceFile(file).statements.find(ts.isFunctionDeclaration);
+	const [moved, move] = measure(() => service.getEditsForRefactor(file, format, { pos: pos + 1, end }, 'Move to a new file', 'Move to a new file', {}));
+	const changed = moved?.edits.map(edit => path.basename(edit.fileName)).join();
+	if (changed !== 'main.ts,user.ts,moves.ts') throw new Error(`moving a function changes ${changed} in the project of 1500 modules`);
+	return { fixes, move };
 }
 
 let failures = 0;
@@ -315,15 +353,17 @@ try {
 
 	if (!only.length) {
 		const dir = path.join(root, 'cost');
-		const files = { 'tsconfig.json': tsconfig(), 'src/main.ts': 'v777;\nv3;\nv4;\nexport {};\n' };
+		const files = { 'tsconfig.json': tsconfig(), 'src/main.ts': 'import { I7, v7 } from "./f7";\nv777;\nv3;\nv4;\nexport function moves(a: I7) { return [a, v7]; }\n', 'src/user.ts': 'import { moves } from "./main";\nmoves;\n' };
 		for (let i = 0; i < 1500; i++) files[`src/f${i}.ts`] = `export const v${i} = ${i};\nexport interface I${i} { a: 1 }\nexport default function d${i}() {}\n`;
 		write(dir, files);
 		Object.assign(process.env, { TNB_TRACE_RPC: '1', TNB_TRACE_RPC_FILE: requestLog });
-		const [first, ...later] = cost(require(path.join(repoRoot, 'lib', 'typescript.js')), dir);
-		const [stockFirst, ...stockLater] = cost(require(path.join(path.dirname(stockTsserver), 'typescript.js')), dir);
+		const { fixes: [first, ...later], move } = cost(require(path.join(repoRoot, 'lib', 'typescript.js')), dir);
+		const { fixes: [stockFirst, ...stockLater], move: stockMove } = cost(require(path.join(path.dirname(stockTsserver), 'typescript.js')), dir);
 		const show = list => list.map(([time]) => time).join(', ');
 		console.log(`1500 modules, the first fix: ${first[0]}, stock ${stockFirst[0]}; the next ones: ${show(later)}, stock ${show(stockLater)}; requests to TypeScript 7: ${[first, ...later].map(([, requests]) => requests).join(', ')}`);
+		console.log(`moving a function to a new file: ${move[0]}, stock ${stockMove[0]}; requests to TypeScript 7: ${move[1]}`);
 		if (first[1] > MAX_REQUESTS) fail(`the first fix of 1500 modules made ${first[1]} requests, more than ${MAX_REQUESTS}`);
+		if (move[1] > MAX_MOVE_REQUESTS) fail(`moving a function in 1500 modules made ${move[1]} requests, more than ${MAX_MOVE_REQUESTS}`);
 	}
 }
 finally {

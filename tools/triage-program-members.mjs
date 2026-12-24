@@ -30,6 +30,7 @@ if (process.argv[2] === '--child') {
 	host.getCurrentDirectory = () => dir.replaceAll('\\', '/');
 	host.useSourceOfProjectReferenceRedirect = () => !!sources;
 	host.writeFile = name => written.push(relative(name));
+	ts.performance.enable();
 	const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host, configFileParsingDiagnostics: parsed.errors });
 	// Before anything asks for one of them by its name.
 	const listed = program.getSourceFiles().filter(file => ['src/main.ts', 'src/util.ts', 'src/plain.js', 'src/globals.d.ts', 'src/data.json'].includes(relative(file.fileName)));
@@ -168,6 +169,8 @@ if (process.argv[2] === '--child') {
 		}
 		console.log(JSON.stringify([member, answer]));
 	}
+	// What `tsc --diagnostics` adds up as the total time.
+	console.log(JSON.stringify(['phases with a time', ['Program', 'Check', 'Emit'].filter(phase => ts.performance.getDuration(phase) > 0)]));
 	// The same for every member of the files that the program lists.
 	const node = value => value && ts.SyntaxKind[value.kind];
 	const askFile = {
@@ -279,12 +282,6 @@ const differs = {
 	emit: answer => ({ ...answer, sourceMaps: [] }),
 	// TypeScript 7 does not take a function with a prototype for a class in JavaScript.
 	getClassifiableNames: names => names.filter(name => name !== 'Old'),
-	getNodeCount: () => false,
-	getIdentifierCount: () => false,
-	getSymbolCount: () => false,
-	getTypeCount: () => false,
-	getInstantiationCount: () => false,
-	getRelationCacheSizes: () => false,
 	// Stock reads the package.json only for the files of packages, unless the module resolution depends on it.
 	...Object.fromEntries(['main.ts', 'util.ts', 'globals.d.ts', 'plain.js'].map(name => [`src/${name}: impliedNodeFormat`, () => 1])),
 	// TypeScript 7 has a symbol for a CommonJS file too. That of `module.exports = {…}` has no exports.

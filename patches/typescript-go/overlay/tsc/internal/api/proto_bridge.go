@@ -623,8 +623,7 @@ const (
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
-	MethodGetModuleExportMap                                  Method = "getModuleExportMap"
-	MethodGetModuleSpecifiersBatch                            Method = "getModuleSpecifiersBatch"
+	MethodGetModulesExportingSymbol                           Method = "getModulesExportingSymbol"
 	MethodGetCompilerOptionsForFile                           Method = "getCompilerOptionsForFile"
 	MethodGetImpliedNodeFormatForEmit                         Method = "getImpliedNodeFormatForEmit"
 	MethodGetDefaultResolutionModeForFile                     Method = "getDefaultResolutionModeForFile"
@@ -730,8 +729,7 @@ func init() {
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
-		MethodGetModuleExportMap:                                  unmarshallerFor[GetModuleExportMapParams],
-		MethodGetModuleSpecifiersBatch:                            unmarshallerFor[GetModuleSpecifiersBatchParams],
+		MethodGetModulesExportingSymbol:                           unmarshallerFor[GetMemberInModuleExportsParams],
 		MethodGetCompilerOptionsForFile:                           unmarshallerFor[FileQueryParams],
 		MethodGetImpliedNodeFormatForEmit:                         unmarshallerFor[FileQueryParams],
 		MethodGetDefaultResolutionModeForFile:                     unmarshallerFor[FileQueryParams],
