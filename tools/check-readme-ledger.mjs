@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * README ledger gate (AGENTS.md: "Every TNB change to tsgo behavior is
- * listed in the README, and the list is gate-enforced against the patch
- * contents").
+ * listed in the README").
  *
  * Mechanism (annotation-driven, by design — heuristic behavior-hunk
  * detection was too noisy to gate on):

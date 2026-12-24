@@ -107,7 +107,7 @@ overrides:
   typescript: link:../typescript-native-bridge
 ```
 
-The checkout must be built first (requires Go — `npm run setup` in the TNB repo).
+The checkout must be built first: `npm run setup` in the TNB repo (needs Go and a C compiler).
 
 **After any override change: reinstall.** The override applies repo-wide — `vue-tsc`,
 `@typescript-eslint/parser`, and every other transitive `typescript` consumer picks up
@@ -147,11 +147,11 @@ the [differences from tsgo](#behavior-and-differences-from-tsgo)).
 | `glint` | ✅ | fixture project: same error set as stock (transformed `.gts` virtual files) |
 | `mdx-tsc` | ✅ | fixture project: diagnostic output identical to stock (Volar `runTsc`, errors mapped to MDX source spans) |
 | ESLint + typescript-eslint (type-aware rules) | ✅ | 1,000-file type-aware corpus: lint output byte-identical to stock |
-| `tsserver` + `@vue/typescript-plugin` | ✅ | volar language-tools test suite: 205/209 pass (4 skipped) |
+| `tsserver` + `@vue/typescript-plugin` | ✅ | the volar language-tools test suite passes |
 | `tsslint` | ✅ | runs as the volar repo's own linter |
 
 Continuous verification: a CI gate (every push/PR and nightly) replays the language-service probe
-corpus (quickinfo / definition / references / diagnostics, ~19k units) against the
+corpus (quickinfo / definition / references / diagnostics) against the
 same stock build — no new divergences allowed. If your tool isn't listed, try it and
 file an issue; the fork covers any tool that drives the standard `typescript`
 Compiler API.
@@ -260,7 +260,8 @@ The checker's behavior is **TypeScript 7.1.2's** (Microsoft's Go TypeScript, tsg
 TypeScript 6.0.3's — migrating from stock means inheriting tsgo's diagnostics,
 bundled libs, and display output as-is.
 
-TNB's own changes to tsgo behavior — the complete list, enforced by CI:
+TNB's own changes to tsgo behavior. Each one is marked in the patches, and CI checks that
+every mark has a row here and every row a mark:
 
 | Change | Why | Upstream | Removal |
 |---|---|---|---|
@@ -327,8 +328,9 @@ glibc-based image (`node:24` or `node:24-bookworm-slim`) and deploy into the
 Alpine stage of your multi-stage build; `apk add gcompat` does not help.
 
 On an unsupported platform the loader fails with a clear "unsupported platform or
-missing optional dependency" error — build from source there (clone with submodules,
-then `npm run setup`; requires Go + a C toolchain).
+missing optional dependency" error. On one with glibc, or another Unix, you can build from
+source: clone the repo and run `npm run setup` (needs Go and a C compiler). That does not
+help on Alpine.
 
 ---
 
