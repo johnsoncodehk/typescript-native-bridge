@@ -15,10 +15,7 @@ import * as path from 'node:path';
 
 const GROUPS = [
 	[
-		// The sweep writes the files that the two after it read.
 		'sweep-ls-throws',
-		'triage-quickinfo-emptyparity',
-		'triage-refs-exportspec',
 		'triage-sim-edit',
 		'triage-ls-declaration-identity',
 		'triage-editor-requests',
@@ -27,7 +24,6 @@ const GROUPS = [
 		'triage-light-stub-closed-project',
 		'triage-cli-only-flags',
 		'triage-f2r5-defcases',
-		'triage-f2hl-augment',
 		'triage-project-reference-redirect',
 		'triage-f2qi-names',
 		'triage-xrefs-diag-variants',

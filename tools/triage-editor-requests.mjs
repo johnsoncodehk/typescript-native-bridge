@@ -46,6 +46,22 @@ function pristineTsc() {
 	return tsc;
 }
 
+const names = `const key = 'key' as const;
+export const named = {
+	['a b']: 1,
+	['kk']: 2,
+	'c d': 3,
+	'foo': 4,
+	[0]: 5,
+	[key]: 6,
+	plain: 7,
+};
+declare function stub<T>(fn: (props: T) => () => void): T;
+export const optional = stub((_: { bar?: number }) => () => {});
+export type Handler = \`on\${Capitalize<string>}\`;
+export const handler: Handler = 'onA';
+`;
+
 const files = {
 	'tsconfig.json': JSON.stringify({
 		compilerOptions: {
@@ -55,7 +71,7 @@ const files = {
 		include: ['*', 'button', 'lib'],
 	}),
 	// A second project: the first one does not hold its file.
-	'other/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [] } }',
+	'other/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "noUncheckedIndexedAccess": true } }',
 	'other/other.ts': `export const other = [1].map(n => n);
 `,
 
@@ -102,6 +118,57 @@ c + c2 + button + button2 + zero + zero2 + util + pkg;
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
 const guess = 1;
+`,
+
+	// ── a class that is exported apart from its declaration ──
+	'made.ts': `// The first comment of the file.
+class Made<T> { constructor(readonly made: T) {} }
+export { Made };
+`,
+	'use.ts': `import { Made } from './made';
+import { default as comp3 } from './comp';
+export const user = new Made(comp3);
+`,
+
+	// ── a package, and a module that adds to it ──
+	'node_modules/star/package.json': '{ "name": "star", "version": "1.0.0", "types": "index.d.ts" }',
+	'node_modules/star/index.d.ts': `export interface Star<T = string> { shine: T }
+`,
+	'augment.ts': `import type { Star } from 'star';
+declare module 'star' { interface Star<T> { first: T } }
+export type Augmented = Star;
+`,
+	'augment-only.ts': `export {};
+declare module 'star' { interface Star<T> { second: T } }
+`,
+	'directive.ts': `/// <reference types="star" />
+export {};
+`,
+	'doc.cjs': `// @ts-check
+/**
+ * @import { Star } from 'star'
+ */
+const doc = {
+	/** @type Star<number> */
+	star: undefined,
+};
+`,
+
+	// ── how names and types are printed ──
+	'text.ts': `export function joined(/** left */ id: string, /** right */ tail: number) { return \`\${id}:\${tail}!\`; }
+`,
+	'names.ts': names,
+	'other/names.ts': names,
+
+	// ── errors ──
+	'unused.ts': `const { info } = { info: 1 };
+export {};
+`,
+	'typo.tsx': `export const typo = <div classNam="x" />;
+`,
+	'arrow.ts': `export const identity: <T>(x: T) => T = <T,>(x: T) => {
+	x;
+};
 `,
 
 	// ── types ──
@@ -225,6 +292,11 @@ const renamePath = { ...rename, without: ['contextStart', 'contextEnd'] };
 const invoked = { ask: 'signatureHelp', args: { triggerReason: { kind: 'invoked' } } };
 const typed = character => ({ ask: 'signatureHelp', args: { triggerReason: { kind: 'characterTyped', triggerCharacter: character } } });
 const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(f => path.join(dir, f)) } };
+// Not compared: the heading. It is the hover text of the name, and TypeScript 7
+// says something else there for an import (README: ts7-hover-text).
+const references = { ask: 'references', without: ['symbolDisplayString'] };
+const fix = code => ({ ask: 'getCodeFixes', args: { errorCodes: [code] } });
+const nothing = 'No content available.';
 // The flags are for telemetry.
 const completion = { ask: 'completionInfo', without: ['flags'] };
 // TypeScript 7 always says which text a path replaces, stock only where that is
@@ -347,6 +419,49 @@ const table = [
 	{ at: ['app.tsx', "<d|iv"], ...highlights, expect: '"file":"/app.tsx"', why: 'an intrinsic element' },
 	{ at: ['app.tsx', "<Button la|bel={label}"], ...highlights, expect: '"file":"/app.tsx"', why: 'a JSX attribute' },
 
+	{ at: ['augment.ts', "from 'st|ar'"], ...highlights, expect: ['"file":"/augment.ts"', '"file":"/augment-only.ts"'], why: 'a package and the modules that add to it' },
+	{ at: ['augment.ts', "module 'st|ar'"], ...highlights, expect: ['"file":"/augment.ts"', '"file":"/augment-only.ts"'], why: 'the same from the declaration' },
+	{ at: ['augment-only.ts', "module 'st|ar'"], ask: 'documentHighlights', args: { filesToSearch: [path.join(dir, 'augment-only.ts')] }, expect: '"file":"/augment-only.ts"', why: 'a file that only declares' },
+	{ at: ['directive.ts', 'types="|star"'], ...highlights, expect: '"file":"/directive.ts"', why: 'the start of a types reference' },
+	{ at: ['directive.ts', 'types="sta|r"'], ...highlights, expect: '"file":"/directive.ts"', why: 'inside a types reference' },
+	{ at: ['doc.cjs', '{ St|ar }'], ...highlights, expect: '"file":"/doc.cjs"', why: 'a name in @import' },
+	{ at: ['doc.cjs', "from 'st|ar'"], ...highlights, expect: '"file":"/doc.cjs"', why: 'the package in @import' },
+	{ at: ['doc.cjs', '@type St|ar'], ...highlights, expect: '"file":"/doc.cjs"', why: 'a name in @type' },
+	{ at: ['use.ts', 'def|ault as'], ...highlights, expect: '"file":"/comp.ts"', why: 'the keyword in an import is the default export' },
+	{ at: ['use.ts', 'as com|p3'], ...highlights, expect: '"file":"/use.ts"', why: 'the local name' },
+	{ at: ['use.ts', 'new Ma|de'], ...highlights, expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'a class exported by `export { }`' },
+
+	// ── references ──
+	{ at: ['use.ts', 'def|ault as'], ...references, expect: '"file":"/comp.ts"', why: 'the keyword in an import is the default export' },
+	{ at: ['use.ts', 'as com|p3'], ...references, expect: '"file":"/use.ts"', why: 'the local name' },
+	{ at: ['use.ts', 'new Ma|de'], ...references, expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'a class exported by `export { }`' },
+	{ at: ['use.ts', 'new Ma|de'], ask: 'implementation', expect: '"file":"/made.ts"', why: 'the same' },
+	{ at: ['use.ts', 'new Ma|de'], ask: 'rename', expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'the same' },
+	{ at: ['made.ts', '// T|he first'], ask: 'implementation', expect: "Cannot read properties of undefined (reading 'kind')", why: 'a comment: TypeScript 6 fails, and TNB in the same way' },
+
+	// ── hover ──
+	{ at: ['types.ts', 'function re|st('], ask: 'quickinfo', expect: ['function rest(first: number, ...others: number[]): number', 'Sums.'], why: 'a name' },
+	{ at: ['text.ts', '*/ i|d: string'], ask: 'quickinfo', expect: '(parameter) id: string', why: 'a parameter' },
+	...['/** le|ft */', '/** rig|ht */'].map(at => ({ at: ['text.ts', at], ask: 'quickinfo', expect: nothing, why: 'the comment of a parameter, also after its name was asked for' })),
+	...['`$|{id}', '{id}|:', '{id}:|$', '{tail}|!', '!|`'].map(at => ({ at: ['text.ts', at], ask: 'quickinfo', expect: nothing, why: 'the text and the signs of a template are not the value next to them' })),
+	{ at: ['use.ts', '|import { Made }'], ask: 'quickinfo', expect: nothing, why: 'the keyword of an import' },
+	...Object.entries({
+		"['a| b']": "(property) ['a b']: number", "['k|k']": "(property) ['kk']: number", "'c| d'": "(property) 'c d': number", "'fo|o'": "(property) 'foo': number",
+		'[|0]': '(property) [0]: number', '[ke|y]': 'const key: \\"key\\"', 'pla|in': '(property) plain: number',
+	}).map(([at, expect]) => ({ at: ['names.ts', at], ask: 'quickinfo', expect, why: 'a name is printed as it is written' })),
+	...['names.ts', 'other/names.ts'].flatMap(file => [
+		{ at: [file, 'const opt|ional'], ask: 'quickinfo', expect: 'bar?: number', why: 'an optional property keeps its question mark, with and without noUncheckedIndexedAccess' },
+		{ at: [file, 'type Hand|ler'], ask: 'quickinfo', expect: '`on${Capitalize<string>}`', why: 'a template type keeps its text' },
+		{ at: [file, 'const hand|ler'], ask: 'quickinfo', expect: '`on${Capitalize<string>}`', why: 'the same where it is used' },
+	]),
+
+	// ── errors and their fixes ──
+	{ at: ['unused.ts', '|{ info } ='], ask: 'suggestionDiagnosticsSync', expect: ['"code":6133', '"start":{"line":1,"offset":7}'], why: 'the only name of a pattern: the error is at the whole pattern' },
+	{ at: ['typo.tsx', '|classNam='], ask: 'semanticDiagnosticsSync', expect: "Did you mean 'className'?", why: 'a JSX attribute with a typo' },
+	{ at: ['typo.tsx', '|classNam='], ...fix(2322), expect: '"newText":"className"', why: 'and its fix' },
+	{ at: ['arrow.ts', 'const |identity'], ask: 'semanticDiagnosticsSync', expect: '"code":2322', why: 'a generic function without its return' },
+	{ at: ['arrow.ts', 'const |identity'], ...fix(2322), expect: '"fixName":"returnValueCorrect"', why: 'and its fix' },
+
 	// ── completion ──
 	{ at: ['types.ts', "shape.|area()"], ...completion, expect: ['"isMemberCompletion":true', '"name":"area"'], why: 'members' },
 	{ at: ['types.ts', "Shape = { |name: 'lit"], ...completion, expect: '"name":"name"', why: 'the properties that an object literal can have' },
@@ -385,7 +500,11 @@ const ordered = value => Array.isArray(value)
 	: value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, ordered(value[k])])) : value;
 
 const rows = table.filter(row => JSON.stringify(row).includes(process.argv[2] ?? ''));
-const requests = rows.map(row => ({ ...place(row.at), ...row.args }));
+const requests = rows.map(row => {
+	const at = place(row.at);
+	// A code fix is asked for a span: this one is empty.
+	return { ...at, startLine: at.line, startOffset: at.offset, endLine: at.line, endOffset: at.offset, ...row.args };
+});
 
 async function answers(tsserverPath, env) {
 	const lib = path.dirname(fs.realpathSync(tsserverPath));
