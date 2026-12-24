@@ -2271,18 +2271,8 @@ function isHostSyntaxNode(node: any): boolean {
 }
 /** Resolve a signature/symbol declaration (host node or tsgo NodeHandle) for JSDoc reads. */
 function resolveDocDeclaration(decl: any): any | undefined {
-    if (!decl) return undefined;
-    if (isHostSyntaxNode(decl)) return decl;
     // tsgo NodeHandle: resolve to a full RemoteNode which exposes .jsDoc/.parent/.kind.
-    if (typeof decl.resolve === "function") {
-        const project = _currentProjectRef.project;
-        try {
-            const resolved = project ? decl.resolve(project) : undefined;
-            if (resolved) return resolved;
-        }
-        catch { /* best-effort */ }
-    }
-    return undefined;
+    return typeof decl?.resolve === "function" ? decl.resolve(_currentProjectRef.project) : decl;
 }
 // stock getDocumentationComment returns SymbolDisplayPart[]; component-meta only
 // concatenates .text via displayPartsToString, so a single "text" part is loss-
@@ -2409,22 +2399,12 @@ function checkerForBridgeObject(obj: any): any {
 // already stock-shaped here no matter which RPC delivered it — including
 // the getBaseTypes()/getTarget() results that never pass an adapter method
 // (issue #35). What remains per adapter pass is the prototype hook.
-/** A property that is fetched when it is read. Stock property reads never throw. */
-function defineFetched(proto: object, name: string, read: (this: any) => any): void {
-    Object.defineProperty(proto, name, {
-        configurable: true,
-        get(this: any) {
-            try { return read.call(this); }
-            catch (e) {
-                if (_traceThrowEnabled) throw e;
-                return undefined;
-            }
-        },
-    });
-}
-/** A property that answers symbols, as the checker's methods answer them. */
+/**
+ * A property that answers symbols, as the checker's methods answer them. Fetched
+ * when it is read: it throws on an object of a replaced snapshot.
+ */
 function definePublicSymbol(proto: object, name: string, read: (this: any) => any): void {
-    defineFetched(proto, name, function () { return publicSymbols(read.call(this), this); });
+    Object.defineProperty(proto, name, { configurable: true, get(this: any) { return publicSymbols(read.call(this), this); } });
 }
 /** The live checker's answer for the symbols that an object of the bridge holds. */
 function publicSymbols(symbols: any, owner = symbols): any {
@@ -2751,18 +2731,7 @@ function convertTypeWireShape(t: any): void {
             configurable: true,
             enumerable: true,
             get() {
-                let resolved: any;
-                try { resolved = registry.fetchType(t, method, raw); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                if (resolved) fixupType(resolved);
-                return memoizedOwnValue(t, prop, resolved);
+                return memoizedOwnValue(t, prop, fixupType(registry.fetchType(t, method, raw)));
             },
         };
     }
@@ -2776,18 +2745,7 @@ function convertTypeWireShape(t: any): void {
             configurable: true,
             enumerable: true,
             get() {
-                let resolved: any[];
-                try { resolved = registry.fetchTypes(t, method, raw); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                for (const c of resolved) fixupType(c);
-                return memoizedOwnValue(t, prop, resolved);
+                return memoizedOwnValue(t, prop, fixupType(registry.fetchTypes(t, method, raw)));
             },
         };
     }
@@ -2806,18 +2764,7 @@ function convertTypeWireShape(t: any): void {
             configurable: true,
             enumerable: true,
             get() {
-                let resolved: any;
-                try { resolved = registry.fetchType(t, method, t.substConstraintHandle); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                if (resolved) fixupType(resolved);
-                return memoizedOwnValue(t, "constraint", resolved);
+                return memoizedOwnValue(t, "constraint", fixupType(registry.fetchType(t, method, t.substConstraintHandle)));
             },
         };
     }
@@ -2885,13 +2832,16 @@ function patchSymbolProto(s: any): void {
     };
     for (const name in tables) {
         const memo = `__tnb_${name}`;
-        defineFetched(proto, name, function () {
-            if (this[memo]?.epoch !== _symbolTableEpoch) {
-                const symbols: any[] = publicSymbols([...tables[name](this)], this);
-                // Stock: a symbol without members has no table.
-                this[memo] = { epoch: _symbolTableEpoch, table: symbols.length ? new Map(symbols.map(s => [s.escapedName, s])) : undefined };
-            }
-            return this[memo].table;
+        Object.defineProperty(proto, name, {
+            configurable: true,
+            get(this: any) {
+                if (this[memo]?.epoch !== _symbolTableEpoch) {
+                    const symbols: any[] = publicSymbols([...tables[name](this)], this);
+                    // Stock: a symbol without members has no table.
+                    this[memo] = { epoch: _symbolTableEpoch, table: symbols.length ? new Map(symbols.map(s => [s.escapedName, s])) : undefined };
+                }
+                return this[memo].table;
+            },
         });
     }
 
@@ -2915,15 +2865,7 @@ function patchSymbolProto(s: any): void {
                     enumerable: true,
                     get() {
                         if (Object.prototype.hasOwnProperty.call(this, "_type")) return this._type;
-                        let t: any;
-                        try {
-                            t = checkerForBridgeObject(self)?.getTypeOfSymbol(self);
-                        }
-                        catch {
-                            return undefined;
-                        }
-                        this._type = t;
-                        return t;
+                        return this._type = checkerForBridgeObject(self)?.getTypeOfSymbol(self);
                     },
                     set(v: any) {
                         this._type = v;
@@ -2952,44 +2894,25 @@ function patchSymbolProto(s: any): void {
             catch { /* fall through */ }
         }
         if (typeof this.id === "number" && this.id > 0 && checker?.getDocumentationCommentOfSymbol) {
-            try {
-                const text = checker.getDocumentationCommentOfSymbol(this);
-                const parts = displayPartsFromDocText(typeof text === "string" ? text : "");
-                if (parts.length) return parts;
-            }
-            catch { /* fall through */ }
+            const parts = displayPartsFromDocText(checker.getDocumentationCommentOfSymbol(this));
+            if (parts.length) return parts;
         }
         if (decls?.length) {
             const decl = resolveDocDeclaration(decls[0]);
             if (decl) {
-                try {
-                    return jsDocCommentsFromDeclarations([decl]) ?? [];
-                }
-                catch { /* empty */ }
+                return jsDocCommentsFromDeclarations([decl]);
             }
         }
         return [];
     });
     if (!proto.getContextualDocumentationComment) {
         proto.getContextualDocumentationComment = function (context: any) {
-            try {
-                const parts = this.getDocumentationComment?.(context?.checker ?? context);
-                if (Array.isArray(parts)) return parts;
-            } catch {
-                // fall through
-            }
-            return [];
+            return this.getDocumentationComment(context?.checker ?? context);
         };
     }
     if (!proto.getContextualJsDocTags) {
         proto.getContextualJsDocTags = function (context: any) {
-            try {
-                const tags = this.getJsDocTags?.(context?.checker ?? context);
-                if (Array.isArray(tags)) return tags;
-            } catch {
-                // fall through
-            }
-            return [];
+            return this.getJsDocTags(context?.checker ?? context);
         };
     }
     defineProtoMethod(proto, "getJsDocTags", function (checker: any) {
@@ -3002,19 +2925,13 @@ function patchSymbolProto(s: any): void {
             catch { /* fall through */ }
         }
         if (typeof this.id === "number" && this.id > 0 && checker?.getJsDocTagsOfSymbol) {
-            try {
-                const tags = trimJsDocTagsTrailingNewlines(checker.getJsDocTagsOfSymbol(this) ?? []);
-                if (tags.length) return tags;
-            }
-            catch { /* fall through */ }
+            const tags = trimJsDocTagsTrailingNewlines(checker.getJsDocTagsOfSymbol(this));
+            if (tags.length) return tags;
         }
         if (decls?.length) {
             const decl = resolveDocDeclaration(decls[0]);
             if (decl) {
-                try {
-                    return trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]) ?? []);
-                }
-                catch { /* empty */ }
+                return trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]));
             }
         }
         return [];
@@ -8446,8 +8363,7 @@ export function createTsgoChecker(program: any): any {
     };
 
     const resolvePropertyOfType = (type: any, name: string): any => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj || !type) return undefined;
+        if (!type) return undefined;
         let byName = gen.propertyByNameCache.get(type);
         if (!byName) {
             byName = new Map<string, any>();
@@ -8457,33 +8373,29 @@ export function createTsgoChecker(program: any): any {
         // One getPropertiesOfType RPC per type replaces many getPropertyOfType RPCs.
         if (!gen.propertyBulkLoaded.has(type)) {
             gen.propertyBulkLoaded.add(type);
-            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(proj.checker).fetchPropertiesOfType(type));
+            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
             for (const p of props) {
                 if (p?.name) byName.set(p.name, p);
             }
             if (byName.has(name)) return byName.get(name);
         }
-        const direct = proj.checker.getPropertyOfType(type, name);
+        const direct = project.checker.getPropertyOfType(type, name);
         byName.set(name, direct);
         return direct;
     };
 
     const getSignaturesCached = (type: any, kind: number): readonly any[] => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj) return [];
         let byKind = gen.signaturesByKindCache.get(type);
         if (!byKind) { byKind = new Map(); gen.signaturesByKindCache.set(type, byKind); }
         const hit = byKind.get(kind);
         if (hit !== undefined) return hit;
-        const r = objectRegistryOf(proj.checker).fetchSignaturesOfType(type, kind);
+        const r = objectRegistryOf(project.checker).fetchSignaturesOfType(type, kind);
         byKind.set(kind, r);
         return r;
     };
 
     const getBaseTypesCached = (type: any): readonly any[] => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj) return [];
-        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(proj.checker).fetchBaseTypes(type));
+        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(project.checker).fetchBaseTypes(type));
     };
 
     // Faithful forward: tsgo GetTypeAtLocation (checker getTypeOfNode) handles
@@ -8994,30 +8906,19 @@ export function createTsgoChecker(program: any): any {
                     end = location.getEnd(sf);
                 } catch { /* fall through */ }
                 if (typeof start === "number") {
-                    try {
-                        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
-                        if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation sym=${traceSymSymbol(symbol)} locKind=${location.kind} start=${start} hit=${!!tsgoNode} hitKind=${tsgoNode?.kind}`);
-                        if (tsgoNode) {
-                            const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
-                            if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation rpc-result flags=${t?.flags} id=${t?.id}`);
-                            if (t) { fixupType(t); return t; }
-                        }
-                    } catch (e) {
-                        if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation rpc-throw ${String((e as any)?.message ?? e).split("\n")[0]}`);
-                        /* fall through to errorType */
+                    const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
+                    if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation sym=${traceSymSymbol(symbol)} locKind=${location.kind} start=${start} hit=${!!tsgoNode} hitKind=${tsgoNode?.kind}`);
+                    if (tsgoNode) {
+                        const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
+                        if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation rpc-result flags=${t?.flags} id=${t?.id}`);
+                        if (t) return fixupType(t);
                     }
                 }
             }
             // Auto-import completion entries may query export symbols at virtual-doc
             // locations where the host AST node has no tsgo mirror yet — fall back
             // to the location-independent type.
-            if (typeof project.checker.getTypeOfSymbol === "function") {
-                try {
-                    const t = rpc().getTypeOfSymbol(symbol);
-                    if (t) { fixupType(t); return t; }
-                } catch { /* fall through to errorType */ }
-            }
-            return errorOrAny();
+            return fixupType(rpc().getTypeOfSymbol(symbol)) ?? errorOrAny();
         },
         getContextualType(node: any, contextFlags?: number): any {
             ensureProject();
@@ -9425,31 +9326,21 @@ export function createTsgoChecker(program: any): any {
         getDocumentationCommentOfSymbol(symbol: any): string {
             if (!symbol) return "";
             ensureProject();
-            try {
-                return rpc().getDocumentationCommentOfSymbol(symbol) ?? "";
-            }
-            catch {
-                return "";
-            }
+            return rpc().getDocumentationCommentOfSymbol(symbol) ?? "";
         },
         getJsDocTagsOfSymbol(symbol: any): readonly any[] {
             if (!symbol) return [];
             ensureProject();
-            try {
-                const tags = rpc().getJsDocTagsOfSymbol(symbol) ?? [];
-                // tsgo's JSDocTagInfo renders `text` as a plain string; stock TS uses
-                // SymbolDisplayPart[]. Consumers (displayPartsToString, tsserver
-                // protocol mapping) iterate the parts, so a raw string silently
-                // flattens to "". Convert at the RPC boundary.
-                return tags.map((t: any) =>
-                    typeof t?.text === "string"
-                        ? { name: t.name, text: t.text.length ? displayPartsFromDocText(t.text) : undefined }
-                        : t
-                );
-            }
-            catch {
-                return [];
-            }
+            const tags = rpc().getJsDocTagsOfSymbol(symbol) ?? [];
+            // tsgo's JSDocTagInfo renders `text` as a plain string; stock TS uses
+            // SymbolDisplayPart[]. Consumers (displayPartsToString, tsserver
+            // protocol mapping) iterate the parts, so a raw string silently
+            // flattens to "". Convert at the RPC boundary.
+            return tags.map((t: any) =>
+                typeof t?.text === "string"
+                    ? { name: t.name, text: t.text.length ? displayPartsFromDocText(t.text) : undefined }
+                    : t
+            );
         },
         signatureToString(signature: any, enclosingDeclaration?: any, flags?: number, kind?: number): string {
             ensureProject();
@@ -9583,28 +9474,7 @@ export function createTsgoChecker(program: any): any {
         getReturnTypeOfSignature(signature: any): any {
             ensureProject();
             if (!signature) return undefined;
-            try {
-                const t = objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false);
-                if (t) {
-                    fixupType(t);
-                    // Some tsgo return types omit `.symbol`; definitionFromType
-                    // and tryGetReturnTypeOfFunction read it. Ensure the property
-                    // exists (value may still be undefined).
-                    if (!("symbol" in t)) {
-                        try {
-                            const sym = typeof t.getSymbol === "function" ? t.getSymbol() : undefined;
-                            Object.defineProperty(t, "symbol", {
-                                configurable: true,
-                                enumerable: true,
-                                writable: true,
-                                value: sym,
-                            });
-                        } catch { /* best-effort */ }
-                    }
-                    return t;
-                }
-            } catch { /* fall through */ }
-            return undefined;
+            return fixupType(objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false));
         },
         getBaseConstraintOfType(type: any): any {
             ensureProject();
@@ -9892,7 +9762,7 @@ export function createTsgoChecker(program: any): any {
         symbolIsValue(symbol: any): boolean {
             if (!symbol) return false;
             ensureProject();
-            try { return !!rpc().symbolIsValue(symbol); } catch { return false; }
+            return !!rpc().symbolIsValue(symbol);
         },
         // Go export takes the parameter node only; enclosing is unused on the RPC.
         requiresAddingImplicitUndefined(node: any, _enclosing?: any): boolean {
@@ -9953,16 +9823,12 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return { accessibility: 3 /* NotResolved */ };
             const tsgoEnclosing = mapHostEnclosingToTsgo(enclosingDeclaration);
-            try {
-                return project.checker.isSymbolAccessible(
-                    rpcSym,
-                    tsgoEnclosing,
-                    meaning >>> 0,
-                    !!shouldComputeAliasesToMakeVisible,
-                ) ?? { accessibility: 0 };
-            } catch {
-                return { accessibility: 3 /* NotResolved */ };
-            }
+            return project.checker.isSymbolAccessible(
+                rpcSym,
+                tsgoEnclosing,
+                meaning >>> 0,
+                !!shouldComputeAliasesToMakeVisible,
+            ) ?? { accessibility: 0 };
         },
         getIndexInfosOfIndexSymbol(indexSymbol: any, _siblingSymbols?: readonly any[]): any[] {
             if (!indexSymbol) return [];
@@ -10059,11 +9925,7 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            return builtNode(project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags));
         },
         // Unlocks class-member snippet completions (addNewNodeForMemberSymbol →
         // createSignatureDeclarationFromSignature) which pass a host ClassLike as
@@ -10079,17 +9941,7 @@ export function createTsgoChecker(program: any): any {
             if (!signature) return undefined;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.signatureToSignatureDeclaration(
-                    signature,
-                    kind,
-                    tsgoLocation,
-                    flags,
-                );
-            }
-            catch { return undefined; }
-            return builtNode(decoded);
+            return builtNode(project.checker.signatureToSignatureDeclaration(signature, kind, tsgoLocation, flags));
         },
         symbolToNode(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
             if (!symbol) return undefined;
@@ -10097,11 +9949,7 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            return builtNode(project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags));
         },
         symbolToEntityName(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
@@ -10109,38 +9957,18 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            return builtNode(project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags));
         },
         typePredicateToTypePredicateNode(predicate: any, enclosingDeclaration?: any, flags?: number): any {
             if (!predicate) return undefined;
             ensureProject();
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            return builtNode(project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags));
         },
         indexInfoToIndexSignatureDeclaration(info: any, enclosingDeclaration?: any, flags?: number): any {
             if (!info) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                const keyId = info.keyType?.id;
-                const valId = (info.type ?? info.valueType)?.id;
-                if (typeof keyId !== "number" || typeof valId !== "number") {
-                    return undefined;
-                }
-                decoded = project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoLocation, flags);
-            } catch {
-                return undefined;
-            }
-            return builtNode(decoded);
+            return builtNode(project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), mapHostEnclosingToTsgo(enclosingDeclaration), flags));
         },
         // ── Misc batch 2+5+6 (Promise / B-combo / JSX / inlay) ──
         getPromiseType(): any {
@@ -10217,10 +10045,7 @@ export function createTsgoChecker(program: any): any {
         getParameterIdentifierInfoAtPosition(signature: any, position: number): any {
             if (!signature) return undefined;
             ensureProject();
-            let info: any;
-            try {
-                info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
-            } catch { return undefined; }
+            const info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
             if (!info) return undefined;
             let parameter = info.parameter;
             if (parameter && typeof parameter.resolve === "function") {
@@ -10630,22 +10455,14 @@ export function createTsgoChecker(program: any): any {
             if (!(symbol.flags & SF.Alias)) {
                 return symbol;
             }
-            try {
-                return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
-            } catch {
-                return resolveHostAliasedSymbol(symbol);
-            }
+            return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
         },
         getImmediateAliasedSymbol(symbol: any): any {
             ensureProject();
             if (!symbol) return symbol;
             const SF = sync.SymbolFlags;
             if (!(symbol.flags & SF.Alias)) return symbol;
-            try {
-                const target = rpc().getImmediateAliasedSymbol(symbol);
-                if (target) return target;
-            } catch { /* fall through to host binder target */ }
-            const target = symbol.target;
+            const target = rpc().getImmediateAliasedSymbol(symbol) ?? symbol.target;
             // Stock never echoes the input alias back: an unresolvable alias
             // yields undefined (issue #18 shape). Returning `symbol` here
             // makes alias-chain walks non-terminating (issue #27).
@@ -10926,10 +10743,7 @@ export function createTsgoChecker(program: any): any {
             if (!(flags & (SymbolFlags.Transient | SymbolFlags.Alias))) {
                 return [symbol];
             }
-            let roots: readonly any[] | undefined;
-            try {
-                roots = rpc().getRootSymbols(symbol);
-            } catch { /* unresolvable → own root */ }
+            const roots: readonly any[] | undefined = rpc().getRootSymbols(symbol);
             return roots?.length ? [...roots] : [symbol];
         },
         // Stock: getMergedSymbol(symbol.exportSymbol || symbol). Bridge symbols
