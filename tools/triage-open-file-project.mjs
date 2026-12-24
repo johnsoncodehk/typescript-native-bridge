@@ -93,6 +93,11 @@ const rows = {
 		files: { 'a/src/imported.ts': 'export const i = dup;\n', 'a/src/alone.ts': 'export const o = dup;\n', 'a/src/main.ts': 'import "./imported";\n' },
 		steps: [open('a/src/imported.ts'), open('a/src/alone.ts'), disk('a/tsconfig.json', config(['src/main.ts', 'src/glob.d.ts'])), edit('a/src/imported.ts'), edit('a/src/alone.ts'), disk('a/tsconfig.json', config()), edit('a/src/alone.ts')],
 	},
+	'`include` gets smaller, and the only open file is still imported': {
+		why: 'the file lost the options and the globals of its project (no TS6133, a false TS2304), until it was opened again',
+		files: { 'a/tsconfig.json': config(undefined, { compilerOptions: { noUnusedLocals: true } }), 'a/src/y.ts': 'export const v = dup;\nconst unused = 1;\n', 'a/src/main.ts': 'import { v } from "./y";\nexport const n: number = v;\n' },
+		steps: [open('a/src/y.ts'), disk('a/tsconfig.json', config(['src/main.ts', 'src/glob.d.ts'], { compilerOptions: { noUnusedLocals: true } })), edit('a/src/y.ts', text => '\n' + text), open(A), edit('a/src/y.ts', text => text.replace('dup', '1'))],
+	},
 	'an import brings an open file of the other project, and goes away again': {
 		why: 'the file stayed in the project without the import',
 		steps: [open(B), open(Z), open(A), edit(Z, text => text.replace('= 1', '= "x"')), prepend(A, 'import { z } from "../../b/src/z";\nexport const q: number = z;\n'), edit(Z, text => text.replace('"x"', '2')), edit(A, text => text.replace(/^.*\n.*\n/, '')), edit(Z), edit(A)],
@@ -112,9 +117,14 @@ const rows = {
 		steps: [open('shared/s.ts'), open(B), open(A), edit('shared/s.ts', () => 'export const s = 1 as number;\n'), prepend(A, 'import { v } from "./x";\nv;\n'), edit('shared/s.ts', () => 'export const s = "s" as string;\n'), close('shared/s.ts'), open('shared/s.ts'), edit('shared/s.ts', () => 'export const s = 1 as number;\n')],
 	},
 	'a file that both projects import': {
-		why: 'its text in the editor counts in both, also after another program wrote the file, and both report what an edit breaks',
+		why: 'the project that was opened later read it from the disk, so the text in the editor and its edits did not count there',
 		files: { 'shared/s.ts': 'export const s = 1;\n', 'a/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n', 'b/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n' },
-		steps: [open(A), open(B), open('shared/s.ts'), edit('shared/s.ts', () => 'export const r = 1;\n'), edit('shared/s.ts', () => 'export const s = "s";\n'), disk('shared/s.ts', 'export const other = 1;\n'), edit(A), edit(B)],
+		steps: [open(B), open('shared/s.ts'), close('shared/s.ts'), open(A), open('shared/s.ts'), edit('shared/s.ts', () => 'export const r = 1;\n'), edit('shared/s.ts', () => 'export const s = "s";\n'), disk('shared/s.ts', 'export const other = 1;\n'), edit(A), edit(B)],
+	},
+	'a file that one project lists and the other one imports': {
+		why: 'the other project had the new types and the old errors after an edit',
+		files: { 'a/tsconfig.json': config(['src', '../shared']), 'shared/s.ts': 'export const s = 1;\n', 'a/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n', 'b/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n' },
+		steps: [open(A), open(B), open('shared/s.ts'), edit('shared/s.ts', () => 'export const r = 1;\n'), edit('shared/s.ts', () => 'export const s = "s";\n'), close(A), edit('shared/s.ts', () => 'export const s = 1;\n')],
 	},
 	'a project inside of the folder of another one': {
 		why: '`include` of the outer config takes the files of the inner one',
