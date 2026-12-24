@@ -713,6 +713,7 @@ type EditsForRenameParams struct {
 	FindInStrings                       bool               `json:"findInStrings,omitempty"`
 	FindInComments                      bool               `json:"findInComments,omitempty"`
 	ProvidePrefixAndSuffixTextForRename *bool              `json:"providePrefixAndSuffixTextForRename,omitempty"`
+	QuotePreference                     string             `json:"quotePreference,omitempty"`
 }
 
 // RenameLocationResponse mirrors Strada's RenameLocation entry.
@@ -781,7 +782,7 @@ func (s *Session) handleGetEditsForRename(ctx context.Context, params *EditsForR
 		return nil, err
 	}
 	providePrefixSuffix := params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename
-	locs := langSvc.FindRenameLocationsForAPI(ctx, sourceFile, internalPos, params.FindInStrings, params.FindInComments, providePrefixSuffix)
+	locs := langSvc.FindRenameLocationsForAPI(ctx, sourceFile, internalPos, params.FindInStrings, params.FindInComments, providePrefixSuffix, lsutil.QuotePreference(params.QuotePreference))
 	if locs == nil {
 		return nil, nil
 	}

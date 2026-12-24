@@ -1508,16 +1508,22 @@ func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.Sou
 }
 
 // getPrefixAndSuffixForRename mirrors Strada's getPrefixAndSuffixText.
-func getPrefixAndSuffixForRename(originalNode *ast.Node, entry *ReferenceEntry, c *checker.Checker) (string, string) {
-	if entry.kind == entryKindRange || (!ast.IsIdentifier(originalNode) && !ast.IsStringLiteralLike(originalNode)) {
+func getPrefixAndSuffixForRename(originalNode *ast.Node, entry *ReferenceEntry, c *checker.Checker, quotePreference lsutil.QuotePreference) (string, string) {
+	if entry.kind == entryKindRange {
 		return "", ""
 	}
 	node := entry.node
 	parent := node.Parent
+	if ast.IsNumericLiteral(node) && ast.IsAccessExpression(parent) {
+		quote := string(quotePreference.QuoteChar())
+		return quote, quote
+	}
+	if !ast.IsIdentifier(originalNode) && !ast.IsStringLiteralLike(originalNode) {
+		return "", ""
+	}
 	name := originalNode.Text()
 	isShorthandAssignment := ast.IsShorthandPropertyAssignment(parent)
-	isBindingNoProp := parent != nil && parent.Kind == ast.KindBindingElement && parent.AsBindingElement().PropertyName == nil && parent.Name() == node && parent.AsBindingElement().DotDotDotToken == nil
-	if isShorthandAssignment || isBindingNoProp {
+	if isShorthandAssignment || isObjectBindingElementWithoutPropertyName(parent) && parent.Name() == node && parent.AsBindingElement().DotDotDotToken == nil {
 		if entry.kind == entryKindSearchedLocalFoundProperty {
 			return name + ": ", ""
 		}
@@ -1559,7 +1565,7 @@ func getPrefixAndSuffixForRename(originalNode *ast.Node, entry *ReferenceEntry, 
 }
 
 // FindRenameLocationsForAPI mirrors services findRenameLocations.
-func (l *LanguageService) FindRenameLocationsForAPI(ctx context.Context, file *ast.SourceFile, position int, findInStrings bool, findInComments bool, providePrefixAndSuffix bool) []*RenameLocationPayload {
+func (l *LanguageService) FindRenameLocationsForAPI(ctx context.Context, file *ast.SourceFile, position int, findInStrings bool, findInComments bool, providePrefixAndSuffix bool, quotePreference lsutil.QuotePreference) []*RenameLocationPayload {
 	node := astnav.GetTouchingPropertyName(file, position)
 	node = getAdjustedLocation(node, true /*forRename*/, file)
 	if !nodeIsEligibleForRename(node) {
@@ -1590,6 +1596,7 @@ func (l *LanguageService) FindRenameLocationsForAPI(ctx context.Context, file *a
 	}
 	c, done := l.program.GetTypeCheckerForFile(ctx, file)
 	defer done()
+	quotePreference = lsutil.GetQuotePreference(file, lsutil.UserPreferences{QuotePreference: quotePreference})
 	var out []*RenameLocationPayload
 	for _, s := range referencedSymbols {
 		for _, entry := range s.References() {
@@ -1601,7 +1608,7 @@ func (l *LanguageService) FindRenameLocationsForAPI(ctx context.Context, file *a
 			}
 			loc := &RenameLocationPayload{DocumentSpanPayload: span}
 			if providePrefixAndSuffix {
-				loc.PrefixText, loc.SuffixText = getPrefixAndSuffixForRename(node, entry, c)
+				loc.PrefixText, loc.SuffixText = getPrefixAndSuffixForRename(node, entry, c, quotePreference)
 			}
 			out = append(out, loc)
 		}
