@@ -7,6 +7,7 @@ package compiler
 // free of compiler-package internals.
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -142,6 +143,26 @@ func (p *Program) MissingFilePaths() []string {
 		out = append(out, string(path))
 	}
 	slices.Sort(out)
+	return out
+}
+
+// DuplicatePackageFileWire is a file of a package that is installed twice with
+// the same version. The program has the file of the first copy for it.
+type DuplicatePackageFileWire struct {
+	FileName string `json:"fileName"`
+	Target   string `json:"target"`
+}
+
+// DuplicatePackageFiles returns the files that the program found but has under
+// the name of another copy, in the order in which it found them.
+func (p *Program) DuplicatePackageFiles() []DuplicatePackageFileWire {
+	files := slices.SortedFunc(maps.Values(p.redirectFilesByPath), func(a, b *redirectsFile) int {
+		return a.index - b.index
+	})
+	out := make([]DuplicatePackageFileWire, len(files))
+	for i, file := range files {
+		out[i] = DuplicatePackageFileWire{FileName: string(file.fileName), Target: string(p.filesByPath[file.path].FileName())}
+	}
 	return out
 }
 

@@ -73,6 +73,12 @@ export const zero = 0;
 	'icon.d.svg.ts': `declare const url: string;
 export default url;
 `,
+	// Installed twice with the same version: the program has the first copy for both.
+	...Object.fromEntries(['', 'lib/'].flatMap(folder => [
+		[`${folder}node_modules/twice/package.json`, '{ "name": "twice", "version": "1.0.0", "types": "index.d.ts" }'],
+		[`${folder}node_modules/twice/index.d.ts`, 'export declare const once: number;\n'],
+		[`${folder}twice.ts`, "import { once } from 'twice';\nexport const use = once;\n"],
+	])),
 	'node_modules/pkg/package.json': '{ "name": "pkg", "version": "1.0.0", "types": "index.d.ts" }',
 	'node_modules/pkg/index.d.ts': `export declare const pkg: number;
 `,
@@ -180,8 +186,9 @@ for (const [name, text] of Object.entries(files)) {
 	fs.writeFileSync(path.join(dir, name), text);
 }
 
-// The files at the top are open, and one of the second project.
-const open = Object.keys(files).filter(f => /^(other\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs)$/.test(f));
+// The files at the top are open, one of the second project, and the second copy of a package.
+const secondCopy = 'lib/node_modules/twice/index.d.ts';
+const open = Object.keys(files).filter(f => f === secondCopy || /^(other\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs)$/.test(f));
 
 // What VS Code sends.
 const vscode = { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true };
@@ -281,6 +288,11 @@ const table = [
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'implementation', expect: '"file":"/paths.ts"', why: 'an import path' },
 	{ at: ['app.tsx', "<Pan|el"], ask: 'implementation', expect: '"file":"/ui.tsx"', why: 'a JSX tag' },
 	{ at: ['types.ts', "Pick<Squ|are"], ask: 'implementation', expect: '"file":"/types.ts"', why: 'a type argument' },
+
+	// ── a package that is installed twice ──
+	{ at: [secondCopy, "const on|ce"], ask: 'references', expect: ['"file":"/node_modules/twice/index.d.ts"', '"file":"/twice.ts"', '"file":"/lib/twice.ts"'], why: 'the file of the second copy belongs to the project: the uses of both copies' },
+	{ at: [secondCopy, "const on|ce"], ask: 'quickinfo', expect: 'const once: number', why: 'the same file' },
+	{ at: ['lib/twice.ts', "use = on|ce"], ask: 'definition', expect: '"file":"/node_modules/twice/index.d.ts"', why: 'the declaration is that of the first copy' },
 
 	// ── document highlights ──
 	{ at: ['types.ts', "const mo|de: Mode"], ...highlights, expect: '"kind":"writtenReference"', why: 'reads and writes' },

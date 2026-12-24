@@ -85,7 +85,7 @@ type BuilderFileGraphEntry struct {
 }
 
 // GetProgramInfoParams are parameters for the program-info methods that need
-// only a snapshot and a project: getMissingFilePaths, getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
+// only a snapshot and a project: getMissingFilePaths, getDuplicatePackageFiles, getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
 // getUsesUriStyleNodeCoreModules. Response payloads are the wire DTOs built in
 // internal/compiler/programinfo.go.
 type GetProgramInfoParams struct {
@@ -618,6 +618,7 @@ const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
 	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
+	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
@@ -725,6 +726,7 @@ func init() {
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
 		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
+		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
