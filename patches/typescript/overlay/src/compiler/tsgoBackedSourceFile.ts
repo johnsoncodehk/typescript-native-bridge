@@ -23,15 +23,6 @@ import {
 } from "./scanner.js";
 import { normalizePath } from "./path.js";
 
-/** @internal */
-export function inferScriptKind(fileName: string): ScriptKind {
-    if (fileName.endsWith(".tsx")) return ScriptKind.TSX;
-    if (fileName.endsWith(".jsx")) return ScriptKind.JSX;
-    if (fileName.endsWith(".js")) return ScriptKind.JS;
-    if (fileName.endsWith(".json")) return ScriptKind.JSON;
-    return ScriptKind.TS;
-}
-
 const _backedCache = new Map<string, any>();
 const _lineStartsCache = new Map<string, readonly number[]>();
 let _tsgoProjectGetter: (() => any) | undefined;
