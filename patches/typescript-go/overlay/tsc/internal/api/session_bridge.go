@@ -1549,6 +1549,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
 			CompilerOptions:   p.CompilerOptions,
 			ProjectReferences: p.ProjectReferences,
+			HostExtensions:    p.ImportedExtensions,
 		}
 	}
 	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
