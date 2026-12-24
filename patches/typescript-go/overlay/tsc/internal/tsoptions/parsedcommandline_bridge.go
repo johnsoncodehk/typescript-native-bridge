@@ -94,12 +94,8 @@ func GetScriptKindForFileName(fileName tspath.RootedFilePath, extraFileExtension
 	if sk := core.GetScriptKindFromFileName(fileName); sk != core.ScriptKindUnknown {
 		return sk
 	}
-	ext := tspath.TryGetExtensionFromPath(fileName.AsString())
-	if ext == "" {
-		return core.ScriptKindUnknown
-	}
 	for _, info := range extraFileExtensions {
-		if info.Extension == ext {
+		if fileName.ExtensionIsOneOf([]string{info.Extension}) {
 			return info.ScriptKind
 		}
 	}

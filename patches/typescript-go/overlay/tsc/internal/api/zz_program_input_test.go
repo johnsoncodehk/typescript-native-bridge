@@ -162,7 +162,7 @@ func TestExtraFileExtensionsApplyToProjectReferences(t *testing.T) {
 func TestCreatedProgramTakesWhatItsHostResolves(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{
-		"/p/index.ts": `import { a } from "./a.vue"; import { b } from "installed"; export const texts: string[] = [a, b];`,
+		"/p/index.ts": `import { a } from "./a.vue"; import { b } from "installed"; export const text: string = a; export const installed: string = b;`,
 		"/p/a.vue":    `export const a: number = 1;`,
 		"/cache/node_modules/@types/installed/index.d.ts": `export declare const b: string;`,
 		"/lib/tsconfig.json":                              `{"compilerOptions":{"composite":true,"noLib":true}}`,
