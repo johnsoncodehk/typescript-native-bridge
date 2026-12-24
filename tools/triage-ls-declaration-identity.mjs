@@ -31,7 +31,10 @@
  *     language-service sweep again;
  *   - order `program-first`: the createProgram check, the sweep, the
  *     createProgram check again;
- *   - then a version bump that changes no text, and the sweep again.
+ *   - then a version bump that changes no text, and the sweep again;
+ *   - order `unsaved`: the sweep over unsaved text, a createProgram over the
+ *     same config, whose text is the disk's, and the sweep again: the
+ *     program's snapshot replaced the service's, and closed its text.
  *   - order `cold`: a new language service per position, so each search is
  *     its first request and meets the other files unserved: references,
  *     implementations and incoming calls.
@@ -85,12 +88,12 @@ function collect(tsPath, dir, order) {
 	const ts = require2(tsPath);
 	const fileNames = Object.keys(files).map(n => path.join(dir, n));
 	const parsed = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
-	const versions = new Map();
+	const versions = new Map(), unsaved = new Map();
 	const host = {
 		getCompilationSettings: () => parsed.options,
 		getScriptFileNames: () => parsed.fileNames,
 		getScriptVersion: f => String(versions.get(f) ?? 1),
-		getScriptSnapshot: f => fs.existsSync(f) ? ts.ScriptSnapshot.fromString(fs.readFileSync(f, 'utf8')) : undefined,
+		getScriptSnapshot: f => fs.existsSync(f) ? ts.ScriptSnapshot.fromString(unsaved.get(f) ?? fs.readFileSync(f, 'utf8')) : undefined,
 		getCurrentDirectory: () => dir,
 		getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
 		fileExists: ts.sys.fileExists, readFile: ts.sys.readFile, readDirectory: ts.sys.readDirectory,
@@ -112,7 +115,7 @@ function collect(tsPath, dir, order) {
 	const sweep = step => {
 		ls ??= ts.createLanguageService(host);
 		for (const fileName of fileNames) {
-			const text = fs.readFileSync(fileName, 'utf8');
+			const text = unsaved.get(fileName) ?? fs.readFileSync(fileName, 'utf8');
 			for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
 				const key = `${step} ${path.basename(fileName)}:${text.slice(0, m.index).split('\n').length}:${m[0]}`;
 				out[`impl ${key}`] ??= inFixture(ls.getImplementationAtPosition(fileName, m.index));
@@ -154,6 +157,17 @@ function collect(tsPath, dir, order) {
 		}
 		return out;
 	}
+	if (order === 'unsaved') {
+		const main = path.join(dir, 'main.ts');
+		sweep('ls');
+		unsaved.set(main, files['main.ts'] + "export class Typed implements Shape { area() { return 4; } name = 'typed'; }\n");
+		versions.set(main, 2);
+		sweep('ls-unsaved');
+		program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, host: ts.createCompilerHost(parsed.options) });
+		out['program over the disk text'] = program.getSemanticDiagnostics().length + ' ' + (program.getSourceFile(main).text === files['main.ts']);
+		sweep('ls-unsaved-after-program');
+		return out;
+	}
 	if (order === 'ls-first') {
 		sweep('ls');
 		identity('after-ls');
@@ -182,7 +196,7 @@ const child = (tsPath, order) => JSON.parse(execFileSync(process.execPath, [impo
 const failures = [];
 let compared = 0;
 try {
-	for (const order of ['ls-first', 'program-first', 'cold']) {
+	for (const order of ['ls-first', 'program-first', 'unsaved', 'cold']) {
 		const tnb = child(tnbPath, order), stock = child(stockTsPath, order);
 		for (const key of Object.keys(stock)) {
 			compared++;
@@ -197,5 +211,5 @@ if (failures.length) {
 	console.log(`FAIL: ${failures.length} of ${compared} answers diverge from stock\n  ${failures.join('\n  ')}`);
 	process.exit(1);
 }
-console.log(`ok references and implementations outside tsserver: ${compared} answers stock-identical (language service and createProgram in both orders, same-text rebuild, first request of a service)`);
+console.log(`ok references and implementations outside tsserver: ${compared} answers stock-identical (language service and createProgram in both orders, same-text rebuild, unsaved text beside a createProgram, first request of a service)`);
 process.exit(0);
