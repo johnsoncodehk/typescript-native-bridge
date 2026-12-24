@@ -17788,20 +17788,6 @@
       "answer": "5c0979ed35f2"
     },
     {
-      "key": "nav:component-meta/reference-type-props/component-block-default.vue:14:22:typeDefinition",
-      "file": "component-meta/reference-type-props/component-block-default.vue",
-      "line": 14,
-      "offset": 22,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "mixed",
-      "seqClass": "ALWAYS",
-      "facts": [
-        "component-meta/reference-type-props/component-block-default.vue|14|2"
-      ],
-      "answer": "7d00d4b41fc0"
-    },
-    {
       "key": "nav:component-meta/reference-type-props/component-block-default.vue:18:1:quickinfo",
       "file": "component-meta/reference-type-props/component-block-default.vue",
       "line": 18,
@@ -17828,20 +17814,6 @@
         "function"
       ],
       "answer": "f7fd14c10cc2"
-    },
-    {
-      "key": "nav:component-meta/reference-type-props/component-block-default.vue:19:2:typeDefinition",
-      "file": "component-meta/reference-type-props/component-block-default.vue",
-      "line": 19,
-      "offset": 2,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "mixed",
-      "seqClass": "ALWAYS",
-      "facts": [
-        "component-meta/reference-type-props/component-block-default.vue|19|2"
-      ],
-      "answer": "d8b813bfc684"
     },
     {
       "key": "nav:component-meta/reference-type-props/component-js.vue:2:10:quickinfo",

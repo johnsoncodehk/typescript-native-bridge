@@ -13,13 +13,14 @@
  * `hasGlobalExports` flag (computed from the symbol's declaration SourceFiles
  * — any `sf.Symbol == symbol && len(sf.GlobalExports) > 0`), a
  * `getGlobalExportsOfSymbol` symbol-table RPC returns the table's values
- * name-sorted for run stability (issue #42), and convertSymbolWireShape
- * installs a lazy accessor that materializes the stock-shaped Map keyed by
+ * name-sorted for run stability (issue #42), and patchSymbolProto
+ * has an accessor that materializes the stock-shaped Map keyed by
  * escaped name (consumers use `.get(name)`).
  *
- * This witness drives the public API on both sides: the file's module symbol
- * via `checker.getSymbolAtLocation(sf)` (stock resolves sf.symbol; the TNB
- * adapter falls back to a whole-file node RPC for plain disk files). It then
+ * This witness drives the public API on both sides: the module symbol of the
+ * file at the specifier of an import. The host never parses the file, so the
+ * symbol is the registry's; for a file it has parsed the checker answers the
+ * host binder's, which has the table of its own. It then
  * compares `.globalExports`: non-undefined on both, the same escaped-name
  * key set, and each entry resolving to a symbol whose name matches on both
  * sides.
@@ -55,32 +56,22 @@ export declare const y: string;
 `);
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler' },
-    include: ['a.d.ts'],
+    include: ['main.ts'],
 }));
+const mainPath = path.join(dir, 'main.ts');
+fs.writeFileSync(mainPath, `import * as a from './a';\na.x;\n`);
 
 const failures = [];
 
-// Stock 6.0.3 lacks getModuleSymbolForSourceFile — resolve the module symbol
-// through checker.getSymbolAtLocation (stock: sf.symbol). The TNB harness's
-// program.getSourceFile returns a host-parsed AST whose own `.symbol` carries
-// the host binder's globalExports (false green), so the TNB side must take the
-// bridge module symbol: checker.getModuleSymbolForSourceFile (the component-
-// meta consumer path) RPCs Go and returns a registry Symbol.
-function stockModuleSymbolOf(ts, program, fileName) {
-    const sf = program.getSourceFile(fileName);
-    const checker = program.getTypeChecker();
-    return checker.getSymbolAtLocation(sf) ?? sf.symbol;
-}
-function tnbModuleSymbolOf(program, fileName) {
-    const sf = program.getSourceFile(fileName);
-    return program.getTypeChecker().getModuleSymbolForSourceFile(sf);
+function moduleSymbolOf(program) {
+    return program.getTypeChecker().getSymbolAtLocation(program.getSourceFile(mainPath).statements[0].moduleSpecifier);
 }
 
 // ── Stock 6.0.3: plain createProgram ─────────────────────────────────────
-const stockProgram = tss.createProgram([srcPath], {
+const stockProgram = tss.createProgram([mainPath], {
     strict: true, noEmit: true, target: tss.ScriptTarget.ES2022, module: tss.ModuleKind.ESNext,
 });
-const stockSym = stockModuleSymbolOf(tss, stockProgram, srcPath);
+const stockSym = moduleSymbolOf(stockProgram);
 const stockGx = stockSym?.globalExports;
 
 if (!stockSym || typeof stockSym.getName !== 'function') {
@@ -104,12 +95,12 @@ let builder;
 host.afterProgramCreate = b => { builder = b; };
 const watch = tsb.createWatchProgram(host);
 const program = (builder ?? watch.getProgram()).getProgram();
-const tnbSym = tnbModuleSymbolOf(program, srcPath);
+const tnbSym = moduleSymbolOf(program);
 const tnbGx = tnbSym?.globalExports;
 watch.close?.();
 
 if (!tnbSym || typeof tnbSym.getName !== 'function') {
-    failures.push('TNB: no module symbol for the fixture file (getModuleSymbolForSourceFile resolved nothing)');
+    failures.push('TNB: no module symbol at the import of the fixture file');
 }
 else if (typeof tnbSym.id !== 'number' || !(tnbSym instanceof BridgeSymbol)) {
     // Guard: a host-binder symbol would carry globalExports from the stock
