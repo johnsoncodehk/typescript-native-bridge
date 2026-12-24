@@ -690,6 +690,7 @@ const (
 	MethodGetSymbolOfExpando                                  Method = "getSymbolOfExpando"
 	MethodCollectVisitedTypeParameters                        Method = "collectVisitedTypeParameters"
 	MethodResolveCompletionItem                               Method = "resolveCompletionItem"
+	MethodGetImportFixes                                      Method = "getImportFixes"
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
@@ -795,6 +796,7 @@ func init() {
 		MethodGetSymbolOfExpando:                                  unmarshallerFor[GetSymbolOfExpandoParams],
 		MethodCollectVisitedTypeParameters:                        unmarshallerFor[CheckerTypeParams],
 		MethodResolveCompletionItem:                               unmarshallerFor[ResolveCompletionItemParams],
+		MethodGetImportFixes:                                      unmarshallerFor[GetImportFixesParams],
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
