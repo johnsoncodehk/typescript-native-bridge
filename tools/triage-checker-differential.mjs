@@ -297,7 +297,7 @@ const FULLWALK_KNOWN = new Map((() => {
 		["getSymbolAtLocation", "getTypeOfSymbolAtLocation"],
 		["js/consumer.js:126:PropertyAccessExpression", "js/consumer.js:134:Identifier", "js/plain.js:282:PropertyAccessExpression", "js/plain.js:290:Identifier"]);
 	add(JS_MODEL,
-		["getTypeOfSymbolAtLocation"],
+		["getSymbolAtLocation", "getTypeOfSymbolAtLocation"],
 		["js/consumer.js:126:Identifier", "js/plain.js:282:Identifier"]);
 	add(JS_MODEL,
 		["getTypeAtLocation", "typeToString", "typeToString[NoTrunc]", "getApparentType", "getPropertiesOfType", "getApparentProperties"],
@@ -1693,6 +1693,7 @@ const COVERAGE = new Map([
 	['getEditsForRename', 'exempt: IDE path'],
 	['initialize', 'exempt: session lifecycle'],
 	['resolveCompletionItem', 'exempt: IDE completions path'],
+	['getImportFixes', 'exempt: IDE quick fixes path'],
 	// Reached through the TypeScript 7.1 client's methods (clientReachableMethods).
 	['signatureToString', 'battery'], // canonSig
 	['isTypeAssignableTo', 'relation-battery'],
@@ -1713,6 +1714,7 @@ const COVERAGE = new Map([
 	['releaseSourceFile', 'exempt: source-file transport, not a checker query'],
 	['getSourceFileMetadata', 'exempt: source-file transport, not a checker query'],
 	['getFileIncludeReasons', 'exempt: program-info API — triage-program-info'],
+	['getFilesChangedOnDisk', 'exempt: disk bookkeeping, not a checker query — triage-first-read'],
 	['getMissingFilePaths', 'exempt: program-info API — triage-program-info'],
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
 	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],

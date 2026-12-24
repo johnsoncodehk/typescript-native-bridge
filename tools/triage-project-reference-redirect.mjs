@@ -29,6 +29,8 @@
  * that were not open out of references and rename. And "Add import" of a name
  * from a referenced package has to know the output that a source file stands
  * for: the package is imported by its name, not by the path of its source.
+ * It and completions offer what such a package exports before it is built too
+ * (tsgo-autoimport-unbuilt-reference; TypeScript 7.1.2 offers nothing then).
  *
  * Stock side: STOCK_TYPESCRIPT_PATH, else derived from STOCK_TSSERVER_PATH
  * (CI), else /tmp/stock-ts-p3/package/lib/typescript.js.
@@ -156,6 +158,16 @@ if (process.argv[2] === '--references') {
 		});
 		return { ...answer, seen };
 	};
+	// What the program reads of the referenced project, and what follows from it.
+	const read = program => {
+		const main = program.getSourceFile(path.join(dir, 'app/src/main.ts'));
+		const checker = program.getTypeChecker();
+		return {
+			files: relFiles(dir, program.getSourceFiles().map(sf => sf.fileName)).filter(f => !f.startsWith('..')).sort(),
+			hello: checker.typeToString(checker.getTypeAtLocation(main.statements[1].expression)),
+			errors: ts.getPreEmitDiagnostics(program).map(d => `TS${d.code}`).sort(),
+		};
+	};
 	const write = (file, change) => {
 		const config = JSON.parse(ts.sys.readFile(file));
 		change(config);
@@ -164,8 +176,12 @@ if (process.argv[2] === '--references') {
 	const print = (name, answer) => console.log(JSON.stringify([name, answer]));
 	const cfg = parse(appConfig);
 
-	print('createProgram', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences: cfg.projectReferences })));
-	print('createProgram without references', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options })));
+	const program = projectReferences => ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences, host: ts.createCompilerHost(cfg.options, /*setParentNodes*/ true) });
+	const withReferences = program(cfg.projectReferences);
+	print('createProgram', { ...describe(withReferences), ...read(withReferences) });
+	// typescript-eslint's useProvidedPrograms.createProgram passes none, whatever the config says.
+	const without = program(undefined);
+	print('createProgram without references', { ...describe(without), ...read(without) });
 
 	const versions = new Map();
 	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
@@ -211,10 +227,20 @@ if (process.argv[2] === '--references') {
 	const answer = { programsOfFiveCalls: kept.size, watchers: watchers() };
 	write(sharedConfig, config => config.include = ['src']);
 	touch(sharedConfig);
-	answer.afterChange = !kept.has(current()) && describe(current());
+	answer.afterChange = !kept.has(current()) && { ...describe(current()), ...read(current()) };
 	write(appConfig, config => config.references = []);
 	touch(appConfig);
-	print('watch', { ...answer, afterRemoval: describe(current()), watchersAfterRemoval: watchers() });
+	print('watch', { ...answer, afterRemoval: { ...describe(current()), ...read(current()) }, watchersAfterRemoval: watchers() });
+	const edits = {
+		'the missing reference alone': [appConfig, config => config.references = [{ path: '../missing' }]],
+		'both references again': [appConfig, config => config.references = [{ path: '../shared' }, { path: '../missing' }]],
+		'the referenced project is not composite': [sharedConfig, config => config.compilerOptions.composite = false],
+	};
+	print('watch: references change', Object.entries(edits).map(([name, [file, change]]) => {
+		write(file, change);
+		touch(file);
+		return { name, ...read(current()) };
+	}));
 	watch.close();
 	process.exit(0);
 }
@@ -340,7 +366,7 @@ function answersAboutReferences(tsPath, side) {
 	}
 	return new Map(answers);
 }
-const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'tsserver references', 'tsserver rename', 'tsserver fileReferences', 'tsserver getCodeFixes'];
+const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'watch: references change', 'tsserver references', 'tsserver rename', 'tsserver fileReferences', 'tsserver getCodeFixes'];
 const [stockAnswers, forkAnswers] = [[stockTs, 'stock'], [forkTs, 'fork']].map(args => answersAboutReferences(...args));
 for (const name of wantAnswers) {
 	const [stock, fork] = [stockAnswers, forkAnswers].map(answers => JSON.stringify(answers.get(name)));
@@ -352,8 +378,82 @@ for (const name of wantAnswers) {
 	failed++;
 }
 
+// Imports of packages that are referenced projects: app → exp → base. "Add
+// import" and completions, before anybody has built the packages and after.
+function importsOfPackages(tsPath, side, built) {
+	const dir = path.join(root, `packages-${side}-${built}`);
+	const config = (...references) => ({ compilerOptions: { composite: true, strict: true, types: [], outDir: 'dist', target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler' }, include: ['src'], references: references.map(name => ({ path: `../${name}` })) });
+	const names = ['base', 'expIndex', 'expMore', 'expSub'];
+	const files = {
+		// `base`: a `types` entry, a reference of a reference, and exported again by another package.
+		'base/tsconfig.json': config(),
+		'base/package.json': { name: 'base-package', types: './dist/src/base.d.ts' },
+		'base/src/base.ts': 'export const base = 1;\n',
+		'exp/tsconfig.json': config('base'),
+		'exp/package.json': { name: '@w/exp', exports: { '.': { types: './dist/src/index.d.ts' }, './sub/*': { types: './dist/src/sub/*.d.ts' } } },
+		'exp/src/index.ts': 'export const expIndex = 1;\nexport * from "./more";\nexport * from "base-package";\n',
+		'exp/src/more.ts': 'export const expMore = 1;\n',
+		'exp/src/sub/one.ts': 'export const expSub = 1;\n',
+		'app/tsconfig.json': config('exp'),
+		'app/package.json': { name: 'app', dependencies: { 'base-package': '*', '@w/exp': '*' } },
+		'app/src/main.ts': 'import "base-package";\nimport "@w/exp";\nimport "@w/exp/sub/one";\n',
+		'app/src/add.ts': `${names.join(';\n')};\n`,
+		...built && {
+			'base/dist/src/base.d.ts': 'export declare const base = 1;\n',
+			'exp/dist/src/index.d.ts': 'export declare const expIndex = 1;\nexport * from "./more";\nexport * from "base-package";\n',
+			'exp/dist/src/more.d.ts': 'export declare const expMore = 1;\n',
+			'exp/dist/src/sub/one.d.ts': 'export declare const expSub = 1;\n',
+		},
+	};
+	for (const [rel, content] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content));
+	}
+	fs.mkdirSync(path.join(dir, 'node_modules/@w'), { recursive: true });
+	fs.symlinkSync(path.join(dir, 'base'), path.join(dir, 'node_modules/base-package'), 'junction');
+	fs.symlinkSync(path.join(dir, 'exp'), path.join(dir, 'node_modules/@w/exp'), 'junction');
+	const file = path.join(dir, 'app/src/add.ts');
+	const requests = [
+		['configure', { preferences: { includeCompletionsForModuleExports: true, includeCompletionsWithInsertText: true } }], ['open', { file }],
+		...names.flatMap((name, i) => [
+			['getCodeFixes', { file, startLine: i + 1, startOffset: 1, endLine: i + 1, endOffset: name.length + 1, errorCodes: [2304] }],
+			['completionInfo', { file, line: i + 1, offset: name.length + 1 }],
+		]),
+	];
+	// The answers go to a file: tsserver exits when its input ends, and a pipe would lose the rest.
+	const output = path.join(dir, 'answers.txt'), fd = fs.openSync(output, 'w');
+	spawnSync(process.execPath, [path.join(path.dirname(tsPath), 'tsserver.js'), '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], {
+		stdio: ['pipe', fd, 'ignore'],
+		input: requests.map(([command, args], i) => JSON.stringify({ seq: i + 1, type: 'request', command, arguments: args })).join('\n') + '\n',
+	});
+	fs.closeSync(fd);
+	const responses = fs.readFileSync(output, 'utf8').split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l)).filter(m => m.type === 'response');
+	const answers = command => responses.filter(m => m.command === command).map(m => m.body ?? m.message);
+	const fixes = answers('getCodeFixes'), completions = answers('completionInfo');
+	return Object.fromEntries(names.map((name, i) => [name, {
+		fixes: fixes[i]?.map?.(fix => fix.description) ?? fixes[i],
+		completions: completions[i]?.entries?.filter(entry => entry.name === name && entry.hasAction).map(entry => entry.source) ?? completions[i],
+	}]));
+}
+const packageCells = [false, true];
+for (const built of packageCells) {
+	const stock = importsOfPackages(stockTs, 'stock', built), fork = importsOfPackages(forkTs, 'fork', built);
+	const asStock = JSON.stringify(stock.base.fixes) === '["Add import from \\"base-package\\"","Add import from \\"@w/exp\\""]';
+	// TypeScript 7: no path into the sources of another package (ts7-import-fix-list),
+	// and a completion for each package that exports the name.
+	stock.expMore.fixes = stock.expMore.fixes.filter(fix => fix.includes('@w/exp'));
+	stock.base.completions = ['base-package', '@w/exp'];
+	const name = `imports of referenced packages, ${built ? 'built' : 'not built'}`;
+	if (asStock && JSON.stringify(stock) === JSON.stringify(fork)) {
+		console.log(`ok ${name}`);
+		continue;
+	}
+	console.error(`FAIL ${name}\n--- stock ---\n${JSON.stringify(stock)}\n--- fork ---\n${JSON.stringify(fork)}`);
+	failed++;
+}
+
 fs.rmSync(root, { recursive: true, force: true });
-const total = Object.keys(cells).length + wantAnswers.length;
+const total = Object.keys(cells).length + wantAnswers.length + packageCells.length;
 if (failed) {
 	console.error(`FAIL: ${failed}/${total} project-reference cells diverged`);
 	process.exit(1);
