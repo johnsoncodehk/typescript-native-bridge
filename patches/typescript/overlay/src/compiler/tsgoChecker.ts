@@ -6888,10 +6888,15 @@ export function createTsgoProgram(
     // Stock Program caches bind-and-check diagnostics per file for its
     // lifetime; the builder re-asks several times per file (buildinfo walk +
     // emitFilesAndReportErrors), so this converts repeat RPCs into hits.
-    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]> } | undefined;
+    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]>; withoutFile: Set<string> } | undefined;
+    // Each of tsgo's checkers finds a missing global type for itself. A program
+    // has that error (it is without a file) once, with the file asked first.
+    const mapSemanticDiagnosticsOfFile = (diagnostics: any, withoutFile: Set<string>) =>
+        mapTsgoDiagnostics(diagnostics, getDiagnosticSourceFile)
+            .filter((d: any) => d.file || ts.tryAddToSet(withoutFile, `${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`));
     const getPerFileDiagCache = (proj: TsgoSync.Project) => {
         if (!perFileDiagCache || perFileDiagCache.proj !== proj) {
-            perFileDiagCache = { proj, syntactic: new Map(), semantic: new Map() };
+            perFileDiagCache = { proj, syntactic: new Map(), semantic: new Map(), withoutFile: new Set() };
             // Build mode: the builder asks for both kinds for every program
             // file (buildinfo walk + emitFilesAndReportErrors) — ~2 RPCs per
             // file whose Go-side results are already memoized after the
@@ -6906,7 +6911,7 @@ export function createTsgoProgram(
                 for (const entry of entries) {
                     const hostFileName = wireFileNameToHost(entry.fileName);
                     const syntactic = mapTsgoDiagnostics(entry.syntactic, getDiagnosticSourceFile);
-                    const semantic = mapTsgoDiagnostics(entry.semantic, getDiagnosticSourceFile);
+                    const semantic = mapSemanticDiagnosticsOfFile(entry.semantic, perFileDiagCache.withoutFile);
                     // Builder callers pass sourceFile.fileName, which may be
                     // the canonical (lowercased) path rather than tsgo's
                     // original-casing name — index under both.
@@ -6932,7 +6937,7 @@ export function createTsgoProgram(
         const cache = getPerFileDiagCache(proj);
         let result = cache.semantic.get(fileName);
         if (!result) {
-            result = mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), getDiagnosticSourceFile);
+            result = mapSemanticDiagnosticsOfFile(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), cache.withoutFile);
             cache.semantic.set(fileName, result);
         }
         return result;

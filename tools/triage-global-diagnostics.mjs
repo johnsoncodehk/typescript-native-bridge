@@ -9,7 +9,8 @@
  *
  * And each error is in one place only: the semantic diagnostics that a builder
  * program (watch mode, `--incremental`) answers for a file used to repeat the
- * errors of the options and of the file's syntax.
+ * errors of the options and of the file's syntax, and a missing global type once
+ * for each of tsgo's checkers that had met it.
  *
  * Each project runs through stock's tsc and the fork's, with the same flags:
  * same output lines, same exit code. Then the API in one process each.
@@ -50,8 +51,8 @@ if (process.argv[2] === '--api') {
 	out.builderPerFile = everyText(own(builder).flatMap(f => builder.getSemanticDiagnostics(f)));
 	out.builderWhole = everyText(builder.getSemanticDiagnostics());
 	program = create();
-	out.programInFile = own(program).flatMap(f => everyText(program.getProgramDiagnostics(f)));
-	out.checkerInFile = own(program).flatMap(f => everyText(program.getBindAndCheckDiagnostics(f)));
+	out.programInFile = everyText(own(program).flatMap(f => program.getProgramDiagnostics(f)));
+	out.checkerInFile = everyText(own(program).flatMap(f => program.getBindAndCheckDiagnostics(f)));
 	const service = ts.createLanguageService({
 		getScriptFileNames: () => parsed.fileNames,
 		getScriptVersion: () => '1',
