@@ -165,6 +165,29 @@ function local(util: number) { return ['util', util]; } // util
 	'mentions-use.tsx': `import { parcel } from './mentions';
 export const mentioned = <div id="parcel" className={parcel}>parcel</div>; // parcel
 `,
+
+	// ── what stands around a reference ──
+	'around.ts': `import * as all from './around-from';
+import { from as also } from './around-from';
+export { from as again } from './around-from';
+const lazy = import(\`./around-from\`);
+type Lazy = { [name: string]: import('./around-from').From };
+for (const item of all.list) { item; }
+for (const field in all) { field; }
+let held: number;
+for ({ held } of all.list) { held; }
+const parts = { [all.name + 'x']: 1, ['par' + 'ts']: 2 };
+`,
+	'around-from.ts': `export const from = 1, name = 'n';
+export const list: { held: number, other: number }[] = [];
+export interface From { from: number }
+`,
+	'around.cjs': `const all = require('./around-from');
+const { from } = all;
+module.exports = from;
+module.exports.listed = all.list;
+exports.from = from;
+`,
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
 const guess = 1;
@@ -336,11 +359,6 @@ const open = Object.keys(files).filter(f => f === secondCopy || /^(other\/)?[^/]
 // What VS Code sends.
 const vscode = { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true };
 const rename = { ask: 'rename', prefs: vscode };
-// A module specifier and the variable of a loop have no context span in
-// TypeScript 7's references (its LSP has no field for one), so TNB's locations
-// have none.
-const noContext = ['contextStart', 'contextEnd'];
-const renamePath = { ...rename, without: noContext };
 const invoked = { ask: 'signatureHelp', args: { triggerReason: { kind: 'invoked' } } };
 const typed = character => ({ ask: 'signatureHelp', args: { triggerReason: { kind: 'characterTyped', triggerCharacter: character } } });
 const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(f => path.join(dir, f)) } };
@@ -359,20 +377,20 @@ const table = [
 	// ── rename on the path of an import ──
 	// VS Code renames the file when the answer names one (fileToRename) and only
 	// edits the text of the import when it does not, which breaks the import.
-	{ at: ['paths.ts', "{ c } from './co|mp'"], ...renamePath, expect: ['"fileToRename":"/comp.ts"', '"kind":"module"'], why: 'the file is renamed, and the box edits the last segment only' },
-	{ at: ['paths.ts', "{ button } from './but|ton'"], ...renamePath, expect: ['"fileToRename":"/button"', '"kind":"directory"'], why: 'a path to a directory renames the directory, not its index file' },
-	{ at: ['paths.ts', "'./button/in|dex'"], ...renamePath, expect: '"fileToRename":"/button/index.ts"', why: 'an index file that the path names is renamed itself' },
-	{ at: ['paths.ts', "{ zero } from './ma|th.js'"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'the output extension names the source file' },
-	{ at: ['paths.ts', "'./ma|th.ts'"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'the source extension' },
-	{ at: ['paths.ts', "'./ic|on.svg'"], ...renamePath, expect: '"fileToRename":"/icon.d.svg.ts"', why: 'an extension that is not of TypeScript' },
-	{ at: ['paths.ts', "'./button/../co|mp'"], ...renamePath, expect: '"fileToRename":"/comp.ts"', why: 'import =' },
-	{ at: ['paths.ts', "'./co|mp.js'"], ...renamePath, expect: '"fileToRename":"/comp.ts"', why: 'export { } from' },
-	{ at: ['paths.ts', "* from './ma|th'"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'export * from' },
-	{ at: ['paths.ts', "import('./lib/ut|il')"], ...renamePath, expect: '"fileToRename":"/lib/util.ts"', why: 'import()' },
-	{ at: ['paths.ts', "import('./ma|th').Vec"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'an import type' },
-	{ at: ['legacy.cjs', "require('./ma|th')"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'require() in JavaScript' },
-	{ at: ['paths.ts', "'@/ut|il'"], ...renamePath, expect: 'You cannot rename a module via a global import.', why: 'a path of `paths` is not relative: no file can be derived from the new text' },
-	{ at: ['paths.ts', "'./mis|sing'"], ...renamePath, expect: 'You cannot rename this element.', why: 'no file, a clear refusal' },
+	{ at: ['paths.ts', "{ c } from './co|mp'"], ...rename, expect: ['"fileToRename":"/comp.ts"', '"kind":"module"'], why: 'the file is renamed, and the box edits the last segment only' },
+	{ at: ['paths.ts', "{ button } from './but|ton'"], ...rename, expect: ['"fileToRename":"/button"', '"kind":"directory"'], why: 'a path to a directory renames the directory, not its index file' },
+	{ at: ['paths.ts', "'./button/in|dex'"], ...rename, expect: '"fileToRename":"/button/index.ts"', why: 'an index file that the path names is renamed itself' },
+	{ at: ['paths.ts', "{ zero } from './ma|th.js'"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'the output extension names the source file' },
+	{ at: ['paths.ts', "'./ma|th.ts'"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'the source extension' },
+	{ at: ['paths.ts', "'./ic|on.svg'"], ...rename, expect: '"fileToRename":"/icon.d.svg.ts"', why: 'an extension that is not of TypeScript' },
+	{ at: ['paths.ts', "'./button/../co|mp'"], ...rename, expect: '"fileToRename":"/comp.ts"', why: 'import =' },
+	{ at: ['paths.ts', "'./co|mp.js'"], ...rename, expect: '"fileToRename":"/comp.ts"', why: 'export { } from' },
+	{ at: ['paths.ts', "* from './ma|th'"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'export * from' },
+	{ at: ['paths.ts', "import('./lib/ut|il')"], ...rename, expect: '"fileToRename":"/lib/util.ts"', why: 'import()' },
+	{ at: ['paths.ts', "import('./ma|th').Vec"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'an import type' },
+	{ at: ['legacy.cjs', "require('./ma|th')"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'require() in JavaScript' },
+	{ at: ['paths.ts', "'@/ut|il'"], ...rename, expect: 'You cannot rename a module via a global import.', why: 'a path of `paths` is not relative: no file can be derived from the new text' },
+	{ at: ['paths.ts', "'./mis|sing'"], ...rename, expect: 'You cannot rename this element.', why: 'no file, a clear refusal' },
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'rename', prefs: { allowRenameOfImportPath: false }, expect: 'You cannot rename this element.', why: 'the preference is off: a refusal, not an error' },
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'rename', expect: 'You cannot rename this element.', why: 'unset is off' },
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'getEditsForFileRename', args: { oldFilePath: path.join(dir, 'comp.ts'), newFilePath: path.join(dir, 'renamed.ts') }, expect: ['"newText":"./renamed.ts"', '"newText":"./renamed.js"'], why: 'what VS Code asks next: the edits of every import of the file' },
@@ -408,7 +426,7 @@ const table = [
 		['renamed.ts', 'setCount(cou|nt)', '"displayName":"count"', 'from a use; the import, the export and App.vue keep the name by an alias'],
 		['renamed.ts', '[[de|ep]', '"displayName":"deep"', 'an array in an array'],
 		['renamed.ts', '{ ins|ide }]', '"displayName":"inside"', 'an object in an array'],
-		['renamed.ts', '[ent|ry, amount]', '"displayName":"entry"', 'in the head of a loop', noContext],
+		['renamed.ts', '[ent|ry, amount]', '"displayName":"entry"', 'in the head of a loop'],
 		['renamed.ts', 'take([he|ad', '"displayName":"head"', 'a parameter'],
 		['renamed.ts', '...ta|il]', '"displayName":"tail"', 'the rest of an array'],
 		['renamed.ts', '{ opt|ion, ...others }', '"displayName":"option"', 'an object in a parameter'],
@@ -429,7 +447,7 @@ const table = [
 		['App.vue', '[sho|wn, setShown]', '"displayName":"shown"', 'an element of an array in a component'],
 		['App.vue', 'const { si|ze }', '"displayName":"size"', 'a variable from an object in a component'],
 		['App.vue', 'import { cou|nt', '"displayName":"count"', 'an import in a component'],
-	].flatMap(([file, text, expect, why, without]) => [true, false].map(on => ({ at: [file, text], ask: 'rename', prefs: { providePrefixAndSuffixTextForRename: on }, without, expect, why }))),
+	].flatMap(([file, text, expect, why]) => [true, false].map(on => ({ at: [file, text], ask: 'rename', prefs: { providePrefixAndSuffixTextForRename: on }, expect, why }))),
 	{ at: ['renamed.ts', 'source[|7]'], ...rename, prefs: { ...vscode, quotePreference: 'single' }, expect: `"prefixText":"'"`, why: 'the quotes that the editor asks for' },
 	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'double' }, expect: '"prefixText":"\\""', why: 'the quotes that the editor asks for' },
 	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'auto' }, expect: `"prefixText":"'"`, why: 'the quotes of the imports in the file' },
@@ -441,6 +459,17 @@ const table = [
 		['mentions-use.tsx', '{par|cel}'],
 		['mentions.ts', "'util', ut|il]"],
 	].flatMap(at => [[true, false], [false, true], [true, true]].map(([findInStrings, findInComments]) => ({ at, ask: 'rename', args: { findInStrings, findInComments }, expect: '"canRename":true', why: 'the words in strings, in comments, or in both' }))),
+
+	// ── the text around a reference, which an editor shows with it ──
+	...[
+		['around.ts', "import * as all from './around|-from'", 'a module: the whole import or export, the statement of `import()` and of `require`'],
+		['around.ts', 'const it|em of', 'the head of a loop'],
+		['around.ts', '{ fie|ld; }', 'the head of a loop, from a use'],
+		['around.ts', 'let he|ld', 'the head of a loop that assigns'],
+		['around.ts', '[a|ll.name', 'a computed name: the property'],
+		['around.cjs', '= fr|om;\nmodule', 'an assignment to `module.exports`'],
+	].flatMap(([file, text, why]) => [references, rename].map(request => ({ at: [file, text], ...request, expect: '"contextStart":', why }))),
+	{ at: ['around.ts', "['p|ar' + 'ts']"], ...references, expect: '"contextStart":', why: 'a string in a computed name: the property' },
 
 	// ── a file that the project does not hold: an error that says so, not an empty answer ──
 	...[

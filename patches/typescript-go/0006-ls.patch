@@ -949,10 +949,89 @@ index 41610adfa5..5169e55164 100644
  }
  
 diff --git a/tsc/internal/ls/findallreferences.go b/tsc/internal/ls/findallreferences.go
-index 662abc7ede..63f1193b96 100644
+index 662abc7ede..7afb9e6c7e 100644
 --- a/tsc/internal/ls/findallreferences.go
 +++ b/tsc/internal/ls/findallreferences.go
-@@ -1959,6 +1959,13 @@ func (state *refState) addReference(referenceLocation *ast.Node, symbol *ast.Sym
+@@ -103,7 +103,7 @@ const (
+ type ReferenceEntry struct {
+ 	kind       entryKind
+ 	node       *ast.Node
+-	context    *ast.Node // !!! ContextWithStartAndEndNode, optional
++	context    *ast.Node // optional
+ 	sourceFile *ast.SourceFile
+ 	textRange  *core.TextRange
+ 	lspRange   *lsproto.Location
+@@ -219,8 +219,29 @@ func newNodeEntry(node *ast.Node) *ReferenceEntry {
+ 	}
+ }
+ 
++// isDeclarationWithContext tells whether a node declares something, as Strada's
++// isDeclaration does. ast.IsDeclaration also holds for what may have a symbol
++// here: an import declaration, a call, an assignment, an object literal.
++func isDeclarationWithContext(node *ast.Node) bool {
++	switch node.Kind {
++	case ast.KindArrowFunction, ast.KindBindingElement, ast.KindClassDeclaration, ast.KindClassExpression,
++		ast.KindClassStaticBlockDeclaration, ast.KindConstructor, ast.KindEnumDeclaration, ast.KindEnumMember,
++		ast.KindExportSpecifier, ast.KindFunctionDeclaration, ast.KindFunctionExpression, ast.KindGetAccessor,
++		ast.KindImportClause, ast.KindImportEqualsDeclaration, ast.KindImportSpecifier, ast.KindInterfaceDeclaration,
++		ast.KindJSTypeAliasDeclaration, ast.KindJsxAttribute, ast.KindMethodDeclaration, ast.KindMethodSignature,
++		ast.KindModuleDeclaration, ast.KindNamedTupleMember, ast.KindNamespaceExport, ast.KindNamespaceExportDeclaration,
++		ast.KindNamespaceImport, ast.KindParameter, ast.KindPropertyAssignment, ast.KindPropertyDeclaration,
++		ast.KindPropertySignature, ast.KindSetAccessor, ast.KindShorthandPropertyAssignment, ast.KindTypeAliasDeclaration,
++		ast.KindTypeParameter, ast.KindVariableDeclaration, ast.KindJSDocCallbackTag, ast.KindJSDocPropertyTag,
++		ast.KindJSDocTypedefTag:
++		return true
++	}
++	return false
++}
++
++// Ledger(tsgo-context-spans) — README behavior table row.
+ func getContextNodeForNodeEntry(node *ast.Node) *ast.Node {
+-	if ast.IsDeclaration(node) {
++	if isDeclarationWithContext(node) {
+ 		return getContextNode(node)
+ 	}
+ 
+@@ -228,7 +249,7 @@ func getContextNodeForNodeEntry(node *ast.Node) *ast.Node {
+ 		return nil
+ 	}
+ 
+-	if !ast.IsDeclaration(node.Parent) && !ast.IsExportAssignment(node.Parent) {
++	if !isDeclarationWithContext(node.Parent) && !ast.IsExportAssignment(node.Parent) {
+ 		// Special property assignment in javascript
+ 		if ast.IsInJSFile(node) {
+ 			// !!! jsdoc: check if branch still needed
+@@ -249,12 +270,14 @@ func getContextNodeForNodeEntry(node *ast.Node) *ast.Node {
+ 			return node.Parent.Parent
+ 		case ast.KindJsxSelfClosingElement, ast.KindLabeledStatement, ast.KindBreakStatement, ast.KindContinueStatement:
+ 			return node.Parent
+-		case ast.KindStringLiteral, ast.KindNoSubstitutionTemplateLiteral:
++		}
++
++		if ast.IsStringLiteralLike(node) {
+ 			if validImport := ast.TryGetImportFromModuleSpecifier(node); validImport != nil {
+-				declOrStatement := ast.FindAncestor(validImport, func(*ast.Node) bool {
+-					return ast.IsDeclaration(node) || ast.IsStatement(node) || ast.IsJSDocTag(node)
++				declOrStatement := ast.FindAncestor(validImport, func(ancestor *ast.Node) bool {
++					return isDeclarationWithContext(ancestor) || ast.IsStatement(ancestor) || ast.IsJSDocTag(ancestor)
+ 				})
+-				if ast.IsDeclaration(declOrStatement) {
++				if isDeclarationWithContext(declOrStatement) {
+ 					return getContextNode(declOrStatement)
+ 				}
+ 				return declOrStatement
+@@ -313,8 +336,8 @@ func getContextNode(node *ast.Node) *ast.Node {
+ 		return core.IfElse(node.Parent.Kind == ast.KindExpressionStatement, node.Parent, node)
+ 
+ 	case ast.KindForOfStatement, ast.KindForInStatement:
+-		// !!! not implemented
+-		return nil
++		// The head from here to the expression: toContextRange.
++		return node.Initializer()
+ 
+ 	case ast.KindPropertyAssignment, ast.KindShorthandPropertyAssignment:
+ 		if ast.IsArrayLiteralOrObjectLiteralDestructuringPattern(node.Parent) {
+@@ -1959,6 +1982,13 @@ func (state *refState) addReference(referenceLocation *ast.Node, symbol *ast.Sym
  	}
  }
  
@@ -966,7 +1045,7 @@ index 662abc7ede..63f1193b96 100644
  func getReferenceEntriesForShorthandPropertyAssignment(node *ast.Node, checker *checker.Checker, addReference func(*ast.Node)) {
  	refSymbol := checker.GetSymbolAtLocation(node)
  	if refSymbol == nil || refSymbol.ValueDeclaration() == nil {
-@@ -2168,14 +2175,14 @@ func (state *refState) getReferencesAtLocation(sourceFile *ast.SourceFile, posit
+@@ -2168,14 +2198,14 @@ func (state *refState) getReferencesAtLocation(sourceFile *ast.SourceFile, posit
  		// match in a comment or string if that's what the caller is asking
  		// for.
  
@@ -1149,7 +1228,7 @@ index 5968fec081..12e3008908 100644
  		extensionsToSearch:  extensionsToSearch,
  		ambientExtensions:   getAmbientModuleExtensions(checker),
 diff --git a/tsc/internal/ls/utilities.go b/tsc/internal/ls/utilities.go
-index ca2b3392b2..0e4a3b35ed 100644
+index ca2b3392b2..716bde0f73 100644
 --- a/tsc/internal/ls/utilities.go
 +++ b/tsc/internal/ls/utilities.go
 @@ -101,6 +101,17 @@ func isInComment(file *ast.SourceFile, position int, tokenAtPosition *ast.Node)
@@ -1170,3 +1249,18 @@ index ca2b3392b2..0e4a3b35ed 100644
  func positionBelongsToNode(candidate *ast.Node, position int, file *ast.SourceFile) bool {
  	return lsutil.PositionBelongsToNode(candidate, position, file)
  }
+@@ -1335,8 +1346,12 @@ func toContextRange(textRange *core.TextRange, contextFile *ast.SourceFile, cont
+ 	if context == nil {
+ 		return textRange
+ 	}
+-	// !!! isContextWithStartAndEndNode
+-	contextRange := getRangeOfNode(context, contextFile, nil /*endNode*/)
++	// The context of the variable of a loop goes on to the expression of the loop.
++	var endNode *ast.Node
++	if ast.IsForInOrOfStatement(context.Parent) && context.Parent.Initializer() == context {
++		endNode = context.Parent.Expression()
++	}
++	contextRange := getRangeOfNode(context, contextFile, endNode)
+ 	if contextRange.Pos() != textRange.Pos() || contextRange.End() != textRange.End() {
+ 		return &contextRange
+ 	}
