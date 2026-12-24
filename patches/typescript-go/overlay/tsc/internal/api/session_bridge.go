@@ -3018,6 +3018,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleCollectVisitedTypeParameters(ctx, parsed.(*CheckerTypeParams))
 	case string(MethodResolveCompletionItem):
 		return s.handleResolveCompletionItem(ctx, parsed.(*ResolveCompletionItemParams))
+	case string(MethodGetImportFixes):
+		return s.handleGetImportFixes(ctx, parsed.(*GetImportFixesParams))
 	case string(MethodQuickinfo):
 		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
 	case string(MethodReferences):
