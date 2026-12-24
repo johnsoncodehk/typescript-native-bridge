@@ -5,8 +5,8 @@
  * tool that calls `ts.createProgram` again and again in one process (a bundler
  * plugin in watch mode, a generator of types) tells nobody when one of those
  * changes. Stock looks at the disk again for every program; TNB looks at the
- * folders of what tsgo looked up in the last build (getLookupFolders), and tsgo
- * looks up the names in a folder that changed again.
+ * folders of what tsgo looked up in the last build (getLookupLocations), and
+ * tsgo looks up the names in a folder that changed again (getChangedLookups).
  *
  * Each case creates a program, changes something that no file of the program
  * shows, and creates a second one. Both programs must have the diagnostics and
