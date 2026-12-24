@@ -1361,7 +1361,9 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 			return nil, fmt.Errorf("%w: an emit for the build info names its file", ErrClientError)
 		}
 		if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
-			emit = incrementalProgram.EmitForHost
+			emit = func(ctx context.Context, options compiler.EmitOptions) *compiler.EmitResult {
+				return incrementalProgram.EmitForHost(ctx, sourceFile, options, params.Force)
+			}
 		}
 	}
 
@@ -1533,7 +1535,7 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 }
 
 // addBridgeSnapshotRequest adds what the bridge's requests carry beyond
-// upstream's: the client's effective compiler options per project, and
+// upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
 // ref or already held).
 func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) {
@@ -1542,9 +1544,12 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			continue
 		}
 		if apiRequest.ProjectOptions == nil {
-			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*core.CompilerOptions, len(changes.ProjectOptions))
+			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
-		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = p.CompilerOptions
+		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
+			CompilerOptions:   p.CompilerOptions,
+			ProjectReferences: p.ProjectReferences,
+		}
 	}
 	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
 		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))
@@ -1808,6 +1813,23 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 		}
 	}
 	return result, nil
+}
+
+// handleGetFilesChangedOnDisk lists those of the files that the disk does not
+// have as the language server read them.
+func (s *Session) handleGetFilesChangedOnDisk(ctx context.Context, params *GetFilesChangedOnDiskParams) ([]string, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: getFilesChangedOnDisk requires an LSP-connected API session", ErrClientError)
+	}
+	cwd := s.GetCurrentDirectory()
+	fileNames := core.Map(params.Files, func(file DocumentIdentifier) tspath.RootedFilePath { return file.ToFileName(cwd) })
+	var changed []string
+	for i, matches := range s.projectSession.MatchDisk(fileNames) {
+		if !matches {
+			changed = append(changed, params.Files[i].String())
+		}
+	}
+	return changed, nil
 }
 
 // handleGetMissingFilePaths returns the paths referenced during program
@@ -2815,17 +2837,7 @@ func (s *Session) handleGetIndexInfosAtLocation(ctx context.Context, params *Che
 
 	results := make([]*IndexInfoResponse, len(infos))
 	for i, info := range infos {
-		results[i] = &IndexInfoResponse{
-			KeyType:    *setup.newTypeResponse(info.KeyType()),
-			ValueType:  *setup.newTypeResponse(info.ValueType()),
-			IsReadonly: info.IsReadonly(),
-		}
-		if info.Declaration() != nil {
-			results[i].Declaration = nodeHandleFrom(info.Declaration())
-			if sym := setup.checker.GetSymbolOfDeclaration(info.Declaration()); sym != nil {
-				results[i].Symbol = setup.newSymbolResponse(sym)
-			}
-		}
+		results[i] = setup.newIndexInfoResponse(info)
 	}
 
 	return results, nil
@@ -2856,6 +2868,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 	switch method {
 	case string(MethodGetBuilderFileGraph):
 		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
+	case string(MethodGetFilesChangedOnDisk):
+		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
@@ -3026,6 +3040,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleCollectVisitedTypeParameters(ctx, parsed.(*CheckerTypeParams))
 	case string(MethodResolveCompletionItem):
 		return s.handleResolveCompletionItem(ctx, parsed.(*ResolveCompletionItemParams))
+	case string(MethodGetImportFixes):
+		return s.handleGetImportFixes(ctx, parsed.(*GetImportFixesParams))
 	case string(MethodQuickinfo):
 		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
 	case string(MethodReferences):

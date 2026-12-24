@@ -1,3 +1,28 @@
+diff --git a/tsc/internal/ls/autoimport/aliasresolver.go b/tsc/internal/ls/autoimport/aliasresolver.go
+index 3ac34d7d7e..f8437d7d6a 100644
+--- a/tsc/internal/ls/autoimport/aliasresolver.go
++++ b/tsc/internal/ls/autoimport/aliasresolver.go
+@@ -25,7 +25,9 @@ type aliasResolver struct {
+ 
+ 	rootFiles []*ast.SourceFile
+ 	// symlinks maps from realpath to symlinked path and file name
+-	symlinks                    map[tspath.PathKey]pathAndFileName
++	symlinks map[tspath.PathKey]pathAndFileName
++	// projectReferenceOutputs maps what referenced projects write to the sources, which are read in their place.
++	projectReferenceOutputs     map[tspath.PathKey]tspath.RootedFilePath
+ 	onFailedAmbientModuleLookup func(source ast.HasFileName, moduleName string)
+ 	resolvedModules             collections.SyncMap[tspath.PathKey, *collections.SyncMap[module.ModeAwareCacheKey, *module.ResolvedModule]]
+ }
+@@ -81,6 +83,9 @@ func (r *aliasResolver) GetSourceFile(fileName tspath.RootedFilePath) *ast.Sourc
+ }
+ 
+ func (r *aliasResolver) getSourceFile(fileName tspath.RootedFilePath, path tspath.PathKey) *ast.SourceFile {
++	if source, ok := r.projectReferenceOutputs[path]; ok {
++		fileName, path = source, r.caseSensitivity.PathKey(source.AsPath())
++	}
+ 	file := r.host.GetSourceFile(fileName, path)
+ 	// file may be nil due to symlink/realpath mismatch; see TestAutoImportBuilderFS
+ 	if file == nil {
 diff --git a/tsc/internal/ls/autoimport/export.go b/tsc/internal/ls/autoimport/export.go
 index 123e0d4c22..9129021669 100644
 --- a/tsc/internal/ls/autoimport/export.go
@@ -46,7 +71,7 @@ index a3377f2d9c..216be47a25 100644
  
  	if symbol.Name() == ast.InternalSymbolNameDefault || symbol.Name() == ast.InternalSymbolNameExportEquals {
 diff --git a/tsc/internal/ls/autoimport/registry.go b/tsc/internal/ls/autoimport/registry.go
-index ec92e50b18..7bb4db26cc 100644
+index ec92e50b18..5605283b1a 100644
 --- a/tsc/internal/ls/autoimport/registry.go
 +++ b/tsc/internal/ls/autoimport/registry.go
 @@ -248,6 +248,12 @@ type RegistryBucket struct {
@@ -135,8 +160,13 @@ index ec92e50b18..7bb4db26cc 100644
  }
  
  type RegistryCloneHost interface {
-@@ -520,6 +548,8 @@ type registryBuilder struct {
+@@ -518,8 +546,13 @@ type registryBuilder struct {
+ 	specifierCache  *dirty.MapBuilder[tspath.PathKey, *collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier], *collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier]]
+ 	resolverOptions module.ResolverOptions
  
++	// resolutionHost has what the projects that programs reference write, built or not.
++	resolutionHost module.ResolutionHost
++
  	uniquePackageCount int
  	entrypoints        *dirty.MapBuilder[tspath.PathKey, []*module.ResolvedEntrypoint, []*module.ResolvedEntrypoint]
 +
@@ -144,7 +174,7 @@ index ec92e50b18..7bb4db26cc 100644
  }
  
  func newRegistryBuilder(registry *Registry, host RegistryCloneHost, currentDirectory tspath.RootedDirectoryPath) *registryBuilder {
-@@ -548,6 +578,7 @@ func (b *registryBuilder) Build() *Registry {
+@@ -548,6 +581,7 @@ func (b *registryBuilder) Build() *Registry {
  		specifierCache:     core.FirstResult(b.specifierCache.Build()),
  		uniquePackageCount: b.uniquePackageCount,
  		entrypoints:        b.entrypoints.Build(),
@@ -152,7 +182,7 @@ index ec92e50b18..7bb4db26cc 100644
  	}
  }
  
-@@ -586,11 +617,20 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
+@@ -586,11 +620,20 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
  		}
  	}
  
@@ -174,7 +204,7 @@ index ec92e50b18..7bb4db26cc 100644
  		if !b.specifierCache.Has(change.RequestedFile) {
  			b.specifierCache.Set(change.RequestedFile, &collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier]{})
  		}
-@@ -793,12 +833,30 @@ func (b *registryBuilder) markBucketsDirty(change RegistryChange, logger *loggin
+@@ -793,12 +836,30 @@ func (b *registryBuilder) markBucketsDirty(change RegistryChange, logger *loggin
  	markFilesDirty(change.Changed.Keys())
  }
  
@@ -209,7 +239,7 @@ index ec92e50b18..7bb4db26cc 100644
  
  		// For granular updates.
  		isUpdate       bool
-@@ -811,7 +869,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -811,7 +872,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  		discovered            []*discoveredPackage
  	}
  
@@ -218,7 +248,24 @@ index ec92e50b18..7bb4db26cc 100644
  	if projectID == nil {
  		return
  	}
-@@ -856,7 +914,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -826,6 +887,8 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+ 	// We need all projects because a node_modules directory can be used by multiple projects.
+ 	allResolvedPackageNames := make(map[ProjectID]*collections.Set[string])
+ 	projectReferenceOutputs := make(map[tspath.PathKey]tspath.RootedFilePath)
++	// Ledger(tsgo-autoimport-unbuilt-reference) — README behavior table row.
++	b.resolutionHost = &resolutionHost{fs: b.host.FS(), currentDirectory: b.currentDirectory}
+ 	// Compute which packages have implicit deep imports (subpath imports in packages
+ 	// without exports). These packages need recursive directory search to discover
+ 	// all auto-importable files, even when the preference is disabled.
+@@ -835,6 +898,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+ 		if program != nil {
+ 			allResolvedPackageNames[entry.Key()] = getResolvedPackageNames(ctx, program)
+ 			addProjectReferenceOutputMappings(program, projectReferenceOutputs)
++			b.resolutionHost = program.ResolutionHost(b.resolutionHost)
+ 			for name := range program.DeepImportPackageNames().Keys() {
+ 				allDeepImportPackages.Add(name)
+ 			}
+@@ -856,7 +920,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  	change.RequestedFile.ForEachAncestorDirectory(func(dirPath tspath.PathKey) (any, bool) {
  		if nodeModulesBucket, ok := b.nodeModules.Get(dirPath); ok {
  			dirName := core.FirstResult(b.directories.Get(dirPath)).Value().name
@@ -227,7 +274,7 @@ index ec92e50b18..7bb4db26cc 100644
  			bucketState := nodeModulesBucket.Value().state
  			// !!! Optimization: handle different dependency set via granular updates
  			needsFullRebuild := bucketState.multipleFilesDirty ||
-@@ -868,20 +926,22 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -868,20 +932,22 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  
  			if needsFullRebuild {
  				nodeModulesTasks = append(nodeModulesTasks, &nodeModulesBucketTask{
@@ -261,7 +308,7 @@ index ec92e50b18..7bb4db26cc 100644
  				})
  			}
  		}
-@@ -1024,7 +1084,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -1024,7 +1090,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  				)
  			} else {
  				b.buildNodeModulesBucket(
@@ -270,7 +317,24 @@ index ec92e50b18..7bb4db26cc 100644
  					targetRecursivePackages, nodeModulesLogger.Fork(task.dirName.AsString()),
  				)
  			}
-@@ -1324,34 +1384,41 @@ func (b *registryBuilder) buildProjectBucket(
+@@ -1105,7 +1171,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+ 		}
+ 		if len(rootFiles) > 0 {
+ 			resolverOptions := b.resolverOptions
+-			resolverOptions.Host = &resolutionHost{fs: b.host.FS(), currentDirectory: b.currentDirectory}
++			resolverOptions.Host = b.resolutionHost
+ 			resolverOptions.CompilerOptions = core.EmptyCompilerOptions
+ 			moduleResolver := module.NewResolver(resolverOptions)
+ 			aliasResolver := newAliasResolver(
+@@ -1117,6 +1183,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+ 					// no-op
+ 				},
+ 			)
++			aliasResolver.projectReferenceOutputs = projectReferenceOutputs
+ 			ch, _ := checker.NewChecker(aliasResolver, nil)
+ 			br.possibleFailedAmbientModuleLookupSources.Range(func(path tspath.PathKey, source *failedAmbientModuleLookupSource) bool {
+ 				sourceFile := aliasResolver.getSourceFileByFileName(source.fileName, path)
+@@ -1324,34 +1391,41 @@ func (b *registryBuilder) buildProjectBucket(
  	}
  }
  
@@ -317,7 +381,24 @@ index ec92e50b18..7bb4db26cc 100644
  }
  
  // discoveredPackage represents a package found during the discovery phase.
-@@ -1630,6 +1697,7 @@ func (b *registryBuilder) buildNodeModulesBucket(
+@@ -1458,7 +1532,7 @@ func (b *registryBuilder) extractPackage(
+ 		return nil
+ 	}
+ 	toRealpath, toSymlink := getPackageRealpathFuncs(b.host.FS(), packageJson.PackageDirectory.AsDirectoryPath())
+-	resolver := getModuleResolver(b.host, b.currentDirectory, toRealpath, b.resolverOptions)
++	resolver := getModuleResolver(b.resolutionHost, b.currentDirectory, toRealpath, b.resolverOptions)
+ 	packageEntrypoints := resolver.GetEntrypointsFromPackageJsonInfo(packageJson, packageName, enableDirectorySearch)
+ 	if packageEntrypoints == nil {
+ 		return nil
+@@ -1529,6 +1603,7 @@ func (b *registryBuilder) extractPackage(
+ 			}
+ 		}
+ 	})
++	aliasResolver.projectReferenceOutputs = projectReferenceOutputs
+ 
+ 	ch, _ := checker.NewChecker(aliasResolver, nil)
+ 	extractor := b.newExportExtractor(packageName, ch, resolver, toRealpath)
+@@ -1630,6 +1705,7 @@ func (b *registryBuilder) buildNodeModulesBucket(
  	ctx context.Context,
  	result *bucketBuildResult,
  	dependencies *collections.Set[string],
@@ -325,7 +406,7 @@ index ec92e50b18..7bb4db26cc 100644
  	dirPath tspath.PathKey,
  	discovered []*discoveredPackage,
  	directoryPackageNames *collections.Set[string],
-@@ -1664,11 +1732,12 @@ func (b *registryBuilder) buildNodeModulesBucket(
+@@ -1664,11 +1740,12 @@ func (b *registryBuilder) buildNodeModulesBucket(
  	}
  
  	result.bucket = &RegistryBucket{
@@ -343,7 +424,7 @@ index ec92e50b18..7bb4db26cc 100644
  		state: BucketState{
  			buildPreferences:        bucketBuildPreferencesFromUserPreferences(b.userPreferences),
  			recursiveSearchPackages: recursiveSearchPackages.Clone(),
-@@ -1809,11 +1878,12 @@ func (b *registryBuilder) updateNodeModulesBucket(
+@@ -1809,11 +1886,12 @@ func (b *registryBuilder) updateNodeModulesBucket(
  	}
  
  	result.bucket = &RegistryBucket{
@@ -361,8 +442,43 @@ index ec92e50b18..7bb4db26cc 100644
  		state: BucketState{
  			buildPreferences:        bucketBuildPreferencesFromUserPreferences(b.userPreferences),
  			recursiveSearchPackages: recursiveSearchPackages.Clone(),
+diff --git a/tsc/internal/ls/autoimport/util.go b/tsc/internal/ls/autoimport/util.go
+index 73b4461913..fd4c9e3791 100644
+--- a/tsc/internal/ls/autoimport/util.go
++++ b/tsc/internal/ls/autoimport/util.go
+@@ -180,17 +180,10 @@ func getResolvedPackageNames(ctx context.Context, program *compiler.Program) *co
+ // This is used during node_modules bucket building to redirect extraction
+ // from output files to source files when the output is from a project reference.
+ func addProjectReferenceOutputMappings(program *compiler.Program, result map[tspath.PathKey]tspath.RootedFilePath) {
+-	refs := program.GetResolvedProjectReferences()
+-	for _, ref := range refs {
+-		if ref == nil {
+-			continue
+-		}
+-		ref.ParseInputOutputNames()
+-		for outputDtsPath, mapping := range ref.OutputDtsToProjectReference() {
+-			// Only add if not already present (first program wins)
+-			if _, exists := result[outputDtsPath]; !exists {
+-				result[outputDtsPath] = mapping.Source
+-			}
++	for outputDtsPath, mapping := range program.ProjectReferencesByOutputDts() {
++		// Only add if not already present (first program wins)
++		if _, exists := result[outputDtsPath]; !exists {
++			result[outputDtsPath] = mapping.Source
+ 		}
+ 	}
+ }
+@@ -324,7 +317,7 @@ func (rh *resolutionHost) FS() vfs.FS {
+ 	return rh.fs
+ }
+ 
+-func getModuleResolver(host RegistryCloneHost, currentDirectory tspath.RootedDirectoryPath, realpath func(tspath.RootedFilePath) tspath.RootedFilePath, opts module.ResolverOptions) *module.DefaultResolver {
++func getModuleResolver(host module.ResolutionHost, currentDirectory tspath.RootedDirectoryPath, realpath func(tspath.RootedFilePath) tspath.RootedFilePath, opts module.ResolverOptions) *module.DefaultResolver {
+ 	realpathPath := func(path tspath.RootedPath) tspath.RootedPath {
+ 		return realpath(tspath.RootedFilePathFromPath(path)).AsPath()
+ 	}
 diff --git a/tsc/internal/ls/autoimport/view.go b/tsc/internal/ls/autoimport/view.go
-index fc7cd71962..dd9f74dda6 100644
+index fc7cd71962..132c27ab51 100644
 --- a/tsc/internal/ls/autoimport/view.go
 +++ b/tsc/internal/ls/autoimport/view.go
 @@ -147,6 +147,7 @@ func (v *View) search(searchFn func(*RegistryBucket) []*Export) []*Export {
@@ -384,7 +500,7 @@ index fc7cd71962..dd9f74dda6 100644
 +				// program. Without this gate, a dependency's exports-subpath
 +				// modules (never in the program, never provider-covered) leak in
 +				// as candidates stock never offers.
-+				if (packageJsonDeps == nil || !packageJsonDeps.Has(e.PackageName)) && !v.inProgram(e.ModuleFileName) {
++				if (packageJsonDeps == nil || !packageJsonDeps.Has(e.PackageName)) && !v.InProgram(e) {
 +					continue
 +				}
  				results = append(results, e)
@@ -429,6 +545,26 @@ index fc7cd71962..dd9f74dda6 100644
  					})
  					continue outer
  				}
+diff --git a/tsc/internal/ls/codeactions_importfixes.go b/tsc/internal/ls/codeactions_importfixes.go
+index 490d760c73..847e39d3a7 100644
+--- a/tsc/internal/ls/codeactions_importfixes.go
++++ b/tsc/internal/ls/codeactions_importfixes.go
+@@ -57,6 +57,7 @@ type fixInfo struct {
+ 	symbolName          string
+ 	errorIdentifierText string
+ 	isJsxNamespaceFix   bool
++	export              *autoimport.Export
+ }
+ 
+ func getImportCodeActions(ctx context.Context, fixContext *CodeFixContext) ([]*CodeAction, error) {
+@@ -344,6 +345,7 @@ func getFixesInfoForNonUMDImport(fixContext *CodeFixContext, symbolToken *ast.No
+ 					symbolName:          symbolName,
+ 					errorIdentifierText: symbolToken.Text(),
+ 					isJsxNamespaceFix:   symbolName != symbolToken.Text(),
++					export:              export,
+ 				})
+ 			}
+ 		}
 diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
 index b038caf99a..bd8008282e 100644
 --- a/tsc/internal/ls/completions.go

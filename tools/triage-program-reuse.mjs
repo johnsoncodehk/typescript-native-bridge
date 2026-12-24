@@ -19,6 +19,12 @@
  * Exit 0: two getProgram() calls with no host change return the same program
  * object. Exit 1: the program was rebuilt (the divergence).
  *
+ * Root names. A program's getRootFileNames() are the names it was created with.
+ * They used to be the host's present list for a language service: the list
+ * never differed from the program's, so a file added to it was missing until
+ * another change made a new program, and an earlier program named files that it
+ * does not have.
+ *
  * Requests. A service has no program until something synchronizes it with its
  * host, and an outdated one after the host changed. Every method that answers
  * from the program is asked (1) as the first request of a service and (2) as
@@ -171,6 +177,56 @@ const withoutProgram = [
     // needs runWithTemporaryFileUpdate, which only tsserver's project has
     'getPasteEdits',
 ];
+
+/** A program names the files it was created with, and a file the host adds is in the next one. */
+function checkRootNames() {
+    // how to make a program of `names`, a later one from the earlier
+    const programs = {
+        'a language service': ({ root, options, state }) => {
+            const ls = ts.createLanguageService({
+                ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+                getCompilationSettings: () => options, getScriptFileNames: () => state.names, getScriptVersion: () => '1',
+                getScriptSnapshot: f => { const text = ts.sys.readFile(f); return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text); },
+                getCurrentDirectory: () => root, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
+            });
+            return () => ls.getProgram();
+        },
+        'createProgram': ({ options, state }) => oldProgram => ts.createProgram({ rootNames: state.names, options, oldProgram }),
+        'createProgram with relative names': ({ options, state }) => {
+            state.nameOf = f => path.relative(process.cwd(), f);
+            return oldProgram => ts.createProgram({ rootNames: state.names, options, oldProgram });
+        },
+    };
+    const failures = [];
+    for (const [name, create] of Object.entries(programs)) {
+        const root = fs.mkdtempSync(path.join(dir, 'roots-'));
+        fs.mkdirSync(path.join(root, 'src'));
+        const configFilePath = path.join(root, 'tsconfig.json');
+        fs.writeFileSync(configFilePath, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['src'] }));
+        fs.writeFileSync(path.join(root, 'src/main.ts'), 'addedLater;\n');
+        fs.writeFileSync(path.join(root, 'added.d.ts'), 'declare const addedLater: 1;\n');
+        const { options } = ts.getParsedCommandLineOfConfigFile(configFilePath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+        const state = { names: [], nameOf: f => f };
+        const programOf = create({ root, options, state });
+        const [main, added] = ['src/main.ts', 'added.d.ts'].map(f => state.nameOf(path.join(root, f)));
+        const expect = (what, actual, expected) => {
+            if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`${name}, ${what}: ${JSON.stringify(actual)} instead of ${JSON.stringify(expected)}`);
+        };
+        const errors = program => program.getSemanticDiagnostics().map(d => d.code);
+
+        state.names = [main];
+        const earlier = programOf();
+        expect('errors before', errors(earlier), [2304]);
+        state.names = [main, added];
+        expect('names of the program after the host added a file', earlier.getRootFileNames(), [main]);
+        const later = programOf(earlier);
+        expect('errors after', errors(later), []);
+        expect('names of the later program', later.getRootFileNames(), [main, added]);
+        expect('names of the earlier program', earlier.getRootFileNames(), [main]);
+        expect('reasons for the added file', later.getFileIncludeReasons().get(later.getSourceFile(added)?.resolvedPath)?.length, 1);
+    }
+    if (failures.length) throw new Error(`the root names are not the program's own:\n  ${failures.join('\n  ')}`);
+}
 
 function answerOf(request, project) {
     try {
@@ -394,6 +450,7 @@ try {
     if (program1 === program3) {
         throw new Error('program was reused after a content change — change detection did not hold');
     }
+    checkRootNames();
 
     const asked = checkRequests();
     const cases = checkEarlierPrograms();

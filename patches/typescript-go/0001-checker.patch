@@ -248,6 +248,20 @@ index e7f65be793..b36cd28533 100644
  	switch parent.Kind {
  	case ast.KindVariableDeclaration, ast.KindParameter, ast.KindPropertyDeclaration, ast.KindPropertySignature, ast.KindBindingElement:
  		return c.getContextualTypeForInitializerExpression(node, contextFlags)
+diff --git a/tsc/internal/checker/nodebuilderimpl.go b/tsc/internal/checker/nodebuilderimpl.go
+index 83bbc5d670..0f94dc7204 100644
+--- a/tsc/internal/checker/nodebuilderimpl.go
++++ b/tsc/internal/checker/nodebuilderimpl.go
+@@ -687,7 +687,8 @@ func (b *NodeBuilderImpl) symbolToTypeNode(symbol *ast.Symbol, mask ast.SymbolFl
+ 			if b.ch.compilerOptions.GetModuleResolutionKind() == core.ModuleResolutionKindNode16 || b.ch.compilerOptions.GetModuleResolutionKind() == core.ModuleResolutionKindNodeNext {
+ 				// We might be able to write a portable import type using a mode override; try specifier generation again, but with a different mode set
+ 				swappedMode := core.ModuleKindESNext
+-				if b.ch.program.GetEmitModuleFormatOfFile(contextFile) == core.ModuleKindESNext {
++				// Ledger(tsgo-typenode-nil-context) — README behavior table row.
++				if contextFile != nil && b.ch.program.GetEmitModuleFormatOfFile(contextFile) == core.ModuleKindESNext {
+ 					swappedMode = core.ModuleKindCommonJS
+ 				}
+ 				specifierResult = b.getSpecifierForModuleSymbol(chain[0], swappedMode)
 diff --git a/tsc/internal/checker/types.go b/tsc/internal/checker/types.go
 index b8ce86c4ee..737d146d3d 100644
 --- a/tsc/internal/checker/types.go

@@ -105,6 +105,14 @@ func (p *ParsedCommandLine) WithCompilerOptions(options *core.CompilerOptions) *
 	return result
 }
 
+// WithClientOptions returns a copy of this command line with the compiler
+// options and the project references that an API client gives.
+func (p *ParsedCommandLine) WithClientOptions(options *core.CompilerOptions, projectReferences []*core.ProjectReference) *ParsedCommandLine {
+	result := p.WithCompilerOptions(options)
+	result.ParsedConfig.ProjectReferences = projectReferences
+	return result
+}
+
 // GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions is
 // GetParsedCommandLineOfConfigFilePath for a host that registers
 // extraFileExtensions.

@@ -4,10 +4,7 @@ package project
 // carries only edits to upstream code.
 
 import (
-	"context"
-	"fmt"
-
-	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
@@ -21,6 +18,33 @@ func (s *Session) OverlayContent(path tspath.PathKey) (string, bool) {
 		return o.Content(), true
 	}
 	return "", false
+}
+
+// MatchDisk tells for each file whether the disk has the text the session holds
+// for it. A file the session holds no text for never matches: a lookup may
+// have missed it.
+func (s *Session) MatchDisk(fileNames []tspath.RootedFilePath) []bool {
+	held := s.Snapshot().fs
+	overlays := held.fs.Overlays()
+	matches := make([]bool, len(fileNames))
+	wg := core.NewWorkGroup(0)
+	for i, fileName := range fileNames {
+		path := held.caseSensitivity.PathKey(fileName.AsPath())
+		var file FileHandle
+		if overlay := overlays[path]; overlay != nil {
+			file = overlay
+		} else if cached := held.cacheFiles[path]; cached != nil && !cached.needsReload {
+			file = cached
+		} else {
+			continue
+		}
+		wg.Queue(func() {
+			content, ok := s.fs.host.ReadFile(fileName)
+			matches[i] = ok && content == file.Content()
+		})
+	}
+	wg.RunAndWait()
+	return matches
 }
 
 func (s *Session) SetAPIExtraFileExtensions(extras []tsoptions.FileExtensionInfo) {
@@ -47,26 +71,4 @@ func (s *Session) EnqueueOpenFiles(changes []FileChange) {
 	s.pendingFileChangesMu.Lock()
 	s.pendingFileChanges = append(s.pendingFileChanges, changes...)
 	s.pendingFileChangesMu.Unlock()
-}
-
-// GetSnapshotWithAutoImports is the bridge-API variant of
-// GetLanguageServiceWithAutoImports: it returns the prepared snapshot and the
-// file's default project so the caller can wrap the snapshot host (e.g.
-// per-request preferences) before constructing a LanguageService of its own.
-func (s *Session) GetSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri) (*Snapshot, *Project, error) {
-	newSnapshot := s.CloneSnapshotWithAutoImports(ctx, baseSnapshot, uri, s.logger)
-	project := newSnapshot.GetDefaultProject(uri)
-	if project == nil {
-		// Clone's initial ref (1) is released since we won't use this snapshot.
-		newSnapshot.Deref()
-		return nil, nil, fmt.Errorf("no project found for URI %s", uri)
-	}
-
-	// The caller derefs after its synchronous use; without this extra ref the
-	// background adopt could dispose the clone mid-use when the session has
-	// already moved on (adopt owns the clone's initial ref).
-	newSnapshot.tryRef()
-	s.tryAdoptSnapshotChangeInBackground(baseSnapshot, newSnapshot)
-
-	return newSnapshot, project, nil
 }

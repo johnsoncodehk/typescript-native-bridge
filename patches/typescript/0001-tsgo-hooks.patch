@@ -73,10 +73,18 @@ index 34adf6e49b..4048af803d 100644
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
 diff --git a/src/compiler/builderState.ts b/src/compiler/builderState.ts
-index 625a64e266..c3e7504f11 100644
+index 625a64e266..14339c0733 100644
 --- a/src/compiler/builderState.ts
 +++ b/src/compiler/builderState.ts
-@@ -23,6 +23,7 @@ import {
+@@ -13,6 +13,7 @@ import {
+     getIsolatedModules,
+     getSourceFileOfNode,
+     HostForComputeHash,
++    isBuiltOnce,
+     isDeclarationFileName,
+     isExternalOrCommonJsModule,
+     isGlobalScopeAugmentation,
+@@ -23,6 +24,7 @@ import {
      mapDefinedIterator,
      ModuleDeclaration,
      ModuleKind,
@@ -84,7 +92,7 @@ index 625a64e266..c3e7504f11 100644
      OutputFile,
      Path,
      Program,
-@@ -190,8 +191,17 @@ export namespace BuilderState {
+@@ -190,8 +192,17 @@ export namespace BuilderState {
          return false;
      }
  
@@ -103,7 +111,7 @@ index 625a64e266..c3e7504f11 100644
      }
  
      /**
-@@ -274,12 +284,9 @@ export namespace BuilderState {
+@@ -274,12 +285,9 @@ export namespace BuilderState {
              }
              // Add any file other than our own as reference
              for (const declaration of symbol.declarations) {
@@ -119,7 +127,7 @@ index 625a64e266..c3e7504f11 100644
                  }
              }
          }
-@@ -302,6 +309,14 @@ export namespace BuilderState {
+@@ -302,6 +310,14 @@ export namespace BuilderState {
              undefined;
      }
  
@@ -134,7 +142,7 @@ index 625a64e266..c3e7504f11 100644
      /**
       * Creates the state of file references and signature for the new program from oldState if it is safe
       */
-@@ -311,6 +326,36 @@ export namespace BuilderState {
+@@ -311,6 +327,36 @@ export namespace BuilderState {
          const referencedMap = createReferencedMap(options);
          const useOldState = canReuseOldState(referencedMap, oldState);
  
@@ -171,7 +179,16 @@ index 625a64e266..c3e7504f11 100644
          // Ensure source files have parent pointers set
          newProgram.getTypeChecker();
  
-@@ -592,7 +637,12 @@ export namespace BuilderState {
+@@ -321,7 +367,7 @@ export namespace BuilderState {
+             const signature = oldUncommittedSignature === undefined ?
+                 useOldState ? oldState!.fileInfos.get(sourceFile.resolvedPath)?.signature : undefined :
+                 oldUncommittedSignature || undefined;
+-            if (referencedMap) {
++            if (referencedMap && !isBuiltOnce(options)) {
+                 const newReferences = getReferencedFiles(newProgram, sourceFile, newProgram.getCanonicalFileName);
+                 if (newReferences) {
+                     referencedMap.set(sourceFile.resolvedPath, newReferences);
+@@ -592,7 +638,12 @@ export namespace BuilderState {
          cancellationToken: CancellationToken | undefined,
          host: HostForComputeHash,
      ) {
@@ -447,7 +464,7 @@ index da7c2f2889..82243fb299 100644
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..e1ed32c9eb 100644
+index 04ca4db0fd..8cd82f6763 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
 @@ -112,6 +112,7 @@ import {
@@ -458,7 +475,25 @@ index 04ca4db0fd..e1ed32c9eb 100644
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -1537,17 +1538,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -342,7 +343,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
+ }
+ 
+ export function createSolutionBuilderWithWatch<T extends BuilderProgram>(host: SolutionBuilderWithWatchHost<T>, rootNames: readonly string[], defaultOptions: BuildOptions, baseWatchOptions?: WatchOptions): SolutionBuilder<T> {
+-    return createSolutionBuilderWorker(/*watch*/ true, host, rootNames, defaultOptions, baseWatchOptions);
++    return createSolutionBuilderWorker(/*watch*/ true, host, rootNames, { ...defaultOptions, watch: true }, baseWatchOptions);
+ }
+ 
+ type ConfigFileCacheEntry = ParsedCommandLine | Diagnostic;
+@@ -434,6 +435,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+     const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
+     const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
+     setGetSourceFileAsHashVersioned(compilerHost);
++    // tsgo emits what its build info says is pending, a forced build everything.
++    (compilerHost as CompilerHost & { tnbForceBuild?: boolean; }).tnbForceBuild = !!options.force;
+     compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
+     compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
+     compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
+@@ -1537,17 +1540,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -955,7 +990,7 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..99cad4cab8 100644
+index 8635d543cd..89e9ce2b6b 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
 @@ -34,6 +34,8 @@ import {
@@ -1003,17 +1038,19 @@ index 8635d543cd..99cad4cab8 100644
      /**
       * Reads the contents from tempFile(if supplied) or own file and sets it as contents
       * returns true if text changed
-@@ -179,6 +210,9 @@ export class TextStorage {
+@@ -179,6 +210,11 @@ export class TextStorage {
              this.getFileTextAndSize(tempFileName) :
              { text: "", fileSize: undefined };
          const reloaded = this.reload(newText);
 +        // #74: tsserver `reload` of an open file (the client re-read it from
 +        // disk after an external rewrite) — same signal as reloadForOpen.
++        // The first read of a file signals too: Go read it earlier, when it
++        // built the program, and the file may have been written since.
 +        if (reloaded) tnbNoteExternalFileChange(this.info.fileName);
          this.fileSize = fileSize; // NB: after reload since reload clears it
          this.ownFileText = !tempFileName || tempFileName === this.info.fileName;
          // In case we update this text before mTime gets updated to present file modified time
-@@ -440,7 +474,7 @@ export class ScriptInfo {
+@@ -440,7 +476,7 @@ export class ScriptInfo {
          this.textStorage.isOpen = true;
          if (
              newText !== undefined &&
@@ -1022,7 +1059,7 @@ index 8635d543cd..99cad4cab8 100644
          ) {
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
-@@ -675,6 +709,13 @@ export class ScriptInfo {
+@@ -675,6 +711,13 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);
@@ -1068,10 +1105,34 @@ index 56331182c0..2a978c35cb 100644
              this.projectService.logErrorForScriptInfoNotFound(normalizedFile);
              return Errors.ThrowNoProject();
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
-index 6034c9dfc3..0c9a6178db 100644
+index 6034c9dfc3..5bcfb0e072 100644
 --- a/src/services/codefixes/importFixes.ts
 +++ b/src/services/codefixes/importFixes.ts
-@@ -1257,13 +1257,14 @@ function getNewImportFixes(
+@@ -35,6 +35,7 @@ import {
+     ExportKind,
+     ExportMapInfoKey,
+     factory,
++    find,
+     findAncestor,
+     first,
+     firstDefined,
+@@ -74,6 +75,7 @@ import {
+     Identifier,
+     identity,
+     ImportClause,
++    ImportDeclaration,
+     ImportEqualsDeclaration,
+     importFromModuleSpecifier,
+     ImportKind,
+@@ -154,6 +156,7 @@ import {
+     toSorted,
+     tryCast,
+     tryGetModuleSpecifierFromDeclaration,
++    tsgoGetImportFixes,
+     TypeChecker,
+     TypeOnlyAliasDeclaration,
+     UserPreferences,
+@@ -1257,13 +1260,14 @@ function getNewImportFixes(
  ): { computedWithoutCacheCount: number; fixes: readonly (FixAddNewImport | FixAddJsdocTypeImport)[]; } {
      const isJs = hasJSFileExtension(sourceFile.fileName);
      const compilerOptions = program.getCompilerOptions();
@@ -1089,6 +1150,51 @@ index 6034c9dfc3..0c9a6178db 100644
  
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
+@@ -1371,7 +1375,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
+         return fix && [{ fix, symbolName, errorIdentifierText: symbolToken.text }];
+     }
+     else {
+-        info = getFixesInfoForNonUMDImport(context, symbolToken, useAutoImportProvider);
++        return getFixInfosWithoutDiagnostic(context, symbolToken, useAutoImportProvider);
+     }
+ 
+     const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
+@@ -1387,11 +1391,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
+ }
+ 
+ function getFixInfosWithoutDiagnostic(context: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] | undefined {
++    if ((context.program as any).isTsgoBackedProgram) {
++        return getFixInfosFromTsgo(context, symbolToken, useAutoImportProvider);
++    }
+     const info = getFixesInfoForNonUMDImport(context, symbolToken, useAutoImportProvider);
+     const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
+     return info && sortFixInfo(info, context.sourceFile, context.program, packageJsonImportFilter, context.host, context.preferences);
+ }
+ 
++/** Which imports resolve a name, TypeScript 7 answers from its auto-import registry; the edits are written here. */
++function getFixInfosFromTsgo({ program, sourceFile, preferences, formatContext }: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] {
++    const usagePosition = symbolToken.getStart(sourceFile);
++    const offerPackages = useAutoImportProvider && preferences.includePackageJsonAutoImports !== "off";
++    return mapDefined(tsgoGetImportFixes(program, sourceFile.fileName, usagePosition, preferences, formatContext.options), answer => {
++        if (answer.outsideProgram && !offerPackages) return undefined;
++        const { kind, moduleSpecifier, importKind, addAsTypeOnly, useRequire = false, namespacePrefix } = answer;
++        const base = { kind, moduleSpecifier, importKind, addAsTypeOnly };
++        const qualification = namespacePrefix ? { namespacePrefix, usagePosition } : undefined;
++        const fix = kind === ImportFixKind.AddNew ? { ...base, useRequire, qualification }
++            : kind === ImportFixKind.AddToExisting ? { ...base, importClauseOrBindingPattern: getBindingsOfExistingImport(sourceFile, answer.existingImportEnd!) }
++            : { ...base, usagePosition, namespacePrefix };
++        return { fix: fix as ImportFix, symbolName: answer.name, errorIdentifierText: symbolToken.text };
++    });
++}
++
++function getBindingsOfExistingImport(sourceFile: SourceFile, moduleSpecifierEnd: number) {
++    const declaration = importFromModuleSpecifier(find(sourceFile.imports, i => i.end === moduleSpecifierEnd)!);
++    return isVariableDeclarationInitializedToRequire(declaration.parent) ? declaration.parent.name : (declaration as ImportDeclaration).importClause;
++}
++
+ function getBestFix(fixes: readonly ImportFixWithModuleSpecifier[], sourceFile: SourceFile | FutureSourceFile, program: Program, packageJsonImportFilter: PackageJsonImportFilter, host: LanguageServiceHost, preferences: UserPreferences): ImportFixWithModuleSpecifier | undefined {
+     if (!some(fixes)) return;
+     // These will always be placed first if available, and are better than other kinds
 diff --git a/src/services/completions.ts b/src/services/completions.ts
 index 28d29136da..789283271e 100644
 --- a/src/services/completions.ts

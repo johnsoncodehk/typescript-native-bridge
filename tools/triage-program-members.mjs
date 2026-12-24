@@ -220,12 +220,7 @@ function answers(side, lib, sources) {
 	return new Map(child.stdout.split('\n').filter(l => l.startsWith('[')).map(l => JSON.parse(l)));
 }
 // The answer of the fork where it is not stock's, and why.
-const libraries = files => files.filter(file => !file.startsWith('file <lib>'));
 const differs = {
-	// A compiler host's builder would ask Go for every library's diagnostics.
-	getSourceFiles: libraries,
-	getFilesByNameMap: libraries,
-	isSourceFileDefaultLibrary: libraries,
 	// The host's answer; stock has the member only where it reads the sources of references.
 	directoryExists: () => [true, false],
 	// Reading the sources of references, stock keeps every folder it looked at; the others are no links.

@@ -12,19 +12,22 @@ import (
 )
 
 // OpenProjectParams pairs a tsconfig with the client's effective compiler
-// options (a snapshot request's projectOptions).
+// options and project references (a snapshot request's projectOptions).
 //
 // CompilerOptions is the client host's merged CLI + tsconfig + extends parse
 // (stock parseCommandLine result). CLI-only flags never appear in the on-disk
 // tsconfig, so a Go program built from the disk parse alone silently diverges
 // from the client's (`tsc --strict` against a `"strict": false` tsconfig
 // reported nothing). When present, the wire options REPLACE the disk-parsed
-// options for this project (file expansion still comes from the disk config);
-// a project without an entry keeps the disk parse (LS/tsserver hosts, whose
-// options live entirely in the tsconfig).
+// options for this project (file expansion still comes from the disk config),
+// and so do the references: a client that gives none has none, as in stock's
+// createProgram, whatever the tsconfig says. A project without an entry keeps
+// the disk parse.
 type OpenProjectParams struct {
 	File            DocumentIdentifier    `json:"file"`
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
+	// ProjectReferences has the shape of createPrograms' projectReferences.
+	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -88,6 +91,11 @@ type BuilderFileGraphEntry struct {
 type GetProgramInfoParams struct {
 	Snapshot SnapshotID     `json:"snapshot"`
 	Project  project.Handle `json:"project"`
+}
+
+// GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
+type GetFilesChangedOnDiskParams struct {
+	Files []DocumentIdentifier `json:"files"`
 }
 
 // GetLookupLocationsParams are parameters for the getLookupLocations method.
@@ -540,6 +548,9 @@ type EmitToHostParams struct {
 	// ForBuildInfo is set by the solution builder, which emits file by file and
 	// then asks for the build info: that has to say what was emitted.
 	ForBuildInfo bool `json:"forBuildInfo,omitempty"`
+	// Force (with ForBuildInfo) emits a file of which nothing is pending too:
+	// `tsc -b --force`.
+	Force bool `json:"force,omitempty"`
 }
 
 // EmitToHostOutputFile is one file produced by emit; the JS host writes it to disk so
@@ -605,6 +616,7 @@ type TnbCompletionDataResponse struct {
 // implements under the same name, live in proto.go.
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
+	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
@@ -690,6 +702,7 @@ const (
 	MethodGetSymbolOfExpando                                  Method = "getSymbolOfExpando"
 	MethodCollectVisitedTypeParameters                        Method = "collectVisitedTypeParameters"
 	MethodResolveCompletionItem                               Method = "resolveCompletionItem"
+	MethodGetImportFixes                                      Method = "getImportFixes"
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
@@ -710,6 +723,7 @@ const (
 func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
+		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
@@ -795,6 +809,7 @@ func init() {
 		MethodGetSymbolOfExpando:                                  unmarshallerFor[GetSymbolOfExpandoParams],
 		MethodCollectVisitedTypeParameters:                        unmarshallerFor[CheckerTypeParams],
 		MethodResolveCompletionItem:                               unmarshallerFor[ResolveCompletionItemParams],
+		MethodGetImportFixes:                                      unmarshallerFor[GetImportFixesParams],
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
