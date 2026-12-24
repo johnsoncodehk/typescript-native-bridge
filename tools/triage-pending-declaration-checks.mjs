@@ -10,6 +10,7 @@
  *
  * Usage: node tools/triage-pending-declaration-checks.mjs
  */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as os from 'node:os';
@@ -74,6 +75,27 @@ emitting.getDeclarationDiagnostics();
 const written = new Set();
 emitting.emit(/*targetSourceFile*/ undefined, file => written.add(path.basename(file)));
 check('the output after a check of the declarations', [...written].filter(name => /^f\d+\.js$/.test(name)).length, COUNT);
+
+// `tsc -b`: nothing is written while the referenced project has an error, and everything after its repair.
+const solution = path.join(root, 'solution'), at = name => path.join(solution, name);
+const put = (name, text) => (fs.mkdirSync(path.dirname(at(name)), { recursive: true }), fs.writeFileSync(at(name), text));
+const compilerOptions = { composite: true, noEmitOnError: true, strict: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', types: [], rootDir: '.', outDir: 'out' };
+put('up/a.ts', 'export const a: number = 1;\n');
+put('up/b.ts', 'export const b: string = 1;\n');
+put('up/c.ts', 'export const c = class { private p = 1; };\n');
+put('up/tsconfig.json', JSON.stringify({ compilerOptions, include: ['*.ts'] }));
+put('down/d.ts', 'import { a } from "../up/a";\nimport { b } from "../up/b";\nexport const d: string = b + a;\n');
+put('down/tsconfig.json', JSON.stringify({ compilerOptions, include: ['*.ts'], references: [{ path: '../up' }] }));
+const run = () => {
+	const { status, stdout } = spawnSync(process.execPath, [path.join(lib, 'tsc.js'), '-b', 'down', '--pretty', 'false'], { cwd: solution, encoding: 'utf8' });
+	const outputs = ['up/out/a', 'up/out/b', 'up/out/c', 'down/out/d'].filter(name => fs.existsSync(at(`${name}.js`)) && fs.existsSync(at(`${name}.d.ts`)));
+	return `exit ${status}, errors [${[...stdout.matchAll(/(\w\.ts)\(.*?error (TS\d+)/g)].map(m => `${m[1]} ${m[2]}`).join(', ')}], written ${outputs.length} of 4`;
+};
+check('tsc -b, two errors', run(), 'exit 1, errors [b.ts TS2322, d.ts TS6305, d.ts TS6305], written 0 of 4');
+put('up/b.ts', 'export const b: string = "1";\n');
+check('tsc -b, the type error is repaired', run(), 'exit 1, errors [c.ts TS4094, d.ts TS6305, d.ts TS6305], written 0 of 4');
+put('up/c.ts', 'export const c = class { p = 1; };\n');
+check('tsc -b, both are repaired', run(), 'exit 0, errors [], written 4 of 4');
 
 fs.rmSync(root, { recursive: true, force: true });
 process.exit(failures ? 1 : 0);
