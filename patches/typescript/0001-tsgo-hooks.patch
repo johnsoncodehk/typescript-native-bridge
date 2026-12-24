@@ -73,10 +73,18 @@ index 34adf6e49b..4048af803d 100644
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
 diff --git a/src/compiler/builderState.ts b/src/compiler/builderState.ts
-index 625a64e266..c3e7504f11 100644
+index 625a64e266..14339c0733 100644
 --- a/src/compiler/builderState.ts
 +++ b/src/compiler/builderState.ts
-@@ -23,6 +23,7 @@ import {
+@@ -13,6 +13,7 @@ import {
+     getIsolatedModules,
+     getSourceFileOfNode,
+     HostForComputeHash,
++    isBuiltOnce,
+     isDeclarationFileName,
+     isExternalOrCommonJsModule,
+     isGlobalScopeAugmentation,
+@@ -23,6 +24,7 @@ import {
      mapDefinedIterator,
      ModuleDeclaration,
      ModuleKind,
@@ -84,7 +92,7 @@ index 625a64e266..c3e7504f11 100644
      OutputFile,
      Path,
      Program,
-@@ -190,8 +191,17 @@ export namespace BuilderState {
+@@ -190,8 +192,17 @@ export namespace BuilderState {
          return false;
      }
  
@@ -103,7 +111,7 @@ index 625a64e266..c3e7504f11 100644
      }
  
      /**
-@@ -274,12 +284,9 @@ export namespace BuilderState {
+@@ -274,12 +285,9 @@ export namespace BuilderState {
              }
              // Add any file other than our own as reference
              for (const declaration of symbol.declarations) {
@@ -119,7 +127,7 @@ index 625a64e266..c3e7504f11 100644
                  }
              }
          }
-@@ -302,6 +309,14 @@ export namespace BuilderState {
+@@ -302,6 +310,14 @@ export namespace BuilderState {
              undefined;
      }
  
@@ -134,7 +142,7 @@ index 625a64e266..c3e7504f11 100644
      /**
       * Creates the state of file references and signature for the new program from oldState if it is safe
       */
-@@ -311,6 +326,36 @@ export namespace BuilderState {
+@@ -311,6 +327,36 @@ export namespace BuilderState {
          const referencedMap = createReferencedMap(options);
          const useOldState = canReuseOldState(referencedMap, oldState);
  
@@ -171,7 +179,16 @@ index 625a64e266..c3e7504f11 100644
          // Ensure source files have parent pointers set
          newProgram.getTypeChecker();
  
-@@ -592,7 +637,12 @@ export namespace BuilderState {
+@@ -321,7 +367,7 @@ export namespace BuilderState {
+             const signature = oldUncommittedSignature === undefined ?
+                 useOldState ? oldState!.fileInfos.get(sourceFile.resolvedPath)?.signature : undefined :
+                 oldUncommittedSignature || undefined;
+-            if (referencedMap) {
++            if (referencedMap && !isBuiltOnce(options)) {
+                 const newReferences = getReferencedFiles(newProgram, sourceFile, newProgram.getCanonicalFileName);
+                 if (newReferences) {
+                     referencedMap.set(sourceFile.resolvedPath, newReferences);
+@@ -592,7 +638,12 @@ export namespace BuilderState {
          cancellationToken: CancellationToken | undefined,
          host: HostForComputeHash,
      ) {
@@ -447,7 +464,7 @@ index da7c2f2889..82243fb299 100644
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..e1ed32c9eb 100644
+index 04ca4db0fd..83a02ce3e4 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
 @@ -112,6 +112,7 @@ import {
@@ -458,6 +475,15 @@ index 04ca4db0fd..e1ed32c9eb 100644
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
+@@ -342,7 +343,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
+ }
+ 
+ export function createSolutionBuilderWithWatch<T extends BuilderProgram>(host: SolutionBuilderWithWatchHost<T>, rootNames: readonly string[], defaultOptions: BuildOptions, baseWatchOptions?: WatchOptions): SolutionBuilder<T> {
+-    return createSolutionBuilderWorker(/*watch*/ true, host, rootNames, defaultOptions, baseWatchOptions);
++    return createSolutionBuilderWorker(/*watch*/ true, host, rootNames, { ...defaultOptions, watch: true }, baseWatchOptions);
+ }
+ 
+ type ConfigFileCacheEntry = ParsedCommandLine | Diagnostic;
 @@ -1537,17 +1538,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }

@@ -597,6 +597,15 @@ function evictChangedLightStubs(changes: TsgoSync.Snapshot["changes"]): void {
     }
 }
 
+/**
+ * A project of `tsc -b` that is not watched and keeps no files in its build info
+ * (no `incremental` or `composite`): no later program is compared with this one,
+ * so nothing reads which file references which.
+ */
+export function isBuiltOnce(options: ts.CompilerOptions): boolean {
+    return !!options.tscBuild && !options.watch && !options.incremental && !options.composite;
+}
+
 /** Fetch (or return the cached) builder file graph for a config's current tsgo project. */
 function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): TnbBuilderMetaState | undefined {
     // The answer is a pure function of the Go program: reuse it until the
@@ -5982,8 +5991,6 @@ export function createTsgoProgram(
     // a light stub for every file (issue #41).
     // Other modes keep content-gated materialization in the view.
     const tsserverWalk = !!(lsHost as any)?.projectService;
-    // Mirror of the getBuilderMetaState fetch gate, for shared-stub version getters.
-    const builderMetaEnabled = !((options as any).tscBuild && !options.incremental && !options.composite);
     // Per-program host-version snapshot for the createLanguageService path: a
     // content-only edit (host.getScriptVersion bump) must recreate the program
     // so tsgo re-reads the host content. Captured in this program's closure
@@ -6018,7 +6025,7 @@ export function createTsgoProgram(
             // fileInfos and to ask for referenced/imported files (empty here).
             // tsserver getScriptInfos() requires ScriptInfo for every returned file;
             // default libs are not opened as ScriptInfo — exclude them here.
-            sf = new SharedLightStub(hostFileName, configFilePath, builderMetaEnabled, options.target ?? 99);
+            sf = new SharedLightStub(hostFileName, configFilePath, !isBuiltOnce(options), options.target ?? 99);
             ensureFileModuleMeta(sf);
             configStubs.set(key, sf);
         }
@@ -6173,17 +6180,8 @@ export function createTsgoProgram(
         // a version getter must degrade (undefined), never serve stale meta.
         const proj = _projectCache.get(configFilePath);
         if (!proj?.program) return undefined;
-        // Non-incremental build-mode projects (tsc -b / vue-tsc -b over plain
-        // noEmit tsconfigs, e.g. Nuxt-generated ones): the graph has no
-        // consumer — Go writes the (non-incremental) buildinfo itself, and the
-        // JS builder starts from a fresh state (the non-incremental buildinfo
-        // restores no old program), where the fresh-state drain gate already
-        // skips reference propagation. Fetching it would force a whole-program
-        // hash + referenced-files walk per project (~300ms each) purely to be
-        // discarded. Incremental/composite projects keep the fetch — their
-        // buildinfo diff and change propagation consume it — and Go serves it
-        // from the already-built incremental snapshot at no extra cost.
-        if ((options as any).tscBuild && !options.incremental && !options.composite) return undefined;
+        // The graph costs a hash of every file and a walk over all imports.
+        if (isBuiltOnce(options)) return undefined;
         // Shared per-config store: one live generation, replaced per snapshot
         // instead of pinned per program (issue #11).
         return ensureBuilderMetaCurrent(configFilePath, proj);
