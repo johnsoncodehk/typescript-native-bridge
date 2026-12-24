@@ -282,8 +282,6 @@ const differs = {
 	emit: answer => ({ ...answer, sourceMaps: [] }),
 	// TypeScript 7 does not take a function with a prototype for a class in JavaScript.
 	getClassifiableNames: names => names.filter(name => name !== 'Old'),
-	// Stock reads the package.json only for the files of packages, unless the module resolution depends on it.
-	...Object.fromEntries(['main.ts', 'util.ts', 'globals.d.ts', 'plain.js'].map(name => [`src/${name}: impliedNodeFormat`, () => 1])),
 	// TypeScript 7 has a symbol for a CommonJS file too. That of `module.exports = {…}` has no exports.
 	'src/plain.js: exports': () => [],
 };

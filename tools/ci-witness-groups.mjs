@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 129;
+const TOTAL = 130;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -217,6 +217,7 @@ const groups = [
 					'triage-type-node-without-place', // ~2s
 					'triage-intersection-members', // ~1s
 					'triage-program-reuse', // ~18s CPU (every service method on its own project)
+					'triage-module-format', // ~8s (stock beside TNB in one process)
 					'triage-jsdoc-writable', // ~1s
 					'triage-semantic-highlight-edit', // ~2s
 			'triage-thistype-refguard', // ~1s (issues #69/#70)
