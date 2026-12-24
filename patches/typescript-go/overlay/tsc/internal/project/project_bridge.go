@@ -114,6 +114,7 @@ type APIProjectOptions struct {
 	CompilerOptions   *core.CompilerOptions
 	ProjectReferences []*core.ProjectReference
 	HostExtensions    []string
+	TypingsLocation   tspath.RootedDirectoryPath
 }
 
 // apiOptionsWrapMemo keys a ParsedCommandLine.WithClientOptions result by

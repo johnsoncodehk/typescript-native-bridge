@@ -379,7 +379,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
     const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
     const changes = {
         openProjects: [openProject.fileName],
-        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions }],
+        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions, typingsLocation: openProject.typingsLocation }],
         ...(additionalFiles?.length ? { additionalFiles } : {}),
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
@@ -953,7 +953,7 @@ function toWireCompilerOptions(options: any): Record<string, any> {
  * createProgram and a plain language-service host read the referenced
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
-function openProjectParam(configFilePath: string, options: any, projectReferences: readonly ts.ProjectReference[] | undefined, useSourceOfProjectReferenceRedirect: boolean): OpenProjectParam {
+function openProjectParam({ host, configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
     const compilerOptions = toWireCompilerOptions(options);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
     return {
@@ -961,9 +961,11 @@ function openProjectParam(configFilePath: string, options: any, projectReference
         compilerOptions,
         projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
         importedExtensions: _importedExtensions.get(options),
+        // Only a project of tsserver that acquires types has one.
+        typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
     };
 }
-type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; importedExtensions?: string[] };
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; importedExtensions?: string[]; typingsLocation?: string };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -988,9 +990,10 @@ type SyncDelta = {
     prefetchDiagnostics?: boolean;
 };
 
-function steadySyncParams({ configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect, extraFileExtensions, roots }: TnbProgramContext["overlayHostCtx"]): SteadySyncParams {
+function steadySyncParams(ctx: TnbProgramContext["overlayHostCtx"]): SteadySyncParams {
+    const { extraFileExtensions, roots } = ctx;
     return {
-        openProject: openProjectParam(configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect),
+        openProject: openProjectParam(ctx),
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
         ...(roots?.length ? { additionalFiles: roots } : {}),
     };
@@ -5893,6 +5896,8 @@ export function createTsgoProgram(
         // Go-computed names (rides the resolution batch): @types packages the
         // program auto-included (options.types or typeRoots sweep).
         getAutomaticTypeDirectiveNames: () => getProgramResolutions().automaticTypeDirectiveNames,
+        /** For the typings installer of tsserver, which looks for packages. */
+        getUnresolvedImports: () => liveProject().program.getUnresolvedImports(),
         // Vestigial: the JS-side preprocessing diagnostic container is empty by
         // construction — Go surfaces resolution/processing diagnostics through
         // its own diagnostics RPCs (getProgramDiagnostics). No fork consumer.
