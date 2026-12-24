@@ -29,15 +29,24 @@ func (p *ParsedCommandLine) ExtraFileExtensions() []FileExtensionInfo {
 }
 
 // SupportedExtraExtensions is every extension beyond the built-in script ones
-// that a program over this command line takes as a root: its content
-// mappers' and its host's.
+// that a program over this command line can have a file of: its content
+// mappers' and its host's, whether from a root file or from an import.
 func (p *ParsedCommandLine) SupportedExtraExtensions() []string {
-	return withHostExtensions(p.ContentMapperExtensions(), p.CompilerOptions(), p.ExtraFileExtensions())
+	return core.Deduplicate(slices.Concat(withHostExtensions(p.ContentMapperExtensions(), p.CompilerOptions(), p.ExtraFileExtensions()), p.hostExtensions))
 }
 
-// HostExtensions are the extensions that an import resolves to: those of
-// ExtraFileExtensions that the host's own module resolution knows. The others
-// are only input, as for stock.
+// SupportedRootExtensions are those of SupportedExtraExtensions that a root file
+// or a reference may have without allowNonTsExtensions: its content mappers' and
+// the ones that the client's compiler has for its own (vue-tsc's has `.vue`).
+// Another one is an unsupported extension there (TS6054), as for stock, and an
+// import may still reach the file.
+func (p *ParsedCommandLine) SupportedRootExtensions() []string {
+	return core.Deduplicate(slices.Concat(p.ContentMapperExtensions(), p.rootExtensions))
+}
+
+// HostExtensions are the extensions that an import resolves to: those that the
+// host's own module resolution knows. One of them is in ExtraFileExtensions
+// only where a root file has it, so that the config includes no file for an import.
 func (p *ParsedCommandLine) HostExtensions() []string {
 	return p.hostExtensions
 }
@@ -109,11 +118,30 @@ func (p *ParsedCommandLine) WithCompilerOptions(options *core.CompilerOptions) *
 }
 
 // WithClientOptions returns a copy of this command line with the compiler
-// options, the project references and the host extensions that an API client gives.
-func (p *ParsedCommandLine) WithClientOptions(options *core.CompilerOptions, projectReferences []*core.ProjectReference, hostExtensions []string) *ParsedCommandLine {
-	result := p.WithCompilerOptions(options)
+// options, the project references and the extensions that an API client gives.
+// The config was read with the extensions of every client program so far: a
+// file with one that this program does not have is not its input.
+func (p *ParsedCommandLine) WithClientOptions(
+	options *core.CompilerOptions,
+	projectReferences []*core.ProjectReference,
+	extraFileExtensions []FileExtensionInfo,
+	hostExtensions []string,
+	rootExtensions []string,
+) *ParsedCommandLine {
+	var foreign []string
+	for _, x := range p.extraFileExtensions {
+		if !slices.ContainsFunc(extraFileExtensions, func(own FileExtensionInfo) bool { return own.Extension == x.Extension }) {
+			foreign = append(foreign, x.Extension)
+		}
+	}
+	result := p.WithFileNames(core.Filter(p.FileNames(), func(fileName tspath.RootedFilePath) bool {
+		return !fileName.ExtensionIsOneOf(foreign)
+	}))
+	result.ParsedConfig.CompilerOptions = options
 	result.ParsedConfig.ProjectReferences = projectReferences
+	result.extraFileExtensions = extraFileExtensions
 	result.hostExtensions = hostExtensions
+	result.rootExtensions = rootExtensions
 	return result
 }
 

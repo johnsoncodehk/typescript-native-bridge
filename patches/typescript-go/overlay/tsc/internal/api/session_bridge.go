@@ -1336,7 +1336,9 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 	}
 
 	emitOnly := compiler.EmitAll
-	if params.ForceDtsEmit {
+	if params.EmitOnly != nil && compiler.EmitOnly(*params.EmitOnly) == compiler.EmitOnlyBuilderSignature {
+		emitOnly = compiler.EmitOnlyBuilderSignature
+	} else if params.ForceDtsEmit {
 		// Forced declaration emit: TypeScript 7.1 spells 7.0's
 		// EmitOnlyForcedDts as declarations plus ForceEmit.
 		emitOnly = compiler.EmitOnlyDts
@@ -1374,8 +1376,20 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 		EmitOnly:          emitOnly,
 		ForceEmit:         params.ForceDtsEmit,
 		WriteFile: func(fileName tspath.RootedFilePath, text string, data *compiler.WriteFileData) error {
+			text, byteOrderMark := strings.CutPrefix(text, "\uFEFF")
+			output := &EmitToHostOutputFile{
+				FileName:           string(fileName),
+				Text:               text,
+				WriteByteOrderMark: byteOrderMark,
+				SourceFile:         string(data.SourceFile.FileName()),
+				Diagnostics:        NewDiagnosticResponses(data.Diagnostics),
+			}
+			if data.SourceMapUrlPos != -1 {
+				pos := int(core.UTF16Len(text[:data.SourceMapUrlPos]))
+				output.SourceMapUrlPos = &pos
+			}
 			mu.Lock()
-			outputs = append(outputs, &EmitToHostOutputFile{FileName: string(fileName), Text: text, SourceFile: string(data.SourceFile.FileName())})
+			outputs = append(outputs, output)
 			mu.Unlock()
 			return nil
 		},
@@ -1538,22 +1552,38 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 // upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
 // ref or already held).
-func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) {
+func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) error {
 	for _, p := range changes.ProjectOptions {
 		if p.CompilerOptions == nil {
 			continue
 		}
+		extras, err := decodeExtraFileExtensions(p.ExtraFileExtensions)
+		if err != nil {
+			return err
+		}
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
+		var references map[tspath.PathKey]*core.CompilerOptions
+		if len(p.ReferencedProjects) > 0 {
+			references = make(map[tspath.PathKey]*core.CompilerOptions, len(p.ReferencedProjects))
+			for _, reference := range p.ReferencedProjects {
+				fileName := reference.File.ToFileName(s.currentDirectory())
+				reference.CompilerOptions.ConfigFilePath = fileName
+				references[s.pathKey(fileName)] = reference.CompilerOptions
+			}
+		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
-			CompilerOptions:   p.CompilerOptions,
-			ProjectReferences: p.ProjectReferences,
-			HostExtensions:    p.ImportedExtensions,
-			TypingsLocation:   tspath.RootedDirectoryPath(p.TypingsLocation),
+			CompilerOptions:     p.CompilerOptions,
+			ProjectReferences:   p.ProjectReferences,
+			ExtraFileExtensions: extras,
+			HostExtensions:      p.ImportedExtensions,
+			RootExtensions:      p.RootExtensions,
+			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
+			References:          references,
 		}
 	}
-	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
+	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
 		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))
 		for _, f := range changes.AdditionalFiles {
 			files = append(files, f.ToFileName(s.currentDirectory()))
@@ -1563,6 +1593,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			apiRequest.AdditionalFiles[p.ToFileName(s.currentDirectory())] = files
 		}
 	}
+	return nil
 }
 
 // applyLanguageServerBridgeChanges applies the session-state part of a

@@ -28,10 +28,24 @@ type OpenProjectParams struct {
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 	// ProjectReferences has the shape of createPrograms' projectReferences.
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
-	// ImportedExtensions are the extraFileExtensions that the client's module resolution resolves imports to.
+	// ExtraFileExtensions are the extensions beyond TypeScript's that the client's root files have. The
+	// field of the same name beside the changes is for the configs of the whole session.
+	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
+	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
 	ImportedExtensions []string `json:"importedExtensions,omitempty"`
+	// RootExtensions are the extensions that the client's compiler has for its own: a root file or a
+	// reference may have one without allowNonTsExtensions.
+	RootExtensions []string `json:"rootExtensions,omitempty"`
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`
+	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
+	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each.
+	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
+}
+
+type ReferencedProjectParams struct {
+	File            DocumentIdentifier    `json:"file"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -545,7 +559,7 @@ type EmitToHostParams struct {
 	Snapshot SnapshotID          `json:"snapshot"`
 	Project  project.Handle      `json:"project"`
 	File     *DocumentIdentifier `json:"file,omitempty"`
-	// EmitOnly maps to compiler.EmitOnly (0=All, 1=Js, 2=Dts). nil = All.
+	// EmitOnly maps to compiler.EmitOnly (0=All, 1=Js, 2=Dts, 3=BuilderSignature). nil = All.
 	// Forced declaration emit is ForceDtsEmit.
 	EmitOnly     *int `json:"emitOnly,omitempty"`
 	ForceDtsEmit bool `json:"forceDtsEmit,omitempty"`
@@ -566,6 +580,10 @@ type EmitToHostOutputFile struct {
 	// SourceFile is the file the output was emitted from: stock's writeFile
 	// names it, and hosts (the builder, @volar/typescript) act on it.
 	SourceFile string `json:"sourceFile"`
+	// SourceMapUrlPos (in UTF-16 code units) and Diagnostics are what stock's writeFile gets as data: a builder's
+	// signature of a declaration file leaves out the comment that names the map, and takes in the errors.
+	SourceMapUrlPos *int                  `json:"sourceMapUrlPos,omitempty"`
+	Diagnostics     []*DiagnosticResponse `json:"diagnostics,omitempty"`
 }
 
 // EmitToHostResponse is the API response for the emit method.

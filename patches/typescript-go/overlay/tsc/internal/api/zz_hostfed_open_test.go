@@ -39,7 +39,7 @@ func TestHostFedContentOfDiskFileIsPlaced(t *testing.T) {
 	// The request tsserver's bridge sends for the opened .vue file.
 	const fed = "export {};\nconst x = 1;\n"
 	payload := `{"changes":{"openProjects":["` + configFileName + `"],` +
-		`"projectOptions":[{"file":"` + configFileName + `","compilerOptions":{"allowJs":true,"noEmit":true,"allowNonTsExtensions":true,"allowArbitraryExtensions":true}}],` +
+		`"projectOptions":[{"file":"` + configFileName + `","compilerOptions":{"allowJs":true,"noEmit":true,"allowNonTsExtensions":true,"allowArbitraryExtensions":true},"extraFileExtensions":[{"extension":".vue","scriptKind":7}]}],` +
 		`"openFiles":["` + vueFileName + `"],"additionalFiles":["` + vueFileName + `"]},` +
 		`"openFilesWithContent":[{"fileName":"` + vueFileName + `","content":"export {};\nconst x = 1;\n","scriptKind":3}],` +
 		`"extraFileExtensions":[{"extension":".vue","scriptKind":7}]}`
@@ -89,6 +89,8 @@ func TestHostFedContentOfProjectWithAnotherConfigName(t *testing.T) {
 			defer session.Close()
 
 			payload := `{"changes":{"openProjects":["` + configFileName + `"],` +
+				`"projectOptions":[{"file":"` + configFileName + `","compilerOptions":{"noEmit":true},` +
+				`"extraFileExtensions":[{"extension":".vue","scriptKind":7}],"rootExtensions":[".vue"]}],` +
 				`"openFiles":["` + vueFileName + `","` + extraFileName + `"],"additionalFiles":["` + extraFileName + `"]},` +
 				`"openFilesWithContent":[{"fileName":"` + vueFileName + `","content":"export {};\n","scriptKind":3},` +
 				`{"fileName":"` + extraFileName + `","content":"export {};\n","scriptKind":3}],` +
