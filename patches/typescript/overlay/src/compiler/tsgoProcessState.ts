@@ -47,10 +47,6 @@ export type TnbBridgeProcessState = {
      * process — the wrap converts raw nested wire handles to lazy accessors,
      * and a second wrap would bury the first one's memoized reads. */
     wireShapeWrapApplied?: boolean;
-    /** NodeHandle class stashed from the sync API (not exported) so
-     * convertTypeWireShape can materialize declaration handles carried on
-     * type records (labeledElementDeclarations, issue #52). */
-    NodeHandleCtor?: any;
     /** NodeHandle.prototype hooks are installed exactly once per process —
      * the prototype is shared across lib/typescript.js and lib/_tsc.js bundles. */
     nodeHandlePatched?: boolean;
