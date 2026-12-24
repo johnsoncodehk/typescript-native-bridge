@@ -21,6 +21,11 @@
  *               program), and an import the client edits in before its file is
  *               created must reach the next request like stock (stock's
  *               failed-lookup watchers; the project watches Go's lookups).
+ *               And what the build did find outside of the config's files: a
+ *               file of another directory rewritten, replaced by one with an
+ *               older time, and deleted, and a package whose package.json
+ *               names other types, with no edit in between (stock's closed
+ *               file and package.json watchers).
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
  *               must surface the new file's error, file delete must surface
  *               the importer's TS2307 (Go keeps serving its frozen read of a
@@ -53,7 +58,8 @@
  *               directory and a package installed into a missing
  *               node_modules (stock's failed-lookup watchers) still rebuild,
  *               the install also after a one-file edit that let Go clone
- *               the program (`clone` mode).
+ *               the program (`clone` mode), and so does a package.json that
+ *               names other types.
  *   - hosttext: a CompilerHost serving its own text for an on-disk file,
  *               nothing on disk moving — pins the accepted boundary
  *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
@@ -299,7 +305,17 @@ fs.mkdirSync(path.join(app, 'src'), { recursive: true });
 fs.mkdirSync(path.join(dir, 'lib'));
 const main = path.join(app, 'src', 'main.ts');
 const imported = mode.startsWith('pkg') ? "import { o } from 'pkg';\\nexport const n: number = o;\\n" : "import { o } from '../../lib/o';\\nexport const n: number = o;\\n";
-const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : imported;
+const pkg = path.join(app, 'node_modules', 'pkg');
+const lib = (name, type, value) => fs.writeFileSync(path.join(dir, 'lib', name + '.ts'), 'export const ' + name + ': ' + type + ' = ' + value + ';\\n');
+const found = "import { rewritten } from '../../lib/rewritten';\\nimport { older } from '../../lib/older';\\nimport { gone } from '../../lib/gone';\\nimport { p } from 'pkg';\\nexport const a: number = rewritten;\\nexport const b: number = older;\\nexport const c: number = gone;\\nexport const d: number = p;\\n";
+if (mode === 'found') {
+	for (const name of ['rewritten', 'older', 'gone']) lib(name, 'number', '1');
+	fs.mkdirSync(pkg, { recursive: true });
+	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"one.d.ts"}');
+	fs.writeFileSync(path.join(pkg, 'one.d.ts'), 'export declare const p: number;\\n');
+	fs.writeFileSync(path.join(pkg, 'two.d.ts'), 'export declare const p: string;\\n');
+}
+const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : imported;
 fs.writeFileSync(main, initial);
 fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ['src'] }));
 
@@ -319,12 +335,22 @@ const send = (command, args) => new Promise((res) => {
 	const s = ++seq; pending.set(s, res);
 	srv.stdin.write(JSON.stringify({ seq: s, type: 'request', command, arguments: args }) + '\\n');
 });
-const codes = async () => JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => d.code));
+const codes = async () => JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => mode === 'found' ? d.start.line + ':' + d.code : d.code));
 
 const other = path.join(app, 'src', 'other.ts');
 fs.writeFileSync(other, 'export const k = 1;\\n');
 send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : [])] });
 const seen = [await codes()];
+// Polled: the server learns of a change from its own watchers.
+const changed = async () => {
+	const last = seen[seen.length - 1];
+	let now = last;
+	for (let i = 0; i < 40 && now === last; i++) {
+		await new Promise(r => setTimeout(r, 250));
+		now = await codes();
+	}
+	seen.push(now);
+};
 if (mode === 'pkgedit2') {
 	for (const line of [2, 3]) {
 		await send('updateOpen', { changedFiles: [{ fileName: other, textChanges: [{ start: { line, offset: 1 }, end: { line, offset: 1 }, newText: '// ' + line + '\\n' }] }] });
@@ -335,33 +361,35 @@ if (mode === 'edit') {
 	await send('updateOpen', { changedFiles: [{ fileName: main, textChanges: [{ start: { line: 1, offset: 1 }, end: { line: 2, offset: 1 }, newText: imported }] }] });
 	seen.push(await codes());
 }
-if (mode.startsWith('pkg')) {
-	const pkg = path.join(app, 'node_modules', 'pkg');
+if (mode === 'found') {
+	lib('rewritten', 'string', "''");
+	await changed();
+	lib('older', 'string', "''");
+	fs.utimesSync(path.join(dir, 'lib', 'older.ts'), new Date(0), new Date(0));
+	await changed();
+	fs.rmSync(path.join(dir, 'lib', 'gone.ts'));
+	await changed();
+	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"two.d.ts"}');
+}
+else if (mode.startsWith('pkg')) {
 	fs.mkdirSync(pkg, { recursive: true });
 	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"index.d.ts"}');
 	fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare const o: string;\\n');
 }
 else fs.writeFileSync(path.join(dir, 'lib', 'o.ts'), "export const o = 'x';\\n");
-// Polled: the server learns of the file from its own watchers.
-const last = seen[seen.length - 1];
-let now = last;
-for (let i = 0; i < 40 && now === last; i++) {
-	await new Promise(r => setTimeout(r, 250));
-	now = await codes();
-}
-seen.push(now);
+await changed();
 console.log('stage ' + mode + ': [' + seen.join(',') + ']');
 srv.kill();
 process.exit(0);
 `;
 
-const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit', 'pkgedit2'];
+const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit', 'pkgedit2', 'found'];
 
 function runTsslookupCase() {
 	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
 	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
-	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]' };
+	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]' };
 	for (const mode of TSSLOOKUP_MODES) {
 		const stage = (out) => out.match(/stage [\w-]+: (.*)/)?.[1];
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'tsserver.js'), mode], scratchRoot);
@@ -373,7 +401,7 @@ function runTsslookupCase() {
 			return fail('tsslookup', `${mode}: mismatch vs stock:\n  tnb:   ${stage(outTnb)}\n  stock: ${stage(outStock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program), and an import edited in then created reach the next request, stock-identical)');
+	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted and a package.json naming other types reach the next request, stock-identical)');
 	return true;
 }
 
@@ -804,6 +832,12 @@ fs.writeFileSync(path.join(pkg, 'package.json'), '{ "name": "pkg", "types": "ind
 fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare const p: number;\\n');
 for (const p of [path.dirname(pkg), pkg, path.join(pkg, 'package.json'), path.join(pkg, 'index.d.ts')]) created(p);
 stage('installed-package');
+if (process.argv[3] !== 'clone') {
+	fs.writeFileSync(path.join(pkg, 'other.d.ts'), 'export declare const p: string;\\n');
+	fs.writeFileSync(path.join(pkg, 'package.json'), '{ "name": "pkg", "types": "other.d.ts" }');
+	fileWatchers.get(path.join(pkg, 'package.json'))?.(path.join(pkg, 'package.json'), ts.FileWatcherEventKind.Changed, new Date());
+	stage('package-types');
+}
 `;
 
 function runWatchreuseCase() {
@@ -812,7 +846,7 @@ function runWatchreuseCase() {
 	fs.writeFileSync(driver, WATCHREUSE_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
 	const expectedByMode = {
-		all: { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt",2307,2307]', 'created-root': '["rebuilt",2307,2307]', 'idle-after-root': '["kept"]', edit: '["rebuilt",2307,2307,2322]', 'created-outside-import': '["rebuilt",2307,2322]', 'installed-package': '["rebuilt",2322]' },
+		all: { idle: '["kept"]', 'same-text': '["kept"]', touch: '["kept"]', 'created-import': '["rebuilt",2307,2307]', 'created-root': '["rebuilt",2307,2307]', 'idle-after-root': '["kept"]', edit: '["rebuilt",2307,2307,2322]', 'created-outside-import': '["rebuilt",2307,2322]', 'installed-package': '["rebuilt",2322]', 'package-types': '["rebuilt",2322,2322]' },
 		clone: { idle: '["kept"]', 'edit-kept-imports': '["rebuilt",2307,2307,2307]', 'installed-package': '["rebuilt",2307,2307]' },
 	};
 	for (const [mode, expected] of Object.entries(expectedByMode)) {
