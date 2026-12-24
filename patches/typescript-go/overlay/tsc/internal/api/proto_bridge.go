@@ -28,8 +28,14 @@ type OpenProjectParams struct {
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 	// ProjectReferences has the shape of createPrograms' projectReferences.
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
+	// ExtraFileExtensions are the extensions beyond TypeScript's that the client's root files have. The
+	// field of the same name beside the changes is for the configs of the whole session.
+	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
 	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
 	ImportedExtensions []string `json:"importedExtensions,omitempty"`
+	// RootExtensions are the extensions that the client's compiler has for its own: a root file or a
+	// reference may have one without allowNonTsExtensions.
+	RootExtensions []string `json:"rootExtensions,omitempty"`
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`
 }
