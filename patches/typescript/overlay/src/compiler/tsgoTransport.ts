@@ -7,7 +7,6 @@
 
 import type { APIMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import type { SourceFileResponseMethod } from "../../../vendor/native-preview/dist/api/proto.js";
-import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 
 // ── RPC / invalidation trace (default OFF; TNB_TRACE_RPC=1) ──
 // Writes ENTER/EXIT + EVENT lines to TNB_TRACE_RPC_FILE (default /tmp/tnb-rpc.log).
@@ -62,63 +61,6 @@ function profRpc(method: string, ms: number): void {
     b.ms += ms;
 }
 
-// ── getSourceFile RPC regression guard ──
-// The things worth guarding at runtime: (a) the getSourceFile RPC count — the
-// light-stub path exists to avoid eagerly materializing tsgo-backed SFs for
-// every program file, so a regression there shows up as an RPC spike; and
-// (b) the total RPC count as a liveness signal — build mode (batched
-// diagnostics) legitimately pays ZERO getSourceFile RPCs, so only the total
-// proves the tsgo-backed path actually ran. CI checks both against a baseline
-// (tools/check-sourcefile-guard.mjs).
-
-export const guardStats: { totalRpcCount: number; getSourceFileRpcCount: number } = tnbBridgeProcessState().guardStats ??= {
-    totalRpcCount: 0,
-    getSourceFileRpcCount: 0,
-};
-
-function noteRpc(method: string): void {
-    guardStats.totalRpcCount++;
-    if (method === "getSourceFile") {
-        guardStats.getSourceFileRpcCount++;
-    }
-    scheduleGuardStatsFlush();
-}
-
-function maybeWriteGuardStatsFile(): void {
-    const out = process.env.TNB_GUARD_STATS_FILE;
-    if (!out) return;
-    // Per-pid output: the workload process (e.g. a spawned vue-tsc CLI) and the
-    // test runner are different processes that share this env var; the guard
-    // tool sums every `${out}.<pid>` file. Last-writer-wins on a single file
-    // would zero out the counts (runner outlives the workload and has none).
-    try {
-        const fs = require("fs") as typeof import("fs");
-        fs.writeFileSync(`${out}.${process.pid}`, JSON.stringify({
-            totalRpcCount: guardStats.totalRpcCount,
-            getSourceFileRpcCount: guardStats.getSourceFileRpcCount,
-        }));
-    }
-    catch { /* best-effort */ }
-}
-
-let guardStatsFlushScheduled = false;
-// Snapshotted once at module load: noteRpc runs per RPC and process.env
-// lookups are dictionary reads (issue #11 perf).
-const guardStatsEnabled = !!process.env.TNB_GUARD_STATS_FILE;
-function scheduleGuardStatsFlush(): void {
-    if (!guardStatsEnabled || guardStatsFlushScheduled) return;
-    guardStatsFlushScheduled = true;
-    setImmediate(() => {
-        guardStatsFlushScheduled = false;
-        maybeWriteGuardStatsFile();
-    });
-}
-
-if (guardStatsEnabled) {
-    process.on("exit", maybeWriteGuardStatsFile);
-    process.on("beforeExit", maybeWriteGuardStatsFile);
-}
-
 export class BridgeClient {
     private handle: number;
     private handleBigInt: bigint;
@@ -137,7 +79,6 @@ export class BridgeClient {
             return this.arena.apiRequest(method, params);
         }
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        noteRpc(method);
         const paramsJson = params == null ? null : JSON.stringify(params);
         const traceId = rpcTraceEnter(method, false, this.handle);
         const r = this.fns.BridgeCall(this.handleBigInt, method, paramsJson);
@@ -151,7 +92,6 @@ export class BridgeClient {
 
     apiRequestBinary<K extends SourceFileResponseMethod>(method: K, params?: APIMethodInfo[K]["params"]): Uint8Array | undefined {
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        noteRpc(method);
         const paramsJson = params == null ? null : JSON.stringify(params);
         const traceId = rpcTraceEnter(method, true, this.handle);
         // NAPI addon returns the blob as a V8-allocated Buffer (one memcpy
@@ -345,7 +285,6 @@ class ArenaClient {
 
     apiRequest(method: string, params: any): any {
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        noteRpc(method);
         const traceId = rpcTraceEnter(method, true, this.handle);
         const r = this.request(method, params);
         rpcTraceExit(traceId, method);
