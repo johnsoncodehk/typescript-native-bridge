@@ -84,7 +84,13 @@ const FIXTURE = {
 	// is there: explainFiles finds it by its index in the file's imports (#54).
 	'src/ambient.d.ts': 'declare module "ambient" {\n\timport { Dep } from "fake-dep";\n\texport const dep: Dep;\n}\n',
 	'formats/package.json': '{ "name": "formats", "type": "module" }',
-	'formats/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "lib": ["es5"], "module": "nodenext", "skipLibCheck": true }, "include": ["src"] }',
+	'formats/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "lib": ["es2015"], "module": "nodenext", "skipLibCheck": true, "allowJs": true }, "include": ["src"] }',
+	// TypeScript 7's list of the imports of these files is another one: a dynamic
+	// import is there more than once for the word in its path or in a comment
+	// before it, and a JSDoc @import is before the statements.
+	'formats/src/words.ts': 'export const path = () => import("./import/require.js");\nexport const comment = () =>\n\t// import\n\timport("./nested/plain.js");\n',
+	'formats/src/import/require.ts': 'export const required = 1;\n',
+	'formats/src/tag.js': '/** @import { required } from "./import/require.js" */\nimport { x } from "./esm.js";\nexport const y = x;\n',
 	'formats/src/esm.ts': 'import { c } from "cjs-dep";\nimport { e } from "esm-dep";\nimport n = require("./nested/plain.js");\nexport const x = [c, e, n];\n',
 	'formats/src/common.cts': 'export const common = 1;\n',
 	'formats/src/script.ts': 'declare const script: number;\n',
