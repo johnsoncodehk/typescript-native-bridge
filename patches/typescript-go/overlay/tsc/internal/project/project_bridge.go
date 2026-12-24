@@ -113,6 +113,7 @@ func newLookupLocations(files, missingDirectories []string) *LookupLocations {
 type APIProjectOptions struct {
 	CompilerOptions   *core.CompilerOptions
 	ProjectReferences []*core.ProjectReference
+	HostExtensions    []string
 }
 
 // apiOptionsWrapMemo keys a ParsedCommandLine.WithClientOptions result by

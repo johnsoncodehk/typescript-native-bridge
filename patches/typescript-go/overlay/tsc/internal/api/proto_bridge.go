@@ -28,6 +28,8 @@ type OpenProjectParams struct {
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 	// ProjectReferences has the shape of createPrograms' projectReferences.
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
+	// ImportedExtensions are the extraFileExtensions that the client's module resolution resolves imports to.
+	ImportedExtensions []string `json:"importedExtensions,omitempty"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.

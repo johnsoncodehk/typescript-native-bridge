@@ -373,7 +373,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
     const { openProject, openFiles, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
     const changes = {
         openProjects: [openProject.fileName],
-        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences }],
+        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions }],
         ...(openFiles?.length ? { openFiles } : {}),
         ...(additionalFiles?.length ? { additionalFiles } : {}),
         ...(closeFiles?.length ? { closeFiles } : {}),
@@ -953,9 +953,10 @@ function openProjectParam(configFilePath: string, options: any, projectReference
         fileName: configFilePath,
         compilerOptions,
         projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+        importedExtensions: _importedExtensions.get(options),
     };
 }
-type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[] };
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; importedExtensions?: string[] };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -1165,9 +1166,10 @@ let _tnbDebugAnnounced = false;
 // ensureProject runs). In thin-createProgram mode, program.getSourceFiles()
 // is empty, so ensureProject reads from this instead.
 let _pendingOverlays: any[] | undefined;
-let _pendingExtraFileExtensions: any[] | undefined;
 /** Last extraFileExtensions sent to tsgo — reused when syncing late host overlays. */
 let _lastExtraFileExtensions: any[] | undefined;
+/** The extra extensions that imports resolve to, by the options of the program (see collectExtraFileExtensions). */
+const _importedExtensions = new WeakMap<object, string[]>();
 /**
  * Host-computed extra roots (LS getScriptFileNames shims — svelte2tsx globals,
  * glint readDirectory extras) the tsconfig expansion may miss, persisted per
@@ -3395,22 +3397,46 @@ function isExtraExtensionFileName(fileName: string): boolean {
     if (dot < 0) return false;
     return !BUILTIN_SCRIPT_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
 }
+/** The module resolvers that TypeScript itself gives to a host: no import resolves to a file of an extra extension. */
+const _ownModuleResolvers = new WeakSet<Function>();
+/** @internal */
+export function tnbOwnModuleResolver<T extends Function>(resolver: T): T {
+    _ownModuleResolvers.add(resolver);
+    return resolver;
+}
+
+/** Whether the host's own module resolution takes an import of `fileName`, one of its root files, to that file. */
+function hostResolvesImportOf(host: any, fileName: string, options: any): boolean {
+    const resolver = host.resolveModuleNameLiterals ?? host.resolveModuleNames;
+    if (!resolver || _ownModuleResolvers.has(resolver)) return false;
+    const name = `./${ts.getBaseFileName(fileName)}`;
+    // Resolvers read the mode from the import itself.
+    const importer: any = createSourceFile(fileName, `import ${JSON.stringify(name)}`, options.target, /*setParentNodes*/ true, ScriptKind.TS);
+    importer.imports = [importer.statements[0].moduleSpecifier];
+    importer.moduleAugmentations = [];
+    const resolved: ts.ResolvedModule | undefined = host.resolveModuleNameLiterals
+        ? host.resolveModuleNameLiterals(importer.imports, fileName, /*redirectedReference*/ undefined, options, importer, /*reusedNames*/ undefined)[0].resolvedModule
+        : host.resolveModuleNames([name], fileName, /*reusedNames*/ undefined, /*redirectedReference*/ undefined, options, importer)[0];
+    return !!resolved && resolveHostFileName(resolved.resolvedFileName, host) === fileName;
+}
+
 /**
- * Builds the `extraFileExtensions` field sent with tsgo snapshots.
+ * The extensions beyond TypeScript's that a program has: `files`, the `extraFileExtensions` field sent with
+ * tsgo snapshots, and `imported`, those of them that an import resolves to.
  *
  * `runTsc` (@volar/typescript) registers language-plugin extensions where
  * stock computes its input extensions, `getSupportedExtensions` — by wrapping
  * the function (2.4.32+) or by editing the tables it returns (earlier) —
  * including extensions used only by imported files: stock lets the host's
  * module resolution reach those, tsgo resolves only extensions it is given.
- * Scanning `fileNames` registers nonstandard root extensions for hosts that
- * register none.
+ * The others are the extensions of the root files. As for stock, a root file
+ * is no reason for an import to find it: that is what the host resolves.
  */
-function collectExtraFileExtensions(fileNames: Iterable<string>, options: any): any[] | undefined {
-    // Explicit opt-out in tsconfig must be respected (tsgo mirrors this).
-    if (options?.allowArbitraryExtensions === false) return undefined;
+function collectExtraFileExtensions(fileNames: Iterable<string>, options: any, host: any): { files: any[] | undefined; imported: string[] } {
+    // Explicit opt-out in tsconfig must be respected.
+    if (options.allowArbitraryExtensions === false) return { files: undefined, imported: [] };
     const builtin = BUILTIN_SCRIPT_EXTENSIONS;
-    const exts = new Set<string>();
+    const imported = new Set<string>();
     for (const extension of ts.flatten(ts.getSupportedExtensions(options))) {
         const ext = extension.toLowerCase();
         // Declaration extensions (.d.ts / .d.cts / .d.mts) are builtin script
@@ -3418,18 +3444,22 @@ function collectExtraFileExtensions(fileNames: Iterable<string>, options: any): 
         // to their base before the builtin check so a plain-.ts host does not
         // spuriously inject allowArbitraryExtensions.
         const base = ext.startsWith(".d.") ? ext.slice(2) : ext;
-        if (!builtin.has(base)) exts.add(ext);
+        if (!builtin.has(base)) imported.add(ext);
     }
+    const files = new Set(imported);
     for (const fn of fileNames) {
-        if (typeof fn !== "string") continue;
         const dot = fn.lastIndexOf(".");
         if (dot < 0) continue;
         const ext = fn.slice(dot).toLowerCase();
-        if (!builtin.has(ext)) exts.add(ext);
+        if (builtin.has(ext) || imported.has(ext)) continue;
+        files.add(ext);
+        if (hostResolvesImportOf(host, resolveHostFileName(fn, host), options)) imported.add(ext);
     }
-    if (!exts.size) return undefined;
-    // ScriptKind.Deferred — include extension in all project contexts.
-    return [...exts].map(extension => ({ extension, scriptKind: 7 }));
+    return {
+        // ScriptKind.Deferred — include extension in all project contexts.
+        files: files.size ? [...files].map(extension => ({ extension, scriptKind: 7 })) : undefined,
+        imported: [...imported],
+    };
 }
 function _maybePrintStats(): void {
     if (_stats.printed) return;
@@ -4729,7 +4759,9 @@ export function createTsgoProgram(
     // updateSnapshot as fileChanges (consumed in ensureProject); undefined
     // when nothing was pending or every drained path holds a synced overlay.
     programCtx.pendingExternalChanges = externalChanges;
-    programCtx.pendingExtraFileExtensions = collectExtraFileExtensions(names, options);
+    const extraExtensions = collectExtraFileExtensions(names, options, lsHost);
+    programCtx.pendingExtraFileExtensions = extraExtensions.files;
+    _importedExtensions.set(options, extraExtensions.imported);
     // Host-computed root set (rootNames + LS getScriptFileNames) — tsgo's
     // config expansion may miss entries (injected shim d.ts, readDirectory
     // overrides); Go adds them as program roots (deduped by containment).
@@ -4738,9 +4770,7 @@ export function createTsgoProgram(
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterHostOverlayCollect ms=${Date.now()-_tp0} overlays=${overlays.length} names=${names.size}`);
     // Mirror Volar proxyCreateProgram: extra extensions require allowArbitraryExtensions
     // for module resolution / auto-import in .vue virtual TS.
-    if (programCtx.pendingExtraFileExtensions?.length && options.allowArbitraryExtensions !== false) {
-        options.allowArbitraryExtensions = true;
-    }
+    if (extraExtensions.imported.length) options.allowArbitraryExtensions = true;
 
     // Eagerly create the tsgo project (shared bridge client, kind remap, etc.)
     // by calling createTsgoChecker which sets up ensureProject + overlays.
