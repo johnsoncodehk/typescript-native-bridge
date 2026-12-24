@@ -241,7 +241,7 @@ index 0567712f11..a62d6339c1 100644
              const declaration = getParseTreeNode(declarationIn, isFunctionLike);
              return declaration ? getSignatureFromDeclaration(declaration) : undefined;
 diff --git a/src/compiler/commandLineParser.ts b/src/compiler/commandLineParser.ts
-index c17cc4ef9c..582d4a5bbc 100644
+index c17cc4ef9c..4ed0106a5d 100644
 --- a/src/compiler/commandLineParser.ts
 +++ b/src/compiler/commandLineParser.ts
 @@ -122,6 +122,7 @@ import {
@@ -252,7 +252,18 @@ index c17cc4ef9c..582d4a5bbc 100644
  
  const compileOnSaveCommandLineOption: CommandLineOption = {
      name: "compileOnSave",
-@@ -140,130 +141,6 @@ const jsxOptionMap = new Map(Object.entries({
+@@ -137,133 +138,17 @@ const jsxOptionMap = new Map(Object.entries({
+     "react": JsxEmit.React,
+ }));
+ 
++/**
++ * TNB: the options that are what their config says, with nothing put over it as `tsc -b` does with its flags.
++ * tsgo reads the same from the config.
++ *
++ * @internal
++ */
++export const optionsOfConfigAlone: WeakSet<CompilerOptions> = new WeakSet<CompilerOptions>();
++
  /** @internal */
  export const inverseJsxOptionMap: Map<string, string> = new Map(mapIterator(jsxOptionMap.entries(), ([key, value]: [string, JsxEmit]) => ["" + value, key] as const));
  
@@ -383,7 +394,7 @@ index c17cc4ef9c..582d4a5bbc 100644
  /**
   * An array of supported "lib" reference file names used to determine the order for inclusion
   * when referenced, as well as for spelling suggestions. This ensures the correct ordering for
-@@ -587,6 +464,7 @@ export const targetOptionDeclaration: CommandLineOptionOfCustomType = {
+@@ -587,6 +472,7 @@ export const targetOptionDeclaration: CommandLineOptionOfCustomType = {
          es2023: ScriptTarget.ES2023,
          es2024: ScriptTarget.ES2024,
          es2025: ScriptTarget.ES2025,
@@ -391,6 +402,14 @@ index c17cc4ef9c..582d4a5bbc 100644
          esnext: ScriptTarget.ESNext,
      })),
      affectsSourceFile: true,
+@@ -3089,6 +2975,7 @@ function parseJsonConfigFileContentWorker(
+     const configFileSpecs = getConfigFileSpecs();
+     if (sourceFile) sourceFile.configFileSpecs = configFileSpecs;
+     setConfigFileInOptions(options, sourceFile);
++    if (!some(Object.keys(existingOptions), name => name !== "tscBuild")) optionsOfConfigAlone.add(options);
+ 
+     return {
+         options,
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts

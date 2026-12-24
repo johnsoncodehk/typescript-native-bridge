@@ -38,6 +38,14 @@ type OpenProjectParams struct {
 	RootExtensions []string `json:"rootExtensions,omitempty"`
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`
+	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
+	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each.
+	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
+}
+
+type ReferencedProjectParams struct {
+	File            DocumentIdentifier    `json:"file"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
