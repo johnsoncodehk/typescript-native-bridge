@@ -430,7 +430,7 @@ index fc7cd71962..dd9f74dda6 100644
  					continue outer
  				}
 diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
-index b038caf99a..cc6502bcdd 100644
+index b038caf99a..bd8008282e 100644
 --- a/tsc/internal/ls/completions.go
 +++ b/tsc/internal/ls/completions.go
 @@ -29,6 +29,7 @@ import (
@@ -633,7 +633,16 @@ index b038caf99a..cc6502bcdd 100644
  	}
  	return entries
  }
-@@ -5010,7 +5051,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -4963,6 +5004,8 @@ func (l *LanguageService) specificKeywordCompletionInfo(
+ 		IsIncomplete: false,
+ 		ItemDefaults: itemDefaults,
+ 		Items:        items,
++
++		IsNewIdentifierLocation: isNewIdentifierLocation,
+ 	}
+ }
+ 
+@@ -5010,7 +5053,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  	}
  	defaultCommitCharacters := getDefaultCommitCharacters(false /*isNewIdentifierLocation*/)
  
@@ -642,7 +651,7 @@ index b038caf99a..cc6502bcdd 100644
  		ctx,
  		fullClosingTag, /*name*/
  		"",             /*insertText*/
-@@ -5032,9 +5073,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -5032,9 +5075,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  		nil,   /*additionalTextEdits*/
  		nil,   /*detail*/
  	)
@@ -652,7 +661,7 @@ index b038caf99a..cc6502bcdd 100644
  	items := []*CompletionItem{item}
  	itemDefaults := l.setItemDefaults(
  		ctx,
-@@ -5073,7 +5111,7 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5073,7 +5113,7 @@ func (l *LanguageService) createLSPCompletionItem(
  	autoImportFix *lsproto.AutoImportFix,
  	additionalTextEdits *[]*lsproto.TextEdit,
  	detail *string,
@@ -661,7 +670,7 @@ index b038caf99a..cc6502bcdd 100644
  	kind := getCompletionsSymbolKind(elementKind)
  	data := &lsproto.CompletionItemData{
  		FileName:              file.OriginalFileName().AsString(),
-@@ -5130,21 +5168,25 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5130,21 +5170,25 @@ func (l *LanguageService) createLSPCompletionItem(
  		insertTextFormat = new(lsproto.InsertTextFormatSnippet)
  	}
  
@@ -702,7 +711,7 @@ index b038caf99a..cc6502bcdd 100644
  	}
  }
  
-@@ -5214,9 +5256,7 @@ func (l *LanguageService) getLabelStatementCompletions(
+@@ -5214,9 +5258,7 @@ func (l *LanguageService) getLabelStatementCompletions(
  					nil,   /*additionalTextEdits*/
  					nil,   /*detail*/
  				)
@@ -895,10 +904,20 @@ index 0a2a8b0fd7..ff52a13e36 100644
  	predicate := c.GetTypePredicateOfSignature(candidateSignature)
  	if predicate != nil {
 diff --git a/tsc/internal/ls/string_completions.go b/tsc/internal/ls/string_completions.go
-index 5968fec081..5b6c1e4660 100644
+index 5968fec081..8950d7cde1 100644
 --- a/tsc/internal/ls/string_completions.go
 +++ b/tsc/internal/ls/string_completions.go
-@@ -194,9 +194,7 @@ func (l *LanguageService) convertStringLiteralCompletions(
+@@ -145,6 +145,9 @@ func (l *LanguageService) convertStringLiteralCompletions(
+ 			IsIncomplete: false,
+ 			ItemDefaults: itemDefaults,
+ 			Items:        items,
++
++			IsNewIdentifierLocation: completion.hasIndexSignature,
++			OptionalReplacementSpan: optionalReplacementRange,
+ 		}
+ 	case completion.fromTypes != nil:
+ 		completion := completion.fromTypes
+@@ -194,9 +197,7 @@ func (l *LanguageService) convertStringLiteralCompletions(
  				nil,   /*additionalTextEdits*/
  				nil,   /*detail*/
  			)
@@ -909,18 +928,39 @@ index 5968fec081..5b6c1e4660 100644
  		})
  		defaultCommitCharacters := getDefaultCommitCharacters(completion.isNewIdentifier)
  		itemDefaults := l.setItemDefaults(
-@@ -301,9 +299,7 @@ func (l *LanguageService) convertPathCompletions(
+@@ -211,6 +212,9 @@ func (l *LanguageService) convertStringLiteralCompletions(
+ 			IsIncomplete: false,
+ 			ItemDefaults: itemDefaults,
+ 			Items:        items,
++
++			IsNewIdentifierLocation: completion.isNewIdentifier,
++			OptionalReplacementSpan: optionalReplacementRange,
+ 		}
+ 	default:
+ 		return nil
+@@ -301,9 +305,10 @@ func (l *LanguageService) convertPathCompletions(
  			nil,   /*additionalTextEdits*/
  			&detail,
  		)
 -		return &CompletionItem{
 -			CompletionItem: lspItem,
--		}
++		if lspItem.KindModifiers != lsutil.ScriptElementKindModifierNone {
++			lspItem.KindModifiersText = pathCompletion.extension
+ 		}
 +		return lspItem
  	})
  	itemDefaults := l.setItemDefaults(
  		ctx,
-@@ -1126,7 +1122,8 @@ func (l *LanguageService) getExtensionOptions(
+@@ -317,6 +322,8 @@ func (l *LanguageService) convertPathCompletions(
+ 		IsIncomplete: false,
+ 		ItemDefaults: itemDefaults,
+ 		Items:        items,
++
++		IsNewIdentifierLocation: isNewIdentifierLocation,
+ 	}
+ }
+ 
+@@ -1126,7 +1133,8 @@ func (l *LanguageService) getExtensionOptions(
  	mode core.ResolutionMode,
  	checker *checker.Checker,
  ) *extensionOptions {
