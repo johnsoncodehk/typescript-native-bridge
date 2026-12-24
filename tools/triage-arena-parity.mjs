@@ -114,7 +114,8 @@ const req = h => { if (h == null) return undefined; const [index, , file] = h.sp
 // getEditsForRename and getRenameInfo disagree on every byte slot, so they
 // must encode independently:
 //   getEditsForRename: findInStrings u8 @28, findInComments u8 @29,
-//                      providePrefixAndSuffixTextForRename tri @30
+//                      providePrefixAndSuffixTextForRename tri @30,
+//                      quotePreference str @32
 //   getRenameInfo:     allowRenameOfImportPath tri @28,
 //                      providePrefixAndSuffixTextForRename tri @29, byte 30 = 0
 const renameBytes = (method, params) => {
@@ -190,6 +191,7 @@ function arenaCall(method, params) {
 			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true);
 			const [b28, b29, b30] = renameBytes(method, params);
 			view.setUint8(28, b28); view.setUint8(29, b29); view.setUint8(30, b30);
+			if (method === 'getEditsForRename') putStr(params.quotePreference ?? '', 32, w);
 			break;
 		}
 		case 'signatureHelp': {

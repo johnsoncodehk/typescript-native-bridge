@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Editor requests in a small TypeScript project, TNB against stock 6.0.3.
+ * Editor requests in a small TypeScript project with a Vue component, TNB
+ * against stock 6.0.3.
  *
  * One table, one driver. A row is one request at one place:
  *   at       [file, text]: the place is where `|` stands in the text, which the
@@ -18,7 +19,7 @@
  * The run fails when stock's answer lacks `expect`, when TNB's answer is not
  * stock's, and when a `ts7` text is missing in TNB's answer or in pristine's.
  *
- * Usage: node tools/triage-editor-requests.mjs [text of the rows to run]
+ * Usage: STOCK_TSSERVER_PATH=... VOLAR_ROOT=... node tools/triage-editor-requests.mjs [text of the rows to run]
  */
 import assert from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
@@ -27,6 +28,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
+import { resolveVolarRoot } from './volar-root.mjs';
 
 const tnbPath = path.join(import.meta.dirname, '../lib/tsserver.js');
 const PRISTINE = '7.1.2';
@@ -115,6 +117,42 @@ const lazy = import('./lib/util');
 type V = import('./math').Vec;
 c + c2 + button + button2 + zero + zero2 + util + pkg;
 `,
+	// ── a new name in places that keep the old one ──
+	'renamed.ts': `declare function state<T>(value: T): [T, (value: T) => void];
+export const [count, setCount] = state(0);
+setCount(count);
+export const [[deep], { inside }] = [[1], { inside: 2 }] as const;
+for (const [entry, amount] of Object.entries({ a: 1 })) entry + amount;
+function take([head, ...tail]: number[], { option, ...others }: { option: 1; more: 2 }) { return [head, tail, option, others, deep, inside]; }
+const source = { prop: 1, 7: 'seven', 'kebab-case': 2 };
+const { prop, 'kebab-case': kebab, 7: seven } = source;
+source[7] + source['kebab-case'] + source.prop + prop + kebab + seven;
+let assigned = take([1], { option: 1, more: 2 }).length;
+({ prop: assigned } = source);
+[assigned] = [assigned];
+const shorthand = { assigned };
+shorthand.assigned;
+`,
+	'renamed-use.ts': `import { count, deep as deeper } from './renamed';
+export { inside } from './renamed';
+export { count, count as counted };
+const numbered = { 9: count + deeper };
+numbered[9];
+`,
+	'renamed.cjs': `const made = 1;
+const [first] = [2];
+module.exports = { made, first };
+`,
+	'App.vue': `<script setup lang="ts">
+import { count, inside } from './renamed';
+const [shown, setShown] = [count, (value: number) => inside + value];
+const { size } = { size: shown };
+setShown(size);
+</script>
+
+<template>{{ shown }} {{ size }}</template>
+`,
+
 	// ── a name that strings and comments mention ──
 	'mentions.ts': `/// <reference path="./lib/util.ts" />
 /** The parcel, and {@link parcel}. */
@@ -293,14 +331,16 @@ for (const [name, text] of Object.entries(files)) {
 
 // The files at the top are open, one of the second project, and the second copy of a package.
 const secondCopy = 'lib/node_modules/twice/index.d.ts';
-const open = Object.keys(files).filter(f => f === secondCopy || /^(other\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs)$/.test(f));
+const open = Object.keys(files).filter(f => f === secondCopy || /^(other\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
 
 // What VS Code sends.
 const vscode = { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true };
 const rename = { ask: 'rename', prefs: vscode };
-// A module specifier has no context span in TypeScript 7's references (its LSP
-// has no field for one), so TNB's locations have none.
-const renamePath = { ...rename, without: ['contextStart', 'contextEnd'] };
+// A module specifier and the variable of a loop have no context span in
+// TypeScript 7's references (its LSP has no field for one), so TNB's locations
+// have none.
+const noContext = ['contextStart', 'contextEnd'];
+const renamePath = { ...rename, without: noContext };
 const invoked = { ask: 'signatureHelp', args: { triggerReason: { kind: 'invoked' } } };
 const typed = character => ({ ask: 'signatureHelp', args: { triggerReason: { kind: 'characterTyped', triggerCharacter: character } } });
 const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(f => path.join(dir, f)) } };
@@ -361,6 +401,38 @@ const table = [
 	{ at: ['app.tsx', "<Pan|el"], ...rename, expect: '"displayName":"Panel"', why: 'a component: both tags and the import' },
 	{ at: ['app.tsx', "<d|iv"], ...rename, expect: '"displayName":"div"', why: 'the two tags of an element' },
 	{ at: ['legacy.cjs', "{ ze|ro }"], ...rename, expect: '"displayName":"zero"', why: 'a require() binding in JavaScript' },
+
+	// ── the text before and after a new name: every kind of place, with aliases and without ──
+	...[
+		['renamed.ts', '[cou|nt, setCount]', '"displayName":"count"', 'an element of an array has no name to keep: `const [count: next]` is not JavaScript'],
+		['renamed.ts', 'setCount(cou|nt)', '"displayName":"count"', 'from a use; the import, the export and App.vue keep the name by an alias'],
+		['renamed.ts', '[[de|ep]', '"displayName":"deep"', 'an array in an array'],
+		['renamed.ts', '{ ins|ide }]', '"displayName":"inside"', 'an object in an array'],
+		['renamed.ts', '[ent|ry, amount]', '"displayName":"entry"', 'in the head of a loop', noContext],
+		['renamed.ts', 'take([he|ad', '"displayName":"head"', 'a parameter'],
+		['renamed.ts', '...ta|il]', '"displayName":"tail"', 'the rest of an array'],
+		['renamed.ts', '{ opt|ion, ...others }', '"displayName":"option"', 'an object in a parameter'],
+		['renamed.ts', '...oth|ers }', '"displayName":"others"', 'the rest of an object'],
+		['renamed.ts', 'source = { pro|p: 1', '"displayName":"prop"', 'a property: the variable that takes its name stays'],
+		['renamed.ts', "const { pro|p, 'kebab", '"displayName":"prop"', 'a variable: the property stays'],
+		['renamed.ts', 'let assig|ned', '"displayName":"assigned"', 'a variable: the shorthand property stays'],
+		['renamed.ts', 'shorthand.assig|ned', '"displayName":"assigned"', 'a shorthand property: the variable stays'],
+		['renamed.ts', "'seven', 'keb|ab-case'", `"displayName":"'kebab-case'"`, 'a name in quotes'],
+		['renamed.ts', "1, |7: 'seven'", '"displayName":"7"', 'a number: `source[7]` needs quotes around the new name'],
+		['renamed-use.ts', 'import { cou|nt', '"displayName":"count"', 'an import'],
+		['renamed-use.ts', 'as deep|er }', '"displayName":"deeper"', 'an alias that is there'],
+		['renamed-use.ts', '{ ins|ide } from', '"displayName":"inside"', 'an export from another module'],
+		['renamed-use.ts', 'export { cou|nt, count', '"displayName":"count"', 'an export'],
+		['renamed-use.ts', 'as cou|nted', '"displayName":"counted"', 'the name of an export'],
+		['renamed.cjs', 'const ma|de', '"displayName":"made"', '`module.exports = { made }` keeps the exported name'],
+		['renamed.cjs', '[fir|st]', '"displayName":"first"', 'an element of an array in JavaScript'],
+		['App.vue', '[sho|wn, setShown]', '"displayName":"shown"', 'an element of an array in a component'],
+		['App.vue', 'const { si|ze }', '"displayName":"size"', 'a variable from an object in a component'],
+		['App.vue', 'import { cou|nt', '"displayName":"count"', 'an import in a component'],
+	].flatMap(([file, text, expect, why, without]) => [true, false].map(on => ({ at: [file, text], ask: 'rename', prefs: { providePrefixAndSuffixTextForRename: on }, without, expect, why }))),
+	{ at: ['renamed.ts', 'source[|7]'], ...rename, prefs: { ...vscode, quotePreference: 'single' }, expect: `"prefixText":"'"`, why: 'the quotes that the editor asks for' },
+	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'double' }, expect: '"prefixText":"\\""', why: 'the quotes that the editor asks for' },
+	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'auto' }, expect: `"prefixText":"'"`, why: 'the quotes of the imports in the file' },
 
 	// ── a new name in strings and comments, where the editor asks for them ──
 	...[
@@ -529,7 +601,7 @@ const requests = rows.map(row => {
 async function answers(tsserverPath, env) {
 	const lib = path.dirname(fs.realpathSync(tsserverPath));
 	const preferences = Object.fromEntries(rows.flatMap(row => Object.keys(row.prefs ?? {})).map(key => [key, null]));
-	return withTsserver({ tsserverPath, args: ['--disableAutomaticTypingAcquisition'], env }, async ({ send }) => {
+	return withTsserver({ tsserverPath, args: ['--disableAutomaticTypingAcquisition', '--globalPlugins', '@vue/typescript-plugin', '--pluginProbeLocations', path.join(resolveVolarRoot(), 'packages/language-server')], env }, async ({ send }) => {
 		const opened = await send('updateOpen', { openFiles: open.map(f => ({ file: path.join(dir, f), fileContent: files[f], projectRootPath: dir })) });
 		assert(opened.success, opened.message);
 		const out = [];
