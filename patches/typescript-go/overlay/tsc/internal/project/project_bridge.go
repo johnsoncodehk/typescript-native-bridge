@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 	"weak"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
@@ -20,7 +21,9 @@ import (
 // LookupLocations is what the build of a project's program probed without the
 // program holding it — failed module and type-reference lookups, package.json
 // reads — and the directories the build found missing, both sorted, with Key
-// naming them (counts and FNV-64a of the lists). They are what
+// naming them (counts and FNV-64a of the lists). A file is Missing where a
+// lookup did not find it, whatever the disk has by now, Read where one read it
+// and Found where it only was there; Since is when the lookups began. They are what
 // markFilesChanged keys on: a changed or deleted path dirties the project
 // when SeenFile holds it, a created one also when a missing directory is its
 // ancestor. A bridge host that has no LSP file watching (createWatchProgram,
@@ -29,7 +32,10 @@ import (
 // host's watchers are named from it, as stock's are from a failed lookup.
 type LookupLocations struct {
 	Key                string
-	Files              []string
+	Since              time.Time
+	Read               []string
+	Found              []string
+	Missing            []string
 	MissingDirectories []string
 }
 
@@ -43,8 +49,8 @@ type lookupSets struct {
 }
 
 type lookupLocationsEntry struct {
-	seenSize, missingSize int
-	locations             *LookupLocations
+	sizes     [4]int
+	locations *LookupLocations
 }
 
 // lookupLocationsCache holds the answer per pair of sets, so the host's ask
@@ -60,20 +66,28 @@ var lookupLocationsCache sync.Map // lookupSets -> *lookupLocationsEntry
 // LookupLocations returns the project's lookup locations; see the type.
 func (p *Project) LookupLocations() *LookupLocations {
 	if p.host == nil || p.host.sourceFS.seenFiles == nil {
-		return newLookupLocations(nil, nil)
+		return newLookupLocations(time.Time{}, nil, nil, nil, nil)
 	}
-	seen, missing := p.host.sourceFS.seenFiles, p.host.sourceFS.missingDirectories
+	seen, missing, lookups := p.host.sourceFS.seenFiles, p.host.sourceFS.missingDirectories, p.host.sourceFS.lookups
 	sets := lookupSets{weak.Make(seen), weak.Make(missing)}
-	seenSize, missingSize := seen.Size(), missing.Size()
+	sizes := [4]int{seen.Size(), lookups.readFiles.Size(), lookups.missingFiles.Size(), missing.Size()}
 	if e, ok := lookupLocationsCache.Load(sets); ok {
-		if e := e.(*lookupLocationsEntry); e.seenSize == seenSize && e.missingSize == missingSize {
+		if e := e.(*lookupLocationsEntry); e.sizes == sizes {
 			return e.locations
 		}
 	}
-	var files, missingDirectories []string
+	var read, found, missingFiles, missingDirectories []string
 	seen.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
-		if p.Program == nil || p.Program.GetSourceFileByPath(path) == nil {
-			files = append(files, fileName.AsString())
+		if p.Program != nil && p.Program.GetSourceFileByPath(path) != nil {
+			return true
+		}
+		switch name := fileName.AsString(); {
+		case lookups.missingFiles.Has(path):
+			missingFiles = append(missingFiles, name)
+		case lookups.readFiles.Has(path):
+			read = append(read, name)
+		default:
+			found = append(found, name)
 		}
 		return true
 	})
@@ -81,29 +95,32 @@ func (p *Project) LookupLocations() *LookupLocations {
 		missingDirectories = append(missingDirectories, p.host.sourceFS.missingSpelling(path))
 		return true
 	})
-	slices.Sort(files)
+	slices.Sort(read)
+	slices.Sort(found)
+	slices.Sort(missingFiles)
 	slices.Sort(missingDirectories)
-	locations := newLookupLocations(files, missingDirectories)
-	if _, loaded := lookupLocationsCache.Swap(sets, &lookupLocationsEntry{seenSize, missingSize, locations}); !loaded {
+	locations := newLookupLocations(lookups.since, read, found, missingFiles, missingDirectories)
+	if _, loaded := lookupLocationsCache.Swap(sets, &lookupLocationsEntry{sizes, locations}); !loaded {
 		runtime.AddCleanup(seen, func(sets lookupSets) { lookupLocationsCache.Delete(sets) }, sets)
 	}
 	return locations
 }
 
-func newLookupLocations(files, missingDirectories []string) *LookupLocations {
+func newLookupLocations(since time.Time, read, found, missing, missingDirectories []string) *LookupLocations {
 	h := fnv.New64a()
-	for _, f := range files {
-		h.Write([]byte(f))
-		h.Write([]byte{0})
-	}
-	h.Write([]byte{1})
-	for _, d := range missingDirectories {
-		h.Write([]byte(d))
-		h.Write([]byte{0})
+	for _, names := range [][]string{read, found, missing, missingDirectories} {
+		for _, name := range names {
+			h.Write([]byte(name))
+			h.Write([]byte{0})
+		}
+		h.Write([]byte{1})
 	}
 	return &LookupLocations{
-		Key:                fmt.Sprintf("%d:%d:%x", len(files), len(missingDirectories), h.Sum64()),
-		Files:              files,
+		Key:                fmt.Sprintf("%d:%d:%d:%d:%x", len(read), len(found), len(missing), len(missingDirectories), h.Sum64()),
+		Since:              since,
+		Read:               read,
+		Found:              found,
+		Missing:            missing,
 		MissingDirectories: missingDirectories,
 	}
 }

@@ -55,7 +55,7 @@ index ab3630c486..1c1d189469
                          transformAsyncSource(source, fileName, /*attachGenerators*/ true),
                      ].join("\n")
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..24ac63f765 100644
+index ace52ce7ef..066125991c 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -420,15 +420,15 @@ index ace52ce7ef..24ac63f765 100644
 +        return data ?? [];
 +    }
 +
-+    /** Paths the program build probed without the program holding them, and the directories it found missing; undefined while they still hash to `known`, an earlier answer's key. */
-+    async getLookupLocations(known?: string): Promise<{ key: string; files: readonly string[]; missingDirectories: readonly string[]; } | undefined> {
++    /** What the program build looked up without the program holding it: files it read, files that only were there and files that were not, and the directories it found missing. `since`: when the lookups began. Undefined while they still hash to `known`, an earlier answer's key. */
++    async getLookupLocations(known?: string): Promise<{ key: string; since: number; read: readonly string[]; found: readonly string[]; missing: readonly string[]; missingDirectories: readonly string[]; } | undefined> {
 +        const data = await this.client.apiRequest("getLookupLocations", {
 +            snapshot: this.snapshotId,
 +            project: this.project.handle,
 +            known,
 +        });
 +        if (data.key === known) return undefined;
-+        return { key: data.key, files: data.files ?? [], missingDirectories: data.missingDirectories ?? [] };
++        return { key: data.key, since: data.since, read: data.read ?? [], found: data.found ?? [], missing: data.missing ?? [], missingDirectories: data.missingDirectories ?? [] };
 +    }
 +
 +    /** Stock-shaped include reasons for every program file (tsc --explainFiles). */

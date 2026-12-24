@@ -112,13 +112,17 @@ type GetLookupLocationsParams struct {
 }
 
 // LookupLocationsResponse is the getLookupLocations payload: the files the
-// program build probed without the program holding them, and directories it
-// found missing, each as the name it was looked up under (not folded to its
-// path), with the key they hash to. Both lists are absent when the
-// key is the caller's Known one.
+// program build probed without the program holding them, those it read, those
+// that only were there and those that were not, and directories it found
+// missing, each as the name it was looked up under (not folded to its path), with the key they hash to
+// and the time the lookups began (milliseconds of the epoch). The rest is
+// absent when the key is the caller's Known one.
 type LookupLocationsResponse struct {
 	Key                string   `json:"key"`
-	Files              []string `json:"files,omitempty"`
+	Since              int64    `json:"since,omitempty"`
+	Read               []string `json:"read,omitempty"`
+	Found              []string `json:"found,omitempty"`
+	Missing            []string `json:"missing,omitempty"`
 	MissingDirectories []string `json:"missingDirectories,omitempty"`
 }
 

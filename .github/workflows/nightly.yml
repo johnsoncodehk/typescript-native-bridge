@@ -611,6 +611,12 @@ jobs:
           echo "OVERLAY-MODULE-EXIT=$LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # What it checks is the file system's: the time of a folder, a junction.
+      - name: A second program in one process sees an installed package
+        run: |
+          Copy-Item -Recurse tools staging/tools
+          node staging/tools/triage-looked-up-paths.mjs
+
       - name: Electron-host load probe (issue #44 class)
         # VS Code runs tsserver as Code.exe (ELECTRON_RUN_AS_NODE); a
         # node.exe import only binds when the host image is literally named

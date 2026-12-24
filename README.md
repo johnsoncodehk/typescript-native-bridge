@@ -307,6 +307,10 @@ the two (not a TNB change; the check expects exactly this difference):
 | `ts7-hover-text` — the hover of an imported name says what was exported: `(alias) function add(a: number): number`, and for a default export without a name `(alias) class default`, `(alias) constructor default(): Abs`. The hover of a called variable is its signature: `const c: (x: string) => number` | The name in the importing file and a second line: `(alias) add(a: number): number` / `import add`, `(alias) new Abs(): Abs` / `import Abs`. The type's name before the signature: `const c: Callable` / `(x: string) => number` | `tsc --lsp --stdio`, `textDocument/hover` |
 | `ts7-import-fix-list` — the quick fix that adds a missing import also offers a package that another file of the project imports but `package.json` does not list, and `fs` after `node:fs` in a project that writes `node:`; `node:path` comes before `path`. It does not offer a file of a package that only the package itself imports, nor the properties of `export = { a, b }`, nor the source of another package by its path | The package that is not listed and the second form are not offered, `path` comes first, and the other three are offered | `tsc --lsp --stdio`, `textDocument/codeAction` at the error |
 
+One difference is TNB's: a second `createProgram` in the same process finds a file that was
+added since by the time of its folder, so on a file system whose folders do not have one
+(FAT, exFAT), and behind a link whose target is added later, it still reports the file missing.
+
 Anything else that looks like a difference from stock 6.0.3 but isn't listed here is
 tsgo's own behavior, not TNB's. Found an actual TNB-only divergence? File an
 issue with a minimal repro.

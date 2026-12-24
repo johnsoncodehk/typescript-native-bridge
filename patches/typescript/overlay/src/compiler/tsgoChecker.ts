@@ -1303,6 +1303,15 @@ interface DiskStampPass {
 function diskStamp(st: import("fs").Stats): string {
     return `${st.mtimeMs}:${st.size}:${st.ino}`;
 }
+/** As in Go's file system, what cannot be looked at is not there. */
+function statOnDisk(f: string): import("fs").Stats | undefined {
+    try {
+        return nodeFs().statSync(f, { throwIfNoEntry: false });
+    }
+    catch {
+        return undefined;
+    }
+}
 
 /**
  * Whether Go's program for `configFilePath` holds `text` for a file. A watch
@@ -1397,9 +1406,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     // its project's snapshot, and a typing edit usually leaves it as it was
     // (Go clones the program and keeps what the build looked up): Go answers
     // the key of the locations, and an answer under the key the watchers were
-    // computed from carries nothing and leaves them as they are — computing
-    // them costs a stat per looked-up file (~35 ms per update on 1,700
-    // lookups), sending them ~2 ms.
+    // computed from carries nothing and leaves them as they are.
     let readProject: TsgoSync.Project | undefined;
     let readKey: string | undefined;
     const isUnderMissingDirectory = (path: Path): boolean => {
@@ -1418,8 +1425,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (!created.length) return;
             for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
         }
-        // The path may be on disk now where it was not, or the other way round:
-        // the watchers follow, also when Go's answer stays the same.
+        // A package directory may be a link now where it was none, or the other
+        // way round: the watchers follow, also when Go's answer stays the same.
         readKey = undefined;
         host.onLookupChange(fileOrDirectory, path);
     };
@@ -1460,15 +1467,16 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             readKey = locations.key;
             // Go answers the names the build looked up (not its folded paths):
             // stock's rule names the watched directory from the name.
-            const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
+            const names: string[] = [...locations.read, ...locations.found, ...locations.missing, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
             const paths = names.map(n => host.toPath(n));
-            files = new Set(paths.slice(0, locations.files.length));
-            missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
+            const foundCount = locations.read.length + locations.found.length, fileCount = foundCount + locations.missing.length;
+            files = new Set(paths.slice(0, fileCount));
+            missingDirectories = new Map(names.slice(fileCount).map((name, i) => [paths[fileCount + i], name]));
             packageJsons = new Map();
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
             const symlinked = new Map<Path, boolean>();
             for (let i = 0; i < names.length; i++) {
-                if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
+                if (i < foundCount) {
                     if (ts.getBaseFileName(names[i]) === "package.json") packageJsons.set(paths[i], names[i]);
                     continue;
                 }
@@ -1514,7 +1522,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
  * file now, and may get another text although the stamp is the same.
  */
 function restampDiskFile(f: string, readMs: number, readAgain = false): "same" | "changed" | "unknown" {
-    const st = nodeFs().statSync(f, { throwIfNoEntry: false });
+    const st = statOnDisk(f);
     const prev = _diskStampByFile.get(f);
     // A stamped file gone from disk moved too: Go still serves the read it froze.
     const stamp = st ? diskStamp(st) : MISSING_DISK_STAMP;
@@ -1571,6 +1579,99 @@ function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): str
         if (state !== "same") (state === "changed" ? changed : unknown).push(f);
     }
     return [...changed, ...filesChangedOnDisk(unknown)];
+}
+
+/**
+ * What the build of a config's program looked up besides the program's files
+ * (Go's Project.LookupLocations): the package.json of a package, a file that an
+ * import could have meant, a package that is not installed. The next program
+ * that reads the disk itself hears of a change there as little as of one of a
+ * file (_diskStampByFile), so its creation looks again: at each file that was
+ * there, and at the folder of each name that was not, since a folder has to
+ * change to get one. Looking at every name instead costs about twice what the
+ * rest of the creation does (8,000 names in element-plus).
+ */
+interface ProgramLookups {
+    key: string;
+    since: number;
+    /** Those whose text the build read, and those that it only found. */
+    read: readonly string[];
+    found: readonly string[];
+    /** By folder, the names that were not there, and whether a directory was looked for. */
+    missing: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
+    /** How often a stamp had moved (DiskStamp.since) when the names were last looked for; 0 before that. */
+    lookedAt: number;
+    /** The same, when a file or name was last found changed. */
+    changedAt: number;
+}
+const _lookupsByConfig = new Map<string, ProgramLookups>();
+
+/** Look again, and signal what changed. */
+function noteChangedLookups(lookups: ProgramLookups, pass: DiskStampPass): void {
+    const state = tnbBridgeProcessState();
+    let changed = false;
+    const signal = (name: string, directory = false) => {
+        changed = true;
+        if (directory) _pendingCreatedPaths.add(name);
+        else tnbNoteExternalFileChange(name);
+    };
+    for (const f of restampDiskFiles(lookups.read, pass)) signal(f);
+    // Go has no text of these: a write is nothing to it, another file in the place is.
+    for (const f of lookups.found) {
+        if (!pass.stamped.has(f)) {
+            pass.stamped.add(f);
+            if (restampDiskFile(f, pass.goReadStartMs) === "changed") signal(f);
+        }
+    }
+    // No stamp tells how the texts were when a language service had the program built.
+    if (!lookups.lookedAt) for (const f of filesChangedOnDisk(lookups.read)) signal(f);
+    lookups.missing.forEach((names, folder) => {
+        if (!pass.stamped.has(folder)) {
+            pass.stamped.add(folder);
+            // A name that came shortly before the last look may not show in the stamp.
+            if (restampDiskFile(folder, pass.goReadStartMs) === "unknown") restampDiskFile(folder, pass.goReadStartMs, /*readAgain*/ true);
+        }
+        // The stamp may have moved for another config, which looked for its own names only.
+        if (_diskStampByFile.get(folder)!.since <= lookups.lookedAt) return;
+        names.forEach((directory, name) => {
+            if (statOnDisk(name)?.isDirectory() === directory) signal(name, directory);
+        });
+    });
+    // A text that differs under the same stamp counts too.
+    if (changed) lookups.changedAt = state.diskStampMoves = (state.diskStampMoves ?? 0) + 1;
+    lookups.lookedAt = state.diskStampMoves ?? 0;
+}
+
+/** Take over what the build of the config's present program looked up, and signal what changed since. */
+function readLookups(configFilePath: string, project: TsgoSync.Project, pass: DiskStampPass): void {
+    const last = _lookupsByConfig.get(configFilePath);
+    const answer = project.program.getLookupLocations(last?.key);
+    if (!answer) return;
+    const missing = new Map<string, Map<string, boolean>>();
+    const addMissing = (names: readonly string[], directory: boolean) => {
+        for (const n of names) {
+            const name = wireFileNameToHost(n), folder = ts.getDirectoryPath(name);
+            let inFolder = missing.get(folder);
+            if (!inFolder) missing.set(folder, inFolder = new Map());
+            inFolder.set(name, directory);
+        }
+    };
+    addMissing(answer.missing, /*directory*/ false);
+    addMissing(answer.missingDirectories, /*directory*/ true);
+    // Lookups of this creation, and those that a clone adds to ones stamped before, saw what the
+    // disk has now. Ones that a language service made may be older than any stamp.
+    const upToDate = answer.since >= pass.goReadStartMs || answer.since === last?.since;
+    const lookups: ProgramLookups = {
+        key: answer.key,
+        since: answer.since,
+        read: answer.read.map((n: string) => wireFileNameToHost(n)),
+        found: answer.found.map((n: string) => wireFileNameToHost(n)),
+        missing,
+        lookedAt: upToDate ? Infinity : 0,
+        changedAt: last?.changedAt ?? 0,
+    };
+    _lookupsByConfig.set(configFilePath, lookups);
+    noteChangedLookups(lookups, pass);
 }
 
 /**
@@ -4283,6 +4384,8 @@ export function createTsgoProgram(
         for (const f of restampDiskFiles(_namesByConfig.get(configFilePath)?.names ?? [], programCtx.diskStampPass)) {
             tnbNoteExternalFileChange(f);
         }
+        const lookups = _lookupsByConfig.get(configFilePath);
+        if (lookups) noteChangedLookups(lookups, programCtx.diskStampPass);
     }
     const extraExtensions = collectExtraFileExtensions(configFilePath, names, options, lsHost);
     programCtx.overlayHostCtx.extraFileExtensions = extraExtensions.files;
@@ -6272,13 +6375,15 @@ export function createTsgoChecker(program: any): any {
     }
     /**
      * The files of this program that Go holds another host's text for, where
-     * this program read the disk; undefined when a file of it is not what it was
-     * at the creation. Nobody looks at the disk for that: every change that Go
-     * was told of moved the file's stamp. Only a file that Go reads again now, one
-     * of the result or one that is not in the live program, is looked at.
+     * this program read the disk; undefined when a file of it, or something that
+     * its build looked up, is not what it was at the creation. Nobody looks at
+     * the disk for that: every change that Go was told of moved a stamp. Only a
+     * file that Go reads again now, one of the result or one that is not in the
+     * live program, is looked at.
      */
     function textsOfOthers(liveNames: TnbProgramNames): string[] | undefined {
         const others: string[] = [];
+        if ((_lookupsByConfig.get(configFilePath!)?.changedAt ?? 0) > own.diskStampMoves) return undefined;
         for (const f of own.names.names) {
             if (isBundledLibPath(f)) continue;
             const text = own.hostTexts.get(f), held = _syncedOverlayContentByFile.get(f);
@@ -6351,8 +6456,12 @@ export function createTsgoChecker(program: any): any {
             const { names, nameSet } = tsgoSourceFileNames(configFilePath!, project);
             const added = names.filter(f => !listed.has(f));
             listed = nameSet;
-            const moved = new Set(programCtx.diskStampPass ? restampDiskFiles(added, programCtx.diskStampPass) : []);
-            const late = planHostFiles(programCtx, added.filter(f => moved.has(f) || !programCtx.hostFiles.has(f)), { changed: moved, created: [] });
+            if (programCtx.diskStampPass) {
+                for (const f of restampDiskFiles(added, programCtx.diskStampPass)) tnbNoteExternalFileChange(f);
+                readLookups(configFilePath!, project, programCtx.diskStampPass);
+            }
+            const signals = drainExternalFileChanges();
+            const late = planHostFiles(programCtx, added.filter(f => signals.changed.has(f) || !programCtx.hostFiles.has(f)), signals);
             const learned = learnImportedExtensions(programCtx.overlayHostCtx, project.unknownExtensionFiles);
             if (!learned && !late.openFilesWithContent.length && !late.closeFiles.length && !late.fileChanges) break;
             // This push supersedes the snapshot that carried the

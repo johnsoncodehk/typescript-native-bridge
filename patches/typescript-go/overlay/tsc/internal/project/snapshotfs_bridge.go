@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/zeebo/xxh3"
@@ -53,6 +54,32 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]tim
 	return stale
 }
 
+// lookupRecord is what the lookups of a program build leave for LookupLocations
+// besides upstream's seenFiles and missingDirectories.
+type lookupRecord struct {
+	// since is when the first lookup may have begun.
+	since time.Time
+	// missingFiles are the seen files that a lookup did not find. One that a
+	// later lookup of a cloned program finds stays: the resolutions that the
+	// clone keeps were made without it.
+	missingFiles collections.SyncSet[tspath.PathKey]
+	// readFiles are the seen files that a lookup read, not only found.
+	readFiles collections.SyncSet[tspath.PathKey]
+	// missingSpellings keeps the name a missing directory was probed under.
+	missingSpellings collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]
+}
+
+func (fs *sourceFS) noteRead(path tspath.PathKey, file FileHandle) FileHandle {
+	if fs.tracking {
+		if file == nil {
+			fs.lookups.missingFiles.Add(path)
+		} else {
+			fs.lookups.readFiles.Add(path)
+		}
+	}
+	return file
+}
+
 // missingSpelling is the name a missing directory was first probed under.
 // LookupLocations answers names, not paths: the host watches them with
 // stock's directory rule, which takes the directory's name from them, and a
@@ -61,7 +88,7 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]tim
 // directory no spelled event is under). Seen files keep their names upstream
 // (sourceFS.seenFiles); missing directories are a set of paths there.
 func (fs *sourceFS) missingSpelling(path tspath.PathKey) string {
-	if name, ok := fs.missingSpellings.Load(path); ok {
+	if name, ok := fs.lookups.missingSpellings.Load(path); ok {
 		return name.AsString()
 	}
 	return string(path)

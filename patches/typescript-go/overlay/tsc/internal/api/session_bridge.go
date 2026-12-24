@@ -1887,7 +1887,7 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	if locations.Key == params.Known {
 		return &LookupLocationsResponse{Key: locations.Key}, nil
 	}
-	return &LookupLocationsResponse{Key: locations.Key, Files: locations.Files, MissingDirectories: locations.MissingDirectories}, nil
+	return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli(), Read: locations.Read, Found: locations.Found, Missing: locations.Missing, MissingDirectories: locations.MissingDirectories}, nil
 }
 
 // handleGetFileIncludeReasons returns the stock-shaped include reasons for
