@@ -18,6 +18,8 @@
  * (`data`, `sourceDisplay`) and in their details: default exports and `export =`,
  * whose `data.exportName` is not the name the entry shows, and the entries that
  * import nothing and carry no `data`. A wrong one makes stock's details path throw.
+ * A project of their own: details without `data` still throw where a package.json
+ * lists a package like this one, typed in @types (the batches of exportInfoMap.ts).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -46,6 +48,8 @@ const main = path.join(root, 'main.ts');
 const content = 'export function x(r: Reques) {}\n';
 write('main.ts', content);
 const offset = content.indexOf('Reques') + 'Reques'.length + 1;
+// The first half asks with the deprecated names of the request, and only with them.
+const deprecatedPreferences = { includeExternalModuleExports: true, includeInsertTextCompletions: true };
 const preferences = { includeCompletionsForModuleExports: true, includeCompletionsWithInsertText: true, includeCompletionsWithObjectLiteralMethodSnippets: true };
 
 // Entry name -> the text up to the cursor and after it.
@@ -61,15 +65,20 @@ const SOURCED = {
 	'run(count)': ['const o: { run(count: number): void } = { ru', ' };'],
 	'case "a": ...': ['declare const u: "a" | "b"; switch (u) { cas', ' }'],
 };
-const sourcedFile = i => path.join(root, 'sourced', `use${i}.ts`);
-write('sourced/tsconfig.json', JSON.stringify({ compilerOptions: { module: 'esnext', moduleResolution: 'bundler', target: 'es2022', strict: true, noEmit: true, types: [] } }));
-write('sourced/lib/other.ts', 'export default function otherDefault() {}\nexport class NamedClass {}\n');
-write('sourced/lib/value.ts', 'const arrowFn = () => 1;\nexport default arrowFn;\n');
-write('sourced/lib/anonymousModule.ts', 'export default () => 1;\n');
-write('sourced/lib/re.ts', 'export { default as reThing } from "./other";\n');
-write('sourced/lib/eq.d.ts', 'declare function eqThing(): void;\nexport = eqThing;\n');
-write('sourced/lib/ambient.d.ts', 'declare module "ambient" { const ambientDefault: number; export default ambientDefault; }\n');
-Object.values(SOURCED).forEach(([before, after], i) => write(`sourced/use${i}.ts`, before + after + '\n'));
+const sourcedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-sourced-entries-'));
+const sourcedFile = i => path.join(sourcedRoot, `use${i}.ts`);
+const writeSourced = (rel, text) => {
+	fs.mkdirSync(path.dirname(path.join(sourcedRoot, rel)), { recursive: true });
+	fs.writeFileSync(path.join(sourcedRoot, rel), text);
+};
+writeSourced('tsconfig.json', JSON.stringify({ compilerOptions: { module: 'esnext', moduleResolution: 'bundler', target: 'es2022', strict: true, noEmit: true, types: [] } }));
+writeSourced('lib/other.ts', 'export default function otherDefault() {}\nexport class NamedClass {}\n');
+writeSourced('lib/value.ts', 'const arrowFn = () => 1;\nexport default arrowFn;\n');
+writeSourced('lib/anonymousModule.ts', 'export default () => 1;\n');
+writeSourced('lib/re.ts', 'export { default as reThing } from "./other";\n');
+writeSourced('lib/eq.d.ts', 'declare function eqThing(): void;\nexport = eqThing;\n');
+writeSourced('lib/ambient.d.ts', 'declare module "ambient" { const ambientDefault: number; export default ambientDefault; }\n');
+Object.values(SOURCED).forEach(([before, after], i) => writeSourced(`use${i}.ts`, before + after + '\n'));
 
 const text = parts => parts?.map(p => p.text).join('');
 
@@ -78,7 +87,7 @@ async function sourcedAnswers(send) {
 	for (const [i, [name, [before, after]]] of Object.entries(SOURCED).entries()) {
 		const file = sourcedFile(i);
 		const at = { file, line: 1, offset: before.length + 1 };
-		await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file, fileContent: before + after + '\n', projectRootPath: root }] });
+		await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file, fileContent: before + after + '\n', projectRootPath: sourcedRoot }] });
 		const completion = await send('completionInfo', at);
 		const entry = completion.body?.entries.find(e => e.name === name && e.source);
 		const { exportName, fileName, moduleSpecifier, ambientModuleName } = entry?.data ?? {};
@@ -91,7 +100,7 @@ async function sourcedAnswers(send) {
 			details: details?.success
 				? details.body.map(d => [d.kind, text(d.displayParts), d.codeActions?.flatMap(a => a.changes.flatMap(c => c.textChanges.map(t => t.newText)))])
 				: `error: ${String(details?.message).split('\n')[0]}`,
-		}).replaceAll(root, ''));
+		}).replaceAll(sourcedRoot, ''));
 	}
 	return answers;
 }
@@ -104,9 +113,8 @@ async function run(tsserverPath, env) {
 		volarRoot,
 		deadlineMs: 120_000,
 	}, async ({ send }) => {
-		await send('configure', { preferences });
 		await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file: main, fileContent: content, projectRootPath: root }] });
-		const completion = await send('completionInfo', { file: main, line: 1, offset, includeExternalModuleExports: true });
+		const completion = await send('completionInfo', { file: main, line: 1, offset, ...deprecatedPreferences });
 		const candidates = (completion.body?.entries ?? []).filter(e => e.name === 'Request' && e.source === 'express');
 		const edits = [];
 		for (const entry of candidates) {
@@ -118,6 +126,7 @@ async function run(tsserverPath, env) {
 				? JSON.stringify(details.body?.[0]?.codeActions?.flatMap(a => a.changes.flatMap(c => c.textChanges.map(t => t.newText))))
 				: `error: ${String(details.message).split('\n')[0]}`);
 		}
+		await send('configure', { preferences });
 		return { edits, sourced: await sourcedAnswers(send) };
 	});
 }
@@ -143,5 +152,6 @@ try {
 }
 finally {
 	fs.rmSync(root, { recursive: true, force: true });
+	fs.rmSync(sourcedRoot, { recursive: true, force: true });
 }
 process.exit(process.exitCode);
