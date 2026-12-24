@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/checker/checker.go b/tsc/internal/checker/checker.go
-index e7f65be793..9391fbe597 100644
+index e7f65be793..2b4faf99ed 100644
 --- a/tsc/internal/checker/checker.go
 +++ b/tsc/internal/checker/checker.go
 @@ -612,6 +612,8 @@ type Checker struct {
@@ -74,7 +74,7 @@ index e7f65be793..9391fbe597 100644
  	debug.Assert(diagnostic.Category() != diagnostics.CategoryMessage, "Cannot report a Message-category diagnostic as an error.")
  	// Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
 -	if c.serializationLevel < maxSerializationLevel {
-+	if c.serializationLevel < maxSerializationLevel && !c.discarding {
++	if c.serializationLevel < maxSerializationLevel && !(c.discarding && diagnostic.File() != nil) {
  		return c.diagnostics.Add(diagnostic)
  	}
 +	c.recordDiscarded(diagnostic)

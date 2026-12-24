@@ -62,7 +62,8 @@ func (c *Checker) recordFoundGlobals(links *SourceFileLinks) func() {
 // the ones that come while the list is worked off are forgotten.
 
 // discardDeferredDiagnostics works off the forgotten ones. What they report counts
-// as discarded.
+// as discarded, except for an error without a file: a missing global type is found
+// once, and no check of a file would bring it back.
 func (c *Checker) discardDeferredDiagnostics(from int) {
 	c.discarding = true
 	for i := from; i < len(c.deferredDiagnosticCallbacks); i++ {
