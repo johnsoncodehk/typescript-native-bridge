@@ -410,6 +410,61 @@ index c17cc4ef9c..4ed0106a5d 100644
  
      return {
          options,
+diff --git a/src/compiler/executeCommandLine.ts b/src/compiler/executeCommandLine.ts
+index a43020c735..1d78eb7713 100644
+--- a/src/compiler/executeCommandLine.ts
++++ b/src/compiler/executeCommandLine.ts
+@@ -34,7 +34,6 @@ import {
+     DiagnosticMessage,
+     DiagnosticReporter,
+     Diagnostics,
+-    dumpTracingLegend,
+     EmitAndSemanticDiagnosticsBuilderProgram,
+     emitFilesAndReportErrorsAndGetExitStatus,
+     ExitStatus,
+@@ -72,14 +71,14 @@ import {
+     SolutionBuilderHostBase,
+     SourceFile,
+     startsWith,
+-    startTracing,
++    startTsgoTracing,
++    stopTsgoTracing,
+     supportedJSExtensionsFlat,
+     supportedTSExtensionsFlat,
+     sys,
+     System,
+     toPath,
+     toSorted,
+-    tracing,
+     tscBuildOption,
+     validateLocaleAndSetLanguage,
+     version,
+@@ -895,7 +894,6 @@ function performBuild(
+     const builder = createSolutionBuilder(buildHost, projects, buildOptions);
+     const exitStatus = buildOptions.clean ? builder.clean() : builder.build();
+     reportSolutionBuilderTimes(builder, solutionPerformance);
+-    dumpTracingLegend(); // Will no-op if there hasn't been any tracing
+     return sys.exit(exitStatus);
+ }
+ 
+@@ -1149,7 +1147,7 @@ function enableStatisticsAndTracing(system: System, compilerOptions: CompilerOpt
+     }
+ 
+     if (canTrace(system, compilerOptions)) {
+-        startTracing(isBuildMode ? "build" : "project", compilerOptions.generateTrace!, compilerOptions.configFilePath);
++        startTsgoTracing(isBuildMode, compilerOptions.generateTrace!, compilerOptions.configFilePath);
+     }
+ }
+ 
+@@ -1161,7 +1159,7 @@ function reportStatistics(sys: System, program: Program, solutionPerformance: So
+     const compilerOptions = program.getCompilerOptions();
+ 
+     if (canTrace(sys, compilerOptions)) {
+-        tracing?.stopTracing();
++        stopTsgoTracing();
+     }
+ 
+     let statistics: Statistic[];
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts
@@ -1897,7 +1952,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..a88b80768d 100644
+index 9885093ed6..8c1f0ca1d7 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -2094,20 +2149,19 @@ index 9885093ed6..a88b80768d 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2490,11 @@ export function createLanguageService(
+@@ -2430,7 +2490,10 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
 -        synchronizeHostData();
 +        const tsgoProgram = synchronizeTsgoProgram();
 +        if (tsgoProgram) {
-+            const providePrefixAndSuffixTextForRename = typeof preferences === "boolean" ? preferences : preferences?.providePrefixAndSuffixTextForRename;
-+            return tsgoGetEditsForRename(tsgoProgram, fileName, position, findInStrings, findInComments, providePrefixAndSuffixTextForRename || false);
++            return tsgoGetEditsForRename(tsgoProgram, fileName, position, findInStrings, findInComments, typeof preferences === "boolean" ? { providePrefixAndSuffixTextForRename: preferences } : preferences);
 +        }
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2533,8 @@ export function createLanguageService(
+@@ -2469,7 +2532,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -2117,7 +2171,7 @@ index 9885093ed6..a88b80768d 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2562,8 @@ export function createLanguageService(
+@@ -2497,7 +2561,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -2127,7 +2181,7 @@ index 9885093ed6..a88b80768d 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3321,8 @@ export function createLanguageService(
+@@ -3255,7 +3320,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {

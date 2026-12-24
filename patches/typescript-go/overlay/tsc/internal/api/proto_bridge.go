@@ -39,13 +39,14 @@ type OpenProjectParams struct {
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`
 	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
-	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each.
+	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each. Without options,
+	// they are those that an earlier request gave for the file: many projects reference the same one.
 	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
 }
 
 type ReferencedProjectParams struct {
 	File            DocumentIdentifier    `json:"file"`
-	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -114,6 +115,14 @@ type GetProgramInfoParams struct {
 // GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
 type GetFilesChangedOnDiskParams struct {
 	Files []DocumentIdentifier `json:"files"`
+}
+
+// StartTracingParams are parameters for the startTracing method: the directory,
+// a part of the files' names where several projects write to it, and the config.
+type StartTracingParams struct {
+	TraceDir       string `json:"traceDir"`
+	Name           string `json:"name,omitempty"`
+	ConfigFilePath string `json:"configFilePath,omitempty"`
 }
 
 // GetLookupLocationsParams are parameters for the getLookupLocations method.
@@ -645,6 +654,8 @@ type TnbCompletionDataResponse struct {
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
 	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
+	MethodStartTracing                                        Method = "startTracing"
+	MethodStopTracing                                         Method = "stopTracing"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
@@ -754,6 +765,8 @@ func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
 		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
+		MethodStartTracing:                                        unmarshallerFor[StartTracingParams],
+		MethodStopTracing:                                         noParams,
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
