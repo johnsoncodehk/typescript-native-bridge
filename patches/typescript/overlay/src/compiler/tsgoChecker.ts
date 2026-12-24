@@ -5124,6 +5124,11 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
     };
 }
 
+/** @internal — the imports that resolve the unresolved name at `position`, the preferred one first. */
+export function tsgoGetImportFixes(program: any, fileName: string, position: number, preferences: any, formatOptions: any): TsgoApiMethodInfo["getImportFixes"]["result"] {
+    return tsgoLsApiRequest(program, "getImportFixes", { file: fileName, position, preferences: toTsgoUserPreferences(preferences, formatOptions) });
+}
+
 function lsNavDocumentSpanToStock(s: any): any {
     return {
         // THE normalization point for every LS-nav wire payload: arena
@@ -10351,7 +10356,7 @@ export function createTsgoChecker(program: any): any {
                 if (!handle) return undefined;
                 if (typeof handle.resolve === "function") {
                     const resolved = handle.resolve(project);
-                    if (resolved) return resolved;
+                    if (resolved) return remapDeclarationToHost(resolved, getHostBoundSf);
                 }
                 return handle;
             } catch { return undefined; }

@@ -362,7 +362,7 @@ index ec92e50b18..7bb4db26cc 100644
  			buildPreferences:        bucketBuildPreferencesFromUserPreferences(b.userPreferences),
  			recursiveSearchPackages: recursiveSearchPackages.Clone(),
 diff --git a/tsc/internal/ls/autoimport/view.go b/tsc/internal/ls/autoimport/view.go
-index fc7cd71962..dd9f74dda6 100644
+index fc7cd71962..132c27ab51 100644
 --- a/tsc/internal/ls/autoimport/view.go
 +++ b/tsc/internal/ls/autoimport/view.go
 @@ -147,6 +147,7 @@ func (v *View) search(searchFn func(*RegistryBucket) []*Export) []*Export {
@@ -384,7 +384,7 @@ index fc7cd71962..dd9f74dda6 100644
 +				// program. Without this gate, a dependency's exports-subpath
 +				// modules (never in the program, never provider-covered) leak in
 +				// as candidates stock never offers.
-+				if (packageJsonDeps == nil || !packageJsonDeps.Has(e.PackageName)) && !v.inProgram(e.ModuleFileName) {
++				if (packageJsonDeps == nil || !packageJsonDeps.Has(e.PackageName)) && !v.InProgram(e) {
 +					continue
 +				}
  				results = append(results, e)
@@ -429,6 +429,26 @@ index fc7cd71962..dd9f74dda6 100644
  					})
  					continue outer
  				}
+diff --git a/tsc/internal/ls/codeactions_importfixes.go b/tsc/internal/ls/codeactions_importfixes.go
+index 490d760c73..847e39d3a7 100644
+--- a/tsc/internal/ls/codeactions_importfixes.go
++++ b/tsc/internal/ls/codeactions_importfixes.go
+@@ -57,6 +57,7 @@ type fixInfo struct {
+ 	symbolName          string
+ 	errorIdentifierText string
+ 	isJsxNamespaceFix   bool
++	export              *autoimport.Export
+ }
+ 
+ func getImportCodeActions(ctx context.Context, fixContext *CodeFixContext) ([]*CodeAction, error) {
+@@ -344,6 +345,7 @@ func getFixesInfoForNonUMDImport(fixContext *CodeFixContext, symbolToken *ast.No
+ 					symbolName:          symbolName,
+ 					errorIdentifierText: symbolToken.Text(),
+ 					isJsxNamespaceFix:   symbolName != symbolToken.Text(),
++					export:              export,
+ 				})
+ 			}
+ 		}
 diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
 index b038caf99a..bd8008282e 100644
 --- a/tsc/internal/ls/completions.go
