@@ -6599,18 +6599,6 @@ export function createTsgoProgram(
             return (sourceFilesView = view ?? collectSourceFiles(names)).files;
         },
         getTypeChecker: () => checker,
-        getCompletionEntryDataSymbols: (fileName: string | undefined, ambientModuleName: string | undefined, exportName: string) => {
-            const moduleSymbol = ambientModuleName
-                ? checker.tryFindAmbientModule(ambientModuleName)
-                : fileName
-                    ? checker.getModuleSymbolForSourceFile(thinProgram.getSourceFile(fileName))
-                    : undefined;
-            if (!moduleSymbol) return undefined;
-            const symbol = exportName === InternalSymbolName.ExportEquals
-                ? checker.resolveExternalModuleSymbol(moduleSymbol)
-                : checker.tryGetMemberInModuleExportsAndProperties(exportName, moduleSymbol);
-            return symbol ? { moduleSymbol, symbol } : undefined;
-        },
         resolveCompletionItemTsgo: (fileName: string, position: number, name: string, source: string | undefined, data: any, formatOptions: any, preferences: any) => {
             const proj = liveProject();
             const result = proj.request("resolveCompletionItem", {
