@@ -1,3 +1,59 @@
+diff --git a/packages/typescript/scripts/generateSync.ts b/packages/typescript/scripts/generateSync.ts
+old mode 100755
+new mode 100644
+index ab3630c486..1c1d189469
+--- a/packages/typescript/scripts/generateSync.ts
++++ b/packages/typescript/scripts/generateSync.ts
+@@ -320,16 +320,24 @@ function transformAsyncSource(source: string, fileName: string, attachGenerators
+ 
+     function createAsyncFunction(node: ts.MethodDeclaration, mode: TransformMode, generator: boolean): string {
+         const parameters = node.parameters.map(parameter => transformNodeText(parameter, mode, /*replaceThis*/ true)).join(", ");
+-        const body = transformNodeText(node.body!, mode, /*replaceThis*/ true);
++        const body = createCheckedBody(node, mode);
+         return `function${generator ? "*" : ""} ${getTypeParametersText(node, source, sourceFile)}(${parameters}): ${getAsyncReturnType(node, mode)} ${body}`;
+     }
+ 
+     function createAsyncNamedFunction(name: string, node: ts.MethodDeclaration, mode: TransformMode, generator: boolean): string {
+         const parameters = node.parameters.map(parameter => transformNodeText(parameter, mode, /*replaceThis*/ true)).join(", ");
+-        const body = transformNodeText(node.body!, mode, /*replaceThis*/ true);
++        const body = createCheckedBody(node, mode);
+         return `function${generator ? "*" : ""} ${name}${getTypeParametersText(node, source, sourceFile)}(${parameters}): ${getAsyncReturnType(node, mode)} ${body}`;
+     }
+ 
++    // A type crosses as a number that counts from the start in every checker, so the server cannot tell a type of another
++    // snapshot or project from its own. Every method refuses such an argument first.
++    function createCheckedBody(node: ts.MethodDeclaration, mode: TransformMode): string {
++        const checks = node.parameters.filter(parameter => parameter.type && mentionsOwnedObject(parameter.type))
++            .map(parameter => ` requireOwnObject(owner, ${parameter.name.getText(sourceFile)});`);
++        return `{${checks.join("")}${transformNodeText(node.body!, mode, /*replaceThis*/ true).slice(1)}`;
++    }
++
+     function getAsyncSignatureParameters(node: ts.SignatureDeclarationBase, mode: TransformMode): string {
+         return node.parameters.map(parameter => {
+             const rest = parameter.dotDotDotToken ? "..." : "";
+@@ -609,6 +617,13 @@ function isPromiseTypeReference(node: ts.Node | undefined): node is ts.TypeRefer
+         node.typeArguments?.length === 1;
+ }
+ 
++const ownedObjectNames = new Set(["Type", "TypeParameter", "InterfaceType", "TypeReference", "Signature", "TypePredicate", "IndexInfo"]);
++
++function mentionsOwnedObject(node: ts.Node): boolean {
++    return ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && ownedObjectNames.has(node.typeName.text)
++        || ts.forEachChild(node, mentionsOwnedObject) === true;
++}
++
+ function getUnwrappedPromiseText(node: ts.TypeNode, source: string, sourceFile: ts.SourceFile): string {
+     let current = node;
+     while (isPromiseTypeReference(current)) current = current.typeArguments![0];
+@@ -702,7 +717,7 @@ export function generateSync(force = false): void {
+                 ? (source, fileName) =>
+                     [
+                         'import type { APIRequest as ProtocolRequest, APIResponse as ProtocolResponse } from "../proto.ts";',
+-                        'import { all, apiRequest, cacheGeneratorMethod, type APIRequestGenerator } from "./generatorSupport.ts";',
++                        'import { all, apiRequest, cacheGeneratorMethod, requireOwnObject, type APIRequestGenerator } from "./generatorSupport.ts";',
+                         "",
+                         transformAsyncSource(source, fileName, /*attachGenerators*/ true),
+                     ].join("\n")
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
 index ace52ce7ef..d686a04421 100644
 --- a/packages/typescript/src/api/async/api.ts
@@ -2660,6 +2716,43 @@ index 4ddf29cbc9..88ad766b0b 100644
      /**
       * Drop local cache ownership without releasing server-side snapshots or leases.
       * Caller-held ASTs may keep detached records alive; newly cached records need not
+diff --git a/packages/typescript/src/api/sync/generatorSupport.ts b/packages/typescript/src/api/sync/generatorSupport.ts
+index d271ddf2b2..2a5cadc9b4 100644
+--- a/packages/typescript/src/api/sync/generatorSupport.ts
++++ b/packages/typescript/src/api/sync/generatorSupport.ts
+@@ -15,6 +15,32 @@ export function cacheGeneratorMethod<Sync extends (...args: any[]) => any, Gen e
+     return method;
+ }
+ 
++/** What a snapshot's objects hold: the registry that gives their handles a meaning. */
++interface Owned {
++    readonly objectRegistry?: { readonly snapshotId: number; };
++}
++
++/**
++ * Refuses a type or a signature of another snapshot or project. The generator puts a call for each parameter that takes
++ * one at the start of the method.
++ */
++export function requireOwnObject(owner: object, value: any): void {
++    const registry = (value as Owned | undefined)?.objectRegistry;
++    if (registry !== undefined) {
++        // The registry has methods of its own.
++        if (registry !== ((owner as Owned).objectRegistry ?? owner)) throw new Error(`api: client error: snapshot ${registry.snapshotId} not found`);
++    }
++    else if (Array.isArray(value)) {
++        for (const element of value) requireOwnObject(owner, element);
++    }
++    else if (value) {
++        // An index info or a type predicate. A symbol has none of these, and its reference names its owner.
++        requireOwnObject(owner, value.type);
++        requireOwnObject(owner, value.keyType);
++        requireOwnObject(owner, value.valueType);
++    }
++}
++
+ export function apiRequest<Method extends keyof APIMethodInfo>(
+     method: Method,
+     params: APIMethodInfo[Method]["params"],
 diff --git a/packages/typescript/src/ast/ast.ts b/packages/typescript/src/ast/ast.ts
 index d7d8414126..56851de910 100644
 --- a/packages/typescript/src/ast/ast.ts
