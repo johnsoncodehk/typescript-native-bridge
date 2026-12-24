@@ -11,20 +11,21 @@
  * TS has only a default export, which erases every named type and surfaces
  * TS2614 at the import site.
  *
- * A `.vue` root with plain-TS content registers `.vue` as an extra extension
- * with tsgo (what Volar does via extraFileExtensions) without needing a vue
- * toolchain; `X.d.vue.ts` vs `X.vue.d.ts` carry different `TableColumn`
- * shapes so the assertion also proves which declaration won.
+ * The host resolves `.vue` as Volar's does (a declaration first, then the file),
+ * without needing a vue toolchain: a `.vue` root with plain-TS content and that
+ * resolution make `.vue` an extension that imports reach in tsgo. `X.d.vue.ts`
+ * vs `X.vue.d.ts` carry different `TableColumn` shapes so the assertion also
+ * proves which declaration won.
  *
  * Exit 0: resolution matches stock. Exit 1: divergence (TS2614 or wrong winner).
  */
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tsc = path.join(repoRoot, 'bin', 'tsc');
+const ts = createRequire(import.meta.url)(path.join(repoRoot, 'lib', 'typescript.js'));
 const fixture = '/tmp/tnb-triage-nuxtui-exportstar';
 const pkg = path.join(fixture, 'node_modules', 'fake-nuxt-ui');
 
@@ -82,8 +83,8 @@ import type { TableColumn } from 'fake-nuxt-ui';
 export const col: TableColumn = { marker: 'from-d-vue-ts' };
 `);
 
-// Registers ".vue" as a host extra extension with tsgo (Volar's role). Plain
-// TS content keeps the raw parse clean; only the extension matters here.
+// A root file with the extension. Plain TS content keeps the raw parse clean;
+// only the extension matters here.
 write('Component.vue', `
 export default {};
 `);
@@ -101,26 +102,25 @@ write('tsconfig.json', JSON.stringify({
 	files: ['main.ts', 'Component.vue'],
 }, null, 2));
 
-let out = '';
-let code = 0;
-try {
-	out = execFileSync(process.execPath, [tsc, '-p', path.join(fixture, 'tsconfig.json')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-} catch (e) {
-	code = e.status ?? 1;
-	out = String(e.stdout ?? '') + String(e.stderr ?? '');
-}
-
-const diags = out.split('\n').filter((l) => /error TS/.test(l));
+const { fileNames, options } = ts.getParsedCommandLineOfConfigFile(path.join(fixture, 'tsconfig.json'), { allowArbitraryExtensions: true }, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+const host = ts.createCompilerHost(options);
+host.resolveModuleNames = (names, containingFile) => names.map(name => {
+	const { resolvedModule } = ts.resolveModuleName(name, containingFile, options, host);
+	const file = path.posix.resolve(path.posix.dirname(containingFile), name);
+	return resolvedModule ?? (name.endsWith('.vue') && fs.existsSync(file) ? { resolvedFileName: file, extension: '.ts' } : undefined);
+});
+const program = ts.createProgram(fileNames, options, host);
+const diags = ts.formatDiagnostics(program.getSemanticDiagnostics(), { ...host, getNewLine: () => '\n' }).split('\n').filter((l) => /error TS/.test(l));
 const ts2614 = diags.filter((l) => l.includes('TS2614'));
 
 console.log('=== WITNESS issue-26 nuxtui export* over .vue ===');
-console.log(`tsc exit=${code} diagnostics=${diags.length}`);
+console.log(`diagnostics=${diags.length}`);
 if (ts2614.length) {
 	console.log('FAIL: TS2614 — literal Table.vue (default-only SFC) won over Table.d.vue.ts:');
 	for (const l of ts2614) console.log('  ' + l.trim());
 	process.exit(1);
 }
-if (code !== 0 || diags.length) {
+if (diags.length) {
 	console.log('FAIL: unexpected diagnostics (wrong declaration winner or unrelated breakage):');
 	for (const l of diags) console.log('  ' + l.trim());
 	process.exit(1);

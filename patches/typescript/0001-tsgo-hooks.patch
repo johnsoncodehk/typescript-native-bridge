@@ -472,18 +472,19 @@ index da7c2f2889..82243fb299 100644
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..8cd82f6763 100644
+index 04ca4db0fd..12af41de80 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
-@@ -112,6 +112,7 @@ import {
+@@ -112,6 +112,8 @@ import {
      Status,
      sys,
      System,
 +    tnbGetTsgoBuildInfoVersion,
++    tnbOwnModuleResolver,
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -342,7 +343,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
+@@ -342,7 +344,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
  }
  
  export function createSolutionBuilderWithWatch<T extends BuilderProgram>(host: SolutionBuilderWithWatchHost<T>, rootNames: readonly string[], defaultOptions: BuildOptions, baseWatchOptions?: WatchOptions): SolutionBuilder<T> {
@@ -492,7 +493,7 @@ index 04ca4db0fd..8cd82f6763 100644
  }
  
  type ConfigFileCacheEntry = ParsedCommandLine | Diagnostic;
-@@ -434,6 +435,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+@@ -434,6 +436,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
      const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
      const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
      setGetSourceFileAsHashVersioned(compilerHost);
@@ -501,7 +502,15 @@ index 04ca4db0fd..8cd82f6763 100644
      compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
      compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
      compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
-@@ -1537,17 +1540,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -455,6 +459,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+                 moduleResolutionCache,
+                 createModuleResolutionLoader,
+             );
++        tnbOwnModuleResolver(compilerHost.resolveModuleNameLiterals);
+         compilerHost.getModuleResolutionCache = () => moduleResolutionCache;
+     }
+     if (!compilerHost.resolveTypeReferenceDirectiveReferences && !compilerHost.resolveTypeReferenceDirectives) {
+@@ -1537,17 +1542,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -605,7 +614,7 @@ index 07242439c3..9a9393cda4 100644
          case ScriptTarget.ES2024:
          case ScriptTarget.ES2023:
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..327d8d24e6 100644
+index 4bcedabb7e..7a09de53d1 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -624,17 +633,18 @@ index 4bcedabb7e..327d8d24e6 100644
      ProgramUpdateLevel,
      ProjectReference,
      ResolutionCache,
-@@ -82,6 +84,9 @@ import {
+@@ -82,6 +84,10 @@ import {
      StringLiteralLike,
      sys,
      System,
 +    TnbLookupWatch,
 +    tnbNoteExternalFileChange,
++    tnbOwnModuleResolver,
 +    tnbSessionHoldsText,
      toPath,
      toPath as ts_toPath,
      updateErrorForNoInputFiles,
-@@ -448,6 +453,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -448,6 +454,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      let reportFileChangeDetectedOnCreateProgram = false; // True if synchronizeProgram should report "File change detected..." when a new program is created
  
      const sourceFilesCache = new Map<string, HostFileInfo>(); // Cache that stores the source file and version info
@@ -662,7 +672,7 @@ index 4bcedabb7e..327d8d24e6 100644
      let missingFilePathsRequestedForRelease: Path[] | undefined; // These paths are held temporarily so that we can remove the entry from source file cache if the file is not tracked by missing files
      let hasChangedCompilerOptions = false; // True if the compiler options have changed between compilations
  
-@@ -516,6 +542,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -516,6 +543,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      compilerHost.getCurrentProgram = getCurrentProgram;
      compilerHost.writeLog = writeLog;
      compilerHost.getParsedCommandLine = getParsedCommandLine;
@@ -672,7 +682,16 @@ index 4bcedabb7e..327d8d24e6 100644
  
      // Cache for the module resolution
      const resolutionCache = createResolutionCache(
-@@ -562,6 +591,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -529,7 +559,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
+     compilerHost.resolveModuleNames = maybeBind(host, host.resolveModuleNames);
+     if (!compilerHost.resolveModuleNameLiterals && !compilerHost.resolveModuleNames) {
+-        compilerHost.resolveModuleNameLiterals = resolutionCache.resolveModuleNameLiterals.bind(resolutionCache);
++        compilerHost.resolveModuleNameLiterals = tnbOwnModuleResolver(resolutionCache.resolveModuleNameLiterals.bind(resolutionCache));
+     }
+     compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
+     compilerHost.resolveTypeReferenceDirectives = maybeBind(host, host.resolveTypeReferenceDirectives);
+@@ -562,6 +592,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      function close() {
          clearInvalidateResolutionsOfFailedLookupLocations();
          resolutionCache.clear();
@@ -681,7 +700,7 @@ index 4bcedabb7e..327d8d24e6 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +737,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +738,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -724,7 +743,7 @@ index 4bcedabb7e..327d8d24e6 100644
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -798,6 +865,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +866,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function nextSourceFileVersion(path: Path) {
@@ -733,7 +752,7 @@ index 4bcedabb7e..327d8d24e6 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +880,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +881,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
@@ -752,7 +771,7 @@ index 4bcedabb7e..327d8d24e6 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1134,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1135,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -766,7 +785,7 @@ index 4bcedabb7e..327d8d24e6 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1061,6 +1149,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1061,6 +1150,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
              resolutionCache.invalidateResolutionOfFile(path);
          }
          nextSourceFileVersion(path);
@@ -780,7 +799,7 @@ index 4bcedabb7e..327d8d24e6 100644
  
          // Update the program
          scheduleProgramUpdate();
-@@ -1123,6 +1218,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1123,6 +1219,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
