@@ -8650,24 +8650,31 @@ export function createTsgoChecker(program: any): any {
         }) as T;
     };
 
+    // The callable of each member, made when it is first read: a linter reads millions.
+    const calls = new Map<string | symbol, { of: unknown; call: (...args: any[]) => any; }>();
+    const callOf = (prop: string | symbol, of: unknown, make: () => (...args: any[]) => any) => {
+        let made = calls.get(prop);
+        if (!made || made.of !== of) calls.set(prop, made = { of, call: wrapCheckerCall(make()) });
+        return made.call;
+    };
+
     checkerProxyRef = new Proxy(adapter, {
         get(target: any, prop: string | symbol, receiver: any) {
             if (prop in target) {
                 const val = Reflect.get(target, prop, receiver);
-                if (typeof val === "function") return wrapCheckerCall(val.bind(target));
+                if (typeof val === "function") return callOf(prop, val, () => val.bind(target));
                 return val;
             }
             if (typeof prop !== "string") return undefined;
             ensureProject();
-            const forward = (project.checker as any)[prop];
-            if (typeof forward === "function") {
+            if (typeof (project.checker as any)[prop] === "function") {
                 // Direct forward — symbol-free by construction. Every tsgo
                 // checker method that accepts a Symbol argument is covered by
                 // an explicit adapter method above that routes through rpc();
                 // what reaches here are node/type/signature queries, which
                 // must not pay the facade's per-call argument scan (the
                 // checker hot path during whole-program lint).
-                return wrapCheckerCall(forward.bind(project.checker));
+                return callOf(prop, "forward", () => (...args) => (project.checker as any)[prop](...args));
             }
             // No member of stock's checker (the coverage table below): undefined
             // as on stock's object, so that `await checker` and feature
