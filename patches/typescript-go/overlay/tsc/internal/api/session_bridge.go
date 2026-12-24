@@ -1899,9 +1899,38 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	}
 	locations := proj.LookupLocations()
 	if locations.Key == params.Known {
-		return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli()}, nil
+		return &LookupLocationsResponse{Key: locations.Key}, nil
 	}
-	return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli(), Read: locations.Read, Found: locations.Found, Missing: locations.Missing, MissingDirectories: locations.MissingDirectories}, nil
+	return &LookupLocationsResponse{Key: locations.Key, Files: locations.Files, Listed: locations.Listed, MissingDirectories: locations.MissingDirectories}, nil
+}
+
+// handleGetLookupFolders returns where a host that is told of no change has to
+// look at the disk before the next program (Project.LookupFolders).
+func (s *Session) handleGetLookupFolders(ctx context.Context, params *GetLookupLocationsParams) (*LookupFoldersResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	proj, err := sd.getProject(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	folders := proj.LookupFolders(params.Known)
+	return &LookupFoldersResponse{Key: folders.Key, Since: folders.Since.UnixMilli(), Read: folders.Read, Folders: folders.Folders}, nil
+}
+
+// handleGetChangedLookups returns the lookups in the folders that would end
+// otherwise now (Session.ChangedLookups).
+func (s *Session) handleGetChangedLookups(ctx context.Context, params *GetChangedLookupsParams) (*ChangedLookupsResponse, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: getChangedLookups requires an LSP-connected API session", ErrClientError)
+	}
+	cwd := s.GetCurrentDirectory()
+	folders := core.Map(params.Folders, func(folder DocumentIdentifier) tspath.RootedDirectoryPath {
+		return tspath.RootedDirectoryPath(folder.ToFileName(cwd))
+	})
+	changed, created := s.projectSession.ChangedLookups(params.Project, folders)
+	return &ChangedLookupsResponse{Changed: changed, Created: created}, nil
 }
 
 // handleGetFileIncludeReasons returns the stock-shaped include reasons for
@@ -2848,6 +2877,10 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetDuplicatePackageFiles(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
 		return s.handleGetLookupLocations(ctx, parsed.(*GetLookupLocationsParams))
+	case string(MethodGetLookupFolders):
+		return s.handleGetLookupFolders(ctx, parsed.(*GetLookupLocationsParams))
+	case string(MethodGetChangedLookups):
+		return s.handleGetChangedLookups(ctx, parsed.(*GetChangedLookupsParams))
 	case string(MethodGetFileIncludeReasons):
 		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetProgramResolutionInfo):

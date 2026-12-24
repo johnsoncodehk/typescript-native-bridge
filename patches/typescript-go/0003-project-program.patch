@@ -1350,7 +1350,7 @@ index e51e9c79c8..e777eb0e08 100644
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..dd25f358d8 100644
+index 6553749c90..01afcd8297 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -183,6 +183,15 @@ func mergeCachedDirectoryEntries(directoryEntries vfs.Entries, cachedEntries dir
@@ -1436,7 +1436,7 @@ index 6553749c90..dd25f358d8 100644
  	}
  	return exists
  }
-@@ -919,7 +936,11 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
+@@ -919,12 +936,16 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  func (fs *sourceFS) FileExists(path tspath.RootedFilePath) bool {
  	pathKey := fs.caseSensitivity.PathKey(path.AsPath())
  	fs.track(path, pathKey)
@@ -1449,6 +1449,25 @@ index 6553749c90..dd25f358d8 100644
  }
  
  // GetAccessibleEntries implements vfs.FS.
+ func (fs *sourceFS) GetAccessibleEntries(path tspath.RootedDirectoryPath) vfs.Entries {
+-	return fs.source.GetAccessibleEntries(path)
++	return fs.noteListing(path, fs.source.GetAccessibleEntries(path))
+ }
+ 
+ // ReadFile implements vfs.FS.
+@@ -937,7 +958,11 @@ func (fs *sourceFS) ReadFile(path tspath.RootedFilePath) (contents string, ok bo
+ 
+ // Realpath implements vfs.FS.
+ func (fs *sourceFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
+-	return fs.source.FS().Realpath(path)
++	realpath := fs.source.FS().Realpath(path)
++	if fs.tracking {
++		fs.lookups.realpaths.Store(fs.caseSensitivity.PathKey(path), realpath)
++	}
++	return realpath
+ }
+ 
+ // Stat implements vfs.FS.
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
 index 7ca6e02444..d2f7e2df91 100644
 --- a/tsc/internal/project/snapshothost.go

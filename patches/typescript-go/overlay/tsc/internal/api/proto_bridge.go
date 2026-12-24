@@ -112,18 +112,40 @@ type GetLookupLocationsParams struct {
 }
 
 // LookupLocationsResponse is the getLookupLocations payload: the files the
-// program build probed without the program holding them, those it read, those
-// that only were there and those that were not, and directories it found
-// missing, each as the name it was looked up under (not folded to its path), with the key they hash to
-// and the time the lookups began (milliseconds of the epoch). The lists are
-// absent when the key is the caller's Known one.
+// program build probed without the program holding them, the directories it
+// listed and those it found missing, each as the name it was looked up under
+// (not folded to its path), with the key they hash to. The lists are absent
+// when the key is the caller's Known one.
 type LookupLocationsResponse struct {
 	Key                string   `json:"key"`
-	Since              int64    `json:"since"`
-	Read               []string `json:"read,omitempty"`
-	Found              []string `json:"found,omitempty"`
-	Missing            []string `json:"missing,omitempty"`
+	Files              []string `json:"files,omitempty"`
+	Listed             []string `json:"listed,omitempty"`
 	MissingDirectories []string `json:"missingDirectories,omitempty"`
+}
+
+// LookupFoldersResponse is the getLookupFolders payload
+// (project.LookupFolders). Its params are GetLookupLocationsParams, and the
+// lists are absent when the key is the caller's Known one.
+type LookupFoldersResponse struct {
+	Key string `json:"key"`
+	// Since is in milliseconds of the epoch.
+	Since   int64    `json:"since"`
+	Read    []string `json:"read,omitempty"`
+	Folders []string `json:"folders,omitempty"`
+}
+
+// GetChangedLookupsParams are parameters for the getChangedLookups method. The
+// project is the one of the session's present snapshot.
+type GetChangedLookupsParams struct {
+	Project project.ID           `json:"project"`
+	Folders []DocumentIdentifier `json:"folders"`
+}
+
+// ChangedLookupsResponse is the getChangedLookups payload
+// (project.Session.ChangedLookups).
+type ChangedLookupsResponse struct {
+	Changed []string `json:"changed,omitempty"`
+	Created []string `json:"created,omitempty"`
 }
 
 // GetSymbolsInScopeResponse is the dedup response shape for getSymbolsInScope.
@@ -632,6 +654,8 @@ const (
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
+	MethodGetLookupFolders                                    Method = "getLookupFolders"
+	MethodGetChangedLookups                                   Method = "getChangedLookups"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
 	MethodGetUnresolvedImports                                Method = "getUnresolvedImports"
@@ -740,6 +764,8 @@ func init() {
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
+		MethodGetLookupFolders:                                    unmarshallerFor[GetLookupLocationsParams],
+		MethodGetChangedLookups:                                   unmarshallerFor[GetChangedLookupsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetUnresolvedImports:                                unmarshallerFor[GetProgramInfoParams],

@@ -4,8 +4,9 @@
  * package that is not installed yet, a file that an import would prefer. A
  * tool that calls `ts.createProgram` again and again in one process (a bundler
  * plugin in watch mode, a generator of types) tells nobody when one of those
- * changes. Stock looks at the disk again for every program; TNB asks tsgo what
- * the last build looked up (getLookupLocations) and looks at that again.
+ * changes. Stock looks at the disk again for every program; TNB looks at the
+ * folders of what tsgo looked up in the last build (getLookupFolders), and tsgo
+ * looks up the names in a folder that changed again.
  *
  * Each case creates a program, changes something that no file of the program
  * shows, and creates a second one. Both programs must have the diagnostics and
@@ -13,9 +14,8 @@
  * its program. In `the first program again` the first program has to give its
  * own answer or to say that it is out of date.
  *
- * TNB looks at the folder of a missing name, not at the name (8,000 names in
- * element-plus, 550 folders), and asks the same question of its time as of a
- * file's: `in the same tick` gives the folder the time that it had before.
+ * `in the same tick` gives the folder the time that it had before: TNB trusts the
+ * time of a folder only where it trusts a file's.
  *
  * Usage: node tools/triage-looked-up-paths.mjs [text in the name of a case]
  *   STOCK_TSSERVER_PATH: tsserver.js of a stock 6.0.3 (default: npm pack)

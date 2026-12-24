@@ -1373,7 +1373,8 @@ export interface TnbLookupWatch {
  * come and go, not of a rewritten one.
  *
  * Lookups that failed — a looked-up path not on disk, a directory the build
- * found missing — get directory watchers. Stock's
+ * found missing — get directory watchers, and so does a directory whose names
+ * the build took (a type root of `"types": ["*"]`). Stock's
  * resolution cache watches each resolution's failed lookups; resolution runs
  * in Go, so a thin program gives its host none, and a missing import created
  * later, or a package installed during watch, never reached Go (TS2307
@@ -1402,11 +1403,14 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let packageJsons = new Map<Path, string>();
     let files = new Set<Path>();
     let missingDirectories = new Map<Path, string>();
+    let listedDirectories = new Map<Path, string>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
     // (Go clones the program and keeps what the build looked up): Go answers
     // the key of the locations, and an answer under the key the watchers were
-    // computed from carries nothing and leaves them as they are.
+    // computed from carries nothing and leaves them as they are — computing
+    // them costs a stat per looked-up file (~35 ms per update on 1,700
+    // lookups), sending them ~2 ms.
     let readProject: TsgoSync.Project | undefined;
     let readKey: string | undefined;
     const isUnderMissingDirectory = (path: Path): boolean => {
@@ -1417,16 +1421,18 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
+        const listed = listedDirectories.get(ts.getDirectoryPath(path));
+        if (listed) tnbNoteExternalFileChange(listed);
         if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
         else {
             // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
             const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(path + ts.directorySeparator) && nodeFs().existsSync(name));
-            if (!created.length) return;
+            if (!created.length && !listed) return;
             for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
         }
-        // A package directory may be a link now where it was none, or the other
-        // way round: the watchers follow, also when Go's answer stays the same.
+        // The path may be on disk now where it was not, or the other way round:
+        // the watchers follow, also when Go's answer stays the same.
         readKey = undefined;
         host.onLookupChange(fileOrDirectory, path);
     };
@@ -1467,16 +1473,17 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             readKey = locations.key;
             // Go answers the names the build looked up (not its folded paths):
             // stock's rule names the watched directory from the name.
-            const names: string[] = [...locations.read, ...locations.found, ...locations.missing, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
+            const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
             const paths = names.map(n => host.toPath(n));
-            const foundCount = locations.read.length + locations.found.length, fileCount = foundCount + locations.missing.length;
-            files = new Set(paths.slice(0, fileCount));
-            missingDirectories = new Map(names.slice(fileCount).map((name, i) => [paths[fileCount + i], name]));
+            files = new Set(paths.slice(0, locations.files.length));
+            missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
+            listedDirectories = new Map(locations.listed.map((n: string) => wireFileNameToHost(n)).map((name: string) => [host.toPath(name), name]));
+            listedDirectories.forEach((dir, dirPath) => wanted.set(dirPath, { dir, nonRecursive: true }));
             const symlinked = new Map<Path, boolean>();
             for (let i = 0; i < names.length; i++) {
-                if (i < foundCount) {
+                if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
                     if (ts.getBaseFileName(names[i]) === "package.json") packageJsons.set(paths[i], names[i]);
                     continue;
                 }
@@ -1582,82 +1589,52 @@ function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): str
 }
 
 /**
- * What the build of a config's program looked up besides the program's files
- * (Go's Project.LookupLocations): the package.json of a package, a file that an
- * import could have meant, a package that is not installed. The next program
- * that reads the disk itself hears of a change there as little as of one of a
- * file (_diskStampByFile), so its creation looks again: at each file that was
- * there, and at the folder of each name that was not, since a folder has to
- * change to get one. Looking at every name instead costs about twice what the
- * rest of the creation does (8,000 names in element-plus).
+ * Where the disk has to be looked at again to know whether the lookups of a
+ * config's program would end as they did (Go's Project.LookupFolders): the
+ * package.json files that its build read, and the folders of what else it looked
+ * up. The next program that reads the disk itself hears of a change there as
+ * little as of one of a file (_diskStampByFile), so its creation looks.
  */
 interface ProgramLookups {
     key: string;
     since: number;
-    /** Those whose text the build read, and those that it only found. */
     read: readonly string[];
-    found: readonly string[];
-    /** By folder, the names that were not there, and whether a directory was looked for. */
-    missing: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
-    /** How often a stamp had moved (DiskStamp.since) when the names were last looked for; 0 before that. */
+    folders: readonly string[];
+    /** How often a stamp had moved (DiskStamp.since) at the last look; 0 before that. */
     lookedAt: number;
-    /** The same, when a file or name was last found changed. */
+    /** The same, when a lookup was last found changed. */
     changedAt: number;
 }
 const _lookupsByConfig = new Map<string, ProgramLookups>();
 
-/** Look again, and signal what changed. */
-function noteChangedLookups(lookups: ProgramLookups, pass: DiskStampPass): void {
-    const state = tnbBridgeProcessState();
-    let changed = false;
-    const signal = (name: string, directory = false) => {
-        changed = true;
-        if (directory) _pendingCreatedPaths.add(name);
-        else tnbNoteExternalFileChange(name);
-    };
-    for (const f of restampDiskFiles(lookups.read, pass)) signal(f);
-    // Go has no text of these: a write is nothing to it, another file in the place is.
-    for (const f of lookups.found) {
-        if (!pass.stamped.has(f)) {
-            pass.stamped.add(f);
-            if (restampDiskFile(f, pass.goReadStartMs) === "changed") signal(f);
-        }
-    }
+/** Look at the disk, and signal the lookups that would end otherwise now. */
+function noteChangedLookups(lookups: ProgramLookups, project: TsgoSync.Project | undefined, pass: DiskStampPass): void {
+    const changed = restampDiskFiles(lookups.read, pass);
     // No stamp tells how the texts were when a language service had the program built.
-    if (!lookups.lookedAt) for (const f of filesChangedOnDisk(lookups.read)) signal(f);
-    lookups.missing.forEach((names, folder) => {
+    if (!lookups.lookedAt) changed.push(...filesChangedOnDisk(lookups.read));
+    const folders = lookups.folders.filter(folder => {
         if (!pass.stamped.has(folder)) {
             pass.stamped.add(folder);
             // A name that came shortly before the last look may not show in the stamp.
             if (restampDiskFile(folder, pass.goReadStartMs) === "unknown") restampDiskFile(folder, pass.goReadStartMs, /*readAgain*/ true);
         }
-        // The stamp may have moved for another config, which looked for its own names only.
-        if (_diskStampByFile.get(folder)!.since <= lookups.lookedAt) return;
-        names.forEach((directory, name) => {
-            if (statOnDisk(name)?.isDirectory() === directory) signal(name, directory);
-        });
+        // The stamp may have moved for another config, which looked up its own names only.
+        return _diskStampByFile.get(folder)!.since > lookups.lookedAt;
     });
-    // A text that differs under the same stamp counts too.
-    if (changed) lookups.changedAt = state.diskStampMoves = (state.diskStampMoves ?? 0) + 1;
+    const inFolders = project && folders.length ? _api.getChangedLookups(project.id, folders) : undefined;
+    for (const f of [...changed, ...inFolders?.changed.map(n => wireFileNameToHost(n)) ?? []]) tnbNoteExternalFileChange(f);
+    for (const f of inFolders?.created ?? []) _pendingCreatedPaths.add(wireFileNameToHost(f));
+    const state = tnbBridgeProcessState();
+    // A text can differ under the same stamp.
+    if (changed.length || inFolders?.changed.length || inFolders?.created.length) lookups.changedAt = state.diskStampMoves = (state.diskStampMoves ?? 0) + 1;
     lookups.lookedAt = state.diskStampMoves ?? 0;
 }
 
-/** Take over what the build of the config's present program looked up, and signal what changed since. */
+/** Take over where the build of the config's present program looked, and signal what changed since. */
 function readLookups(configFilePath: string, project: TsgoSync.Project, pass: DiskStampPass): void {
     const last = _lookupsByConfig.get(configFilePath);
-    const answer = project.program.getLookupLocations(last?.key);
+    const answer = project.program.getLookupFolders(last?.key);
     if (!answer) return;
-    const missing = new Map<string, Map<string, boolean>>();
-    const addMissing = (names: readonly string[], directory: boolean) => {
-        for (const n of names) {
-            const name = wireFileNameToHost(n), folder = ts.getDirectoryPath(name);
-            let inFolder = missing.get(folder);
-            if (!inFolder) missing.set(folder, inFolder = new Map());
-            inFolder.set(name, directory);
-        }
-    };
-    addMissing(answer.missing, /*directory*/ false);
-    addMissing(answer.missingDirectories, /*directory*/ true);
     // Lookups of this creation, and those that a clone adds to ones stamped before, saw what the
     // disk has now. Ones that a language service made may be older than any stamp.
     const upToDate = answer.since >= pass.goReadStartMs || answer.since === last?.since;
@@ -1665,13 +1642,12 @@ function readLookups(configFilePath: string, project: TsgoSync.Project, pass: Di
         key: answer.key,
         since: answer.since,
         read: answer.read.map((n: string) => wireFileNameToHost(n)),
-        found: answer.found.map((n: string) => wireFileNameToHost(n)),
-        missing,
+        folders: answer.folders.map((n: string) => wireFileNameToHost(n)),
         lookedAt: upToDate ? Infinity : 0,
         changedAt: last?.changedAt ?? 0,
     };
     _lookupsByConfig.set(configFilePath, lookups);
-    noteChangedLookups(lookups, pass);
+    noteChangedLookups(lookups, project, pass);
 }
 
 /**
@@ -4385,7 +4361,7 @@ export function createTsgoProgram(
             tnbNoteExternalFileChange(f);
         }
         const lookups = _lookupsByConfig.get(configFilePath);
-        if (lookups) noteChangedLookups(lookups, programCtx.diskStampPass);
+        if (lookups) noteChangedLookups(lookups, _projectCache.get(configFilePath), programCtx.diskStampPass);
     }
     const extraExtensions = collectExtraFileExtensions(configFilePath, names, options, lsHost);
     programCtx.overlayHostCtx.extraFileExtensions = extraExtensions.files;

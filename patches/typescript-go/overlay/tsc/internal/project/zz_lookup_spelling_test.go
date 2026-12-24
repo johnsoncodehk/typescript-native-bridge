@@ -36,9 +36,9 @@ func TestLookupLocationsKeepSpelling(t *testing.T) {
 	project := session.Snapshot().ProjectCollection.ConfiguredProject(tspath.PathKey("/home/projects/ts/app/tsconfig.json"))
 	assert.Assert(t, project != nil)
 	locations := project.LookupLocations()
-	assert.Assert(t, slices.Contains(locations.Missing, "/home/projects/TS/Lib/o.ts"), "missing: %v", locations.Missing)
+	assert.Assert(t, slices.Contains(locations.Files, "/home/projects/TS/Lib/o.ts"), "files: %v", locations.Files)
 	assert.Assert(t, slices.Contains(locations.MissingDirectories, "/home/projects/TS/App/node_modules"), "missing directories: %v", locations.MissingDirectories)
-	for _, name := range slices.Concat(locations.Read, locations.Found, locations.Missing, locations.MissingDirectories) {
+	for _, name := range slices.Concat(locations.Files, locations.MissingDirectories) {
 		assert.Assert(t, !strings.HasPrefix(name, "/home/projects/ts/"), "folded: %s", name)
 	}
 }
