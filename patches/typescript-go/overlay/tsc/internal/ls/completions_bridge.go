@@ -18,13 +18,16 @@ type AutoImportModule struct {
 	// coverage judge the candidate by: the module file, or the file that
 	// declares the ambient module.
 	DeclaringPath tspath.PathKey
+	// ExportName is the export's own name in the module, "default" or "export="
+	// where the entry shows a local one (CompletionEntryData.exportName).
+	ExportName string
 }
 
 func (l *LanguageService) autoImportModule(e *autoimport.Export) AutoImportModule {
 	if fileName := l.stockModuleFileName(e); fileName != "" {
-		return AutoImportModule{FileName: fileName, DeclaringPath: l.CaseSensitivity().PathKey(fileName.AsPath())}
+		return AutoImportModule{FileName: fileName, DeclaringPath: l.CaseSensitivity().PathKey(fileName.AsPath()), ExportName: e.ExportName}
 	}
-	return AutoImportModule{AmbientName: e.AmbientModuleName(), DeclaringPath: e.Path}
+	return AutoImportModule{AmbientName: e.AmbientModuleName(), DeclaringPath: e.Path, ExportName: e.ExportName}
 }
 
 // stockModuleFileName is the module file stock's export map keys an

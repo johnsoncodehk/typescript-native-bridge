@@ -355,45 +355,7 @@ func (h *requestPrefsHost) GetPreferences(string) lsutil.UserPreferences {
 	return h.prefs
 }
 
-func mergeCompletionsPreferences(base lsutil.UserPreferences, p *CompletionsPreferences) lsutil.UserPreferences {
-	if p != nil {
-		set := func(dst *core.Tristate, v *bool) {
-			if v != nil {
-				if *v {
-					*dst = core.TSTrue
-				} else {
-					*dst = core.TSFalse
-				}
-			}
-		}
-		set(&base.IncludeCompletionsForModuleExports, p.IncludeCompletionsForModuleExports)
-		set(&base.IncludeCompletionsForImportStatements, p.IncludeCompletionsForImportStatements)
-		set(&base.IncludeAutomaticOptionalChainCompletions, p.IncludeAutomaticOptionalChainCompletions)
-		set(&base.IncludeCompletionsWithClassMemberSnippets, p.IncludeCompletionsWithClassMemberSnippets)
-		set(&base.IncludeCompletionsWithObjectLiteralMethodSnippets, p.IncludeCompletionsWithObjectLiteralMethodSnippets)
-	}
-	return base
-}
-
 func ptrTrue() *bool { t := true; return &t }
-
-// decodeCompletionsPreferences reads the five tri-state preference bytes
-// (0=unset, 1=true, 2=false) starting at off.
-func decodeCompletionsPreferences(r *arenaReq, off int) *CompletionsPreferences {
-	p := &CompletionsPreferences{
-		IncludeCompletionsForModuleExports:                triBool(r.u8(off)),
-		IncludeCompletionsForImportStatements:             triBool(r.u8(off + 1)),
-		IncludeAutomaticOptionalChainCompletions:          triBool(r.u8(off + 2)),
-		IncludeCompletionsWithClassMemberSnippets:         triBool(r.u8(off + 3)),
-		IncludeCompletionsWithObjectLiteralMethodSnippets: triBool(r.u8(off + 4)),
-	}
-	if p.IncludeCompletionsForModuleExports == nil && p.IncludeCompletionsForImportStatements == nil &&
-		p.IncludeAutomaticOptionalChainCompletions == nil && p.IncludeCompletionsWithClassMemberSnippets == nil &&
-		p.IncludeCompletionsWithObjectLiteralMethodSnippets == nil {
-		return nil
-	}
-	return p
-}
 
 // ── Completion candidate filter + ordering (stock parity) ─────────────────
 
@@ -880,8 +842,8 @@ func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletion
 		if item.Kind != nil {
 			entry.Kind = uint32(*item.Kind)
 		}
-		if item.LabelDetails != nil && (item.Data == nil || item.Data.Source == "") {
-			// Stock omits labelDetails on auto-import (sourced) entries — it uses
+		if item.LabelDetails != nil && (item.Data == nil || item.Data.AutoImport == nil) {
+			// Stock omits labelDetails on auto-import entries — it uses
 			// sourceDisplay instead.
 			entry.LabelDetails = &CompletionEntryLabelDetailsResponse{
 				Detail:      item.LabelDetails.Detail,
@@ -893,42 +855,36 @@ func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletion
 		}
 		if item.Data != nil {
 			entry.Source = item.Data.Source
-			if item.Data.AutoImport != nil {
-				entry.HasAction = ptrTrue()
-			}
-			// Stock attaches a data payload to every sourced (auto-import)
-			// entry; consumers key on its presence (volar) or post it back to
+			// Stock attaches a data payload to every auto-import entry; consumers
+			// key on its presence (volar) or post it back to
 			// getCompletionEntryDetails (stock resolves the module via
-			// data.fileName + data.exportName).
-			if item.Data.Source != "" {
-				moduleSpecifier := item.Data.Source
-				if item.Data.AutoImport != nil && item.Data.AutoImport.ModuleSpecifier != "" {
-					moduleSpecifier = item.Data.AutoImport.ModuleSpecifier
-				}
-				entry.SourceDisplay = []DisplayPartResponse{{Text: moduleSpecifier, Kind: "text"}}
+			// data.fileName + data.exportName). Another entry with a source
+			// (`this.` properties, method snippets, switch cases) has neither
+			// data nor a sourceDisplay.
+			if fix := item.Data.AutoImport; fix != nil {
+				entry.HasAction = ptrTrue()
+				entry.SourceDisplay = []DisplayPartResponse{{Text: fix.ModuleSpecifier, Kind: "text"}}
 				// Provider-covered packages can also be visible in the host
 				// program; host-origin candidates must resolve through the host,
 				// not the smaller package-json provider.
 				if providerDeps != nil &&
-					item.Data.AutoImport != nil &&
 					providerDeps.Has(declaringPackageName(item.AutoImportModule)) &&
 					program.GetSourceFileByPath(item.AutoImportModule.DeclaringPath) == nil {
 					entry.IsPackageJsonImport = ptrTrue()
 				}
 				entry.Data = &CompletionEntryDataResponse{
-					ExportName:        item.Data.Name,
+					ExportName:        item.AutoImportModule.ExportName,
 					FileName:          string(item.AutoImportModule.FileName),
 					AmbientModuleName: item.AutoImportModule.AmbientName,
-				}
-				if item.Data.AutoImport != nil {
-					entry.Data.ModuleSpecifier = item.Data.AutoImport.ModuleSpecifier
-					entry.Data.TnbCompletionData = &TnbCompletionDataResponse{AutoImport: item.Data.AutoImport}
+					ModuleSpecifier:   fix.ModuleSpecifier,
+					TnbCompletionData: &TnbCompletionDataResponse{AutoImport: fix},
 				}
 			}
 		}
 		if item.Preselect != nil && *item.Preselect {
 			entry.IsRecommended = ptrTrue()
 		}
+		entry.IsSnippet = item.InsertTextFormat != nil && *item.InsertTextFormat == lsproto.InsertTextFormatSnippet
 		if item.TextEdit != nil && item.TextEdit.TextEdit != nil {
 			start, length := lspRangeToSpan(sourceFile, item.TextEdit.TextEdit.Range)
 			entry.ReplacementStart = &start
