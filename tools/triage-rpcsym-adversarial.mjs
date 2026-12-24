@@ -5,17 +5,10 @@
  * after the remap that removes the spurious one, and rest-parameter
  * display must survive the bit relayout.
  *
- * v5 classification:
- *   GATE  — TNB must not throw, and must answer every site stock answers
- *           (success-semantics contract); sites where stock itself has no
- *           content are exempt.
- *   INFO  — displayString diffs vs stock are engine display behavior
- *           (pristine tsgo reference: T-SEMI trailing ';', T-ALIAS alias
- *           form without the stock import line). Informational, non-gating.
- *           Note: tsgo's alias display form no longer prints `abstract new`
- *           at the Abs sites, so the remap's abstract-bit survival is not
- *           observable through quickinfo here — the enum-remap gate
- *           (check:enums) covers the bit mapping directly.
+ * Every site answers stock's text, or, where the row says so, the text
+ * TypeScript 7 has there (`tsc --lsp`, measured on 7.1.2). It no longer prints
+ * `abstract new` for an imported class, so the abstract bit shows only at the
+ * last site; check:enums covers the bit mapping directly.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -36,10 +29,11 @@ write('abs.ts', `export default abstract class {\n\tabstract m(): void;\n}\n`);
 write('rest.ts', `export function spread(...xs: number[]): number { return xs.length; }\nspread(1, 2);\n`);
 write('main.ts', `import Abs from "./abs";\nimport { spread } from "./rest";\nnew Abs();\nspread(3);\nconst ctor: abstract new () => object = class {};\n`);
 
+// Ledger(ts7-hover-text): `ts7` is the text of the hover there.
 const SITES = [
-	{ file: 'main.ts', line: 3, offset: 5, label: 'new Abs() — REAL abstract must keep `abstract new`' },
-	{ file: 'main.ts', line: 1, offset: 8, label: 'import Abs hover' },
-	{ file: 'main.ts', line: 4, offset: 1, label: 'spread(3) rest-param signature' },
+	{ file: 'main.ts', line: 3, offset: 5, label: 'new Abs()', ts7: '(alias) constructor default(): Abs' },
+	{ file: 'main.ts', line: 1, offset: 8, label: 'import Abs hover', ts7: '(alias) abstract class default' },
+	{ file: 'main.ts', line: 4, offset: 1, label: 'spread(3) rest-param signature', ts7: '(alias) function spread(...xs: number[]): number' },
 	{ file: 'main.ts', line: 5, offset: 7, label: 'abstract construct type var' },
 ];
 
@@ -66,25 +60,16 @@ async function run(label, serverPath, env) {
 	return out;
 }
 
+const stock = await run('STOCK', stockPath, process.env);
 const tnb = await run('TNB', tnbPath, tnbHarnessEnv());
-const stock = fs.existsSync(stockPath) ? await run('STOCK', stockPath, process.env) : new Map();
 
-let diffs = 0, bad = 0;
-for (const site of SITES) {
-	const a = tnb.get(site.label) ?? '<none>';
-	const b = stock.get(site.label) ?? '<no-stock>';
-	const same = a === b;
-	if (!same) diffs++;
-	const tnbFailed = a.startsWith('<throw:') || a === '<fail>' || a === '<none>'
-		|| (a.startsWith('<unsuccessful:') && !b.startsWith('<unsuccessful:'));
-	if (tnbFailed) {
-		bad++;
-		console.log(`FAIL  ${site.label} — TNB did not answer: ${a.slice(0, 140)}`);
-		continue;
-	}
-	console.log(`${same ? 'MATCH' : 'DIFF '} ${site.label}`);
-	console.log(`   tnb  : ${a.slice(0, 140)}`);
-	if (!same) console.log(`   stock: ${b.slice(0, 140)}  (display diff = tsgo reference, informational)`);
+let bad = 0;
+for (const { label, ts7 } of SITES) {
+	const answer = tnb.get(label);
+	const stocks = stock.get(label);
+	const ok = !stocks.startsWith('<') && answer === (ts7 ?? stocks) && ts7 !== stocks;
+	if (!ok) bad++;
+	console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}\n   tnb   ${answer.slice(0, 200)}\n   stock ${stocks.slice(0, 200)}${ts7 ? `\n   TypeScript 7 ${ts7}` : ''}`);
 }
-console.log(`\nsites=${SITES.length} diffs=${diffs} (informational) bad=${bad}`);
+console.log(`\nsites=${SITES.length} bad=${bad}`);
 process.exit(bad === 0 ? 0 : 1);
