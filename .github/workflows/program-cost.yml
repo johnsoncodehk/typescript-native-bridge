@@ -7,7 +7,7 @@ jobs:
   measure:
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    strategy: { fail-fast: false, matrix: { part: [vue, build, lint, core, ep] } }
+    strategy: { fail-fast: false, matrix: { part: [again] } }
     env: { GH_TOKEN: '${{ github.token }}', LINT: /tmp/lint }
     steps:
       - uses: actions/checkout@v7
@@ -19,6 +19,7 @@ jobs:
             mkdir /tmp/${side%:*}; until gh run download ${side#*:} -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/${side%:*}; do sleep 30; done
             cp package.json /tmp/${side%:*}/
           done
+          cp -r /tmp/base /tmp/same
           mkdir /tmp/tools && cd /tmp/tools && npm init -y >/dev/null && npm i --no-audit --no-fund --legacy-peer-deps typescript@6.0.3 vue-tsc@3.4.4 @vue/typescript-plugin@3.4.4 | tail -1
           mkdir /tmp/lint && cd /tmp/lint && npm init -y >/dev/null && npm i --legacy-peer-deps eslint@10 @typescript-eslint/eslint-plugin@8 @typescript-eslint/parser@8 typescript@5.9 2>&1 | tail -2
           npm i -g pnpm@9 >/dev/null; lscpu | grep -E 'Model name|^CPU\(s\)'
@@ -28,7 +29,7 @@ jobs:
           git clone -q --depth 1 -b v3.5.13 https://github.com/vuejs/core /tmp/core && cd /tmp/core && pnpm install --ignore-scripts --no-frozen-lockfile >/dev/null
           node -e 'const fs=require("fs"),c=JSON.parse(fs.readFileSync("tsconfig.json","utf8"));delete c.compilerOptions.baseUrl;for(const k in c.compilerOptions.paths)c.compilerOptions.paths[k]=c.compilerOptions.paths[k].map(p=>"./"+p);fs.writeFileSync("tsconfig.json",JSON.stringify(c))'
       - name: element-plus
-        if: contains('vue ep', matrix.part)
+        if: contains('vue ep again', matrix.part)
         run: |
           git clone -q --depth 1 -b 2.11.8 https://github.com/element-plus/element-plus /tmp/ep && cd /tmp/ep && pnpm install --ignore-scripts --no-frozen-lockfile 2>&1 | tail -1; git stash -q || true
           node $GITHUB_WORKSPACE/.measure/configs.cjs /tmp/ep 'one project, clean options'

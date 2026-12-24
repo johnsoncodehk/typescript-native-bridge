@@ -11,6 +11,7 @@ const parts = {
 		configs('one project, clean options'); await compare('vue-tsc --noEmit, element-plus', 11, s => vueTsc(s, '-p', 'tsconfig.json', '--noEmit'));
 		configs('references, clean options'); await compare('vue-tsc -b, element-plus (projects with references)', 9, s => { execSync('git clean -fdxq -e node_modules', { cwd: '/tmp/ep' }); return vueTsc(s, '-b', 'tsconfig.json'); });
 	},
+	async again() { execSync(`node ${__dirname}/configs.cjs /tmp/ep 'one project, clean options'`); await compare('vue-tsc --noEmit, element-plus', 40, s => vueTsc(s, '-p', 'tsconfig.json', '--noEmit'), ['base', 'new', 'same']); },
 	async build() {
 		const b = (s, d) => { fs.rmSync('/tmp/ts/built', { recursive: true, force: true }); return tsc(s, '/tmp/ts', '-b', d); };
 		await compare("tsc -b, TypeScript's src (projects with references)", 11, s => b(s, 'src'));
