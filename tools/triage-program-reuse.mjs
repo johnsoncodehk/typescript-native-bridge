@@ -29,6 +29,14 @@
  * old options. The table names every method of the service, so a new one has to
  * be placed.
  *
+ * Earlier programs. tsgo holds one state per config, so a later program or
+ * service of the same config can change what an earlier program's checker and
+ * diagnostics are answered from: the texts, the options, the root files. The
+ * earlier one still has to give its own answer, and where that is gone, an
+ * error that says so; never the answer for the later one's inputs. Its own
+ * answer is required where nothing changed, and from the program a service
+ * holds, whose host has the texts.
+ *
  * Usage: node tools/triage-program-reuse.mjs [path/to/typescript.js]
  */
 import { createRequire } from 'node:module';
@@ -198,6 +206,163 @@ function checkRequests() {
     return Object.keys(requests).length;
 }
 
+/** Each case returns the programs to ask, in order: whose texts they have, and whether the answer may be the error instead. */
+const earlierPrograms = {
+    'a service after an edit': ({ service, edit }) => {
+        const ls = service(), earlier = ls.getProgram();
+        edit('later');
+        const later = ls.getProgram();
+        return [[() => earlier, 'earlier', 'or out of date'], [() => later, 'later']];
+    },
+    'createProgram with an old program after a change on disk': ({ program, rewrite }) => {
+        const earlier = program();
+        rewrite('later');
+        const later = program(earlier);
+        return [[() => earlier, 'earlier', 'or out of date'], [() => later, 'later']];
+    },
+    'createProgram without one after a change on disk': ({ program, rewrite }) => {
+        const earlier = program();
+        rewrite('later');
+        const later = program();
+        return [[() => earlier, 'earlier', 'or out of date'], [() => later, 'later']];
+    },
+    'a watch program after a change on disk': ({ watch, rewrite }) => {
+        const watching = watch(), earlier = watching.program();
+        rewrite('later');
+        watching.changed();
+        const later = watching.program();
+        return [[() => earlier, 'earlier', 'or out of date'], [() => later, 'later']];
+    },
+    'createProgram twice, nothing changed': ({ program }) => {
+        const first = program(), second = program(first), third = program();
+        return [[() => first, 'earlier'], [() => second, 'earlier'], [() => third, 'earlier']];
+    },
+    'a service and createProgram, nothing changed': ({ service, program }) => {
+        const ls = service(), held = ls.getProgram(), other = program();
+        return [[() => held, 'earlier'], [() => other, 'earlier'], [() => ls.getProgram(), 'earlier'], [() => other, 'earlier']];
+    },
+    'a service with unsaved text and createProgram': ({ service, edit, program }) => {
+        const ls = service();
+        edit('later');
+        const held = ls.getProgram(), other = program();
+        return [[() => other, 'earlier'], [() => held, 'later'], [() => other, 'earlier', 'or out of date'], [() => held, 'later'], [() => ls.getProgram(), 'later']];
+    },
+    'a service that has not been asked since an edit, and createProgram': ({ service, edit, program }) => {
+        const ls = service(), held = ls.getProgram();
+        edit('later');
+        const other = program();
+        return [[() => other, 'earlier'], [() => held, 'earlier', 'or out of date'], [() => ls.getProgram(), 'later'], [() => held, 'earlier', 'or out of date']];
+    },
+    'a service and createProgram with a text of its own host': ({ service, program }) => {
+        const held = service().getProgram(), other = program(undefined, { text: 'later' });
+        return [[() => other, 'later'], [() => held, 'earlier'], [() => other, 'later', 'or out of date'], [() => held, 'earlier']];
+    },
+    'two services with other options': ({ service }) => {
+        const strict = service().getProgram(), loose = service({ strict: false }).getProgram();
+        return [[() => loose, 'earlier'], [() => strict, 'earlier'], [() => loose, 'earlier'], [() => strict, 'earlier']];
+    },
+    'createProgram twice with other options': ({ program }) => {
+        const strict = program(), loose = program(undefined, { strict: false });
+        return [[() => strict, 'earlier', 'or out of date'], [() => loose, 'earlier']];
+    },
+    // tsgo keeps a file that was once opened as a root
+    'two services, the later one with another root': ({ service }) => {
+        const held = service().getProgram(), more = service({ extraRoot: true }).getProgram();
+        return [[() => more, 'earlier'], [() => held, 'earlier', 'or out of date'], [() => held, 'earlier', 'or out of date']];
+    },
+    'a disposed service': ({ service, edit }) => {
+        const ls = service(), earlier = ls.getProgram();
+        ls.dispose();
+        edit('later');
+        const other = service().getProgram();
+        return [[() => earlier, 'earlier', 'or out of date'], [() => other, 'later']];
+    },
+};
+
+function checkEarlierPrograms() {
+    const failures = [];
+    for (const [name, run] of Object.entries(earlierPrograms)) {
+        const root = fs.mkdtempSync(path.join(dir, 'earlier-'));
+        const a = path.join(root, 'a.ts'), b = path.join(root, 'b.ts'), configFilePath = path.join(root, 'tsconfig.json');
+        const textOf = version => (version === 'later' ? '// another first line\n' : '') + `export function f(): { ${version}: true } { return null!; }\n`;
+        fs.writeFileSync(a, textOf('earlier'));
+        fs.writeFileSync(b, "import { f } from './a';\nexport const value = f();\nexport const wrong: number = value;\nexport type Root = InExtraRoot;\n");
+        const extraRoot = path.join(root, 'extra', 'root.ts');
+        fs.mkdirSync(path.dirname(extraRoot));
+        fs.writeFileSync(extraRoot, 'type InExtraRoot = 1;\n');
+        fs.writeFileSync(configFilePath, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['*.ts'] }));
+        const { fileNames, options: configOptions } = ts.getParsedCommandLineOfConfigFile(configFilePath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+        const unsaved = new Map();
+        // Tools keep what they know of a file under its SourceFile, which a program never replaces.
+        const sourceFiles = new Map(), sourceFilesOf = program => [a, b].map(f => program.getSourceFile(f));
+        const made = program => {
+            if (!sourceFiles.has(program)) sourceFiles.set(program, sourceFilesOf(program));
+            return program;
+        };
+        const asked = run({
+            rewrite: version => fs.writeFileSync(a, textOf(version)),
+            edit: version => unsaved.set(a, { text: textOf(version), version: (unsaved.get(a)?.version ?? 0) + 1 }),
+            program: (oldProgram, { text, ...changed } = {}) => {
+                const options = { ...configOptions, ...changed }, host = ts.createCompilerHost(options), { readFile, getSourceFile } = host;
+                if (text) {
+                    host.getScriptSnapshot = f => f === a ? ts.ScriptSnapshot.fromString(textOf(text)) : undefined;
+                    host.readFile = f => f === a ? textOf(text) : readFile.call(host, f);
+                    host.getSourceFile = (f, ...rest) => f === a ? ts.createSourceFile(f, textOf(text), ...rest) : getSourceFile.call(host, f, ...rest);
+                }
+                return made(ts.createProgram({ rootNames: fileNames, options, host, oldProgram }));
+            },
+            service: ({ extraRoot: withExtraRoot, ...changed } = {}) => {
+                const service = ts.createLanguageService({
+                    ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+                    getCompilationSettings: () => ({ ...configOptions, ...changed }), getScriptFileNames: () => withExtraRoot ? [...fileNames, extraRoot] : fileNames,
+                    getScriptVersion: f => String(unsaved.get(f)?.version ?? 0),
+                    getScriptSnapshot: f => { const text = unsaved.get(f)?.text ?? ts.sys.readFile(f); return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text); },
+                    getCurrentDirectory: () => root, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
+                });
+                const { getProgram } = service;
+                service.getProgram = () => made(getProgram.call(service));
+                return service;
+            },
+            watch: () => {
+                const callbacks = new Map();
+                const sys = { ...ts.sys, watchFile: (f, callback) => (callbacks.set(path.basename(f), () => callback(f, ts.FileWatcherEventKind.Changed)), { close() {} }), watchDirectory: () => ({ close() {} }), setTimeout: undefined, clearTimeout: undefined };
+                const watching = ts.createWatchProgram(ts.createWatchCompilerHost(configFilePath, {}, sys, ts.createSemanticDiagnosticsBuilderProgram, () => {}, () => {}));
+                return { program: () => made(watching.getProgram().getProgram()), changed: () => callbacks.get('a.ts')() };
+            },
+        });
+        for (const [index, [programOf, version, orOutOfDate]] of asked.entries()) {
+            const program = programOf();
+            const file = program.getSourceFile(b);
+            const { name: value } = file.statements[1].declarationList.declarations[0];
+            const own = {
+                text: `{ ${version}: true; }`,
+                strict: program.getCompilerOptions().strict,
+                extraRoot: program.getRootFileNames().includes(extraRoot),
+            };
+            const questions = {
+                checker: () => {
+                    const checker = program.getTypeChecker();
+                    return { ...own, text: checker.typeToString(checker.getTypeAtLocation(value)), strict: !checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType()) };
+                },
+                diagnostics: () => {
+                    const diagnostics = program.getSemanticDiagnostics(file);
+                    return { ...own, text: ts.flattenDiagnosticMessageText(diagnostics.find(d => d.code === 2322)?.messageText, '\n').match(/'(.*?)' is not/)?.[1], extraRoot: !diagnostics.some(d => d.code === 2304) };
+                },
+            };
+            for (const [question, ask] of Object.entries(questions)) {
+                let answer;
+                try { answer = JSON.stringify(ask()); }
+                catch (e) { answer = orOutOfDate && / is out of date\./.test(e.message) ? undefined : `throws ${e.message}`; }
+                if (answer !== undefined && answer !== JSON.stringify(own)) failures.push(`${name}: program ${index + 1}, ${question}: ${answer} instead of ${JSON.stringify(own)}`);
+            }
+            const kept = sourceFiles.get(program);
+            for (const [i, now] of sourceFilesOf(program).entries()) if (now !== kept[i]) failures.push(`${name}: program ${index + 1} has another SourceFile object for ${path.basename(now.fileName)} than before`);
+        }
+    }
+    if (failures.length) throw new Error(`${failures.length} answers of a program that are not its own:\n  ${failures.join('\n  ')}`);
+    return Object.keys(earlierPrograms).length;
+}
+
 const host = {
     getScriptFileNames: () => [mainPath],
     getScriptVersion: () => scriptVersion,
@@ -231,7 +396,8 @@ try {
     }
 
     const asked = checkRequests();
-    console.log(`check:program-reuse ok (reuse on unchanged host; rebuild on content change; ${asked} requests answer from the host's state)`);
+    const cases = checkEarlierPrograms();
+    console.log(`check:program-reuse ok (reuse on unchanged host; rebuild on content change; ${asked} requests answer from the host's state; an earlier program gives its own answer or says that it is out of date, ${cases} cases)`);
 }
 finally {
     fs.rmSync(dir, { recursive: true, force: true });
