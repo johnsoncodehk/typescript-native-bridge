@@ -63,6 +63,7 @@ func (p *Project) LookupLocations() *LookupLocations {
 		return &LookupLocations{}
 	}
 	fs, lookups := p.host.sourceFS, p.host.sourceFS.lookups
+	lookups.settle(fs.seenFiles, p.containsFile)
 	seenSize, missingSize := fs.seenFiles.Size(), fs.missingDirectories.Size()
 	if e := lookups.locations.Load(); e != nil && e.seenSize == seenSize && e.missingSize == missingSize {
 		return e.locations
@@ -92,7 +93,7 @@ func (p *Project) LookupLocations() *LookupLocations {
 			hash += xxh3.HashStringSeed(fileName.AsString(), 2)
 			return true
 		}
-		if p.Program != nil && p.Program.GetSourceFileByPath(path) != nil {
+		if p.containsFile(path) {
 			return true
 		}
 		folder := folderOf(path, fileName.AsPath())
@@ -129,18 +130,19 @@ func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPa
 		return nil, nil
 	}
 	fs, lookups, now := p.host.sourceFS, p.host.sourceFS.lookups, s.fs.uncached()
+	lookups.settle(fs.seenFiles, p.containsFile)
 	in := collections.NewSetWithSizeHint[tspath.PathKey](len(folders))
 	for _, folder := range folders {
 		in.Add(fs.caseSensitivity.PathKey(folder.AsPath()))
 	}
 	fs.seenFiles.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
-		if names, ok := lookups.listed.Load(path); ok {
-			if in.Has(path) && !slices.Equal(names, listedNames(now.GetAccessibleEntries(tspath.RootedDirectoryPath(fileName)))) {
+		if entries, ok := lookups.listed.Load(path); ok {
+			if in.Has(path) && !slices.Equal(listedNames(entries), listedNames(now.GetAccessibleEntries(tspath.RootedDirectoryPath(fileName)))) {
 				created = append(created, fileName.AsString())
 			}
 			return true
 		}
-		if !in.Has(path.Parent()) || p.Program != nil && p.Program.GetSourceFileByPath(path) != nil {
+		if !in.Has(path.Parent()) || p.containsFile(path) {
 			return true
 		}
 		if now.FileExists(fileName) == lookups.missingFiles.Has(path) {

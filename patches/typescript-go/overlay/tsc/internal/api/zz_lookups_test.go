@@ -94,6 +94,30 @@ func TestChangedLookupsSeeTheFilesOfTheClient(t *testing.T) {
 	assert.DeepEqual(t, client.lookAgain(response), &ChangedLookupsResponse{})
 }
 
+// The snapshot does not ask the disk about a file that it was told is deleted,
+// so its file system has no answer for it.
+func TestChangedLookupsSeeADeletedFile(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts": `import { a } from "./a.js"; export const n: number = a;`,
+		"/p/a.ts":     `export const a = 1;`,
+	})
+	response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/index.ts"],` + lookupOptions + `}}]}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(response), []string{})
+
+	assert.NilError(t, client.fs.Remove("/p/a.ts"))
+	without, err := client.update(response, `{"fileNotifications":{"deleted":["/p/a.ts"]}}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(without), []string{"Cannot find module './a.js' or its corresponding type declarations."})
+	assert.DeepEqual(t, client.lookAgain(without), &ChangedLookupsResponse{})
+
+	client.write(map[string]string{"/p/a.ts": `export const a = "";`})
+	back := client.lookAgain(without)
+	assert.DeepEqual(t, back, &ChangedLookupsResponse{Changed: []string{"/p/a.ts"}})
+	assert.DeepEqual(t, client.semanticErrors(client.updateFrom(without, back)), []string{"Type 'string' is not assignable to type 'number'."})
+}
+
 // Before, only the first `@types` package that was installed was seen where
 // `types` is `["*"]`: with the second one, no directory was missing.
 func TestChangedLookupsSeeAnotherTypesPackage(t *testing.T) {

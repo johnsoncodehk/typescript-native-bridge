@@ -6,6 +6,7 @@ package project
 import (
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unique"
@@ -65,50 +66,98 @@ func (s *SnapshotFS) uncached() LayeredFileSystem {
 }
 
 // lookupRecord is what the lookups of a program build leave for LookupLocations
-// and ChangedLookups besides upstream's seenFiles and missingDirectories.
+// and ChangedLookups besides upstream's seenFiles and missingDirectories. Only a
+// watcher, or a client that makes one program after another, asks for those; a
+// build that runs once does not, so it writes down no more than what is lost
+// otherwise. The snapshot keeps the answers that the build got (settle).
 type lookupRecord struct {
 	// since is when the first lookup may have begun.
 	since time.Time
+	// listed are the names that a lookup found in a directory (a type root of
+	// `"types": ["*"]`). The directory is among the seen files, so that a change
+	// of it dirties the project.
+	listed collections.SyncMap[tspath.PathKey, vfs.Entries]
+	// missingSpellings keeps the name a missing directory was probed under,
+	// where the path does not say it.
+	missingSpellings collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]
+	// built is set when the snapshot of the build is there. Lookups after that
+	// are of a cloned program, whose resolutions were made without them.
+	built bool
+	// later are the names that only a cloned program looked up, in a snapshot of
+	// its own: their answers are written down as they come.
+	later collections.SyncSet[tspath.PathKey]
+
+	mu sync.Mutex
+	// source is the snapshot of the build, until its answers are settled.
+	source *SnapshotFS
 	// missingFiles are the seen files that a lookup did not find. One that a
 	// later lookup of a cloned program finds stays: the resolutions that the
 	// clone keeps were made without it.
 	missingFiles collections.SyncSet[tspath.PathKey]
-	// readFiles are the seen files whose text a lookup took, not only found:
-	// each package.json, but no source file.
+	// readFiles are the seen files, none of the program, whose text was taken,
+	// not only found: each package.json.
 	readFiles collections.SyncSet[tspath.PathKey]
 	// realpaths are the answers for seen files that may be reached by a link.
 	realpaths collections.SyncMap[tspath.PathKey, tspath.RootedPath]
-	// listed are the names that a lookup found in a directory (a type root of
-	// `"types": ["*"]`). The directory is among the seen files, so that a change
-	// of it dirties the project.
-	listed collections.SyncMap[tspath.PathKey, []string]
-	// missingSpellings keeps the name a missing directory was probed under.
-	missingSpellings collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]
-	locations        atomic.Pointer[lookupLocationsEntry]
+	locations atomic.Pointer[lookupLocationsEntry]
 }
 
-func (fs *sourceFS) noteMissing(path tspath.PathKey) {
-	if fs.tracking {
-		fs.lookups.missingFiles.Add(path)
+// noteBuilt is told of the snapshot of each program that has the record: the
+// first is the one of the build, the others are of its clones.
+func (r *lookupRecord) noteBuilt(snapshotFS *SnapshotFS) {
+	if !r.built {
+		r.built, r.source = true, snapshotFS
 	}
 }
 
-func (fs *sourceFS) noteRead(fileName tspath.RootedFilePath, found bool) {
-	if !fs.tracking {
+// settle takes the answers for the files that the build looked up from the
+// snapshot it was made in, and lets go of that snapshot. contains says whether
+// the program has the file: such a lookup is none of those that are asked for.
+func (r *lookupRecord) settle(seenFiles *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath], contains func(tspath.PathKey) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.source == nil {
 		return
 	}
-	path := fs.caseSensitivity.PathKey(fileName.AsPath())
-	if found {
-		fs.lookups.readFiles.Add(path)
-	} else {
+	files, answers := r.source.cacheFiles, r.source.fs.(*cachedLayeredFileSystem)
+	overlays := answers.Overlays()
+	seenFiles.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
+		if _, listed := r.listed.Load(path); listed || r.later.Has(path) || contains(path) {
+			return true
+		}
+		// The builder looks for a file among those that it has read, and then asks
+		// the file system, which keeps its answer. Where neither has one, the
+		// lookup was for the text, or for a file that is gone since, and found none.
+		if files[path] != nil || overlays[path] != nil {
+			r.readFiles.Add(path)
+		} else if exists, _ := answers.KnownFileExists(fileName); !exists {
+			r.missingFiles.Add(path)
+		}
+		if realpath, ok := answers.KnownRealpath(fileName.AsPath()); ok {
+			r.realpaths.Store(path, realpath)
+		}
+		return true
+	})
+	r.source = nil
+}
+
+// noteLater writes down the answer for a file that only a cloned program looked up.
+func (fs *sourceFS) noteLater(path tspath.PathKey, exists bool) {
+	if fs.tracking && fs.lookups.built && !exists && fs.lookups.later.Has(path) {
 		fs.lookups.missingFiles.Add(path)
+	}
+}
+
+func (fs *sourceFS) noteMissingDirectory(path tspath.PathKey, directory tspath.RootedDirectoryPath) {
+	if string(path) != directory.AsString() {
+		fs.lookups.missingSpellings.LoadOrStore(path, directory)
 	}
 }
 
 func (fs *sourceFS) noteListing(directory tspath.RootedDirectoryPath, entries vfs.Entries) vfs.Entries {
 	if fs.tracking {
 		path := fs.caseSensitivity.PathKey(directory.AsPath())
-		fs.lookups.listed.LoadOrStore(path, listedNames(entries))
+		fs.lookups.listed.LoadOrStore(path, entries)
 		fs.track(tspath.RootedFilePath(directory), path)
 	}
 	return entries

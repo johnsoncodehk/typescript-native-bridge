@@ -654,7 +654,7 @@ index 3033f1c8bd..e36825034b 100644
  	}
  
 diff --git a/tsc/internal/project/compilerhost.go b/tsc/internal/project/compilerhost.go
-index eed2faa087..f3e461df2c 100644
+index eed2faa087..da5305eb3f 100644
 --- a/tsc/internal/project/compilerhost.go
 +++ b/tsc/internal/project/compilerhost.go
 @@ -7,6 +7,7 @@ import (
@@ -683,7 +683,15 @@ index eed2faa087..f3e461df2c 100644
  
  		project: project,
  		builder: builder,
-@@ -82,11 +85,12 @@ func (c *compilerHost) FS() vfs.FS {
+@@ -57,6 +60,7 @@ func (c *compilerHost) freeze(snapshotFS *SnapshotFS, configFileRegistry *Config
+ 	}
+ 	c.sourceFS.source = snapshotFS
+ 	c.sourceFS.DisableTracking()
++	c.sourceFS.lookups.noteBuilt(snapshotFS)
+ 	c.configFileRegistry = configFileRegistry
+ 	c.builder = nil
+ 	c.project = nil
+@@ -82,11 +86,12 @@ func (c *compilerHost) FS() vfs.FS {
  // GetResolvedProjectReference implements compiler.CompilerHost.
  func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePath, path tspath.PathKey) *tsoptions.ParsedCommandLine {
  	if c.builder == nil {
@@ -698,7 +706,7 @@ index eed2faa087..f3e461df2c 100644
  	}
  }
  
-@@ -95,7 +99,21 @@ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePat
+@@ -95,7 +100,21 @@ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePat
  func (c *compilerHost) GetSourceFile(opts ast.SourceFileParseOptions) *ast.SourceFile {
  	c.ensureAlive()
  	if fh := c.sourceFS.GetFileByPath(opts.FileName, opts.PathKey); fh != nil {
@@ -1750,7 +1758,7 @@ index e51e9c79c8..90026ae303 100644
  	for _, project := range newSnapshot.ProjectCollection.Projects() {
  		if project.Program != nil {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..747c9550eb 100644
+index 6553749c90..a689d99e8e 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -15,7 +15,6 @@ import (
@@ -1926,15 +1934,23 @@ index 6553749c90..747c9550eb 100644
  	}
  	return fs
  }
-@@ -903,14 +911,20 @@ func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
+@@ -863,6 +871,9 @@ func (fs *sourceFS) track(fileName tspath.RootedFilePath, path tspath.PathKey) {
+ 	}
+ 	if _, ok := fs.seenFiles.Load(path); !ok {
+ 		fs.seenFiles.Store(path, fileName)
++		if fs.lookups.built {
++			fs.lookups.later.Add(path)
++		}
+ 	}
+ }
+ 
+@@ -903,14 +914,18 @@ func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
  
  func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
  	fs.track(fileName, path)
 -	return fs.source.GetFileByPath(fileName, path)
 +	file := fs.source.GetFileByPath(fileName, path)
-+	if file == nil {
-+		fs.noteMissing(path)
-+	}
++	fs.noteLater(path, file != nil)
 +	return file
  }
  
@@ -1945,19 +1961,17 @@ index 6553749c90..747c9550eb 100644
 -		fs.missingDirectories.Add(fs.caseSensitivity.PathKey(path.AsPath()))
 +		key := fs.caseSensitivity.PathKey(path.AsPath())
 +		fs.missingDirectories.Add(key)
-+		fs.lookups.missingSpellings.LoadOrStore(key, path)
++		fs.noteMissingDirectory(key, path)
  	}
  	return exists
  }
-@@ -919,17 +933,23 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
+@@ -919,12 +934,14 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  func (fs *sourceFS) FileExists(path tspath.RootedFilePath) bool {
  	pathKey := fs.caseSensitivity.PathKey(path.AsPath())
  	fs.track(path, pathKey)
 -	return fs.source.FileExists(path, pathKey)
 +	exists := fs.source.FileExists(path, pathKey)
-+	if !exists {
-+		fs.noteMissing(pathKey)
-+	}
++	fs.noteLater(pathKey, exists)
 +	return exists
  }
  
@@ -1968,27 +1982,6 @@ index 6553749c90..747c9550eb 100644
  }
  
  // ReadFile implements vfs.FS.
- func (fs *sourceFS) ReadFile(path tspath.RootedFilePath) (contents string, ok bool) {
--	if fh := fs.GetFile(path); fh != nil {
-+	fh := fs.GetFile(path)
-+	fs.noteRead(path, fh != nil)
-+	if fh != nil {
- 		return fh.Content(), true
- 	}
- 	return "", false
-@@ -937,7 +957,11 @@ func (fs *sourceFS) ReadFile(path tspath.RootedFilePath) (contents string, ok bo
- 
- // Realpath implements vfs.FS.
- func (fs *sourceFS) Realpath(path tspath.RootedPath) tspath.RootedPath {
--	return fs.source.FS().Realpath(path)
-+	realpath := fs.source.FS().Realpath(path)
-+	if fs.tracking {
-+		fs.lookups.realpaths.Store(fs.caseSensitivity.PathKey(path), realpath)
-+	}
-+	return realpath
- }
- 
- // Stat implements vfs.FS.
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
 index 7ca6e02444..3861baa2ae 100644
 --- a/tsc/internal/project/snapshothost.go
