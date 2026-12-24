@@ -273,6 +273,45 @@ index 350b461de2..e464788d91 100644
  
  	isPlainJS := ast.IsPlainJSFile(sourceFile, compilerOptions.CheckJs)
  	if isPlainJS {
+diff --git a/tsc/internal/compiler/projectreferencedtsfakinghost.go b/tsc/internal/compiler/projectreferencedtsfakinghost.go
+index 9eacfa3e64..a709ab6ebe 100644
+--- a/tsc/internal/compiler/projectreferencedtsfakinghost.go
++++ b/tsc/internal/compiler/projectreferencedtsfakinghost.go
+@@ -1,6 +1,7 @@
+ package compiler
+ 
+ import (
++	"sync"
+ 	"time"
+ 
+ 	"github.com/microsoft/TypeScript/tsc/internal/core"
+@@ -26,6 +27,9 @@ func newProjectReferenceDtsFakingHost(host module.ResolutionHost, references *pr
+ 			host:                       host,
+ 			projectReferenceFileMapper: references,
+ 			knownSymlinks:              symlinks.KnownSymlinks{},
++			outputDirectories: sync.OnceValue(func() map[tspath.PathKey]vfs.Entries {
++				return references.outputDirectories(host.FS().CaseSensitivity())
++			}),
+ 		}),
+ 	}
+ }
+@@ -44,6 +48,7 @@ type projectReferenceDtsFakingVfs struct {
+ 	host                       module.ResolutionHost
+ 	projectReferenceFileMapper *projectReferenceFileMapper
+ 	knownSymlinks              symlinks.KnownSymlinks
++	outputDirectories          func() map[tspath.PathKey]vfs.Entries
+ }
+ 
+ var _ vfs.FS = (*projectReferenceDtsFakingVfs)(nil)
+@@ -102,7 +107,7 @@ func (fs *projectReferenceDtsFakingVfs) DirectoryExists(path tspath.RootedDirect
+ 
+ // GetAccessibleEntries implements vfs.FS.
+ func (fs *projectReferenceDtsFakingVfs) GetAccessibleEntries(path tspath.RootedDirectoryPath) vfs.Entries {
+-	panic("should not be called by resolver")
++	return fs.accessibleEntriesUsingSource(path)
+ }
+ 
+ // Stat implements vfs.FS.
 diff --git a/tsc/internal/execute/incremental/programtosnapshot.go b/tsc/internal/execute/incremental/programtosnapshot.go
 index a1f6884977..538f78f394 100644
 --- a/tsc/internal/execute/incremental/programtosnapshot.go
