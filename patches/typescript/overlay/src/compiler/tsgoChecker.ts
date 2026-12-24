@@ -995,7 +995,7 @@ type SteadySyncParams = {
 };
 /** The one-shot half: consumed by the send that carries it. */
 /** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
-type DiskFileChanges = { changed?: string[]; created?: string[]; deleted?: string[] };
+type DiskFileChanges = { changed?: string[]; created?: string[]; deleted?: string[]; invalidateAll?: true };
 type SyncDelta = {
     openFilesWithContent?: any[];
     fileChanges?: DiskFileChanges;
@@ -1267,16 +1267,27 @@ export function tnbNoteExternalFileChange(fileName: string): void {
  */
 const _pendingCreatedPaths: Set<string> = tnbBridgeProcessState().pendingCreatedPaths ??= new Set();
 
+/**
+ * "Reload projects": Go reads every file again, for every project, whatever it
+ * was told of the disk so far. For a file that changed without an event.
+ */
+export function tnbNoteEveryFileMayHaveChanged(): void {
+    tnbBridgeProcessState().everyFileMayHaveChanged = true;
+}
+
 /** Drain the external-change signals: files that changed on disk, or may have, and created paths. */
 function drainExternalFileChanges(): ExternalFileSignals {
-    const signals: ExternalFileSignals = { changed: new Set(_pendingExternalChangePaths), created: [..._pendingCreatedPaths] };
+    const state = tnbBridgeProcessState();
+    const signals: ExternalFileSignals = { changed: new Set(_pendingExternalChangePaths), created: [..._pendingCreatedPaths], everyFile: state.everyFileMayHaveChanged };
     _pendingExternalChangePaths.clear();
     _pendingCreatedPaths.clear();
+    state.everyFileMayHaveChanged = undefined;
     return signals;
 }
 interface ExternalFileSignals {
     changed: ReadonlySet<string>;
     created: readonly string[];
+    everyFile?: true;
 }
 
 /**
@@ -1745,7 +1756,7 @@ function planOverlayPush(fileName: string, host: HostText | undefined): { entry:
  * Per host, the files whose text was the text on disk when last looked at, with
  * what the host said of them then (diskTextState).
  */
-const _diskTextStatesByHost = new WeakMap<object, Map<string, string>>();
+let _diskTextStatesByHost = new WeakMap<object, Map<string, string>>();
 /**
  * While this stays, a file whose text was the disk's needs no second look. A
  * language service host says a change with the version only. tsserver's tab
@@ -1810,6 +1821,10 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 	const sentTexts = new Map<string, HostText>();
 	const readAgain = new Set([...signals.changed, ...closeFiles]);
 	const stampPass = ctx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() };
+	if (signals.everyFile) {
+		_diskTextStatesByHost = new WeakMap();
+		_hostSfStableGlobal.clear();
+	}
 	const heldAndChanged = [...signals.changed].filter(f => _syncedOverlayContentByFile.has(f));
 	for (const f of heldAndChanged.length ? new Set([...files, ...heldAndChanged]) : files) {
 		const info = host?.projectService?.getScriptInfoForPath(canonicalSourceFilePath(f));
@@ -1843,7 +1858,7 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 		if (!states) _diskTextStatesByHost.set(host, states = new Map());
 		states.set(f, state);
 	}
-	return { openFilesWithContent, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
+	return { openFilesWithContent, closeFiles, fileChanges: signals.everyFile ? { invalidateAll: true } : diskFileChanges(readAgain, signals.created), sentTexts };
 }
 
 /** overlay.sync trace line for a send batch (witness + perf A/B read this). */
@@ -1880,7 +1895,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	keepDoubtfulTexts(configFilePath, content);
 	// Go reads these now.
 	const now = Date.now();
-	const changed = new Set([...delta.fileChanges?.changed ?? [], ...delta.fileChanges?.deleted ?? []]);
+	const changed = new Set(delta.fileChanges?.invalidateAll ? _diskStampByFile.keys() : [...delta.fileChanges?.changed ?? [], ...delta.fileChanges?.deleted ?? []]);
 	for (const f of [...changed, ...delta.closeFiles ?? []]) {
 		const stamp = _diskStampByFile.get(f);
 		restampDiskFile(f, now, changed.has(f) || !!stamp && !stampShowsWrites(stamp));

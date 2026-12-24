@@ -79,6 +79,8 @@ export type TnbBridgeProcessState = {
     /** Paths created under a directory Go's program build found missing (see
      * _pendingCreatedPaths) — drained into updateSnapshot fileChanges.created. */
     pendingCreatedPaths?: Set<string>;
+    /** Go reads every file again at the next overlay collect (see tnbNoteEveryFileMayHaveChanged). */
+    everyFileMayHaveChanged?: true;
     /** Disk stamp per file Go serves from disk, for direct createProgram
      * programs (see _diskStampByFile). */
     diskStampByFile?: Map<string, DiskStamp>;
