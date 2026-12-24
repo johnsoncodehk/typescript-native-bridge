@@ -297,7 +297,7 @@ const FULLWALK_KNOWN = new Map((() => {
 		["getSymbolAtLocation", "getTypeOfSymbolAtLocation"],
 		["js/consumer.js:126:PropertyAccessExpression", "js/consumer.js:134:Identifier", "js/plain.js:282:PropertyAccessExpression", "js/plain.js:290:Identifier"]);
 	add(JS_MODEL,
-		["getTypeOfSymbolAtLocation"],
+		["getSymbolAtLocation", "getTypeOfSymbolAtLocation"],
 		["js/consumer.js:126:Identifier", "js/plain.js:282:Identifier"]);
 	add(JS_MODEL,
 		["getTypeAtLocation", "typeToString", "typeToString[NoTrunc]", "getApparentType", "getPropertiesOfType", "getApparentProperties"],

@@ -2589,10 +2589,60 @@ index 7e051afd83..0308ad3e0d 100644
          return this.view.getInt32(this._byteIndex + NODE_OFFSET_POS, /*littleEndian*/ true);
      }
 diff --git a/packages/typescript/src/api/node/node.ts b/packages/typescript/src/api/node/node.ts
-index b50660d1ef..a0620fa5c3 100644
+index b50660d1ef..8a5015facb 100644
 --- a/packages/typescript/src/api/node/node.ts
 +++ b/packages/typescript/src/api/node/node.ts
-@@ -424,7 +424,7 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
+@@ -40,8 +40,10 @@ import {
+     HEADER_OFFSET_STRUCTURED_DATA,
+     KIND_NODE_LIST,
+     NODE_LEN,
++    NODE_OFFSET_END,
+     NODE_OFFSET_KIND,
+     NODE_OFFSET_PARENT,
++    NODE_OFFSET_POS,
+ } from "./protocol.ts";
+ import { Wtf8Decoder } from "./wtf8.ts";
+ 
+@@ -220,6 +222,38 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
+         return result;
+     }
+ 
++    /** For {@link nodeWithSpan}: the first node of each bucket, and for each node the next of its bucket. */
++    private _spanIndex: { readonly first: Uint32Array; readonly next: Uint32Array; } | undefined;
++
++    private readNodeField(index: number, offset: number): number {
++        return this.view.getUint32(this._offsetNodes + index * NODE_LEN + offset, /*littleEndian*/ true);
++    }
++
++    /**
++     * The node of this kind with exactly this span, if the file has one. Reads the encoded
++     * nodes, and decodes only the answer and its parents.
++     */
++    nodeWithSpan(pos: number, end: number, kind: SyntaxKind): Node | undefined {
++        if (!this._spanIndex) {
++            const next = new Uint32Array(this.nodes.length);
++            const first = new Uint32Array(1 << (32 - Math.clz32(next.length)));
++            for (let index = next.length - 1; index > 0; index--) {
++                if (this.readNodeField(index, NODE_OFFSET_KIND) === KIND_NODE_LIST) continue;
++                const bucket = spanHash(this.readNodeField(index, NODE_OFFSET_POS), this.readNodeField(index, NODE_OFFSET_END)) & (first.length - 1);
++                next[index] = first[bucket];
++                first[bucket] = index;
++            }
++            this._spanIndex = { first, next };
++        }
++        const { first, next } = this._spanIndex;
++        for (let index = first[spanHash(pos, end) & (first.length - 1)]; index; index = next[index]) {
++            if (this.readNodeField(index, NODE_OFFSET_POS) !== pos || this.readNodeField(index, NODE_OFFSET_END) !== end) continue;
++            const node = this.getOrCreateNodeAtIndex(index);
++            if (node.kind === kind) return node;
++        }
++        return undefined;
++    }
++
+     getOrCreateNodeAtIndex(index: number): Node {
+         let node = this.nodes[index];
+         if (!node) {
+@@ -424,7 +458,7 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
      }
  
      get isDeclarationFile(): boolean {
@@ -2601,7 +2651,15 @@ index b50660d1ef..a0620fa5c3 100644
      }
  
      get text(): string {
-@@ -482,7 +482,7 @@ function computeLineOfPosition(lineStarts: readonly number[], position: number):
+@@ -478,11 +512,15 @@ function computeLineOfPosition(lineStarts: readonly number[], position: number):
+     return low - 1;
+ }
+ 
++function spanHash(pos: number, end: number): number {
++    return Math.imul(pos, 31) + end;
++}
++
+ /**
   * Find a descendant node at a specific position with matching kind and end position.
   */
  export function findDescendant(root: Node, pos: number, end: number, kind: SyntaxKind): Node | undefined {
@@ -2610,7 +2668,7 @@ index b50660d1ef..a0620fa5c3 100644
          return root;
      }
  
-@@ -601,7 +601,7 @@ export function getNodeId(node: Node): string {
+@@ -601,7 +639,7 @@ export function getNodeId(node: Node): string {
      }
      const sourceFile = node["_sourceFile"];
      if (sourceFile instanceof RemoteSourceFile) {
@@ -2632,34 +2690,6 @@ index 4e97e2fdf7..94b9bc31ce 100644
  
  export type BatchableAPIMethod = Exclude<keyof APIMethodInfo, "batchRequests">;
  export type APIRequest = { [K in BatchableAPIMethod]: { method: K; params: APIMethodInfo[K]["params"]; }; }[BatchableAPIMethod];
-diff --git a/packages/typescript/src/api/sourceFileCache.ts b/packages/typescript/src/api/sourceFileCache.ts
-index 4ddf29cbc9..88ad766b0b 100644
---- a/packages/typescript/src/api/sourceFileCache.ts
-+++ b/packages/typescript/src/api/sourceFileCache.ts
-@@ -316,6 +316,23 @@ export class SourceFileCache<TSymbol> {
-         paths.add(path);
-     }
- 
-+    /**
-+     * Drop the lazily decoded nodes of every cached file except those named in
-+     * `keepFileNames` (the bridge's idle drain, TNB issue #11): the wire blob stays
-+     * and nodes re-decode on demand from it. Files named there keep their nodes,
-+     * because a position index outside the cache already holds them.
-+     */
-+    dropDecodedAstExcept(keepFileNames: ReadonlySet<string>): void {
-+        for (const entries of this.cache.values()) {
-+            for (const { file } of entries) {
-+                if (!file || file.nodes.length <= 2 || keepFileNames.has(file.fileName)) continue;
-+                const nodes: RemoteSourceFile["nodes"] = Array(file.nodes.length);
-+                nodes[1] = file;
-+                (file as { nodes: RemoteSourceFile["nodes"]; }).nodes = nodes;
-+            }
-+        }
-+    }
-+
-     /**
-      * Drop local cache ownership without releasing server-side snapshots or leases.
-      * Caller-held ASTs may keep detached records alive; newly cached records need not
 diff --git a/packages/typescript/src/ast/ast.ts b/packages/typescript/src/ast/ast.ts
 index d7d8414126..56851de910 100644
 --- a/packages/typescript/src/ast/ast.ts
