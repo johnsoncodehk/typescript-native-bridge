@@ -1535,7 +1535,7 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 }
 
 // addBridgeSnapshotRequest adds what the bridge's requests carry beyond
-// upstream's: the client's effective compiler options per project, and
+// upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
 // ref or already held).
 func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) {
@@ -1544,9 +1544,12 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			continue
 		}
 		if apiRequest.ProjectOptions == nil {
-			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*core.CompilerOptions, len(changes.ProjectOptions))
+			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
-		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = p.CompilerOptions
+		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
+			CompilerOptions:   p.CompilerOptions,
+			ProjectReferences: p.ProjectReferences,
+		}
 	}
 	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
 		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))

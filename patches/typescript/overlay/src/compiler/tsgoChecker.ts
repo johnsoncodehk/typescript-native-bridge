@@ -32,7 +32,7 @@ import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
-import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
+import type { APIMethodInfo as TsgoApiMethodInfo, ProjectReference as TsgoProjectReference } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
 
 // ── JSDoc provider injection ──
@@ -78,7 +78,7 @@ interface TnbProgramContext {
     /** What createProgram's host says it serves: the language service host it was made for, else itself. */
     lsHost: any;
     /** useSourceOfProjectReferenceRedirect: the createProgram host's opt-in, read like stock's program.ts. */
-    overlayHostCtx: { host: any; options: any; configFilePath: string; useSourceOfProjectReferenceRedirect: boolean };
+    overlayHostCtx: { host: any; options: any; projectReferences: readonly ts.ProjectReference[] | undefined; configFilePath: string; useSourceOfProjectReferenceRedirect: boolean };
     pendingOverlays?: any[];
     /** Synced overlays the collect found the host no longer serves
      * (planOverlayPush) — forwarded as updateSnapshot closeFiles. */
@@ -410,7 +410,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
     const { openProject, openFiles, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
     const changes = {
         openProjects: [openProject.fileName],
-        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions }],
+        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences }],
         ...(openFiles?.length ? { openFiles } : {}),
         ...(additionalFiles?.length ? { additionalFiles } : {}),
         ...(closeFiles?.length ? { closeFiles } : {}),
@@ -983,25 +983,31 @@ function toWireCompilerOptions(options: any): Record<string, any> {
     return out;
 }
 
-/** openProject wire entry: file name + effective options (see above).
+/** openProject wire entry: file name + effective options (see above) + the
+ * project references the program was given. Both replace what tsgo reads in the
+ * config on disk: a program without references reads the sources it imports.
  * tsgo's project service always asks for project-reference source redirects;
  * stock grants them only to a host that opts in (tsserver's Project), so tsc,
  * createProgram and a plain language-service host read the referenced
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
-function openProjectParam(configFilePath: string, options: any, useSourceOfProjectReferenceRedirect: boolean): { fileName: string; compilerOptions: Record<string, any> } {
+function openProjectParam(configFilePath: string, options: any, projectReferences: readonly ts.ProjectReference[] | undefined, useSourceOfProjectReferenceRedirect: boolean): OpenProjectParam {
     const compilerOptions = toWireCompilerOptions(options);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
-    return { fileName: configFilePath, compilerOptions };
+    return {
+        fileName: configFilePath,
+        compilerOptions,
+        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+    };
 }
-
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[] };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
  * replace, open refs are a set, extras/additional roots are sticky), so
  * re-sending an identical steady half changes nothing. */
 type SteadySyncParams = {
-    openProject: { fileName: string; compilerOptions: Record<string, any> };
+    openProject: OpenProjectParam;
     openFiles?: string[];
     extraFileExtensions?: any[];
     additionalFiles?: string[];
@@ -1017,10 +1023,10 @@ type SyncDelta = {
     prefetchDiagnostics?: boolean;
 };
 
-function steadySyncParams(configFilePath: string, options: any, useSourceOfProjectReferenceRedirect: boolean, openFiles: string[]): SteadySyncParams {
+function steadySyncParams(configFilePath: string, options: any, projectReferences: readonly ts.ProjectReference[] | undefined, useSourceOfProjectReferenceRedirect: boolean, openFiles: string[]): SteadySyncParams {
     const additionalFiles = _lastAdditionalFilesByConfig.get(configFilePath);
     return {
-        openProject: openProjectParam(configFilePath, options, useSourceOfProjectReferenceRedirect),
+        openProject: openProjectParam(configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect),
         ...(openFiles.length > 0 ? { openFiles } : {}),
         ...(_lastExtraFileExtensions?.length ? { extraFileExtensions: _lastExtraFileExtensions } : {}),
         ...(additionalFiles?.length ? { additionalFiles } : {}),
@@ -1034,8 +1040,7 @@ const _lastSyncByConfig = new Map<string, { steady: SteadySyncParams; project: T
 function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean {
     const names = (x: readonly string[] | undefined, y: readonly string[] | undefined): boolean =>
         x === y || (!!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]));
-    return a.openProject.fileName === b.openProject.fileName
-        && JSON.stringify(a.openProject.compilerOptions) === JSON.stringify(b.openProject.compilerOptions)
+    return JSON.stringify(a.openProject) === JSON.stringify(b.openProject)
         && names(a.openFiles, b.openFiles)
         && names(a.additionalFiles, b.additionalFiles)
         && JSON.stringify(a.extraFileExtensions) === JSON.stringify(b.extraFileExtensions);
@@ -1347,6 +1352,8 @@ const _diskStampByFile: Map<string, string> = tnbBridgeProcessState().diskStampB
  * mtime clocks), so it is recorded as unordered and re-sent next creation. */
 const DISK_STAMP_UNORDERED_MS = 2000;
 const UNORDERED_DISK_STAMP = "?";
+/** The file is not there: a program looks for the config of every reference. */
+const MISSING_DISK_STAMP = "";
 
 /** One program creation's stamping: files are stamped at most once, against
  * the time Go's reads for this creation can start. */
@@ -1569,7 +1576,8 @@ function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): str
         if (!st) {
             // A stamped file gone from disk moved too: Go still serves the
             // read it froze.
-            if (_diskStampByFile.delete(f)) changed.push(f);
+            if ((_diskStampByFile.get(f) ?? MISSING_DISK_STAMP) !== MISSING_DISK_STAMP) changed.push(f);
+            _diskStampByFile.set(f, MISSING_DISK_STAMP);
             continue;
         }
         const stamp = diskStamp(st);
@@ -4638,6 +4646,7 @@ function writeOutput(
  */
 function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined) {
     const byPath = new Map<Path, ts.ResolvedProjectReference | undefined>();
+    const configFileNames: string[] = [];
     const missing = new Map<Path, string>();
     const toPath = (fileName: string) => canonicalSourceFilePath(resolveHostFileName(fileName, host)) as Path;
     const resolve = (ref: ts.ProjectReference): ts.ResolvedProjectReference | undefined => {
@@ -4645,6 +4654,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         const path = toPath(fileName);
         if (byPath.has(path)) return byPath.get(path);
         byPath.set(path, undefined);
+        configFileNames.push(fileName);
         const compilerHost = host ??= ts.createCompilerHost(options);
         let commandLine: ts.ParsedCommandLine | undefined;
         if (compilerHost.getParsedCommandLine) {
@@ -4659,6 +4669,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
             return undefined;
         }
         const sourceFile = ts.Debug.checkDefined(commandLine.options.configFile);
+        configFileNames.push(...sourceFile.extendedSourceFiles ?? []);
         sourceFile.fileName = sourceFile.originalFileName = fileName;
         sourceFile.path = sourceFile.resolvedPath = path;
         const resolved: ts.ResolvedProjectReference = { commandLine, sourceFile };
@@ -4689,7 +4700,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         });
         return { fromSource, fromOutput };
     });
-    return { resolved, byPath, missing, toPath, redirects };
+    return { resolved, byPath, missing, toPath, redirects, configFileNames };
 }
 
 /** Tells the host which references of the old program the new one does not have. Not a part of
@@ -4754,9 +4765,17 @@ export function createTsgoProgram(
     const lsHost = host?.languageServiceHost ?? host;
     const programCtx: TnbProgramContext = {
         lsHost,
-        overlayHostCtx: { host: lsHost, options, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.() },
+        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.() },
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
+    const references = resolveProjectReferences(projectReferences, options, host);
+    releaseReferences(oldProgram, host, references);
+    // tsgo reads the config, what it extends and the referenced ones from disk, whatever the host
+    // is. Its own probe (detectStaleDiskFiles) does not see them once its cache was cleaned.
+    const configFileNames = [configFilePath, ...options.configFile?.extendedSourceFiles ?? [], ...references.configFileNames];
+    for (const f of restampDiskFiles(configFileNames.map(f => resolveHostFileName(f, host)), programCtx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() })) {
+        tnbNoteExternalFileChange(f);
+    }
     // The previous generation's files are stamped before the drain so a moved
     // one takes the same transport as any external-change signal; files new to
     // this config are stamped once the program lists them (ensureProject).
@@ -4881,9 +4900,6 @@ export function createTsgoProgram(
     if (programCtx.pendingExtraFileExtensions?.length && options.allowArbitraryExtensions !== false) {
         options.allowArbitraryExtensions = true;
     }
-
-    const references = resolveProjectReferences(projectReferences, options, host);
-    releaseReferences(oldProgram, host, references);
 
     // Eagerly create the tsgo project (shared bridge client, kind remap, etc.)
     // by calling createTsgoChecker which sets up ensureProject + overlays.
@@ -7003,7 +7019,7 @@ export function createTsgoChecker(program: any): any {
         // then joins the in-flight pass (Go-side singleflight). Never set for
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
-        const steady = steadySyncParams(configFilePath!, options, !!programCtx?.overlayHostCtx.useSourceOfProjectReferenceRedirect, openFiles);
+        const steady = steadySyncParams(configFilePath!, options, programCtx?.overlayHostCtx.projectReferences, !!programCtx?.overlayHostCtx.useSourceOfProjectReferenceRedirect, openFiles);
         const closeFiles = [...closedTabs, ...overlayCloses ?? [], ...buildClose.closeParams?.closeFiles ?? []];
         const synced = syncSnapshot(configFilePath!, steady, {
             openFilesWithContent,
@@ -7242,7 +7258,7 @@ export function createTsgoChecker(program: any): any {
             if (close) closeFiles.push(hostFileName);
         }
         if (!openFiles.length && !openFilesWithContent.length && !externalChanges && !closeFiles.length) return;
-        const { project: refreshed, snapshot } = syncSnapshot(ctx.configFilePath, steadySyncParams(ctx.configFilePath, ctx.options, ctx.useSourceOfProjectReferenceRedirect, openFiles), {
+        const { project: refreshed, snapshot } = syncSnapshot(ctx.configFilePath, steadySyncParams(ctx.configFilePath, ctx.options, ctx.projectReferences, ctx.useSourceOfProjectReferenceRedirect, openFiles), {
             openFilesWithContent,
             ...(externalChanges ? { fileChanges: externalChanges } : {}),
             ...(closeFiles.length ? { closeFiles } : {}),
