@@ -108,14 +108,21 @@ func newLookupLocations(files, missingDirectories []string) *LookupLocations {
 	}
 }
 
-// apiOptionsWrapMemo keys a ParsedCommandLine.WithCompilerOptions result by
+// APIProjectOptions is what an API client gives for a project it opens, in
+// place of what the project's config on disk says (see api.OpenProjectParams).
+type APIProjectOptions struct {
+	CompilerOptions   *core.CompilerOptions
+	ProjectReferences []*core.ProjectReference
+}
+
+// apiOptionsWrapMemo keys a ParsedCommandLine.WithClientOptions result by
 // the exact (registry command line, client options) pointer pair it was
 // built from. Both pointers are stable while their sources are unchanged:
 // the registry reparses on tsconfig change, and HandleAPIRequest dedups the
 // client options by value.
 type apiOptionsWrapMemo struct {
 	source  *tsoptions.ParsedCommandLine
-	options *core.CompilerOptions
+	options *APIProjectOptions
 	wrapped *tsoptions.ParsedCommandLine
 }
 
