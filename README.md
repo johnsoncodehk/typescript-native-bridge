@@ -292,6 +292,8 @@ the two (not a TNB change; the check expects exactly this difference):
 | `ts7-heritage-qualifier-type` — `getTypeAtLocation` on the namespace part of a heritage type (`A` in `implements A.B`, or in an interface's `extends A.B`) answers `any`, as in any other type reference | `typeof A` | the `typescript/sync` API: `checker.getTypeAtLocation` on the same node answers `any` |
 | `ts7-completion-insert-text` — completion entries always come with their insert text (`?.field`, `["a-b"]`), also where the client turned `includeCompletionsWithInsertText` off | Without the preference, entries that need an insert text are left out or come without it | `tsc --lsp --stdio`: there is no such preference, and `m.` on a possibly undefined `m` answers `insertText: "?.field"` |
 | `ts7-rename-package-path` — renaming at the path of a package (`'pkg'` in `import … from 'pkg'`) is refused with "You cannot rename elements that are defined in a 'node_modules' folder." | Refused with "You cannot rename a module via a global import.", or "You cannot rename this element." when `allowRenameOfImportPath` is not set | `tsc --lsp --stdio`: `textDocument/prepareRename` at the path answers with this message |
+| `ts7-signature-help-in-jsx-tag` — in the tag of a JSX element that is inside the arguments of a call, signature help shows that call: `map(…)` at `<Row` in `rows.map(r => <Row r={r} />)` | The component: `Row(props: …)`; nothing for an element without a type | `tsc --lsp --stdio`, `textDocument/signatureHelp` with `triggerKind: 1` |
+| `ts7-hover-text` — the hover of an imported name says what was exported: `(alias) function add(a: number): number`, and for a default export without a name `(alias) class default`, `(alias) constructor default(): Abs`. The hover of a called variable is its signature: `const c: (x: string) => number` | The name in the importing file and a second line: `(alias) add(a: number): number` / `import add`, `(alias) new Abs(): Abs` / `import Abs`. The type's name before the signature: `const c: Callable` / `(x: string) => number` | `tsc --lsp --stdio`, `textDocument/hover` |
 
 Anything else that looks like a difference from stock 6.0.3 but isn't listed here is
 tsgo's own behavior, not TNB's. Found an actual TNB-only divergence? File an
@@ -302,7 +304,8 @@ issue with a minimal repro.
 ## Platform support
 
 The bridge binary ships as per-platform optional dependencies; `npm install` pulls only
-the one matching your machine (the main package is pure JS):
+the one matching your machine (the main package is pure JS). To install for another one,
+name all three: `npm install --os=linux --cpu=x64 --libc=glibc`.
 
 | Platform | Sub-package |
 |---|---|
@@ -319,7 +322,7 @@ acquire a newer symbol requirement. (They targeted 2.31 until bridge.17, built
 on `debian:bullseye-slim`; Debian retired those packages from the
 bullseye-security pool in 2026-09 so the image can no longer install its own
 build dependencies, and the successor floor is Ubuntu 22.04 / jammy.)
-**Alpine/musl is not supported**: Go's
+**Alpine/musl is not supported**, and no sub-package is installed there: Go's
 `-buildmode=c-shared` runtime crashes at load on musl libc — even a trivial
 hello-world c-shared library segfaults, on Go 1.22 through 1.26 alike
 ([golang/go#13492](https://github.com/golang/go/issues/13492), a 10-year-open

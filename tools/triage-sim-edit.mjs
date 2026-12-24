@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 /**
- * IDE edit-session parity: TNB vs stock tsserver.
- * Deterministic 8 sessions × 25 edit steps; byte-identical command scripts.
+ * Edit sessions, TNB against stock. Eight files, each opened in a server of its
+ * own and changed 25 times; after every change comes the request an editor sends
+ * there:
+ *   `name.`        typed as a new statement: the completions behind the dot
+ *   `name(`        typed as a new statement: the signature help
+ *   `const x = 1;` a new declaration: the errors, warnings and hints of the file
+ *   a deletion     of the newest insertion: the hover of a name of the file
+ * At the end the original text is put back and a name is hovered once more.
+ * The changes come from a seed, so every run makes the same ones.
+ *
+ * It fails when an answer is not stock's, and when stock itself has answers for
+ * fewer requests than ANSWERED: places without an answer compare nothing.
  *
  * Usage: node tools/triage-sim-edit.mjs
  */
@@ -13,35 +23,24 @@ import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 const volarRoot = resolveVolarRoot();
 const stockPath = process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/lib/tsserver.js';
 const tnbPath = path.join(volarRoot, 'node_modules/typescript/lib/tsserver.js');
-const pluginProbe = path.join(volarRoot, 'packages/language-server');
-const testWorkspacePath = path.join(volarRoot, 'test-workspace');
-const THROW_FILE = '/tmp/tnb-sim-b-throws.jsonl';
-const CMD_TIMEOUT_MS = 30_000;
-const STEPS_PER_SESSION = 25;
-const SESSION_SEEDS = [1, 2, 3, 4, 5, 6, 7, 8];
-
-const OPS = ['dot', 'paren', 'const', 'delete'];
-
-/** Session → relative fixture path (seeds 1..8). */
-const SESSION_FILES = [
+const workspace = path.join(volarRoot, 'test-workspace');
+const STEPS = 25;
+const FILES = [
 	'component-meta/#4577/main.vue',
 	'component-meta/#5546/main.vue',
 	'component-meta/generic/main.vue',
-	'tsconfigProject/fixture.ts',
-	// Deviation: tsconfigProject has only one .ts; stand-in from sibling tsc/
+	'component-meta/options-api/component.ts',
 	'tsc/#3732/main.ts',
-	// Deviation: test-workspace root has no .ts/.vue; take from tsc/
 	'tsc/#3164/main.vue',
 	'tsc/directives/main.vue',
 	'tsc/#2472/main.vue',
 ];
-
-const harnessArgs = [
-	'--disableAutomaticTypingAcquisition',
-	'--globalPlugins', '@vue/typescript-plugin',
-	'--pluginProbeLocations', pluginProbe,
-	// No --suppressDiagnosticEvents: geterr must emit semanticDiag events.
-];
+// TypeScript 7 words the hover or the signature of these otherwise: the members
+// of a union in another order, an import by what was exported, no count of the
+// other overloads. sim-nav compares those texts; here an answer has to be the same.
+const WORDED_OTHERWISE = new Set(['T', 'Row', 'ref', 'Child', 'Generic', 'SubmitPayload', 'defineProps', 'defineModel', 'defineEmits', 'defineComponent']);
+// Of 208 requests; stock answers 41, 29, 57 and 30 of these.
+const ANSWERED = { completionInfo: 35, signatureHelp: 25, geterr: 50, quickinfo: 27 };
 
 function mulberry32(seed) {
 	let a = seed >>> 0;
@@ -54,669 +53,125 @@ function mulberry32(seed) {
 	};
 }
 
-function offsetToLineCol(text, offset) {
-	let line = 1;
-	let col = 1;
-	for (let i = 0; i < offset && i < text.length; i++) {
-		if (text[i] === '\n') {
-			line++;
-			col = 1;
-		} else col++;
-	}
-	return { line, offset: col };
+const matches = (text, re) => [...text.matchAll(re)];
+const names = (text, re) => matches(text, re).flatMap((m) => m[1].split(',')).map((n) => n.trim()).filter(Boolean);
+
+function place(text, offset) {
+	const lines = text.slice(0, offset).split('\n');
+	return { line: lines.length, offset: lines.at(-1).length + 1 };
 }
 
-function lineColToOffset(text, line, col) {
-	let l = 1;
-	let i = 0;
-	while (i < text.length && l < line) {
-		if (text[i] === '\n') l++;
-		i++;
-	}
-	return Math.min(text.length, i + Math.max(0, col - 1));
-}
-
-function lineStarts(text) {
-	const starts = [0];
-	for (let i = 0; i < text.length; i++) {
-		if (text[i] === '\n') starts.push(i + 1);
-	}
-	return starts;
-}
-
-function lineCount(text) {
-	if (text.length === 0) return 1;
-	return lineStarts(text).length;
-}
-
-/** 1-based column just past the last character of the line (insert-at-EOL). */
-function lineEndCol(text, line) {
-	const starts = lineStarts(text);
-	const start = starts[line - 1] ?? 0;
-	// exclusive end of line content (index of '\n' or text.length)
-	const exclusiveEnd = starts[line] !== undefined ? starts[line] - 1 : text.length;
-	return exclusiveEnd - start + 1;
-}
-
-function firstIdentifierPos(text) {
-	const m = /[A-Za-z_$][A-Za-z0-9_$]*/.exec(text);
-	if (!m) return { line: 1, offset: 1, found: false };
-	return { ...offsetToLineCol(text, m.index), found: true };
-}
-
-function applyEdit(content, start, end, newText) {
-	const s = lineColToOffset(content, start.line, start.offset);
-	const e = lineColToOffset(content, end.line, end.offset);
-	return content.slice(0, s) + newText + content.slice(e);
-}
-
-function remapInsertions(insertions, sOff, eOff, newLen) {
-	const delta = newLen - (eOff - sOff);
-	const out = [];
-	for (const ins of insertions) {
-		if (ins.start >= eOff) out.push({ ...ins, start: ins.start + delta });
-		else if (ins.start + ins.length <= sOff) out.push(ins);
-		// Overlap: drop tracking (delete may skip later)
-	}
-	return out;
-}
-
-function pickLine(rng, content) {
-	const n = lineCount(content);
-	return 1 + Math.floor(rng() * n);
-}
-
-function updateOpenChange(file, textChanges) {
-	return {
-		command: 'updateOpen',
-		arguments: {
-			openFiles: [],
-			closedFiles: [],
-			changedFiles: [{ fileName: file, textChanges }],
-		},
+/** The changes and requests of one file. */
+function session(rel, seed) {
+	const random = mulberry32(seed);
+	const pick = (list) => list[Math.floor(random() * list.length)];
+	const file = path.join(workspace, rel);
+	const original = fs.readFileSync(file, 'utf8');
+	// The first script block of a .vue file, all of a .ts file.
+	const script = (text) => {
+		const start = rel.endsWith('.vue') ? /<script[^>]*>\n/.exec(text) : null;
+		return start ? { from: start.index + start[0].length, to: text.indexOf('</script>') } : { from: 0, to: text.length };
 	};
-}
+	const values = [...names(original, /^(?:export )?(?:const|let) (\w+)/gm), ...names(original, /^import (\w+) from/gm), ...names(original, /^import \{([^}]*)\}/gm), 'JSON'];
+	const functions = [...new Set([...names(original, /(?<![.\w])((?!if|for|switch|while|function|super|default)[a-zA-Z_]\w*)(?:<[^()]*>)?\(/g), 'parseInt'])].filter((name) => !WORDED_OTHERWISE.has(name));
 
-function buildSessionScript(sessionIndex) {
-	const seed = SESSION_SEEDS[sessionIndex];
-	const rel = SESSION_FILES[sessionIndex];
-	const file = path.join(testWorkspacePath, rel);
-	const originalContent = fs.readFileSync(file, 'utf8');
-	const rng = mulberry32(seed);
-
-	let content = originalContent;
-	let insertions = [];
+	let text = original;
+	let inserted = []; // { at, text }, the newest last
 	const steps = [];
-
-	for (let step = 1; step <= STEPS_PER_SESSION; step++) {
-		const op = OPS[Math.floor(rng() * OPS.length)];
-		const entry = { step, op, commands: [], compare: null, probe: null, skipReason: null };
-
-		if (op === 'delete' && insertions.length === 0) {
-			entry.op = 'skip';
-			entry.skipReason = 'no-prior-insertion';
-			steps.push(entry);
+	const change = (at, remove, add) => {
+		const edit = { start: place(text, at), end: place(text, at + remove), newText: add };
+		text = text.slice(0, at) + add + text.slice(at + remove);
+		inserted = inserted.map((i) => i.at >= at + remove ? { ...i, at: i.at + add.length - remove } : i);
+		return edit;
+	};
+	const hover = () => {
+		const { from, to } = script(text);
+		const at = pick(matches(text, /[A-Za-z_$][\w$]*/g).filter((m) => !WORDED_OTHERWISE.has(m[0]) && (values.includes(m[0]) || (m.index >= from && m.index < to)))).index;
+		return { command: 'quickinfo', arguments: { file, ...place(text, at) } };
+	};
+	for (let step = 1; step <= STEPS; step++) {
+		const kind = pick(inserted.length ? ['dot', 'paren', 'const', 'delete'] : ['dot', 'paren', 'const']);
+		if (kind === 'delete') {
+			const last = inserted.pop();
+			steps.push({ edit: change(last.at, last.text.length, ''), ...hover() });
 			continue;
 		}
-
-		if (op === 'dot') {
-			const line = pickLine(rng, content);
-			const col = lineEndCol(content, line);
-			const start = { line, offset: col };
-			const end = { line, offset: col };
-			const newText = '.';
-			const sOff = lineColToOffset(content, line, col);
-			insertions = remapInsertions(insertions, sOff, sOff, newText.length);
-			insertions.push({ start: sOff, length: newText.length, text: newText });
-			content = applyEdit(content, start, end, newText);
-			const after = offsetToLineCol(content, sOff + newText.length);
-			entry.commands.push(updateOpenChange(file, [{ start, end, newText }]));
-			entry.commands.push({
-				command: 'completionInfo',
-				arguments: { file, line: after.line, offset: after.offset },
-			});
-			entry.compare = 'completionInfo';
-			entry.probe = after;
-		} else if (op === 'paren') {
-			const line = pickLine(rng, content);
-			const col = lineEndCol(content, line);
-			const start = { line, offset: col };
-			const end = { line, offset: col };
-			const newText = '(';
-			const sOff = lineColToOffset(content, line, col);
-			insertions = remapInsertions(insertions, sOff, sOff, newText.length);
-			insertions.push({ start: sOff, length: newText.length, text: newText });
-			content = applyEdit(content, start, end, newText);
-			const after = offsetToLineCol(content, sOff + newText.length);
-			entry.commands.push(updateOpenChange(file, [{ start, end, newText }]));
-			entry.commands.push({
-				command: 'signatureHelp',
-				arguments: { file, line: after.line, offset: after.offset },
-			});
-			entry.compare = 'signatureHelp';
-			entry.probe = after;
-		} else if (op === 'const') {
-			const line = pickLine(rng, content);
-			const start = { line, offset: 1 };
-			const end = { line, offset: 1 };
-			const newText = `const _tmp${step} = 1;\n`;
-			const sOff = lineColToOffset(content, line, 1);
-			insertions = remapInsertions(insertions, sOff, sOff, newText.length);
-			insertions.push({ start: sOff, length: newText.length, text: newText });
-			content = applyEdit(content, start, end, newText);
-			entry.commands.push(updateOpenChange(file, [{ start, end, newText }]));
-			entry.commands.push({
-				command: 'geterr',
-				arguments: { delay: 0, files: [file] },
-			});
-			entry.compare = 'geterr';
-			entry.probe = offsetToLineCol(content, sOff);
-		} else if (op === 'delete') {
-			const ins = insertions.pop();
-			const start = offsetToLineCol(content, ins.start);
-			const end = offsetToLineCol(content, ins.start + ins.length);
-			const newText = '';
-			const sOff = ins.start;
-			const eOff = ins.start + ins.length;
-			insertions = remapInsertions(insertions, sOff, eOff, 0);
-			content = applyEdit(content, start, end, newText);
-			const probe = start;
-			entry.commands.push(updateOpenChange(file, [{ start, end, newText }]));
-			entry.commands.push({
-				command: 'quickinfo',
-				arguments: { file, line: probe.line, offset: probe.offset },
-			});
-			entry.compare = 'quickinfo';
-			entry.probe = probe;
-		}
-
-		steps.push(entry);
+		// Between two statements of the script: a line that starts one, or the end.
+		const { from, to } = script(text);
+		const starts = matches(text, /^(?:import|export|const|let|declare|type|interface|define|exactType|_tmp)/gm).map((m) => m.index).filter((i) => i >= from && i < to);
+		const at = pick([...starts, to]);
+		const declared = inserted.flatMap((i) => names(i.text, /^const (\w+)/g));
+		const add = kind === 'dot' ? `${pick([...values, ...declared])}.\n` : kind === 'paren' ? `${pick(functions)}(\n` : `const _tmp${step} = ${pick(['1', "'a'", '[1]', '{ a: 1 }'])};\n`;
+		const edit = change(at, 0, add);
+		inserted.push({ at, text: add });
+		steps.push(kind === 'const'
+			? { edit, command: 'geterr', arguments: { delay: 0, files: [file] } }
+			: { edit, command: kind === 'dot' ? 'completionInfo' : 'signatureHelp', arguments: { file, ...place(text, at + add.length - 1) } });
 	}
-
-	const idPos = firstIdentifierPos(originalContent);
-	const finale = {
-		commands: [
-			updateOpenChange(file, [{
-				start: { line: 1, offset: 1 },
-				end: offsetToLineCol(content, content.length),
-				newText: originalContent,
-			}]),
-			{
-				command: 'quickinfo',
-				arguments: { file, line: idPos.line, offset: idPos.offset },
-			},
-		],
-		compare: 'quickinfo',
-		probe: idPos,
-		identifierFound: idPos.found,
-	};
-
-	return {
-		session: sessionIndex + 1,
-		seed,
-		rel,
-		file,
-		originalContent,
-		steps,
-		finale,
-		scriptPath: `/tmp/tnb-sim-b-session${sessionIndex + 1}.json`,
-	};
+	const edit = { start: { line: 1, offset: 1 }, end: place(text, text.length), newText: original };
+	text = original;
+	steps.push({ edit, ...hover() });
+	return { rel, file, original, steps };
 }
 
-function signatureLabel(item) {
-	if (!item) return null;
-	const partText = (parts) => (parts ?? []).map(p => p.text).join('');
-	const params = (item.parameters ?? [])
-		.map(p => partText(p.displayParts))
-		.join(partText(item.separatorDisplayParts) || ', ');
-	return partText(item.prefixDisplayParts) + params + partText(item.suffixDisplayParts);
-}
-
-function fingerprint(compare, res, diagBody) {
-	if (compare === 'completionInfo') {
-		const names = (res?.body?.entries ?? []).map(e => e.name).sort();
-		return {
-			success: !!res?.success,
-			isGlobalCompletion: !!res?.body?.isGlobalCompletion,
-			namesTop50: names.slice(0, 50),
-		};
-	}
-	if (compare === 'signatureHelp') {
-		const items = res?.body?.items ?? [];
-		return {
-			success: !!res?.success,
-			itemCount: items.length,
-			firstLabel: signatureLabel(items[0]),
-		};
-	}
-	if (compare === 'geterr') {
-		const diags = diagBody?.diagnostics ?? [];
-		const set = diags
-			.map(d => {
-				const start = d.start;
-				const startKey = typeof start === 'object'
-					? `${start.line}:${start.offset}`
-					: String(start ?? '');
-				return `${d.code}@${startKey}`;
-			})
-			.sort();
-		return { codesStarts: set, timedOut: !!diagBody?.timedOut };
-	}
-	if (compare === 'quickinfo') {
-		return {
-			success: !!res?.success,
-			displayString: res?.body?.displayString ?? null,
-		};
-	}
-	return { raw: res?.success };
-}
-
-function fpKey(fp) {
-	return JSON.stringify(fp);
-}
-
-function sameFp(a, b) {
-	return fpKey(a) === fpKey(b);
-}
-
-async function replayScript(label, tsserverPath, env, script, { maxStep = Infinity, classifyMode = false } = {}) {
-	const results = [];
-	let crashed = null;
-	/** @type {{ resolve: (b: any) => void, timer: NodeJS.Timeout } | null} */
-	let pendingDiag = null;
-
-	try {
-		await withTsserver({
-			tsserverPath,
-			args: harnessArgs,
-			env,
-			deadlineMs: 600_000,
-			onEvent: (ev) => {
-				if (ev?.event === 'semanticDiag' && pendingDiag) {
-					const body = ev.body ?? { diagnostics: [] };
-					clearTimeout(pendingDiag.timer);
-					const r = pendingDiag.resolve;
-					pendingDiag = null;
-					r(body);
-				}
-			},
-		}, async ({ send }) => {
-			const safeSend = async (command, args) => {
-				try {
-					return await send(command, args, CMD_TIMEOUT_MS);
-				} catch (err) {
-					const e = new Error(`${command} failed: ${err.message}`);
-					e.cause = err;
-					throw e;
-				}
-			};
-
-			await safeSend('configure', {
-				preferences: {
-					includeCompletionsForModuleExports: false,
-					includeCompletionsWithInsertText: true,
-				},
-			});
-			await safeSend('updateOpen', {
-				changedFiles: [],
-				closedFiles: [],
-				openFiles: [{
-					file: script.file,
-					fileContent: script.originalContent,
-					projectRootPath: testWorkspacePath,
-				}],
-			});
-
-			const runCmds = async (stepMeta) => {
-				let lastRes = null;
-				let diagBody = null;
-				for (const cmd of stepMeta.commands) {
-					if (cmd.command === 'geterr') {
-						// geterr often emits events without a request response; do not
-						// treat a missing/slow response as a crash.
-						const diagPromise = new Promise((resolve) => {
-							const timer = setTimeout(() => {
-								if (pendingDiag) {
-									pendingDiag = null;
-									resolve({ file: script.file, diagnostics: [], timedOut: true });
-								}
-							}, CMD_TIMEOUT_MS);
-							pendingDiag = { resolve, timer };
-						});
-						lastRes = await Promise.race([
-							send(cmd.command, cmd.arguments, 5_000).catch(() => ({ success: true, noResponse: true })),
-							new Promise(resolve => setTimeout(() => resolve({ success: true, noResponse: true }), 2_000)),
-						]);
-						diagBody = await diagPromise;
-					} else {
-						lastRes = await safeSend(cmd.command, cmd.arguments);
-					}
-				}
-				return { lastRes, diagBody };
-			};
-
-			const limit = Math.min(script.steps.length, maxStep);
-			for (let i = 0; i < limit; i++) {
-				const stepMeta = script.steps[i];
-				if (stepMeta.op === 'skip') {
-					results.push({
-						step: stepMeta.step,
-						op: 'skip',
-						compare: null,
-						fp: null,
-						skipReason: stepMeta.skipReason,
-						raw: null,
-					});
-					continue;
-				}
-				try {
-					const { lastRes, diagBody } = await runCmds(stepMeta);
-					const fp = fingerprint(stepMeta.compare, lastRes, diagBody);
-					results.push({
-						step: stepMeta.step,
-						op: stepMeta.op,
-						compare: stepMeta.compare,
-						fp,
-						raw: {
-							success: lastRes?.success,
-							message: lastRes?.message ?? null,
-							bodyKeys: lastRes?.body ? Object.keys(lastRes.body) : [],
-							diagCount: diagBody?.diagnostics?.length ?? null,
-						},
-					});
-				} catch (err) {
-					crashed = { step: stepMeta.step, error: String(err.message ?? err) };
-					results.push({
-						step: stepMeta.step,
-						op: stepMeta.op,
-						compare: stepMeta.compare,
-						fp: { crash: true, error: crashed.error },
-						raw: { crash: true },
-						crash: true,
-					});
-					throw err;
-				}
-			}
-
-			if (!classifyMode && maxStep >= script.steps.length) {
-				try {
-					const { lastRes } = await runCmds(script.finale);
-					const fp = fingerprint('quickinfo', lastRes, null);
-					results.push({
-						step: 'finale',
-						op: 'restore',
-						compare: 'quickinfo',
-						fp,
-						raw: {
-							success: lastRes?.success,
-							displayString: lastRes?.body?.displayString ?? null,
-						},
-					});
-				} catch (err) {
-					crashed = { step: 'finale', error: String(err.message ?? err) };
-					results.push({
-						step: 'finale',
-						op: 'restore',
-						compare: 'quickinfo',
-						fp: { crash: true, error: crashed.error },
-						crash: true,
-					});
-					throw err;
-				}
-			}
-		});
-	} catch (err) {
-		if (!crashed) {
-			crashed = { step: results.at(-1)?.step ?? 'init', error: String(err.message ?? err) };
-		}
-	}
-
-	return { label, results, crashed };
-}
-
-/**
- * Fresh server, replay steps 1..targetStep. If targetStep <= 3 and DIFF
- * reproduces → SHORT. Else → SEQ. (「≤3 步內」= 整段前綴長度 ≤3)
- */
-async function classifyDiff(script, targetStep, stockFp, tnbFp) {
-	if (targetStep <= 3) {
-		const tnb = await replayScript('TNB', tnbPath, tnbHarnessEnv({
-			TNB_TRACE_THROW: '1',
-			TNB_TRACE_THROW_FILE: THROW_FILE,
-		}), script, { maxStep: targetStep, classifyMode: true });
-		const stock = await replayScript('STOCK', stockPath, process.env, script, {
-			maxStep: targetStep,
-			classifyMode: true,
-		});
-		const tStep = tnb.results.find(r => r.step === targetStep);
-		const sStep = stock.results.find(r => r.step === targetStep);
-		const stillDiff = tStep && sStep && !sameFp(tStep.fp, sStep.fp);
-		return {
-			kind: stillDiff ? 'SHORT' : 'SEQ',
-			replay: {
-				tnb: tStep?.fp ?? tnb.crashed,
-				stock: sStep?.fp ?? stock.crashed,
-				stillDiff: !!stillDiff,
-				prefixLen: targetStep,
-			},
-		};
-	}
-	return {
-		kind: 'SEQ',
-		replay: {
-			note: 'targetStep>3; full session script required',
-			prefixLen: targetStep,
-			stockFp,
-			tnbFp,
-		},
-	};
-}
-
-function summarizeThrows() {
-	if (!fs.existsSync(THROW_FILE)) return [];
-	const lines = fs.readFileSync(THROW_FILE, 'utf8').split('\n').filter(Boolean);
-	return lines.map(l => {
-		try { return JSON.parse(l); } catch { return { raw: l }; }
-	});
-}
-
-// ── main ──────────────────────────────────────────────────────────────
-fs.writeFileSync(THROW_FILE, '');
-
-const scripts = SESSION_SEEDS.map((_, i) => {
-	const s = buildSessionScript(i);
-	const toSave = {
-		session: s.session,
-		seed: s.seed,
-		rel: s.rel,
-		file: s.file,
-		steps: s.steps,
-		finale: s.finale,
-		originalContent: s.originalContent,
-	};
-	fs.writeFileSync(s.scriptPath, JSON.stringify(toSave, null, 2));
-	return s;
-});
-
-console.log('=== session → file → seed ===');
-for (const s of scripts) {
-	console.log(`session=${s.session} seed=${s.seed} file=${s.rel} script=${s.scriptPath}`);
-}
-
-const sideResults = { TNB: [], STOCK: [] };
-
-for (const side of ['TNB', 'STOCK']) {
-	const tsserverPath = side === 'TNB' ? tnbPath : stockPath;
-	const env = side === 'TNB'
-		? tnbHarnessEnv({ TNB_TRACE_THROW: '1', TNB_TRACE_THROW_FILE: THROW_FILE })
-		: { ...process.env };
-	for (const script of scripts) {
-		console.log(`\n=== ${side} session ${script.session} ===`);
-		let r = await replayScript(side, tsserverPath, env, script);
-		if (r.crashed) {
-			console.log(`CRASH ${side} session=${script.session} step=${r.crashed.step}: ${r.crashed.error}`);
-			console.log(`RETRY session ${script.session}`);
-			r = await replayScript(side, tsserverPath, env, script);
-		}
-		sideResults[side].push(r);
-		if (r.crashed) {
-			console.log(`CRASH ${side} session=${script.session} step=${r.crashed.step}: ${r.crashed.error}`);
-			// Fill remaining steps as skip so totals conserve; continue next session
-			const have = new Set(r.results.map(x => x.step));
-			for (let step = 1; step <= STEPS_PER_SESSION; step++) {
-				if (!have.has(step)) {
-					r.results.push({
-						step,
-						op: 'skip',
-						compare: null,
-						fp: null,
-						skipReason: `aborted-after-crash@${r.crashed.step}`,
-					});
-				}
-			}
-			if (![...have].includes('finale')) {
-				r.results.push({
-					step: 'finale',
-					op: 'skip',
-					fp: null,
-					skipReason: `aborted-after-crash@${r.crashed.step}`,
-					baselineSkipped: true,
-				});
-			}
-		}
-		console.log(`${side} session=${script.session} steps=${r.results.filter(x => x.step !== 'finale').length} crashed=${!!r.crashed}`);
-	}
-}
-
-let match = 0;
-let diff = 0;
-let skip = 0;
-const diffs = [];
-const samples = [];
-const baseline = [];
-
-for (let si = 0; si < scripts.length; si++) {
-	const script = scripts[si];
-	const tnb = sideResults.TNB[si];
-	const stock = sideResults.STOCK[si];
-	const tnbSteps = new Map(tnb.results.map(r => [r.step, r]));
-	const stockSteps = new Map(stock.results.map(r => [r.step, r]));
-
-	for (let step = 1; step <= STEPS_PER_SESSION; step++) {
-		const t = tnbSteps.get(step);
-		const s = stockSteps.get(step);
-		if (!t || !s) {
-			skip++;
-			continue;
-		}
-		if (t.op === 'skip' || s.op === 'skip' || t.skipReason || s.skipReason) {
-			skip++;
-			continue;
-		}
-		if (t.crash || s.crash) {
-			diff++;
-			diffs.push({
-				session: script.session,
-				step,
-				op: t.op ?? s.op,
-				compare: t.compare ?? s.compare,
-				tnb: t.fp,
-				stock: s.fp,
-				scriptPath: script.scriptPath,
-				crash: true,
-			});
-			continue;
-		}
-		if (sameFp(t.fp, s.fp)) {
-			match++;
-			if (samples.length < 3) {
-				samples.push({
-					session: script.session,
-					step,
-					op: t.op,
-					compare: t.compare,
-					tnb: t.fp,
-					stock: s.fp,
-					tnbRaw: t.raw,
-					stockRaw: s.raw,
-				});
-			}
-		} else {
-			diff++;
-			diffs.push({
-				session: script.session,
-				step,
-				op: t.op,
-				compare: t.compare,
-				tnb: t.fp,
-				stock: s.fp,
-				tnbRaw: t.raw,
-				stockRaw: s.raw,
-				scriptPath: script.scriptPath,
-			});
-		}
-	}
-
-	const tf = tnbSteps.get('finale');
-	const sf = stockSteps.get('finale');
-	const baseOk = tf && sf && !tf.crash && !sf.crash && !tf.baselineSkipped && !sf.baselineSkipped
-		&& sameFp(tf.fp, sf.fp);
-	baseline.push({
-		session: script.session,
-		ok: !!baseOk,
-		tnb: tf?.fp ?? null,
-		stock: sf?.fp ?? null,
-	});
-}
-
-console.log('\n=== classifying DIFFS ===');
-for (const d of diffs) {
-	if (d.crash) {
-		d.classification = 'SHORT';
-		d.classifyReplay = { note: 'crash/timeout treated as highest finding' };
-		continue;
-	}
-	try {
-		const script = scripts[d.session - 1];
-		const cls = await classifyDiff(script, d.step, d.stock, d.tnb);
-		d.classification = cls.kind;
-		d.classifyReplay = cls.replay;
-		console.log(`DIFF session=${d.session} step=${d.step} → ${cls.kind}`);
-	} catch (err) {
-		d.classification = 'SEQ';
-		d.classifyReplay = { error: String(err.message ?? err) };
-		console.log(`DIFF session=${d.session} step=${d.step} classify error → SEQ (${err.message})`);
-	}
-}
-
-const steps = match + diff + skip;
-const baselineOk = baseline.filter(b => b.ok).length;
-
-console.log(`\nSUMMARY: steps=${steps} match=${match} diff=${diff} skip=${skip}`);
-console.log(`BASELINE: ${baselineOk}/8`);
-console.log(`conservation: ${steps}===${match}+${diff}+${skip} → ${steps === 200 && steps === match + diff + skip}`);
-
-const throws = summarizeThrows();
-console.log(`THROWS: ${throws.length}`);
-
-const out = {
-	summary: { steps, match, diff, skip, baselineOk },
-	sessions: scripts.map(s => ({
-		session: s.session,
-		seed: s.seed,
-		rel: s.rel,
-		scriptPath: s.scriptPath,
-	})),
-	diffs,
-	samples,
-	baseline,
-	throws,
+const joined = (parts) => (parts ?? []).map((p) => p.text).join('');
+const describe = {
+	completionInfo: (r) => (r.body?.entries ?? []).map((e) => `${e.name} ${e.kind} ${e.kindModifiers ?? ''}`).sort(),
+	signatureHelp: (r) => (r.body?.items ?? []).map((i) => joined(i.prefixDisplayParts) + i.parameters.map((p) => joined(p.displayParts)).join(joined(i.separatorDisplayParts)) + joined(i.suffixDisplayParts)),
+	quickinfo: (r) => r.body ? [`${r.body.kind} ${r.body.displayString}`] : [],
+	geterr: (events) => events.flatMap((e) => e.body.diagnostics.map((d) => `${e.event} ${d.code} ${d.start.line}:${d.start.offset}-${d.end.line}:${d.end.offset}`)).sort(),
 };
-fs.writeFileSync('/tmp/tnb-sim-b-results.json', JSON.stringify(out, null, 2));
-console.log('wrote /tmp/tnb-sim-b-results.json');
 
-if (steps !== 200 || steps !== match + diff + skip) {
-	process.exitCode = 1;
-} else {
-	process.exitCode = 0;
+async function replay(tsserverPath, env, { file, original, steps }) {
+	let events = [];
+	return withTsserver({
+		tsserverPath,
+		env,
+		args: [
+			'--disableAutomaticTypingAcquisition',
+			'--globalPlugins', '@vue/typescript-plugin',
+			'--pluginProbeLocations', path.join(volarRoot, 'packages/language-server'),
+		],
+		onEvent: (e) => events.push(e),
+	}, async ({ send }) => {
+		await send('configure', { preferences: { includeCompletionsWithInsertText: true } });
+		await send('updateOpen', { openFiles: [{ file, fileContent: original, projectRootPath: workspace }] });
+		const answers = [];
+		for (const step of steps) {
+			await send('updateOpen', { changedFiles: [{ fileName: file, textChanges: [step.edit] }] });
+			try {
+				events = [];
+				// For geterr the harness returns at `requestCompleted`, after the events.
+				let r = await send(step.command, step.arguments);
+				if (step.command === 'geterr') r = events.filter((e) => e.event.endsWith('Diag'));
+				// "No content available." is an answer; any other failure is an error.
+				if (r.success === false && r.message !== 'No content available.') throw new Error(r.message.split('\n')[0]);
+				answers.push(describe[step.command](r));
+			} catch (e) {
+				answers.push([`ERROR ${e.message}`]);
+			}
+		}
+		return answers;
+	});
 }
+
+const answered = { completionInfo: 0, signatureHelp: 0, geterr: 0, quickinfo: 0 };
+let compared = 0, failed = 0;
+for (const [i, rel] of FILES.entries()) {
+	const s = session(rel, i + 1);
+	const stock = await replay(stockPath, process.env, s);
+	const tnb = await replay(tnbPath, tnbHarnessEnv(), s);
+	for (const [n, step] of s.steps.entries()) {
+		compared++;
+		if (stock[n].length && !stock[n][0].startsWith('ERROR')) answered[step.command]++;
+		if (JSON.stringify(stock[n]) === JSON.stringify(tnb[n])) continue;
+		failed++;
+		console.log(`FAIL ${rel} step ${n + 1}: ${JSON.stringify(step.edit)} then ${step.command} ${JSON.stringify(step.arguments)}`);
+		console.log(`  only stock ${JSON.stringify(stock[n].filter((x) => !tnb[n].includes(x))).slice(0, 600)}`);
+		console.log(`  only tnb   ${JSON.stringify(tnb[n].filter((x) => !stock[n].includes(x))).slice(0, 600)}`);
+	}
+}
+const empty = Object.keys(ANSWERED).filter((command) => answered[command] < ANSWERED[command]);
+console.log(`${compared} requests compared, ${failed} differ; stock answered ${JSON.stringify(answered)}`);
+if (empty.length) console.log(`FAIL stock answered too few of ${empty.join(', ')}; at least ${JSON.stringify(ANSWERED)}`);
+process.exit(failed || empty.length ? 1 : 0);

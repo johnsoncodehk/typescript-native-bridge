@@ -4,7 +4,10 @@
  * 關鍵字位點 —— stock 經 aliased target 解析讓 highlights/refs/quickinfo 落對
  * scope；bridge 對 propertyName 走 RPC aliased target 後一致。
  *
- * Case: tsc/#5067/main.vue 5:2 (sim-nav highlights missing cluster D).
+ * Case: tsc/#5067/main.vue 5:2 (sim-nav highlights missing cluster D): stock has
+ * no highlight and no reference there, TNB had the ones of the local name. The
+ * local name itself (5:13) has them on both sides, so that a server without any
+ * answer fails.
  * Runs TNB vs STOCK; verdict MATCH requires identical results.
  */
 import * as fs from 'node:fs';
@@ -28,18 +31,25 @@ const harnessArgs = [
 const rel = 'tsc/#5067/main.vue';
 const file = path.join(tw, rel);
 
+const CASES = [
+	{ line: 5, offset: 2, answers: false },
+	{ line: 5, offset: 13, answers: true },
+];
+
 async function run(tsserverPath, env) {
 	return withTsserver({ tsserverPath, args: harnessArgs, env, deadlineMs: 120_000 }, async ({ send }) => {
 		await send('configure', { preferences: {} });
 		await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file, fileContent: fs.readFileSync(file, 'utf8'), projectRootPath: tw }] });
-		const hl = await send('documentHighlights', { file, line: 5, offset: 2, filesToSearch: [file] });
-		const refs = await send('references', { file, line: 5, offset: 2 });
-		const qi = await send('quickinfo', { file, line: 5, offset: 2 });
-		return {
-			hl: [...new Set((hl?.body ?? []).flatMap((d) => (d.highlightSpans ?? []).map((s) => `${s.start.line}|${s.start.offset}`)))].sort(),
-			refs: (refs?.body?.refs ?? []).map((r) => `${r.file.split('/test-workspace/')[1]}|${r.start.line}|${r.start.offset}`).sort(),
-			qi: qi?.body?.displayString ?? null,
-		};
+		const out = [];
+		for (const { line, offset } of CASES) {
+			const hl = await send('documentHighlights', { file, line, offset, filesToSearch: [file] });
+			const refs = await send('references', { file, line, offset });
+			out.push({
+				hl: [...new Set((hl?.body ?? []).flatMap((d) => (d.highlightSpans ?? []).map((s) => `${s.start.line}|${s.start.offset}`)))].sort(),
+				refs: (refs?.body?.refs ?? []).map((r) => `${r.file.split('/test-workspace/')[1]}|${r.start.line}|${r.start.offset}`).sort(),
+			});
+		}
+		return out;
 	});
 }
 
@@ -47,18 +57,12 @@ console.log('=== WITNESS f2hl-defaultkw ({ default as X } keyword site) ===');
 const tnb = await run(tnbPath, tnbHarnessEnv());
 const stock = await run(stockPath, process.env);
 let fails = 0;
-for (const k of ['hl', 'refs']) {
-	const match = JSON.stringify(tnb[k]) === JSON.stringify(stock[k]);
-	if (!match) fails++;
-	console.log(`-- ${k}@5:2 verdict=${match ? 'MATCH' : 'DIFF'}`);
-	if (!match) {
-		console.log(`   TNB   ${JSON.stringify(tnb[k])}`);
-		console.log(`   STOCK ${JSON.stringify(stock[k])}`);
+for (const [i, c] of CASES.entries()) {
+	for (const k of ['hl', 'refs']) {
+		const match = JSON.stringify(tnb[i][k]) === JSON.stringify(stock[i][k]) && stock[i][k].length > 0 === c.answers;
+		if (!match) fails++;
+		console.log(`-- ${k}@${c.line}:${c.offset} verdict=${match ? 'MATCH' : 'DIFF'}\n   TNB   ${JSON.stringify(tnb[i][k])}\n   STOCK ${JSON.stringify(stock[i][k])}`);
 	}
 }
-// qi displayString is informational only: known non-key Go-printer fidelity
-// divergence (truncation / member order / optionality — same family as the T4
-// qi WONTFIX list), not a sim key.
-console.log(`-- qi@5:2 info (non-key): ${JSON.stringify(tnb.qi) === JSON.stringify(stock.qi) ? 'same' : 'known non-key divergence'}`);
-console.log(fails === 0 ? 'VERDICT: PASS' : `VERDICT: FAIL (${fails}/2)`);
+console.log(fails === 0 ? 'VERDICT: PASS' : `VERDICT: FAIL (${fails}/4)`);
 process.exit(fails === 0 ? 0 : 1);

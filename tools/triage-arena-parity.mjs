@@ -58,6 +58,8 @@ export type M<T> = { [P in keyof T]?: T[P] };
 export const mm: M<Model> = {};
 export const { nested } = model;
 export { model as modelAlias };
+export declare const hold: Holder<number>["hold"];
+export interface Holder<T> { hold(x: T): T }
 `;
 fs.writeFileSync(aTs, aSrc);
 
@@ -83,6 +85,9 @@ addon.setArena(h, arenaBuf);
 const view = new DataView(arenaBuf.buffer, arenaBuf.byteOffset, arenaBuf.byteLength);
 const dec = new TextDecoder();
 const strTab = [''];
+// Which record each method answers with, from the table that TNB itself decodes
+// by: ["getTypeAtLocation", ["node", "type"]].
+const RESULT = Object.fromEntries([...fs.readFileSync(path.join(repoRoot, 'lib', 'typescript.js'), 'utf8').matchAll(/^  \["(\w+)", \["\w+", "(\w+)"\]\]/gm)].map((m) => [m[1], m[2]]));
 
 const putStr = (s, off, w) => { const n = arenaBuf.write(s, w.off, 'utf8'); view.setUint32(off, w.off, true); view.setUint32(off + 4, n, true); w.off += n; };
 // Request node record: index u32, kind u32 (unused), source file node id u64,
@@ -610,65 +615,13 @@ function arenaCall(method, params) {
 		if (suffixText !== undefined) d.suffixText = suffixText;
 		return d;
 	};
-	const RESULT = {
-		getTypeAtLocation: 'type', getContextualType: 'type', getApparentType: 'type',
-		getTypeOfSymbolAtLocation: 'type', getTypeOfSymbol: 'type', getDeclaredTypeOfSymbol: 'type',
-		getBaseTypeOfLiteralType: 'type', getNonNullableType: 'type', getTargetOfType: 'type',
-		getFreshTypeOfType: 'type', getRegularTypeOfType: 'type', getObjectTypeOfType: 'type',
-		getCheckTypeOfType: 'type', getExtendsTypeOfType: 'type', getBaseTypeOfType: 'type',
-		getReturnTypeOfSignature: 'type',
-		getTypeArguments: 'types', getBaseTypes: 'types', getTypesOfType: 'types',
-		getTypeParametersOfType: 'types', getOuterTypeParametersOfType: 'types',
-		getLocalTypeParametersOfType: 'types', getAliasTypeArgumentsOfType: 'types',
-		getSymbolAtPosition: 'symbol', getSymbolAtLocation: 'symbol', getSymbolOfType: 'symbol',
-		getPropertiesOfType: 'symbols', getParametersOfSignature: 'symbols',
-		getResolvedSignature: 'signature', getSignaturesOfType: 'signatures',
-		typeToString: 'string', isArrayType: 'bool',
-		quickinfo: 'quickinfo', references: 'referencedSymbols', definitionAndBoundSpan: 'definitionAndBoundSpan',
-		getAliasedSymbol: 'symbol', getImmediateAliasedSymbol: 'symbol', getExportSymbolOfSymbol: 'symbol',
-		getParentOfSymbol: 'symbol', resolveExternalModuleSymbol: 'symbol', getAliasSymbolOfType: 'symbol',
-		getPropertyOfType: 'symbol', getPropertySymbolOfDestructuringAssignment: 'symbol',
-		getExportSpecifierLocalTargetSymbol: 'symbol', resolveExternalModuleName: 'symbol',
-		getTargetOfSignature: 'symbol', getThisParameterOfSignature: 'symbol', getModuleSymbolForSourceFile: 'symbol',
-		getRootSymbols: 'symbols', getExportsOfModule: 'symbols', getExportsAndPropertiesOfModule: 'symbols',
-		getExportsOfSymbol: 'symbols', getMembersOfSymbol: 'symbols', getExactOptionalProperties: 'symbols',
-		getAugmentedPropertiesOfType: 'symbols', getJsxIntrinsicTagNamesAt: 'symbols', getAccessibleSymbolChain: 'symbols',
-		getDocumentationComment: 'string', getJsxFragmentFactory: 'string',
-		symbolIsValue: 'bool', isEmptyAnonymousObjectType: 'bool', isLibType: 'bool', isNullableType: 'bool',
-		typeHasCallOrConstructSignatures: 'bool', containsArgumentsReference: 'bool',
-		isDeclarationVisible: 'bool', isImplementationOfOverload: 'bool', isOptionalParameter: 'bool',
-		requiresAddingImplicitUndefined: 'bool', hasEffectiveRestParameter: 'bool',
-		getLocalTypeParametersOfClassOrInterfaceOrTypeAlias: 'types', collectVisitedTypeParameters: 'types',
-		getTypeArgumentsForResolvedSignature: 'types', getTypeParametersOfSignature: 'types',
-		createArrayType: 'type', createPromiseType: 'type', getAwaitedType: 'type', getBaseConstraintOfType: 'type',
-		getConstraintOfTypeParameter: 'type', getDefaultFromTypeParameter: 'type', getElementTypeOfArrayType: 'type',
-		getIndexTypeOfType: 'type', getPromisedTypeOfPromise: 'type', getWidenedLiteralType: 'type',
-		getConstraintOfType: 'type', getFalseTypeOfConditionalType: 'type', getTrueTypeOfConditionalType: 'type',
-		getContextualTypeForJsxAttribute: 'type', getTypeArgumentConstraint: 'type', getTypeOfAssignmentPattern: 'type',
-		getTypeOfPropertyOfType: 'type', getTypeOfPropertyOfContextualType: 'type', getRestTypeOfSignature: 'type',
-		getStringLiteralType: 'type', getBigIntLiteralType: 'type', getNumberLiteralType: 'type',
-		getTypeAtPosition: 'type', tryGetThisTypeAt: 'type',
-		getAnyType: 'type', getBigIntType: 'type', getBooleanType: 'type', getESSymbolType: 'type',
-		getErrorType: 'type', getNeverType: 'type', getNonPrimitiveType: 'type', getNullType: 'type',
-		getNumberType: 'type', getOptionalType: 'type', getPromiseLikeType: 'type', getPromiseType: 'type',
-		getStringType: 'type', getUndefinedType: 'type', getUnknownType: 'type', getVoidType: 'type',
-		getAnyAsyncIterableType: 'type',
-		getJsDocTags: 'jsdocTags', getExpandedParameters: 'expandedParams',
-		getSignatureFromDeclaration: 'signature', getCandidateSignaturesForStringLiteralCompletions: 'signatures',
-		getSymbolsDeclarations: 'symbols', getAmbientModuleIndex: 'ambientModules',
-		getCompletionsAtPosition: 'completionInfo', signatureHelp: 'signatureHelpItems',
-		getRenameInfo: 'renameInfo', getEditsForRename: 'renameLocations',
-	};
-	{
-		const resKind = RESULT[method];
-		if (resKind === 'string') {
-			const o = view.getUint32(ARENA_RESP_OFFSET + 16, true), n = view.getUint32(ARENA_RESP_OFFSET + 20, true);
-			return dec.decode(arenaBuf.subarray(o, o + n));
-		}
-		if (resKind === 'bool') return view.getUint8(ARENA_RESP_OFFSET + 16) !== 0;
-		if (resKind === 'expandedParams') return readExpandedParams(ARENA_RESP_OFFSET + 16);
-	}
 	const resKind = RESULT[method];
+	if (resKind === 'string') {
+		const o = view.getUint32(ARENA_RESP_OFFSET + 16, true), n = view.getUint32(ARENA_RESP_OFFSET + 20, true);
+		return dec.decode(arenaBuf.subarray(o, o + n));
+	}
+	if (resKind === 'bool') return view.getUint8(ARENA_RESP_OFFSET + 16) !== 0;
+	if (resKind === 'expandedParams') return readExpandedParams(ARENA_RESP_OFFSET + 16);
 	const count = view.getUint32(ARENA_RESP_OFFSET + 16, true);
 	let off = ARENA_RESP_OFFSET + 20;
 	const recKind = resKind === 'type' || resKind === 'types' ? 'type' : resKind === 'symbol' || resKind === 'symbols' ? 'symbol' : resKind === 'quickinfo' || resKind === 'referencedSymbols' || resKind === 'definitionAndBoundSpan' || resKind === 'jsdocTags' || resKind === 'expandedParams' || resKind === 'ambientModules' || resKind === 'completionInfo' || resKind === 'signatureHelpItems' || resKind === 'renameInfo' || resKind === 'renameLocations' ? resKind : 'signature';
@@ -944,6 +897,9 @@ if (symAlias) {
 query('resolveExternalModuleName', P({ location: req(symAdd.valueDeclaration) }), '(not a module specifier)');
 
 // signature u64 @16 family
+const holdType = query('getTypeOfSymbol', P({ symbol: query('getSymbolAtPosition', P({ file: aTs, position: pos('hold: Holder') }), '(method of a generic interface)').reference }), '(method of a generic interface)');
+const holdSignature = query('getSignaturesOfType', P({ type: holdType.id, kind: 0 }), '(instantiated)')[0];
+if (!query('getTargetOfSignature', P({ objectId: holdSignature.id }), '(instantiated)')?.id) { fail++; console.log('FAIL getTargetOfSignature: an instantiated signature has a target'); }
 if (addType) {
 	const sigs = query('getSignaturesOfType', P({ type: addType.id, kind: 0 }));
 	if (sigs?.length) {
