@@ -347,5 +347,13 @@ func TestAutoImportRegistryIsPreparedAfterAPause(t *testing.T) {
 		edit("testF", nil)
 		time.Sleep(300 * time.Millisecond)
 		assert.Assert(t, prepared(excluding), "the preferences of before are gone after an edit that names none")
+
+		excluding.AutoImportFileExcludePatterns = []string{"**/other/**"}
+		edit("testFn", &excluding)
+		snapshot := projectSession.Snapshot()
+		request := projectSession.CloneSnapshotWithAutoImportsForProject(ctx, snapshot, mainURI, snapshot.GetDefaultProject(mainURI).ID(), &excluding, nil)
+		defer request.Deref()
+		time.Sleep(time.Second)
+		assert.Assert(t, !prepared(excluding), "prepared a second time while a request prepares it")
 	})
 }
