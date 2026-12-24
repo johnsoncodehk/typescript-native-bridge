@@ -11832,7 +11832,7 @@
         "",
         "CreateComponentPublicInstanceWithMixins"
       ],
-      "answer": "2db0ac44362c"
+      "answer": "82d56797f6a1"
     },
     {
       "key": "nav:component-meta/reference-type-exposed/component-options-api-methods.vue:21:10:quickinfo",
@@ -17701,7 +17701,7 @@
         "",
         "CreateComponentPublicInstanceWithMixins"
       ],
-      "answer": "fe4872425a2d"
+      "answer": "afa0e5787d2d"
     },
     {
       "key": "nav:component-meta/reference-type-exposed/component-options-api.vue:17:8:quickinfo",
@@ -17715,7 +17715,7 @@
         "",
         "CreateComponentPublicInstanceWithMixins"
       ],
-      "answer": "fe4872425a2d"
+      "answer": "afa0e5787d2d"
     },
     {
       "key": "nav:component-meta/reference-type-exposed/component-options-api.vue:20:3:quickinfo",
@@ -17788,20 +17788,6 @@
       "answer": "5c0979ed35f2"
     },
     {
-      "key": "nav:component-meta/reference-type-props/component-block-default.vue:14:22:typeDefinition",
-      "file": "component-meta/reference-type-props/component-block-default.vue",
-      "line": 14,
-      "offset": 22,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "mixed",
-      "seqClass": "ALWAYS",
-      "facts": [
-        "component-meta/reference-type-props/component-block-default.vue|14|2"
-      ],
-      "answer": "7d00d4b41fc0"
-    },
-    {
       "key": "nav:component-meta/reference-type-props/component-block-default.vue:18:1:quickinfo",
       "file": "component-meta/reference-type-props/component-block-default.vue",
       "line": 18,
@@ -17828,20 +17814,6 @@
         "function"
       ],
       "answer": "f7fd14c10cc2"
-    },
-    {
-      "key": "nav:component-meta/reference-type-props/component-block-default.vue:19:2:typeDefinition",
-      "file": "component-meta/reference-type-props/component-block-default.vue",
-      "line": 19,
-      "offset": 2,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "mixed",
-      "seqClass": "ALWAYS",
-      "facts": [
-        "component-meta/reference-type-props/component-block-default.vue|19|2"
-      ],
-      "answer": "d8b813bfc684"
     },
     {
       "key": "nav:component-meta/reference-type-props/component-js.vue:2:10:quickinfo",

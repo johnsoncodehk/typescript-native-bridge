@@ -162,30 +162,14 @@ const run = tsPath => {
 };
 const [expected, got] = [run(stock), run(path.join(repoRoot, 'lib', 'typescript.js'))];
 fs.rmSync(dir, { recursive: true, force: true });
-// Wrong for another reason than the nodes compared here; an entry that no longer differs fails.
-const KNOWN = [
-	// The interface is reached through a type's symbol, whose declarations are
-	// decoded nodes without tokens: the file seems to use no semicolons.
-	/^fix 2339 at \d+ fixMissingMember /,
-];
-const stale = new Set(KNOWN);
 let failed = 0;
 for (const key of new Set([...Object.keys(expected), ...Object.keys(got)])) {
 	const [a, b] = [expected[key], got[key]].map(v => JSON.stringify(v));
 	if (a === b) continue;
-	const known = KNOWN.find(k => k.test(key));
-	if (known) {
-		stale.delete(known);
-		continue;
-	}
 	failed++;
 	const text = v => Array.isArray(v) ? v.map(n => typeof n === 'string' ? n : n.text ?? JSON.stringify(n)).join('\n') : 'missing';
 	const [ta, tb] = [text(expected[key]), text(got[key])];
 	console.log(`DIFF ${key}\n  stock ${ta}\n  tnb   ${tb}${ta === tb ? `\n  tree: ${a}\n     vs ${b}` : ''}`);
-}
-for (const k of stale) {
-	failed++;
-	console.log(`STALE ${k}: no difference any more, remove it from KNOWN`);
 }
 console.log(`${Object.keys(expected).length} answers, ${failed} different`);
 console.log(failed ? 'VERDICT: FAIL' : 'VERDICT: PASS');

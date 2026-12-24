@@ -582,9 +582,13 @@ type TextEditWire struct {
 // states in it; the completion code reads them from the context.
 func (p *GetCompletionsAtPositionParams) withClientCapabilities(ctx context.Context) context.Context {
 	var capabilities lsproto.ResolvedClientCapabilities
-	item := &capabilities.TextDocument.Completion.CompletionItem
-	item.SnippetSupport = p.SnippetText
-	item.LabelDetailsSupport = p.LabelDetails
+	completion := &capabilities.TextDocument.Completion
+	completion.CompletionItem.SnippetSupport = p.SnippetText
+	completion.CompletionItem.LabelDetailsSupport = p.LabelDetails
+	// tsgo asks before it says which characters accept a completion. A client
+	// of tsserver has nothing to declare: it always gets them.
+	completion.CompletionItem.CommitCharactersSupport = true
+	completion.CompletionList.ItemDefaults = []string{"commitCharacters"}
 	return lsproto.WithClientCapabilities(ctx, &capabilities)
 }
 

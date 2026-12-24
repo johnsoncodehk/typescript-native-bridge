@@ -192,9 +192,11 @@ const renamePath = { ...rename, without: ['contextStart', 'contextEnd'] };
 const invoked = { ask: 'signatureHelp', args: { triggerReason: { kind: 'invoked' } } };
 const typed = character => ({ ask: 'signatureHelp', args: { triggerReason: { kind: 'characterTyped', triggerCharacter: character } } });
 const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(f => path.join(dir, f)) } };
-// Not compared: the commit characters, which TNB does not send, and the flags,
-// which are for telemetry.
-const completion = { ask: 'completionInfo', without: ['defaultCommitCharacters', 'flags'] };
+// The flags are for telemetry.
+const completion = { ask: 'completionInfo', without: ['flags'] };
+// TypeScript 7 always says which text a path replaces, stock only where that is
+// not the word at the cursor.
+const pathCompletion = { ask: 'completionInfo', without: ['flags', 'replacementSpan'] };
 
 const table = [
 	// ── rename on the path of an import ──
@@ -254,6 +256,16 @@ const table = [
 	].map(([ask, at]) => ({ at: ['other/other.ts', at], ask, args: { projectFileName: path.join(dir, 'tsconfig.json') }, expect: "Could not find source file: '/other/other.ts'.", why: 'the client asked the wrong project' })),
 
 	// ── signature help ──
+	{ at: ['types.ts', "Pick<|Square"], ...typed('<'), expect: ['"argumentIndex":0', '"name":"K"', '"text":"keyof"'], why: 'the type parameters of an alias, as soon as `<` is typed' },
+	{ at: ['open.ts', "Pick<|"], ...typed('<'), expect: '"name":"K"', why: 'before anything else is typed' },
+	{ at: ['types.ts', "Square, 's|ide'"], ...invoked, expect: ['"argumentIndex":1', '"argumentCount":2'], why: 'the second type argument' },
+	{ at: ['types.ts', "let box: Box<|number"], ...invoked, expect: ['"name":"U"', 'A box.'], why: 'an interface, with its documentation' },
+	{ at: ['types.ts', "Array<Box<|string"], ...invoked, expect: '"name":"U"', why: 'the innermost list' },
+	{ at: ['types.ts', "extends Base<|number"], ...invoked, expect: '"text":"S"', why: 'a comment on a type parameter is not a part of its name' },
+	{ at: ['types.ts', "new Map<|string"], ...invoked, expect: '"name":"V"', why: 'the type arguments of a call' },
+	{ at: ['types.ts', "shape.area(|)"], ...invoked, expect: '"argumentCount":0', why: 'an empty list ends before its parenthesis' },
+	{ at: ['types.ts', "tag`a${|1}"], ...invoked, expect: '"argumentIndex":1', why: 'a tagged template ends with its backtick' },
+	{ at: ['app.tsx', "<Panel |title"], ...invoked, expect: '"argumentCount":1', why: 'the attributes of a component' },
 	{ at: ['types.ts', "generic<'a', number>(|'a'"], ...invoked, expect: ['"argumentIndex":0', '"text":"k"'], why: 'a call with type arguments' },
 	{ at: ['types.ts', "over(|'a')"], ...typed('('), expect: ['"argumentCount":1', '"selectedItemIndex":0'], why: 'overloads: the one that the argument selects' },
 	{ at: ['types.ts', "over(1, |true)"], ...typed(','), expect: ['"argumentIndex":1', '"selectedItemIndex":1'], why: 'overloads: the next argument' },
@@ -289,9 +301,16 @@ const table = [
 	{ at: ['types.ts', "Pick<|Square"], ...completion, expect: '"name":"Square"', why: 'a type argument' },
 	{ at: ['types.ts', "generic<|'a'"], ...completion, expect: '"name":"Square"', why: 'a type argument of a call' },
 	{ at: ['types.ts', "new |Square(1)"], ...completion, expect: '"name":"Square"', why: 'an expression' },
+	{ at: ['types.ts', "const mode: Mode = '|on'"], ...completion, expect: ['"name":"off"', '"commitCharacters":[]'], why: 'no character accepts a string: it can be a part of it' },
+	{ at: ['types.ts', "Pick<Square, '|side'"], ...completion, expect: ['"name":"area"', '"commitCharacters":[]'], why: 'a property named in a type argument' },
 	{ at: ['types.ts', "break |loop"], ...completion, expect: '"kind":"label"', why: 'a label' },
 	{ at: ['paths.ts', "{ |c }"], ...completion, expect: '"name":"c"', why: 'the exports of a module' },
 	{ at: ['paths.ts', "import('./math').|Vec"], ...completion, expect: '"name":"Vec"', why: 'the types of an import type' },
+	{ at: ['paths.ts', "{ c } from './|comp'"], ...pathCompletion, expect: ['"defaultCommitCharacters":[]', '"isNewIdentifierLocation":true', '"kindModifiers":".tsx"'], why: 'typing `.` goes on with the path, it does not accept an entry; the extension is shown' },
+	{ at: ['paths.ts', "{ pkg } from '|pkg'"], ...pathCompletion, expect: ['"defaultCommitCharacters":[]', '"name":"pkg"'], why: 'the same where `./` begins' },
+	{ at: ['paths.ts', "{ util } from '@/|util'"], ...pathCompletion, expect: '"name":"util.ts"', why: 'a path of `paths`' },
+	{ at: ['legacy.cjs', "require('./|math')"], ...pathCompletion, expect: '"kindModifiers":".ts"', why: 'require() in JavaScript' },
+	{ at: ['app.tsx', "kind=\"|big\""], ...completion, expect: ['"name":"small"', '"commitCharacters":[]'], why: 'the string of a JSX attribute' },
 	{ at: ['app.tsx', "<UI.|Button"], ...completion, expect: '"name":"Button"', why: 'a property in a tag name' },
 	{ at: ['app.tsx', "\t<|Panel"], ...completion, expect: '"name":"Panel"', why: 'a tag name' },
 	{ at: ['app.tsx', "label={|label}"], ...completion, expect: '"name":"label"', why: 'the value of a JSX attribute' },

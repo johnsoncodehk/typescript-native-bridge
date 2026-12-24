@@ -10,7 +10,7 @@ permissions:
 
 env:
   VOLAR_SHA: 0e7db2293b0d4479332940f0b0458fc4035afdce # vuejs/language-tools@master
-  BASELINE: test/baselines/nav-results-78b897c-t2.json # sim-nav baseline gate (same as nightly)
+  BASELINE: test/baselines/nav-results-78b897c-t2.json
 
 jobs:
   prepare:
@@ -91,25 +91,9 @@ jobs:
           go-version: "1.27" # typescript-go/tsc/go.mod
           cache-dependency-path: typescript-go/tsc/go.sum
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install typescript submodule dependencies
-        run: npm ci
-        working-directory: typescript
-
-      - name: Install typescript-go submodule dependencies
-        run: npm ci
-        working-directory: typescript-go
-
-      - name: Build js (TypeScript 7 client -> vendor)
-        run: npm run build:js
-
-      - name: Build lib (patched TypeScript fork)
-        run: npm run build:lib
-
-      - name: Build bridge (cgo, linux-x64)
-        run: npm run build:bridge
+      # What the README tells a new clone to run.
+      - name: Build
+        run: npm run setup
 
       - name: Gates
         run: |
@@ -131,8 +115,8 @@ jobs:
       # This job is the only place the volar cache is populated: downstream
       # jobs (volar-test, witnesses, sim-nav-shard) restore it with
       # fail-on-cache-miss, and their needs: build guarantees this job's
-      # post-job save has landed. The tree is BUILT (install + pnpm run build,
-      # same as nightly) — the sim-nav shards need the compiled plugin; v5
+      # post-job save has landed. The tree is BUILT (install + pnpm run
+      # build) — the sim-nav shards need the compiled plugin; v5
       # splits off the link:-override v4 trees (install-volar.sh's frozen
       # install + repointed store entries replaced them).
       - name: Clone volar (cache)
@@ -176,10 +160,6 @@ jobs:
           # lib/.gitattributes is hidden; v4.4+ skips hidden files by default.
           include-hidden-files: true
           retention-days: 1
-
-      - name: Cleanup harness processes
-        if: always()
-        run: node tools/kill-leaked-harness.mjs || true
 
   vet:
     runs-on: ubuntu-latest
@@ -363,10 +343,6 @@ jobs:
           cd "$RUNNER_TEMP/volar"
           npm test
 
-      - name: Cleanup harness processes
-        if: always()
-        run: node tools/kill-leaked-harness.mjs || true
-
   witnesses:
     needs: [prepare, build]
     runs-on: ubuntu-latest
@@ -435,15 +411,8 @@ jobs:
             /tmp/tnb-sweep-ci.log
           retention-days: 30
 
-      - name: Cleanup harness processes
-        if: always()
-        run: node tools/kill-leaked-harness.mjs || true
-
-  # sim-nav mirrors nightly's shard mechanism (nightly.yml sim-nav-shard +
-  # merge): same 4-shard matrix, merge, and --baseline gate, so PR CI, nightly
-  # and local `npm run check:sim-nav` all run the same full pipeline. No
-  # SIM_NAV_SKIP_CLASSIFY here — the classify replay runs, isomorphic with the
-  # local full gate.
+  # The same shards, merge and comparison with the baseline as
+  # `npm run check:sim-nav`.
   sim-nav-shard:
     needs: build
     runs-on: ubuntu-latest
@@ -519,10 +488,6 @@ jobs:
             /tmp/tnb-sim-nav-shard${{ matrix.index }}.log
             /tmp/tnb-sim-nav-shard${{ matrix.index }}.throws.jsonl
           retention-days: 30
-
-      - name: Cleanup harness processes
-        if: always()
-        run: node tools/kill-leaked-harness.mjs || true
 
   merge:
     needs: sim-nav-shard
