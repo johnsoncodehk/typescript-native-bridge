@@ -948,6 +948,47 @@ index 41610adfa5..5169e55164 100644
  	w.addRun(lsproto.ClassificationTypeNamePunctuation, text)
  }
  
+diff --git a/tsc/internal/ls/findallreferences.go b/tsc/internal/ls/findallreferences.go
+index 662abc7ede..63f1193b96 100644
+--- a/tsc/internal/ls/findallreferences.go
++++ b/tsc/internal/ls/findallreferences.go
+@@ -1959,6 +1959,13 @@ func (state *refState) addReference(referenceLocation *ast.Node, symbol *ast.Sym
+ 	}
+ }
+ 
++// addStringOrCommentReference adds a reference with no associated definition.
++func (state *refState) addStringOrCommentReference(sourceFile *ast.SourceFile, textRange core.TextRange) {
++	state.result = append(state.result, &SymbolAndEntries{
++		references: []*ReferenceEntry{{kind: entryKindRange, sourceFile: sourceFile, textRange: &textRange}},
++	})
++}
++
+ func getReferenceEntriesForShorthandPropertyAssignment(node *ast.Node, checker *checker.Checker, addReference func(*ast.Node)) {
+ 	refSymbol := checker.GetSymbolAtLocation(node)
+ 	if refSymbol == nil || refSymbol.ValueDeclaration() == nil {
+@@ -2168,14 +2175,14 @@ func (state *refState) getReferencesAtLocation(sourceFile *ast.SourceFile, posit
+ 		// match in a comment or string if that's what the caller is asking
+ 		// for.
+ 
+-		// !!! not implemented
+-		// if (!state.options.implementations && (state.options.findInStrings && isInString(sourceFile, position) || state.options.findInComments && isInNonReferenceComment(sourceFile, position))) {
+-		// 	// In the case where we're looking inside comments/strings, we don't have
+-		// 	// an actual definition.  So just use 'undefined' here.  Features like
+-		// 	// 'Rename' won't care (as they ignore the definitions), and features like
+-		// 	// 'FindReferences' will just filter out these results.
+-		// 	state.addStringOrCommentReference(sourceFile.FileName, createTextSpan(position, search.text.length));
+-		// }
++		// Ledger(tsgo-rename-in-strings-and-comments) — README behavior table row.
++		if !state.options.implementations && (state.options.findInStrings && IsInString(sourceFile, position, astnav.FindPrecedingToken(sourceFile, position)) || state.options.findInComments && isInNonReferenceComment(sourceFile, position)) {
++			// In the case where we're looking inside comments/strings, we don't have
++			// an actual definition.  So just use 'undefined' here.  Features like
++			// 'Rename' won't care (as they ignore the definitions), and features like
++			// 'FindReferences' will just filter out these results.
++			state.addStringOrCommentReference(sourceFile, core.NewTextRange(position, position+len(search.text)))
++		}
+ 
+ 		return
+ 	}
 diff --git a/tsc/internal/ls/hover.go b/tsc/internal/ls/hover.go
 index 6ed90f4416..088d5a0c5f 100644
 --- a/tsc/internal/ls/hover.go
@@ -1107,3 +1148,25 @@ index 5968fec081..12e3008908 100644
  	return &extensionOptions{
  		extensionsToSearch:  extensionsToSearch,
  		ambientExtensions:   getAmbientModuleExtensions(checker),
+diff --git a/tsc/internal/ls/utilities.go b/tsc/internal/ls/utilities.go
+index ca2b3392b2..0e4a3b35ed 100644
+--- a/tsc/internal/ls/utilities.go
++++ b/tsc/internal/ls/utilities.go
+@@ -101,6 +101,17 @@ func isInComment(file *ast.SourceFile, position int, tokenAtPosition *ast.Node)
+ 	return getRangeOfEnclosingComment(file, position, astnav.FindPrecedingToken(file, position), tokenAtPosition)
+ }
+ 
++// isInNonReferenceComment tells whether the position is in a comment that is not
++// a triple-slash directive (`/// <reference …`).
++func isInNonReferenceComment(file *ast.SourceFile, position int) bool {
++	comment := isInComment(file, position, astnav.GetTokenAtPosition(file, position))
++	if comment == nil {
++		return false
++	}
++	text, tripleSlash := strings.CutPrefix(file.Text()[comment.Pos():comment.End()], "///")
++	return !tripleSlash || !strings.HasPrefix(strings.TrimLeftFunc(text, stringutil.IsWhiteSpaceLike), "<")
++}
++
+ func positionBelongsToNode(candidate *ast.Node, position int, file *ast.SourceFile) bool {
+ 	return lsutil.PositionBelongsToNode(candidate, position, file)
+ }
