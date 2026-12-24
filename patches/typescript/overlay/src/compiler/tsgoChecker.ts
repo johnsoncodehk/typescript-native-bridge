@@ -30,7 +30,7 @@ import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
-import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
+import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import type { SymbolReference as TsgoSymbolReference } from "../../../vendor/native-preview/dist/api/proto.js";
@@ -4911,7 +4911,7 @@ function _maybePrintStats(): void {
         ` symHit=${_stats.getSymHitCount} symRpc=${_stats.getSymRpcCount}` +
         ` indexBuild=${_stats.indexBuildCount}/${_stats.indexBuildMs.toFixed(0)}ms` +
         ` rpc=${rpcProfile.count}/${rpcProfile.ms.toFixed(0)}ms` +
-        ` getSourceFileRpc=${guardStats.getSourceFileRpcCount}` +
+        ` getSourceFileRpc=${rpcProfile.byMethod.get("getSourceFile")?.count ?? 0}` +
         (topRpc ? ` topRpc={${topRpc}}` : "") +
         `\n`,
     );
