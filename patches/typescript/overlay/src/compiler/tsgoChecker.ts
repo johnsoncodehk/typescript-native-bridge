@@ -6508,22 +6508,24 @@ export function createTsgoProgram(
             }
             return sf;
         },
-        __tnbInvalidateHostSourceFile: (fileName: string): void => {
+        __tnbInvalidateHostSourceFile: (fileName: string, text: string | undefined): void => {
             // A content edit pushed via updateSnapshot leaves the JS-side host
             // SourceFile caches stale: sfCache keys on host.getScriptVersion,
             // which tsserver reports as a constant, so a version-keyed miss
             // never fires and the old host AST/text is served against the fresh
             // Go snapshot (semantic highlights computed off stale positions).
-            // Drop every JS-side materialization of this file so the next
-            // getSourceFile re-parses the fresh host snapshot.
+            // Drop every JS-side materialization of this file that has another
+            // text than the one pushed, so the next getSourceFile re-parses the
+            // fresh host snapshot.
             const rawHostName = resolveHostFileName(fileName, host);
             const hostFileName = hostNameForQuery(rawHostName);
-            dropFullSf(hostFileName);
-            diagnosticSfCache.delete(rawHostName);
-            diagnosticSfCache.delete(hostFileName);
+            if (fullSfByName.get(hostFileName)?.text !== text) dropFullSf(hostFileName);
+            for (const name of [rawHostName, hostFileName]) {
+                if (diagnosticSfCache.get(name)?.text !== text) diagnosticSfCache.delete(name);
+            }
             const prefix = hostFileName + "@";
-            for (const key of sfCache.keys()) {
-                if (key.startsWith(prefix)) sfCache.delete(key);
+            for (const [key, sf] of sfCache) {
+                if (key.startsWith(prefix) && sf?.text !== text) sfCache.delete(key);
             }
         },
         getRootFileNames,
@@ -7847,7 +7849,6 @@ export function createTsgoChecker(program: any): any {
         if (!sameContent && (!programCtx!.heldByService || programCtx!.hostMovedOn!() || _checkerQueryDepth > 0)) throw outOfDate();
         project = live;
         startSnapshotGeneration();
-        tsgoSfCache.clear();
         nodeIndexCache.clear();
         nodeAtPosCache.clear();
         if (sameContent) return;
@@ -8256,15 +8257,19 @@ export function createTsgoChecker(program: any): any {
         _projectCache.set(ctx.configFilePath, refreshed);
         _currentProjectRef.project = refreshed;
         installTsgoBackedSourceFileLoader(() => project);
-        for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...externalChanges?.changed ?? [], ...externalChanges?.deleted ?? [], ...closeFiles]) {
-            tsgoSfCache.delete(fileName);
+        const pushedTexts = new Map(openFilesWithContent.map(f => [f.fileName, _syncedOverlayContentByFile.get(f.fileName)]));
+        for (const fileName of [...pushedTexts.keys(), ...externalChanges?.changed ?? [], ...externalChanges?.deleted ?? [], ...closeFiles]) {
+            const text = pushedTexts.get(fileName);
+            if (tsgoSfCache.get(fileName)?.text !== text) tsgoSfCache.delete(fileName);
             nodeIndexCache.delete(fileName);
             nodeAtPosCache.delete(fileName);
             // The Go snapshot advanced; the JS-side host SourceFile caches for
             // this file are now stale (sfCache keys on a constant host version),
             // so drop them too or semantic highlights/diagnostics walk the old
-            // AST against the new snapshot.
-            programCtx?.thinProgram?.__tnbInvalidateHostSourceFile?.(fileName);
+            // AST against the new snapshot. One that was made from the very text
+            // that went out stays: a program that takes over again
+            // (followSnapshot) serves the same SourceFile as before.
+            programCtx?.thinProgram?.__tnbInvalidateHostSourceFile?.(fileName, text);
         }
         // Any bump starts a new generation, content change or not (see
         // newSnapshotCaches); syncSnapshot's no-op skip is what keeps this

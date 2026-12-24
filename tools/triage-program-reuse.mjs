@@ -293,6 +293,12 @@ function checkEarlierPrograms() {
         fs.writeFileSync(configFilePath, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['*.ts'] }));
         const { fileNames, options: configOptions } = ts.getParsedCommandLineOfConfigFile(configFilePath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
         const unsaved = new Map();
+        // Tools keep what they know of a file under its SourceFile, which a program never replaces.
+        const sourceFiles = new Map(), sourceFilesOf = program => [a, b].map(f => program.getSourceFile(f));
+        const made = program => {
+            if (!sourceFiles.has(program)) sourceFiles.set(program, sourceFilesOf(program));
+            return program;
+        };
         const asked = run({
             rewrite: version => fs.writeFileSync(a, textOf(version)),
             edit: version => unsaved.set(a, { text: textOf(version), version: (unsaved.get(a)?.version ?? 0) + 1 }),
@@ -303,20 +309,25 @@ function checkEarlierPrograms() {
                     host.readFile = f => f === a ? textOf(text) : readFile.call(host, f);
                     host.getSourceFile = (f, ...rest) => f === a ? ts.createSourceFile(f, textOf(text), ...rest) : getSourceFile.call(host, f, ...rest);
                 }
-                return ts.createProgram({ rootNames: fileNames, options, host, oldProgram });
+                return made(ts.createProgram({ rootNames: fileNames, options, host, oldProgram }));
             },
-            service: ({ extraRoot: withExtraRoot, ...changed } = {}) => ts.createLanguageService({
-                ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
-                getCompilationSettings: () => ({ ...configOptions, ...changed }), getScriptFileNames: () => withExtraRoot ? [...fileNames, extraRoot] : fileNames,
-                getScriptVersion: f => String(unsaved.get(f)?.version ?? 0),
-                getScriptSnapshot: f => { const text = unsaved.get(f)?.text ?? ts.sys.readFile(f); return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text); },
-                getCurrentDirectory: () => root, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
-            }),
+            service: ({ extraRoot: withExtraRoot, ...changed } = {}) => {
+                const service = ts.createLanguageService({
+                    ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+                    getCompilationSettings: () => ({ ...configOptions, ...changed }), getScriptFileNames: () => withExtraRoot ? [...fileNames, extraRoot] : fileNames,
+                    getScriptVersion: f => String(unsaved.get(f)?.version ?? 0),
+                    getScriptSnapshot: f => { const text = unsaved.get(f)?.text ?? ts.sys.readFile(f); return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text); },
+                    getCurrentDirectory: () => root, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
+                });
+                const { getProgram } = service;
+                service.getProgram = () => made(getProgram.call(service));
+                return service;
+            },
             watch: () => {
                 const callbacks = new Map();
                 const sys = { ...ts.sys, watchFile: (f, callback) => (callbacks.set(path.basename(f), () => callback(f, ts.FileWatcherEventKind.Changed)), { close() {} }), watchDirectory: () => ({ close() {} }), setTimeout: undefined, clearTimeout: undefined };
                 const watching = ts.createWatchProgram(ts.createWatchCompilerHost(configFilePath, {}, sys, ts.createSemanticDiagnosticsBuilderProgram, () => {}, () => {}));
-                return { program: () => watching.getProgram().getProgram(), changed: () => callbacks.get('a.ts')() };
+                return { program: () => made(watching.getProgram().getProgram()), changed: () => callbacks.get('a.ts')() };
             },
         });
         for (const [index, [programOf, version, orOutOfDate]] of asked.entries()) {
@@ -344,6 +355,8 @@ function checkEarlierPrograms() {
                 catch (e) { answer = orOutOfDate && / is out of date\./.test(e.message) ? undefined : `throws ${e.message}`; }
                 if (answer !== undefined && answer !== JSON.stringify(own)) failures.push(`${name}: program ${index + 1}, ${question}: ${answer} instead of ${JSON.stringify(own)}`);
             }
+            const kept = sourceFiles.get(program);
+            for (const [i, now] of sourceFilesOf(program).entries()) if (now !== kept[i]) failures.push(`${name}: program ${index + 1} has another SourceFile object for ${path.basename(now.fileName)} than before`);
         }
     }
     if (failures.length) throw new Error(`${failures.length} answers of a program that are not its own:\n  ${failures.join('\n  ')}`);
