@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Editor requests in a small TypeScript project, TNB against stock 6.0.3.
+ * Editor requests in a small TypeScript project with a Vue component, TNB
+ * against stock 6.0.3.
  *
  * One table, one driver. A row is one request at one place:
  *   at       [file, text]: the place is where `|` stands in the text, which the
@@ -18,7 +19,7 @@
  * The run fails when stock's answer lacks `expect`, when TNB's answer is not
  * stock's, and when a `ts7` text is missing in TNB's answer or in pristine's.
  *
- * Usage: node tools/triage-editor-requests.mjs [text of the rows to run]
+ * Usage: STOCK_TSSERVER_PATH=... VOLAR_ROOT=... node tools/triage-editor-requests.mjs [text of the rows to run]
  */
 import assert from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
@@ -27,6 +28,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
+import { resolveVolarRoot } from './volar-root.mjs';
 
 const tnbPath = path.join(import.meta.dirname, '../lib/tsserver.js');
 const PRISTINE = '7.1.2';
@@ -115,6 +117,77 @@ const lazy = import('./lib/util');
 type V = import('./math').Vec;
 c + c2 + button + button2 + zero + zero2 + util + pkg;
 `,
+	// ── a new name in places that keep the old one ──
+	'renamed.ts': `declare function state<T>(value: T): [T, (value: T) => void];
+export const [count, setCount] = state(0);
+setCount(count);
+export const [[deep], { inside }] = [[1], { inside: 2 }] as const;
+for (const [entry, amount] of Object.entries({ a: 1 })) entry + amount;
+function take([head, ...tail]: number[], { option, ...others }: { option: 1; more: 2 }) { return [head, tail, option, others, deep, inside]; }
+const source = { prop: 1, 7: 'seven', 'kebab-case': 2 };
+const { prop, 'kebab-case': kebab, 7: seven } = source;
+source[7] + source['kebab-case'] + source.prop + prop + kebab + seven;
+let assigned = take([1], { option: 1, more: 2 }).length;
+({ prop: assigned } = source);
+[assigned] = [assigned];
+const shorthand = { assigned };
+shorthand.assigned;
+`,
+	'renamed-use.ts': `import { count, deep as deeper } from './renamed';
+export { inside } from './renamed';
+export { count, count as counted };
+const numbered = { 9: count + deeper };
+numbered[9];
+`,
+	'renamed.cjs': `const made = 1;
+const [first] = [2];
+module.exports = { made, first };
+`,
+	'App.vue': `<script setup lang="ts">
+import { count, inside } from './renamed';
+const [shown, setShown] = [count, (value: number) => inside + value];
+const { size } = { size: shown };
+setShown(size);
+</script>
+
+<template>{{ shown }} {{ size }}</template>
+`,
+
+	// ── a name that strings and comments mention ──
+	'mentions.ts': `/// <reference path="./lib/util.ts" />
+/** The parcel, and {@link parcel}. */
+export const parcel = 'parcel';
+// parcel, parcels
+export const told = \`a parcel \${parcel} of parcel\` + "one parcel"; /* no parcel */
+export const labels = { 'x-parcel': /parcel/, "parcel": 1 };
+function local(util: number) { return ['util', util]; } // util
+`,
+	'mentions-use.tsx': `import { parcel } from './mentions';
+export const mentioned = <div id="parcel" className={parcel}>parcel</div>; // parcel
+`,
+
+	// ── what stands around a reference ──
+	'around.ts': `import * as all from './around-from';
+import { from as also } from './around-from';
+export { from as again } from './around-from';
+const lazy = import(\`./around-from\`);
+type Lazy = { [name: string]: import('./around-from').From };
+for (const item of all.list) { item; }
+for (const field in all) { field; }
+let held: number;
+for ({ held } of all.list) { held; }
+const parts = { [all.name + 'x']: 1, ['par' + 'ts']: 2 };
+`,
+	'around-from.ts': `export const from = 1, name = 'n';
+export const list: { held: number, other: number }[] = [];
+export interface From { from: number }
+`,
+	'around.cjs': `const all = require('./around-from');
+const { from } = all;
+module.exports = from;
+module.exports.listed = all.list;
+exports.from = from;
+`,
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
 const guess = 1;
@@ -159,6 +232,42 @@ const doc = {
 `,
 	'names.ts': names,
 	'other/names.ts': names,
+
+	// ── what an auto-import offers: a project of its own for each list ──
+	'equals/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "module": "esnext", "moduleResolution": "bundler", "lib": ["es5"], "esModuleInterop": true, "allowJs": true, "noEmit": true, "types": [] } }',
+	'equals/package.json': '{ "dependencies": { "call-me": "1", "class-me": "1" } }',
+	'equals/node_modules/call-me/package.json': '{ "name": "call-me", "version": "1.0.0", "types": "index.d.ts" }',
+	'equals/node_modules/call-me/index.d.ts': `declare function callMe(): void;
+declare namespace callMe { const twice: number; }
+export = callMe;
+`,
+	'equals/node_modules/class-me/package.json': '{ "name": "class-me", "version": "1.0.0", "types": "index.d.ts" }',
+	'equals/node_modules/class-me/index.d.ts': `declare class ClassMe {}
+export = ClassMe;
+`,
+	'equals/plain.js': `function plainMe() {}
+module.exports = plainMe;
+`,
+	'equals/named.ts': `const origin = 1;
+export { origin as aliasMe, origin as default };
+export const constMe = 1;
+`,
+	'equals/useName.ts': `const nameMe = 1;
+export default nameMe;
+`,
+	'equals/noNameMe.ts': `export default { a: 1 };
+`,
+	'equals/use.ts': `export {};
+me`,
+	'again/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "lib": ["es5"], "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "types": [] } }',
+	'again/origin.ts': `export const offered = 1;
+`,
+	'again/all.ts': `export * from './origin';
+`,
+	'again/one.ts': `export { offered } from './origin';
+`,
+	'again/use.ts': `export {};
+offer`,
 
 	// ── errors ──
 	'unused.ts': `const { info } = { info: 1 };
@@ -281,14 +390,11 @@ for (const [name, text] of Object.entries(files)) {
 
 // The files at the top are open, one of the second project, and the second copy of a package.
 const secondCopy = 'lib/node_modules/twice/index.d.ts';
-const open = Object.keys(files).filter(f => f === secondCopy || /^(other\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs)$/.test(f));
+const open = Object.keys(files).filter(f => f === secondCopy || /^((other|equals|again)\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
 
 // What VS Code sends.
 const vscode = { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true };
 const rename = { ask: 'rename', prefs: vscode };
-// A module specifier has no context span in TypeScript 7's references (its LSP
-// has no field for one), so TNB's locations have none.
-const renamePath = { ...rename, without: ['contextStart', 'contextEnd'] };
 const invoked = { ask: 'signatureHelp', args: { triggerReason: { kind: 'invoked' } } };
 const typed = character => ({ ask: 'signatureHelp', args: { triggerReason: { kind: 'characterTyped', triggerCharacter: character } } });
 const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(f => path.join(dir, f)) } };
@@ -297,6 +403,7 @@ const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(
 const references = { ask: 'references', without: ['symbolDisplayString'] };
 const fix = code => ({ ask: 'getCodeFixes', args: { errorCodes: [code] } });
 const nothing = 'No content available.';
+const autoImport = { ask: 'completionInfo', without: ['flags', 'data'], args: { includeExternalModuleExports: true, includeInsertTextCompletions: true } };
 // The flags are for telemetry.
 const completion = { ask: 'completionInfo', without: ['flags'] };
 // TypeScript 7 always says which text a path replaces, stock only where that is
@@ -307,20 +414,20 @@ const table = [
 	// ── rename on the path of an import ──
 	// VS Code renames the file when the answer names one (fileToRename) and only
 	// edits the text of the import when it does not, which breaks the import.
-	{ at: ['paths.ts', "{ c } from './co|mp'"], ...renamePath, expect: ['"fileToRename":"/comp.ts"', '"kind":"module"'], why: 'the file is renamed, and the box edits the last segment only' },
-	{ at: ['paths.ts', "{ button } from './but|ton'"], ...renamePath, expect: ['"fileToRename":"/button"', '"kind":"directory"'], why: 'a path to a directory renames the directory, not its index file' },
-	{ at: ['paths.ts', "'./button/in|dex'"], ...renamePath, expect: '"fileToRename":"/button/index.ts"', why: 'an index file that the path names is renamed itself' },
-	{ at: ['paths.ts', "{ zero } from './ma|th.js'"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'the output extension names the source file' },
-	{ at: ['paths.ts', "'./ma|th.ts'"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'the source extension' },
-	{ at: ['paths.ts', "'./ic|on.svg'"], ...renamePath, expect: '"fileToRename":"/icon.d.svg.ts"', why: 'an extension that is not of TypeScript' },
-	{ at: ['paths.ts', "'./button/../co|mp'"], ...renamePath, expect: '"fileToRename":"/comp.ts"', why: 'import =' },
-	{ at: ['paths.ts', "'./co|mp.js'"], ...renamePath, expect: '"fileToRename":"/comp.ts"', why: 'export { } from' },
-	{ at: ['paths.ts', "* from './ma|th'"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'export * from' },
-	{ at: ['paths.ts', "import('./lib/ut|il')"], ...renamePath, expect: '"fileToRename":"/lib/util.ts"', why: 'import()' },
-	{ at: ['paths.ts', "import('./ma|th').Vec"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'an import type' },
-	{ at: ['legacy.cjs', "require('./ma|th')"], ...renamePath, expect: '"fileToRename":"/math.ts"', why: 'require() in JavaScript' },
-	{ at: ['paths.ts', "'@/ut|il'"], ...renamePath, expect: 'You cannot rename a module via a global import.', why: 'a path of `paths` is not relative: no file can be derived from the new text' },
-	{ at: ['paths.ts', "'./mis|sing'"], ...renamePath, expect: 'You cannot rename this element.', why: 'no file, a clear refusal' },
+	{ at: ['paths.ts', "{ c } from './co|mp'"], ...rename, expect: ['"fileToRename":"/comp.ts"', '"kind":"module"'], why: 'the file is renamed, and the box edits the last segment only' },
+	{ at: ['paths.ts', "{ button } from './but|ton'"], ...rename, expect: ['"fileToRename":"/button"', '"kind":"directory"'], why: 'a path to a directory renames the directory, not its index file' },
+	{ at: ['paths.ts', "'./button/in|dex'"], ...rename, expect: '"fileToRename":"/button/index.ts"', why: 'an index file that the path names is renamed itself' },
+	{ at: ['paths.ts', "{ zero } from './ma|th.js'"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'the output extension names the source file' },
+	{ at: ['paths.ts', "'./ma|th.ts'"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'the source extension' },
+	{ at: ['paths.ts', "'./ic|on.svg'"], ...rename, expect: '"fileToRename":"/icon.d.svg.ts"', why: 'an extension that is not of TypeScript' },
+	{ at: ['paths.ts', "'./button/../co|mp'"], ...rename, expect: '"fileToRename":"/comp.ts"', why: 'import =' },
+	{ at: ['paths.ts', "'./co|mp.js'"], ...rename, expect: '"fileToRename":"/comp.ts"', why: 'export { } from' },
+	{ at: ['paths.ts', "* from './ma|th'"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'export * from' },
+	{ at: ['paths.ts', "import('./lib/ut|il')"], ...rename, expect: '"fileToRename":"/lib/util.ts"', why: 'import()' },
+	{ at: ['paths.ts', "import('./ma|th').Vec"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'an import type' },
+	{ at: ['legacy.cjs', "require('./ma|th')"], ...rename, expect: '"fileToRename":"/math.ts"', why: 'require() in JavaScript' },
+	{ at: ['paths.ts', "'@/ut|il'"], ...rename, expect: 'You cannot rename a module via a global import.', why: 'a path of `paths` is not relative: no file can be derived from the new text' },
+	{ at: ['paths.ts', "'./mis|sing'"], ...rename, expect: 'You cannot rename this element.', why: 'no file, a clear refusal' },
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'rename', prefs: { allowRenameOfImportPath: false }, expect: 'You cannot rename this element.', why: 'the preference is off: a refusal, not an error' },
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'rename', expect: 'You cannot rename this element.', why: 'unset is off' },
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'getEditsForFileRename', args: { oldFilePath: path.join(dir, 'comp.ts'), newFilePath: path.join(dir, 'renamed.ts') }, expect: ['"newText":"./renamed.ts"', '"newText":"./renamed.js"'], why: 'what VS Code asks next: the edits of every import of the file' },
@@ -349,6 +456,62 @@ const table = [
 	{ at: ['app.tsx', "<Pan|el"], ...rename, expect: '"displayName":"Panel"', why: 'a component: both tags and the import' },
 	{ at: ['app.tsx', "<d|iv"], ...rename, expect: '"displayName":"div"', why: 'the two tags of an element' },
 	{ at: ['legacy.cjs', "{ ze|ro }"], ...rename, expect: '"displayName":"zero"', why: 'a require() binding in JavaScript' },
+
+	// ── the text before and after a new name: every kind of place, with aliases and without ──
+	...[
+		['renamed.ts', '[cou|nt, setCount]', '"displayName":"count"', 'an element of an array has no name to keep: `const [count: next]` is not JavaScript'],
+		['renamed.ts', 'setCount(cou|nt)', '"displayName":"count"', 'from a use; the import, the export and App.vue keep the name by an alias'],
+		['renamed.ts', '[[de|ep]', '"displayName":"deep"', 'an array in an array'],
+		['renamed.ts', '{ ins|ide }]', '"displayName":"inside"', 'an object in an array'],
+		['renamed.ts', '[ent|ry, amount]', '"displayName":"entry"', 'in the head of a loop'],
+		['renamed.ts', 'take([he|ad', '"displayName":"head"', 'a parameter'],
+		['renamed.ts', '...ta|il]', '"displayName":"tail"', 'the rest of an array'],
+		['renamed.ts', '{ opt|ion, ...others }', '"displayName":"option"', 'an object in a parameter'],
+		['renamed.ts', '...oth|ers }', '"displayName":"others"', 'the rest of an object'],
+		['renamed.ts', 'source = { pro|p: 1', '"displayName":"prop"', 'a property: the variable that takes its name stays'],
+		['renamed.ts', "const { pro|p, 'kebab", '"displayName":"prop"', 'a variable: the property stays'],
+		['renamed.ts', 'let assig|ned', '"displayName":"assigned"', 'a variable: the shorthand property stays'],
+		['renamed.ts', 'shorthand.assig|ned', '"displayName":"assigned"', 'a shorthand property: the variable stays'],
+		['renamed.ts', "'seven', 'keb|ab-case'", `"displayName":"'kebab-case'"`, 'a name in quotes'],
+		['renamed.ts', "1, |7: 'seven'", '"displayName":"7"', 'a number: `source[7]` needs quotes around the new name'],
+		['renamed-use.ts', 'import { cou|nt', '"displayName":"count"', 'an import'],
+		['renamed-use.ts', 'as deep|er }', '"displayName":"deeper"', 'an alias that is there'],
+		['renamed-use.ts', '{ ins|ide } from', '"displayName":"inside"', 'an export from another module'],
+		['renamed-use.ts', 'export { cou|nt, count', '"displayName":"count"', 'an export'],
+		['renamed-use.ts', 'as cou|nted', '"displayName":"counted"', 'the name of an export'],
+		['renamed.cjs', 'const ma|de', '"displayName":"made"', '`module.exports = { made }` keeps the exported name'],
+		['renamed.cjs', '[fir|st]', '"displayName":"first"', 'an element of an array in JavaScript'],
+		['App.vue', '[sho|wn, setShown]', '"displayName":"shown"', 'an element of an array in a component'],
+		['App.vue', 'const { si|ze }', '"displayName":"size"', 'a variable from an object in a component'],
+		['App.vue', 'import { cou|nt', '"displayName":"count"', 'an import in a component'],
+	].flatMap(([file, text, expect, why]) => [true, false].map(on => ({ at: [file, text], ask: 'rename', prefs: { providePrefixAndSuffixTextForRename: on }, expect, why }))),
+	{ at: ['renamed.ts', 'source[|7]'], ...rename, prefs: { ...vscode, quotePreference: 'single' }, expect: `"prefixText":"'"`, why: 'the quotes that the editor asks for' },
+	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'double' }, expect: '"prefixText":"\\""', why: 'the quotes that the editor asks for' },
+	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'auto' }, expect: `"prefixText":"'"`, why: 'the quotes of the imports in the file' },
+
+	// ── a new name in strings and comments, where the editor asks for them ──
+	...[
+		['mentions.ts', 'const par|cel ='],
+		['mentions.ts', '/, "par|cel": 1'],
+		['mentions-use.tsx', '{par|cel}'],
+		['mentions.ts', "'util', ut|il]"],
+	].flatMap(at => [[true, false], [false, true], [true, true]].map(([findInStrings, findInComments]) => ({ at, ask: 'rename', args: { findInStrings, findInComments }, expect: '"canRename":true', why: 'the words in strings, in comments, or in both' }))),
+
+	// ── the text around a reference, which an editor shows with it ──
+	...[
+		['around.ts', "import * as all from './around|-from'", 'a module: the whole import or export, the statement of `import()` and of `require`'],
+		['around.ts', 'const it|em of', 'the head of a loop'],
+		['around.ts', '{ fie|ld; }', 'the head of a loop, from a use'],
+		['around.ts', 'let he|ld', 'the head of a loop that assigns'],
+		['around.ts', '[a|ll.name', 'a computed name: the property'],
+		['around.cjs', '= fr|om;\nmodule', 'an assignment to `module.exports`'],
+	].flatMap(([file, text, why]) => [references, rename].map(request => ({ at: [file, text], ...request, expect: '"contextStart":', why }))),
+	{ at: ['around.ts', "['p|ar' + 'ts']"], ...references, expect: '"contextStart":', why: 'a string in a computed name: the property' },
+
+	// ── auto-imports ──
+	{ at: ['equals/use.ts', '\nme|'], ...autoImport, expect: ['"kind":"function","kindModifiers":"declare","name":"callMe"', '"kind":"class","kindModifiers":"declare","name":"ClassMe"', '"kind":"function","kindModifiers":"","name":"plainMe"', '"kind":"alias","kindModifiers":"","name":"aliasMe"', '"name":"nameMe"', '"name":"noNameMe"'], why: 'the icon: `export = f` is what `f` is, a name of an export list is an alias; the name: a default export without one has that of its file' },
+	// Ledger(ts7-auto-import-re-exports)
+	...['./all', './one'].map(ts7 => ({ at: ['again/use.ts', '\noffer|'], ...autoImport, expect: '"source":"./origin"', ts7, why: 'every file that exports the name is offered; stock offers one of them' })),
 
 	// ── a file that the project does not hold: an error that says so, not an empty answer ──
 	...[
@@ -495,9 +658,12 @@ function place([name, marked]) {
 
 // Places have no order, and an editor sorts completions itself; every other list
 // is in the order in which it is shown.
-const ordered = value => Array.isArray(value)
-	? value.every(v => v?.start || v?.file || v?.sortText) ? value.map(ordered).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1) : value.map(ordered)
-	: value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, ordered(value[k])])) : value;
+function ordered(value, without = []) {
+	if (!value || typeof value !== 'object') return value;
+	if (!Array.isArray(value)) return Object.fromEntries(Object.keys(value).filter(k => !without.includes(k)).sort().map(k => [k, ordered(value[k], without)]));
+	const list = value.map(v => ordered(v, without));
+	return value.every(v => v?.start || v?.file || v?.sortText) ? list.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1) : list;
+}
 
 const rows = table.filter(row => JSON.stringify(row).includes(process.argv[2] ?? ''));
 const requests = rows.map(row => {
@@ -509,15 +675,14 @@ const requests = rows.map(row => {
 async function answers(tsserverPath, env) {
 	const lib = path.dirname(fs.realpathSync(tsserverPath));
 	const preferences = Object.fromEntries(rows.flatMap(row => Object.keys(row.prefs ?? {})).map(key => [key, null]));
-	return withTsserver({ tsserverPath, args: ['--disableAutomaticTypingAcquisition'], env }, async ({ send }) => {
+	return withTsserver({ tsserverPath, args: ['--disableAutomaticTypingAcquisition', '--globalPlugins', '@vue/typescript-plugin', '--pluginProbeLocations', path.join(resolveVolarRoot(), 'packages/language-server')], env }, async ({ send }) => {
 		const opened = await send('updateOpen', { openFiles: open.map(f => ({ file: path.join(dir, f), fileContent: files[f], projectRootPath: dir })) });
 		assert(opened.success, opened.message);
 		const out = [];
 		for (const [i, row] of rows.entries()) {
 			await send('configure', { preferences: { ...preferences, ...row.prefs } });
 			const r = await send(row.ask, requests[i]);
-			const answer = r.success ? ordered(r.body) : r.message.split('\n')[0];
-			const text = JSON.stringify(answer, (key, value) => row.without?.includes(key) ? undefined : value) ?? 'no answer';
+			const text = JSON.stringify(r.success ? ordered(r.body, row.without) : r.message.split('\n')[0]) ?? 'no answer';
 			out.push(text.replaceAll(dir, '').replaceAll(lib, 'lib'));
 		}
 		return out;
@@ -526,7 +691,7 @@ async function answers(tsserverPath, env) {
 
 /** What pristine TypeScript 7.1.2 answers over LSP to the rows that say it differs from stock. */
 async function pristineAnswers(rows) {
-	const method = { rename: 'textDocument/prepareRename' };
+	const method = { rename: 'textDocument/prepareRename', completionInfo: 'textDocument/completion' };
 	const server = spawn(pristineTsc(), ['--lsp', '--stdio'], { cwd: dir, stdio: ['pipe', 'pipe', 'ignore'] });
 	const answered = new Map();
 	const write = message => {

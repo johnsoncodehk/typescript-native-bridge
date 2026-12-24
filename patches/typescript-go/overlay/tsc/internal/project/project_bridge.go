@@ -117,9 +117,9 @@ type APIProjectOptions struct {
 	HostExtensions      []string
 	RootExtensions      []string
 	TypingsLocation     tspath.RootedDirectoryPath
-	// References are the options of the projects that this one references, directly or through another
-	// one, where they are not what the config says.
-	References map[tspath.PathKey]*core.CompilerOptions
+	// References are the projects that this one references, directly or through another one, whose
+	// options are not what the config says.
+	References map[tspath.PathKey]*APIReference
 }
 
 // apiOptionsWrapMemo keys a ParsedCommandLine.WithClientOptions result by
@@ -133,37 +133,34 @@ type apiOptionsWrapMemo struct {
 	wrapped *tsoptions.ParsedCommandLine
 }
 
-// apiReferences puts the options that an API client gives for the projects that
-// a project references in place of those that the registry read from disk. A
-// program asks for a reference more than once and compares the answers.
-type apiReferences struct {
-	options map[tspath.PathKey]*core.CompilerOptions
+// APIReference puts the options that an API client gives for a referenced
+// project in place of those that the registry read from disk. The programs of
+// a session share it, and each asks for it more than once and compares the
+// answers.
+type APIReference struct {
+	Options *core.CompilerOptions
 	mu      sync.Mutex
-	wraps   map[tspath.PathKey]apiReferenceWrap
-}
-
-type apiReferenceWrap struct {
 	source  *tsoptions.ParsedCommandLine
 	wrapped *tsoptions.ParsedCommandLine
 }
 
-func newAPIReferences(options map[tspath.PathKey]*core.CompilerOptions) *apiReferences {
-	if len(options) == 0 {
-		return nil
-	}
-	return &apiReferences{options: options, wraps: make(map[tspath.PathKey]apiReferenceWrap, len(options))}
-}
-
-func (r *apiReferences) commandLineOf(path tspath.PathKey, source *tsoptions.ParsedCommandLine) *tsoptions.ParsedCommandLine {
-	if r == nil || source == nil || r.options[path] == nil {
+func (r *APIReference) commandLineOf(source *tsoptions.ParsedCommandLine) *tsoptions.ParsedCommandLine {
+	if r == nil || source == nil {
 		return source
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.wraps[path].source != source {
-		r.wraps[path] = apiReferenceWrap{source: source, wrapped: source.WithCompilerOptions(r.options[path])}
+	if r.source != source {
+		r.source, r.wrapped = source, source.WithCompilerOptions(r.Options)
 	}
-	return r.wraps[path].wrapped
+	return r.wrapped
+}
+
+func (m apiOptionsWrapMemo) references() map[tspath.PathKey]*APIReference {
+	if m.options == nil {
+		return nil
+	}
+	return m.options.References
 }
 
 // setAPIRootFiles replaces the API-added root file set and invalidates the

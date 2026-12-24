@@ -121,7 +121,8 @@ const req = h => { if (h == null) return undefined; const [index, , file] = h.sp
 // getEditsForRename and getRenameInfo disagree on every byte slot, so they
 // must encode independently:
 //   getEditsForRename: findInStrings u8 @28, findInComments u8 @29,
-//                      providePrefixAndSuffixTextForRename tri @30
+//                      providePrefixAndSuffixTextForRename tri @30,
+//                      quotePreference str @32
 //   getRenameInfo:     allowRenameOfImportPath tri @28,
 //                      providePrefixAndSuffixTextForRename tri @29, byte 30 = 0
 const renameBytes = (method, params) => {
@@ -197,6 +198,7 @@ function arenaCall(method, params) {
 			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true);
 			const [b28, b29, b30] = renameBytes(method, params);
 			view.setUint8(28, b28); view.setUint8(29, b29); view.setUint8(30, b30);
+			if (method === 'getEditsForRename') putStr(params.quotePreference ?? '', 32, w);
 			break;
 		}
 		case 'signatureHelp': {
@@ -974,18 +976,12 @@ query('getRenameInfo', P({ file: aTs, position: pos('export interface Entity') }
 query('getEditsForRename', P({ file: aTs, position: pos('add(a: number') }), '(fn decl: decl+call)');
 query('getEditsForRename', P({ file: aTs, position: pos('model: Model') }), '(const: several uses)');
 query('getEditsForRename', P({ file: aTs, position: pos('model: Model'), providePrefixAndSuffixTextForRename: true }), '(with prefix/suffix)');
-// tsgo's reference finder does not honor findInStrings today ("!!! not
-// implemented", findallreferences.go), so this stays green; once the engine
-// honors it, the arena encoder must send byte28 = findInStrings exactly like
-// the JSON transport — any drift DIFFs here.
 query('getEditsForRename', P({ file: aTs, position: pos('add(a: number'), findInStrings: true }), '(fn decl: findInStrings)');
+query('getEditsForRename', P({ file: aTs, position: pos('add(a: number') + 'add('.length, findInComments: true }), '(parameter that the JSDoc comment names: findInComments)');
 
 // ── Rename wire-contract self-check ────────────────────────────────────
-// The JSON-vs-arena differential above cannot see drift on the
-// findInStrings/findInComments bytes: tsgo ignores both flags, so the two
-// transports return the same spans no matter what the encoder wrote. Assert
-// the mirror bytes directly — the findInStrings battery case starts
-// DIFFing for real once the engine honors the flag.
+// The JSON-vs-arena differential above sees drift on a byte only where the
+// fixture has an answer that depends on it. Assert the mirror bytes directly.
 const checkRenameBytes = (method, params, want, note) => {
 	const got = renameBytes(method, params);
 	if (got[0] !== want[0] || got[1] !== want[1] || got[2] !== want[2]) {
