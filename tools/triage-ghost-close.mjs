@@ -23,8 +23,7 @@
  * Usage: node tools/triage-ghost-close.mjs
  * Env:
  *   TNB_GHOST_TSSERVER   override TNB tsserver.js path (default <repo>/lib/tsserver.js)
- *   STOCK_TSSERVER_PATH  override stock tsserver.js path (default /tmp/stock-ts-p3/...);
- *                        stock side is skipped when the file is missing
+ *   STOCK_TSSERVER_PATH  override stock tsserver.js path (default /tmp/stock-ts-p3/...)
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -140,9 +139,7 @@ async function runSide(label, tsserverPath, { expectWhileOpen }) {
 
 const failures = [];
 failures.push(...await runSide('TNB', tnbPath, { expectWhileOpen: true }));
-if (fs.existsSync(stockPath)) {
-	failures.push(...await runSide('stock', stockPath, { expectWhileOpen: false }));
-}
+failures.push(...await runSide('stock', stockPath, { expectWhileOpen: false }));
 
 if (failures.length) {
 	console.error('FAIL');
