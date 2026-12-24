@@ -29,7 +29,8 @@
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
  *               must surface the new file's error, file delete must surface
  *               the importer's TS2307 (Go keeps serving its frozen read of a
- *               deleted file unless told), output text stock-equal.
+ *               deleted file unless told), a config that then excludes a file
+ *               must drop that file's error, output text stock-equal.
  *   - stablecache: external rewrite of a node_modules .d.ts under a
  *               constant-version host must re-materialize the host AST on the
  *               JS side (stock does; the bridge's disk stamp must evict its
@@ -446,6 +447,12 @@ function tscWatchOnce(tscPath) {
 					fs.rmSync(path.join(dir, 'a.ts'));
 				}
 				else if (blockCount === 4) {
+					// config edit: added.ts and its error go. After the deletion,
+					// which cleans Go's cache of the files no program read.
+					fs.writeFileSync(path.join(dir, 'tsconfig.json'),
+						'{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"],"exclude":["added.ts"]}\n');
+				}
+				else if (blockCount === 5) {
 					clearTimeout(deadline);
 					proc.kill('SIGKILL');
 					resolve({ out });
@@ -468,7 +475,7 @@ async function runTscwatchCase() {
 	const a = norm(outTnb.out), b = norm(outStock.out);
 	const count = (s) => [...s.matchAll(/Found (\d+) errors?\./g)].map(m => +m[1]);
 	const tnbCounts = count(a), stockCounts = count(b);
-	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1, 2])) {
+	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1, 2, 1])) {
 		return fail('tscwatch', `stock control diverged from issue table: ${JSON.stringify(stockCounts)}\n${b}`);
 	}
 	if (JSON.stringify(tnbCounts) !== JSON.stringify(stockCounts)) {
@@ -478,7 +485,7 @@ async function runTscwatchCase() {
 	if (JSON.stringify(diagLines(a)) !== JSON.stringify(diagLines(b))) {
 		return fail('tscwatch', `diagnostic lines mismatch vs stock:\n--- tnb ---\n${a}\n--- stock ---\n${b}`);
 	}
-	console.log('[tscwatch] ok (error counts 1→0→1→2, diagnostic lines stock-identical)');
+	console.log('[tscwatch] ok (error counts 1→0→1→2→1, diagnostic lines stock-identical)');
 	return true;
 }
 
