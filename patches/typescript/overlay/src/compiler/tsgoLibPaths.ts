@@ -90,7 +90,7 @@ function getLibDirPrefixLower(): string {
 
 export function isHostLibFile(fileName: string): boolean {
     if (isBundledLibPath(fileName)) return true;
-    if (!/lib\.[^/\\]+\.d\.ts$/i.test(fileName)) return false;
+    if (!/[/\\]lib\.(?:[^/\\]+\.)?d\.ts$/i.test(fileName)) return false;
     const candidate = fileName.replace(/\\/g, "/");
     const prefix = getLibDirPrefixLower();
     return candidate.length > prefix.length && candidate.slice(0, prefix.length).toLowerCase() === prefix;
