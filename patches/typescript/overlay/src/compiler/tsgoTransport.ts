@@ -458,14 +458,10 @@ class ArenaClient {
                 v.setUint32(24, params.position >>> 0, true);
                 if (params.triggerCharacter != null) putStr(String(params.triggerCharacter), 28);
                 else { v.setUint32(28, 0, true); v.setUint32(32, 0, true); }
-                v.setUint32(36, params.includeSymbol ? 1 : 0, true);
-                const tri = (b: any) => b === true ? 1 : b === false ? 2 : 0;
-                const prefs = params.preferences ?? {};
-                v.setUint8(40, tri(prefs.includeCompletionsForModuleExports));
-                v.setUint8(41, tri(prefs.includeCompletionsForImportStatements));
-                v.setUint8(42, tri(prefs.includeAutomaticOptionalChainCompletions));
-                v.setUint8(43, tri(prefs.includeCompletionsWithClassMemberSnippets));
-                v.setUint8(44, tri(prefs.includeCompletionsWithObjectLiteralMethodSnippets));
+                v.setUint8(36, params.includeSymbol ? 1 : 0);
+                v.setUint8(37, params.snippetText ? 1 : 0);
+                v.setUint8(38, params.labelDetails ? 1 : 0);
+                putStr(params.preferences ? JSON.stringify(params.preferences) : "", 40);
                 break;
             }
             case "signature":
@@ -819,6 +815,7 @@ class ArenaClient {
             d.data = data;
         }
         if (flags & 64) d.isPackageJsonImport = true;
+        if (v.getUint8(off + 65) & 1) d.isSnippet = true;
         const sourceDisplay = this.readDisplayParts(off + 80);
         if (sourceDisplay) d.sourceDisplay = sourceDisplay;
         return d;

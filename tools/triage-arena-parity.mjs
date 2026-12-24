@@ -197,14 +197,9 @@ function arenaCall(method, params) {
 			putStr(params.file, 16, w); view.setUint32(24, params.position >>> 0, true);
 			if (params.triggerCharacter != null) putStr(String(params.triggerCharacter), 28, w);
 			else { view.setUint32(28, 0, true); view.setUint32(32, 0, true); }
-			view.setUint32(36, params.includeSymbol ? 1 : 0, true);
-			const tri = (b) => b === true ? 1 : b === false ? 2 : 0;
-			const prefs = params.preferences ?? {};
-			view.setUint8(40, tri(prefs.includeCompletionsForModuleExports));
-			view.setUint8(41, tri(prefs.includeCompletionsForImportStatements));
-			view.setUint8(42, tri(prefs.includeAutomaticOptionalChainCompletions));
-			view.setUint8(43, tri(prefs.includeCompletionsWithClassMemberSnippets));
-			view.setUint8(44, tri(prefs.includeCompletionsWithObjectLiteralMethodSnippets));
+			view.setUint8(36, params.includeSymbol ? 1 : 0);
+			view.setUint8(37, params.snippetText ? 1 : 0); view.setUint8(38, params.labelDetails ? 1 : 0);
+			putStr(params.preferences ? JSON.stringify(params.preferences) : '', 40, w);
 			break;
 		}
 		case 'getSymbolsDeclarations': {
@@ -505,6 +500,7 @@ function arenaCall(method, params) {
 			d.data = data;
 		}
 		if (flags & 64) d.isPackageJsonImport = true;
+		if (view.getUint8(off + 65) & 1) d.isSnippet = true;
 		const sourceDisplay = readParts(off + 80);
 		if (sourceDisplay) d.sourceDisplay = sourceDisplay;
 		return d;
@@ -1004,6 +1000,7 @@ query('getAmbientModuleIndex', P({}), '(no ambient modules in fixture)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('callResult = add') }), '(mid-expression)');
 query('getCompletionsAtPosition', P({ file: aTs, position: aSrc.length }), '(eof)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('model: Model'), includeSymbol: true }), '(includeSymbol)');
+query('getCompletionsAtPosition', P({ file: aTs, position: pos('w?: number; }') + 'w?: number; '.length, snippetText: true, labelDetails: true, preferences: { unstable: { includeCompletionsWithClassMemberSnippets: true, quotePreference: 'single' } } }), '(preferences, snippets)');
 query('signatureHelp', P({ file: aTs, position: pos('add(1') + 4 }), '(inside add call)');
 query('signatureHelp', P({ file: aTs, position: pos('model: Model') }), '(not a call site: null-ish)');
 query('getRenameInfo', P({ file: aTs, position: pos('add(a: number') }), '(fn decl)');
