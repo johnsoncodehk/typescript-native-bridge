@@ -30,6 +30,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
 // incrementalProgramEntry guards one-time construction of an incremental
@@ -1957,6 +1958,60 @@ func (s *Session) handleGetSourceFileVersions(ctx context.Context, params *GetPr
 	return core.Map(program.GetSourceFiles(), encoder.SourceFileHash), nil
 }
 
+// fileTable is what is left of a snapshot that the client has closed: the files
+// that it read, with the answers to its lookups. The texts are the ones that all
+// snapshots share (project.sharedText).
+type fileTable struct {
+	files *project.SnapshotFS
+	// fileSystem is the client's layer, which an update of a snapshot made of
+	// the table goes on with.
+	fileSystem vfs.FS
+}
+
+// closeSnapshot releases a snapshot and keeps its file table.
+func (s *Session) closeSnapshot(handle SnapshotID) error {
+	s.snapshotsMu.Lock()
+	if sd := s.snapshots[handle]; sd != nil {
+		s.fileTables[handle] = fileTable{files: sd.snapshot.Files(), fileSystem: sd.fileSystem}
+	}
+	s.snapshotsMu.Unlock()
+	return s.releaseSnapshot(handle)
+}
+
+func (s *Session) fileTable(handle SnapshotID) (fileTable, bool) {
+	s.snapshotsMu.RLock()
+	defer s.snapshotsMu.RUnlock()
+	table, ok := s.fileTables[handle]
+	return table, ok
+}
+
+func (s *Session) releaseFileTable(handle SnapshotID) bool {
+	s.snapshotsMu.Lock()
+	defer s.snapshotsMu.Unlock()
+	_, ok := s.fileTables[handle]
+	delete(s.fileTables, handle)
+	return ok
+}
+
+// handleGetFileTexts returns the texts that a snapshot has of files, null for a
+// file that it has none of. The snapshot may be closed (ReleaseParams.KeepFiles).
+func (s *Session) handleGetFileTexts(ctx context.Context, params *GetFileTextsParams) ([]*string, error) {
+	var files *project.SnapshotFS
+	if table, ok := s.fileTable(params.Snapshot); ok {
+		files = table.files
+	} else if sd, err := s.getSnapshotData(params.Snapshot); err == nil {
+		files = sd.snapshot.Files()
+	} else {
+		return nil, err
+	}
+	return core.Map(params.Files, func(fileName tspath.RootedFilePath) *string {
+		if file := files.GetFile(fileName); file != nil {
+			return new(file.Content())
+		}
+		return nil
+	}), nil
+}
+
 // handleGetMissingFilePaths returns the paths referenced during program
 // creation but not found on disk; the JS watch layer installs watchers on
 // them (stock updateMissingFilePathsWatch).
@@ -2973,6 +3028,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleStartTracing(parsed.(*StartTracingParams))
 	case string(MethodStopTracing):
 		return s.handleStopTracing()
+	case string(MethodGetFileTexts):
+		return s.handleGetFileTexts(ctx, parsed.(*GetFileTextsParams))
 	case string(MethodGetSourceFileVersions):
 		return s.handleGetSourceFileVersions(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetMissingFilePaths):

@@ -18,16 +18,36 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
+// diskTexts keeps for each file that detectStaleDiskFiles has read the time and
+// the hash of the text that the disk had then. All chains of snapshots share it:
+// what one of them has learned of the disk says nothing about which text
+// another holds, so each compares the hash with its own.
+type diskTexts struct {
+	mu    sync.Mutex
+	known map[tspath.PathKey]diskText
+}
+
+type diskText struct {
+	modified time.Time
+	hash     xxh3.Uint128
+}
+
 // detectStaleDiskFiles returns cached disk files whose on-disk content
 // changed since the cached read (mtime pre-filter, xxh3 hash confirm). A disk
 // write that never surfaces as a host event — a plain fs write from a CLI
 // tool or an editor outside the session — leaves no Changed entry behind, so
 // without this probe the cached read and everything built on it (the
 // auto-import registry above all) stays stale forever (volar #5847).
-// node_modules and the bundled lib are skipped: both are stable on disk. An
-// entry already marked for reload is re-read on its next use anyway.
-func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]time.Time, bundledLibRoot tspath.RootedDirectoryPath) []tspath.RootedFilePath {
+// node_modules and the bundled lib are skipped: both are stable on disk. So is
+// a text that the client gave. An entry already marked for reload is re-read on
+// its next use anyway.
+func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, disk *diskTexts, bundledLibRoot tspath.RootedDirectoryPath) []tspath.RootedFilePath {
 	var stale []tspath.RootedFilePath
+	disk.mu.Lock()
+	defer disk.mu.Unlock()
+	if disk.known == nil {
+		disk.known = make(map[tspath.PathKey]diskText)
+	}
 	for path, cached := range s.cacheFiles {
 		if cached == nil || cached.needsReload {
 			continue
@@ -36,25 +56,30 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]tim
 		if strings.Contains(string(path), "/node_modules/") || strings.HasPrefix(fileName.AsString(), string(bundledLibRoot)) {
 			continue
 		}
-		var mtime time.Time
-		if info := fs.Stat(fileName.AsPath()); info != nil {
-			mtime = info.ModTime()
-		}
-		if prev, ok := memo[path]; ok && !mtime.After(prev) {
-			continue
-		}
-		contents, ok := fs.ReadFile(fileName)
-		if !ok {
+		info := fs.Stat(fileName.AsPath())
+		if info == nil {
 			// Vanished from disk: feed it into Changed so consumers re-resolve
 			// (the change feed has no Deleted path for this probe).
 			stale = append(stale, fileName)
-			memo[path] = mtime
 			continue
 		}
-		if xxh3.HashString128(contents) != cached.Hash() {
+		modified := info.ModTime()
+		if modified.IsZero() {
+			continue
+		}
+		text, ok := disk.known[path]
+		if !ok || !modified.Equal(text.modified) {
+			content, ok := fs.ReadFile(fileName)
+			if !ok {
+				stale = append(stale, fileName)
+				continue
+			}
+			text = diskText{modified: modified, hash: xxh3.HashString128(content)}
+			disk.known[path] = text
+		}
+		if text.hash != cached.Hash() {
 			stale = append(stale, fileName)
 		}
-		memo[path] = mtime
 	}
 	return stale
 }

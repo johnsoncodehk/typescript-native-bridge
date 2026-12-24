@@ -33,12 +33,12 @@ func TestDiskStalenessProbeStatScanCost(t *testing.T) {
 		fileName := tspath.RootedFilePathFromAbsolute(name)
 		sfs.cacheFiles[sfs.caseSensitivity.PathKey(fileName.AsPath())] = newCachedFile(fileName, content)
 	}
-	memo := make(map[tspath.PathKey]time.Time)
+	disk := &diskTexts{}
 	fs := osvfs.FS()
 
 	// First pass: full validation (re-read every file once).
 	start := time.Now()
-	stale := sfs.detectStaleDiskFiles(fs, memo, "/nonexistent-bundled-root")
+	stale := sfs.detectStaleDiskFiles(fs, disk, "/nonexistent-bundled-root")
 	first := time.Since(start)
 	if len(stale) != 0 {
 		t.Fatalf("unexpected stale files: %d", len(stale))
@@ -48,7 +48,7 @@ func TestDiskStalenessProbeStatScanCost(t *testing.T) {
 	const rounds = 20
 	start = time.Now()
 	for i := 0; i < rounds; i++ {
-		stale = sfs.detectStaleDiskFiles(fs, memo, "/nonexistent-bundled-root")
+		stale = sfs.detectStaleDiskFiles(fs, disk, "/nonexistent-bundled-root")
 	}
 	steady := time.Since(start) / rounds
 	if len(stale) != 0 {

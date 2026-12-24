@@ -112,6 +112,12 @@ type GetProgramInfoParams struct {
 	Project  project.Handle `json:"project"`
 }
 
+// GetFileTextsParams are parameters for the getFileTexts method.
+type GetFileTextsParams struct {
+	Snapshot SnapshotID              `json:"snapshot"`
+	Files    []tspath.RootedFilePath `json:"files"`
+}
+
 // GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
 type GetFilesChangedOnDiskParams struct {
 	Files []DocumentIdentifier `json:"files"`
@@ -670,6 +676,7 @@ const (
 	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodStartTracing                                        Method = "startTracing"
 	MethodStopTracing                                         Method = "stopTracing"
+	MethodGetFileTexts                                        Method = "getFileTexts"
 	MethodGetSourceFileVersions                               Method = "getSourceFileVersions"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
@@ -783,6 +790,7 @@ func init() {
 		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodStartTracing:                                        unmarshallerFor[StartTracingParams],
 		MethodStopTracing:                                         noParams,
+		MethodGetFileTexts:                                        unmarshallerFor[GetFileTextsParams],
 		MethodGetSourceFileVersions:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],

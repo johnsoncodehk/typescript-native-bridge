@@ -70,6 +70,19 @@ func (h *SnapshotHost) hostFileExtensions(requested []tsoptions.FileExtensionInf
 	return h.APIExtraFileExtensions()
 }
 
+// Files is what the snapshot has read of the file system, and the answers that
+// it got to its lookups. It outlives the snapshot, and holds none of its programs.
+func (s *Snapshot) Files() *SnapshotFS {
+	return s.fs
+}
+
+// NewSnapshotOfFiles creates an independent root snapshot that has read these files.
+func (h *SnapshotHost) NewSnapshotOfFiles(files *SnapshotFS) *Snapshot {
+	root := h.NewRootSnapshot()
+	root.fs = files
+	return root
+}
+
 // EnqueueOpenFiles adds open-file overlays to the pending changes queue
 // WITHOUT flushing or building a snapshot. The caller (e.g. APIUpdate)
 // is responsible for flushing. This enables batch-feeding host content

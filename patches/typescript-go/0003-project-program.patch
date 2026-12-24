@@ -1512,7 +1512,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..90026ae303 100644
+index e51e9c79c8..96083269d9 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1586,7 +1586,7 @@ index e51e9c79c8..90026ae303 100644
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
-@@ -354,6 +376,11 @@ type APISnapshotRequest struct {
+@@ -354,6 +376,14 @@ type APISnapshotRequest struct {
  	EnsureAllPrograms   bool
  	EnsureFiles         map[tspath.PathKey]tspath.RootedFilePath
  	FileSystem          vfs.FS
@@ -1595,10 +1595,13 @@ index e51e9c79c8..90026ae303 100644
 +	ExtraFileExtensions []tsoptions.FileExtensionInfo
 +	// AutoImportFiles: see ResourceRequest.AutoImportFiles. Fork-added.
 +	AutoImportFiles map[tspath.PathKey]tspath.RootedFilePath
++	// OfFileTable tells that the snapshot starts from the files of a closed one
++	// (NewSnapshotOfFiles). Fork-added.
++	OfFileTable bool
  	// ReplaceFileSystem indicates a total filesystem replacement. Layers use
  	// per-path file changes instead of invalidating all inherited state.
  	ReplaceFileSystem bool
-@@ -397,6 +424,20 @@ type ResourceRequest struct {
+@@ -397,6 +427,20 @@ type ResourceRequest struct {
  	ProjectTree *ProjectTreeRequest
  	// AutoImports is the document URI for which auto imports should be prepared.
  	AutoImports lsproto.DocumentUri
@@ -1619,7 +1622,7 @@ index e51e9c79c8..90026ae303 100644
  }
  
  type SnapshotChange struct {
-@@ -476,7 +517,7 @@ func (s *Snapshot) Clone(
+@@ -476,7 +520,7 @@ func (s *Snapshot) Clone(
  		}
  		switch change.reason {
  		case UpdateReasonDidOpenFile:
@@ -1628,21 +1631,17 @@ index e51e9c79c8..90026ae303 100644
  		case UpdateReasonDidCloseFile:
  			logger.Logf("Reason: DidCloseFile - %v", change.fileChanges.Closed)
  		case UpdateReasonDidChangeCompilerOptionsForInferredProjects:
-@@ -520,6 +561,24 @@ func (s *Snapshot) Clone(
+@@ -520,6 +564,20 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
 +	// Disk staleness probe: fold on-disk content changes that produced no host
-+	// event into the change feed (see SnapshotFS.detectStaleDiskFiles).
-+	{
-+		store.diskContentMtimesMu.Lock()
-+		if store.diskContentMtimes == nil {
-+			store.diskContentMtimes = make(map[tspath.PathKey]time.Time)
-+		}
-+		for _, fileName := range s.fs.detectStaleDiskFiles(baseFS, store.diskContentMtimes, bundled.LibPath()) {
++	// event into the change feed (see SnapshotFS.detectStaleDiskFiles). A closed
++	// program that is made again keeps the files that it was made of.
++	if change.apiRequest == nil || !change.apiRequest.OfFileTable {
++		for _, fileName := range s.fs.detectStaleDiskFiles(baseFS, &store.diskTexts, bundled.LibPath()) {
 +			change.fileChanges.Changed.Add(lsconv.FileNameToDocumentURI(fileName))
 +		}
-+		store.diskContentMtimesMu.Unlock()
 +	}
 +	extraFileExtensions := s.extraFileExtensions
 +	if change.apiRequest != nil && change.apiRequest.ExtraFileExtensions != nil {
@@ -1653,7 +1652,7 @@ index e51e9c79c8..90026ae303 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,18 +606,23 @@ func (s *Snapshot) Clone(
+@@ -547,18 +605,23 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1677,7 +1676,7 @@ index e51e9c79c8..90026ae303 100644
  	if change.compilerOptionsForInferredProjects != nil && projectCollectionBuilder.inferredProject.Value() != nil {
  		projectCollectionBuilder.updateInferredProject(
  			projectCollectionBuilder.inferredProject.Value().CommandLine.FileNames(),
-@@ -618,8 +682,8 @@ func (s *Snapshot) Clone(
+@@ -618,8 +681,8 @@ func (s *Snapshot) Clone(
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
  	shouldCleanFileCache := change.cleanFileCache ||
@@ -1688,7 +1687,7 @@ index e51e9c79c8..90026ae303 100644
  		change.fileChanges.Closed.Len() > 0 ||
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanFileCache {
-@@ -658,26 +722,36 @@ func (s *Snapshot) Clone(
+@@ -658,26 +721,36 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1726,7 +1725,7 @@ index e51e9c79c8..90026ae303 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +776,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +775,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms
@@ -1960,18 +1959,10 @@ index 6553749c90..a689d99e8e 100644
  
  // ReadFile implements vfs.FS.
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..3861baa2ae 100644
+index 7ca6e02444..af231c343c 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
-@@ -5,6 +5,7 @@ import (
- 	"slices"
- 	"sync"
- 	"sync/atomic"
-+	"time"
- 
- 	"github.com/microsoft/TypeScript/tsc/internal/ast"
- 	"github.com/microsoft/TypeScript/tsc/internal/contentmapper"
-@@ -12,6 +13,7 @@ import (
+@@ -12,6 +12,7 @@ import (
  	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
  	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
  	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
@@ -1979,7 +1970,7 @@ index 7ca6e02444..3861baa2ae 100644
  	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
-@@ -29,6 +31,22 @@ type SnapshotHost struct {
+@@ -29,6 +30,17 @@ type SnapshotHost struct {
  	contentMapperHost       contentmapper.Host
  
  	snapshotID atomic.Uint64
@@ -1992,17 +1983,12 @@ index 7ca6e02444..3861baa2ae 100644
 +	apiExtraFileExtensions atomic.Pointer[[]tsoptions.FileExtensionInfo]
 +	// apiTracing records the programs created from now on (session_bridge.go).
 +	apiTracing apiTracing
-+	// diskContentMtimes records the last-validated mtime per cached disk file
-+	// for the snapshot-build staleness probe: a disk write that produces no
-+	// host event (plain fs write from a CLI tool or an editor outside the
-+	// session) otherwise leaves the cached read — and the auto-import registry
-+	// built from it — stale forever (volar #5847).
-+	diskContentMtimes   map[tspath.PathKey]time.Time
-+	diskContentMtimesMu sync.Mutex
++	// diskTexts is what detectStaleDiskFiles knows of the disk (snapshotfs_bridge.go).
++	diskTexts diskTexts
  }
  
  type SourceFileLease struct {
-@@ -127,6 +145,7 @@ func (s *SnapshotHost) CloneSnapshot(
+@@ -127,6 +139,7 @@ func (s *SnapshotHost) CloneSnapshot(
  			change.ResourceRequest = baseSnapshot.resourceRequestForDocument(apiRequest.PrepareAutoImports)
  			change.AutoImports = apiRequest.PrepareAutoImports
  		}
@@ -2010,7 +1996,7 @@ index 7ca6e02444..3861baa2ae 100644
  	}
  	snapshot := s.update(ctx, baseSnapshot, change)
  	return snapshot, snapshot.apiError
-@@ -141,13 +160,33 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
+@@ -141,13 +154,33 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
  // CloneSnapshotWithAutoImports derives a snapshot with auto-import preparation without
  // adopting the clone in the background.
  func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, logger logging.Logger) *Snapshot {
