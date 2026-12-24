@@ -187,7 +187,7 @@ const groups = [
 			'triage-local-autoimport-details',
 			'triage-packagejson-autoimport-details',
 			'triage-augmentation-autoimport-details',
-			'triage-import-fixes', // ~15s (32 projects on two tsserver sessions, 1500 modules)
+			'triage-import-fixes', // ~15s (33 projects on two tsserver sessions, 1500 modules)
 			'triage-alias-self-loop',
 			'triage-alias-nil',
 			'triage-empty-literal',

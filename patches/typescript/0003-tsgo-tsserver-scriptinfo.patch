@@ -1,5 +1,5 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..6734aa873d 100644
+index 88fa23c1bc..eab100ead3 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
 @@ -25,6 +25,7 @@ import {
@@ -92,14 +92,13 @@ index 88fa23c1bc..6734aa873d 100644
          });
      }
  
-@@ -1449,7 +1471,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1449,7 +1471,15 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              // (can reuse cached imports for files that were not changed)
              // 4. compilation settings were changed in the way that might affect module resolution - drop all caches and collect all data from the scratch
              if (hasNewProgram || changedFiles.length) {
 -                this.lastCachedUnresolvedImportsList = getUnresolvedImports(this.program!, this.cachedUnresolvedImportsPerFile);
 +                // tsgo-backed programs resolve modules in Go (their own
-+                // resolution cache: getProgramResolutionInfo /
-+                // getModuleExportMap), so the JS-side unresolved-import walk —
++                // resolution cache), so the JS-side unresolved-import walk —
 +                // which re-derives the same data through a whole-program RPC
 +                // dump on every update — is skipped. Its only consumer is the
 +                // typings installer (auto-install @types), which tsgo does not
@@ -110,7 +109,7 @@ index 88fa23c1bc..6734aa873d 100644
              }
  
              this.enqueueInstallTypingsForProject(hasAddedorRemovedFiles);
-@@ -1672,6 +1703,32 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1672,6 +1702,32 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          this.updateFromProjectInProgress = true;
          this.program = this.languageService.getProgram(); // TODO: GH#18217
          this.updateFromProjectInProgress = false;
@@ -143,7 +142,7 @@ index 88fa23c1bc..6734aa873d 100644
          tracing?.push(tracing.Phase.Session, "finishCachingPerDirectoryResolution");
          this.resolutionCache.finishCachingPerDirectoryResolution(this.program, oldProgram);
          tracing?.pop();
-@@ -1690,8 +1747,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1690,8 +1746,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
                  const file = this.program!.getSourceFileByPath(path);
                  const info = value.info;
                  if (!file || value.info?.path === file.resolvedPath) return;
@@ -158,7 +157,7 @@ index 88fa23c1bc..6734aa873d 100644
                  info?.detachFromProject(this);
              });
  
-@@ -1956,6 +2017,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1956,6 +2016,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      print(writeProjectFileNames: boolean, writeFileExplaination: boolean, writeFileVersionAndText: boolean): void {
@@ -173,7 +172,7 @@ index 88fa23c1bc..6734aa873d 100644
          this.writeLog(`Project '${this.projectName}' (${ProjectKind[this.projectKind]})`);
          this.writeLog(this.filesToStringWorker(
              writeProjectFileNames && this.projectService.logger.hasLevel(LogLevel.verbose),
-@@ -2375,9 +2444,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -2375,9 +2443,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              types: ts.emptyArray,
              lib: ts.emptyArray,
              noLib: true,
@@ -190,7 +189,7 @@ index 88fa23c1bc..6734aa873d 100644
  
  function getUnresolvedImports(program: Program, cachedUnresolvedImportsPerFile: Map<Path, readonly string[]>): SortedReadonlyArray<string> {
      const sourceFiles = program.getSourceFiles();
-@@ -2751,10 +2827,20 @@ export class AutoImportProviderProject extends Project {
+@@ -2751,10 +2826,20 @@ export class AutoImportProviderProject extends Project {
              return undefined;
          }
  
@@ -215,7 +214,7 @@ index 88fa23c1bc..6734aa873d 100644
  
          const rootNames = this.getRootFileNames(dependencySelection, hostProject, host, compilerOptions);
          if (!rootNames.length) {
-@@ -2815,7 +2901,13 @@ export class AutoImportProviderProject extends Project {
+@@ -2815,7 +2900,13 @@ export class AutoImportProviderProject extends Project {
          this.rootFileNames = rootFileNames;
          const oldProgram = this.getCurrentProgram();
          const hasSameSetOfFiles = super.updateGraph();
