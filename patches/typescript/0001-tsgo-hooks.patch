@@ -2555,7 +2555,7 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..986f832d72 100644
+index 9885093ed6..ec8be2d2a5 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -2656,7 +2656,15 @@ index 9885093ed6..986f832d72 100644
              compilerHost = undefined;
              parsedCommandLines = undefined;
              releasedScriptKinds = undefined;
-@@ -1960,6 +1994,17 @@ export function createLanguageService(
+@@ -1828,6 +1862,7 @@ export function createLanguageService(
+             projectReferences,
+         };
+         program = createProgram(options);
++        (options.oldProgram as any)?.__tnbServiceReleased?.();
+ 
+         // 'getOrCreateSourceFile' depends on caching but should be used past this point.
+         // After this point, the cache needs to be cleared to allow all collected snapshots to be released
+@@ -1960,6 +1995,17 @@ export function createLanguageService(
          }
      }
  
@@ -2674,7 +2682,7 @@ index 9885093ed6..986f832d72 100644
      // TODO: GH#18217 frequently asserted as defined
      function getProgram(): Program | undefined {
          if (languageServiceMode === LanguageServiceMode.Syntactic) {
-@@ -2034,9 +2079,15 @@ export function createLanguageService(
+@@ -2034,9 +2080,16 @@ export function createLanguageService(
  
      function cleanupSemanticCache(): void {
          if (program) {
@@ -2690,10 +2698,11 @@ index 9885093ed6..986f832d72 100644
 +                const key = documentRegistry.getKeyForCompilationSettings(program.getCompilerOptions());
 +                forEach(program.getSourceFiles(), f => documentRegistry.releaseDocumentWithKey(f.resolvedPath, key, f.scriptKind, f.impliedNodeFormat));
 +            }
++            (program as any).__tnbServiceReleased?.();
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2238,7 +2289,8 @@ export function createLanguageService(
+@@ -2238,7 +2291,8 @@ export function createLanguageService(
              includeCompletionsForModuleExports: options.includeCompletionsForModuleExports || options.includeExternalModuleExports,
              includeCompletionsWithInsertText: options.includeCompletionsWithInsertText || options.includeInsertTextCompletions,
          };
@@ -2703,7 +2712,7 @@ index 9885093ed6..986f832d72 100644
          return Completions.getCompletionsAtPosition(
              host,
              program,
-@@ -2261,7 +2313,7 @@ export function createLanguageService(
+@@ -2261,7 +2315,7 @@ export function createLanguageService(
              log,
              getValidSourceFile(fileName),
              position,
@@ -2712,7 +2721,7 @@ index 9885093ed6..986f832d72 100644
              host,
              (formattingOptions && formatting.getFormatContext(formattingOptions, host))!, // TODO: GH#18217
              preferences,
-@@ -2271,11 +2323,21 @@ export function createLanguageService(
+@@ -2271,11 +2325,21 @@ export function createLanguageService(
  
      function getCompletionEntrySymbol(fileName: string, position: number, name: string, source?: string, preferences: UserPreferences = emptyOptions): Symbol | undefined {
          synchronizeHostData();
@@ -2736,7 +2745,7 @@ index 9885093ed6..986f832d72 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2464,8 @@ export function createLanguageService(
+@@ -2402,7 +2466,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -2746,7 +2755,7 @@ index 9885093ed6..986f832d72 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2478,13 @@ export function createLanguageService(
+@@ -2415,7 +2480,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -2761,7 +2770,7 @@ index 9885093ed6..986f832d72 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2499,11 @@ export function createLanguageService(
+@@ -2430,7 +2501,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -2774,7 +2783,7 @@ index 9885093ed6..986f832d72 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2542,8 @@ export function createLanguageService(
+@@ -2469,7 +2544,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -2784,7 +2793,7 @@ index 9885093ed6..986f832d72 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2571,8 @@ export function createLanguageService(
+@@ -2497,7 +2573,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -2794,7 +2803,7 @@ index 9885093ed6..986f832d72 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3330,8 @@ export function createLanguageService(
+@@ -3255,7 +3332,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
