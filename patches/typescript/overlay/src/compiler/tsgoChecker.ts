@@ -618,9 +618,6 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
     }
     for (const e of entries) {
         const hostFileName = wireFileNameToHost(e.fileName);
-        // Parity with getSourceFiles(): default libs are excluded from the
-        // JS-side program view, so keep them out of fileInfos too.
-        if (isHostLibFile(hostFileName)) continue;
         const meta: TnbBuilderMeta = {
             version: e.version,
             affectsGlobalScope: e.affectsGlobalScope ? true : undefined,
@@ -6295,12 +6292,6 @@ export function createTsgoProgram(
     // getScriptSnapshot without tsserver or pure-disk light mode: there
     // hostHasScriptSnapshot is the host's per-call answer, so that host
     // class walks on every call.
-    // Default libraries join the view under a language-service host
-    // (tsserver's included): find-all-references, highlights and rename walk
-    // them for their declarations and uses, like stock. A compiler host's
-    // consumers do not, and its builder would ask Go for every library's
-    // diagnostics (a watch program over 2,000 files: +0.5 s per creation).
-    const libsInView = typeof (lsHost as any)?.getScriptSnapshot === "function";
     const sourceFilesViewIsStable = tsserverWalk || preferLightProgramFiles || typeof (lsHost as any)?.getScriptSnapshot !== "function";
     const collectSourceFiles = (names: readonly string[]): NonNullable<typeof sourceFilesView> => {
         const files: any[] = [];
@@ -6316,7 +6307,6 @@ export function createTsgoProgram(
         // vue-tsc (preferHost via overlays, no projectService) keeps
         // content-gated materialization to avoid --build OOM.
         for (const name of names) {
-            if (isHostLibFile(name) && !libsInView) continue;
             let sf: any;
             // name is host-form already (getSourceFileNames decode boundary).
             // tsserverWalk: every file is a delegating light stub (B-1);
