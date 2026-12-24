@@ -6,7 +6,7 @@
  *
  * Then the cost of the first one in a project of 1500 modules. It asks
  * TypeScript 7 once: a walk over the modules is what made it take seconds, so
- * the number of requests is checked and the CPU time only printed.
+ * the number of requests is checked and the time only printed.
  *
  * Usage: node tools/triage-import-fixes.mjs [case…]
  */
@@ -263,14 +263,18 @@ async function answers(tsserverPath) {
 const requestLog = path.join(root, 'requests.log');
 const requests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, 'utf8').match(/ ENTER /g)?.length ?? 0 : 0;
 
-// [CPU ms, requests to TypeScript 7] of the fix for each error of main.ts
+// [time, requests to TypeScript 7] of the fix for each error of main.ts
 function cost(ts, dir) {
 	const config = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n')); } });
 	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
+	const snapshots = new Map();
 	const service = ts.createLanguageService({
 		getScriptFileNames: () => config.fileNames,
 		getScriptVersion: () => '1',
-		getScriptSnapshot: f => fileExists(f) ? ts.ScriptSnapshot.fromString(readFile(f)) : undefined,
+		getScriptSnapshot: f => {
+			if (!snapshots.has(f)) snapshots.set(f, fileExists(f) ? ts.ScriptSnapshot.fromString(readFile(f)) : undefined);
+			return snapshots.get(f);
+		},
 		getCurrentDirectory: () => dir,
 		getCompilationSettings: () => config.options,
 		getDefaultLibFileName: ts.getDefaultLibFilePath,
@@ -279,11 +283,11 @@ function cost(ts, dir) {
 	const file = path.join(dir, 'src/main.ts');
 	return service.getSemanticDiagnostics(file).map(({ start, length, code }) => {
 		const before = requests();
-		const from = process.cpuUsage();
+		const began = performance.now(), cpu = process.cpuUsage();
 		const fixes = service.getCodeFixesAtPosition(file, start, start + length, [code], ts.getDefaultFormatCodeSettings('\n'), {});
-		const { user, system } = process.cpuUsage(from);
+		const took = performance.now() - began, { user, system } = process.cpuUsage(cpu);
 		if (!fixes.some(fix => fix.fixName === 'import')) throw new Error('no import fix in the project of 1500 modules');
-		return [Math.round((user + system) / 1000), requests() - before];
+		return [`${Math.round(took)} ms (CPU ${Math.round((user + system) / 1000)})`, requests() - before];
 	});
 }
 
@@ -317,8 +321,8 @@ try {
 		Object.assign(process.env, { TNB_TRACE_RPC: '1', TNB_TRACE_RPC_FILE: requestLog });
 		const [first, ...later] = cost(require(path.join(repoRoot, 'lib', 'typescript.js')), dir);
 		const [stockFirst, ...stockLater] = cost(require(path.join(path.dirname(stockTsserver), 'typescript.js')), dir);
-		const show = list => list.map(([cpu]) => `${cpu} ms`).join(', ');
-		console.log(`1500 modules, CPU of the first fix: ${first[0]} ms, stock ${stockFirst[0]} ms; of the next ones: ${show(later)}, stock ${show(stockLater)}; requests to TypeScript 7: ${[first, ...later].map(([, requests]) => requests).join(', ')}`);
+		const show = list => list.map(([time]) => time).join(', ');
+		console.log(`1500 modules, the first fix: ${first[0]}, stock ${stockFirst[0]}; the next ones: ${show(later)}, stock ${show(stockLater)}; requests to TypeScript 7: ${[first, ...later].map(([, requests]) => requests).join(', ')}`);
 		if (first[1] > MAX_REQUESTS) fail(`the first fix of 1500 modules made ${first[1]} requests, more than ${MAX_REQUESTS}`);
 	}
 }
