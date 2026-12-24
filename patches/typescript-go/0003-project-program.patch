@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/compiler/fileloader.go b/tsc/internal/compiler/fileloader.go
-index e8f37a30ae..29f3c8ae2e 100644
+index e8f37a30ae..3d6d8b8761 100644
 --- a/tsc/internal/compiler/fileloader.go
 +++ b/tsc/internal/compiler/fileloader.go
 @@ -125,6 +125,7 @@ type processedFiles struct {
@@ -27,8 +27,26 @@ index e8f37a30ae..29f3c8ae2e 100644
  	}
  	if opts.CreateModuleResolver != nil {
  		loader.resolver = opts.CreateModuleResolver(resolverOptions)
-@@ -757,7 +759,7 @@ func (p *fileLoader) getSourceFileFromReference(
- 	return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.Could_not_resolve_the_path_0_with_the_extensions_Colon_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedExtensions), "', '") + "'"}}
+@@ -726,11 +728,11 @@ func (p *fileLoader) getSourceFileFromReference(
+ 
+ 	if fileName.HasExtension() {
+ 		canonicalFileName := p.caseSensitivity.PathKey(tspath.RootedPath(fileName))
+-		if !allowNonTsExtensions && !p.isSupportedExtension(canonicalFileName) {
++		if !allowNonTsExtensions && !p.isSupportedRootExtension(canonicalFileName) /* Ledger(tsgo-extra-file-extensions) */ {
+ 			if canonicalFileName.HasJSFileExtension() {
+ 				return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.File_0_is_a_JavaScript_file_Did_you_mean_to_enable_the_allowJs_option, args: []string{diagnosticFileName}}
+ 			}
+-			return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.File_0_has_an_unsupported_extension_The_only_supported_extensions_are_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedExtensions), "', '") + "'"}}
++			return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.File_0_has_an_unsupported_extension_The_only_supported_extensions_are_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedRootExtensions()), "', '") + "'"}}
+ 		}
+ 
+ 		if !p.host.FS().FileExists(fileName) {
+@@ -754,10 +756,10 @@ func (p *fileLoader) getSourceFileFromReference(
+ 		}
+ 	}
+ 
+-	return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.Could_not_resolve_the_path_0_with_the_extensions_Colon_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedExtensions), "', '") + "'"}}
++	return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.Could_not_resolve_the_path_0_with_the_extensions_Colon_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedRootExtensions()), "', '") + "'"}}
  }
  
 -func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containingFile tspath.RootedFilePath, index int) (*resolvedRef, *processingDiagnostic) {
@@ -92,7 +110,7 @@ index e8f37a30ae..29f3c8ae2e 100644
  			}
  
 diff --git a/tsc/internal/compiler/filesparser.go b/tsc/internal/compiler/filesparser.go
-index d79eb9c3c2..d65638f9bd 100644
+index d79eb9c3c2..ff0276ab77 100644
 --- a/tsc/internal/compiler/filesparser.go
 +++ b/tsc/internal/compiler/filesparser.go
 @@ -48,6 +48,10 @@ type parseTaskResult struct {
@@ -106,7 +124,19 @@ index d79eb9c3c2..d65638f9bd 100644
  	importHelpersImportSpecifier *ast.StringLiteralNode
  	jsxRuntimeImportSpecifier    *jsxRuntimeImportSpecifier
  }
-@@ -158,9 +162,12 @@ func (t *parseTask) load(ctx context.Context, loader *fileLoader) {
+@@ -69,11 +73,6 @@ func (t *parseTask) load(ctx context.Context, loader *fileLoader) {
+ 		t.loadAutomaticTypeDirectives(ctx, loader)
+ 		return
+ 	}
+-	if t.failedLookup {
+-		// The root file name did not resolve to a supported extension; the task
+-		// exists only to carry its processing diagnostic, so nothing is parsed.
+-		return
+-	}
+ 	if loader.tracing != nil {
+ 		defer loader.tracing.Push(tracing.PhaseProgram, "findSourceFile", map[string]any{"fileName": t.normalizedFilePath.AsString()}, false)()
+ 	}
+@@ -158,9 +157,12 @@ func (t *parseTask) load(ctx context.Context, loader *fileLoader) {
  			if ctx.Err() != nil {
  				return
  			}
@@ -120,7 +150,21 @@ index d79eb9c3c2..d65638f9bd 100644
  				continue
  			}
  			t.addSubTask(*resolvedRef, nil)
-@@ -379,6 +386,7 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+@@ -309,6 +311,13 @@ func (w *filesParser) start(ctx context.Context, loader *fileLoader, tasks []*pa
+ 		if task.path == "" {
+ 			panic("parse task must have a path key: " + task.normalizedFilePath.AsString())
+ 		}
++		if task.failedLookup {
++			// The root file name did not resolve to a supported extension; the task
++			// exists only to carry its processing diagnostic, so nothing is parsed.
++			// Fork-changed: nor is the path taken: an import may reach the file
++			// (Ledger(tsgo-extra-file-extensions)).
++			continue
++		}
+ 		candidate := getParseTaskData(task)
+ 		data, loaded := w.taskDataByPath.LoadOrStore(task.path, candidate)
+ 		if loaded {
+@@ -379,6 +388,7 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
  	libFileCount := int(loader.libFileCount.Load())
  
  	var missingFiles collections.Set[tspath.PathKey]
@@ -128,7 +172,23 @@ index d79eb9c3c2..d65638f9bd 100644
  	var duplicateSourceFiles []*DuplicateSourceFile
  	files := make([]*ast.SourceFile, 0, totalFileCount-libFileCount)
  	libFiles := make([]*ast.SourceFile, 0, totalFileCount) // totalFileCount here since we append files to it later to construct the final list
-@@ -558,11 +566,24 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+@@ -438,7 +448,14 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+ 				}
+ 				w.addIncludeReason(includeData, task, includeReason)
+ 			}
+-			data, _ := w.taskDataByPath.Load(task.path)
++			data, taken := w.taskDataByPath.Load(task.path)
++			if task.failedLookup {
++				includeData.processingDiagnostics = append(includeData.processingDiagnostics, task.processingDiagnostics...)
++				if !taken {
++					missingFiles.Add(task.path)
++				}
++				continue
++			}
+ 			if !task.loaded {
+ 				continue
+ 			}
+@@ -558,11 +575,24 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
  				includeData.processingDiagnostics = append(includeData.processingDiagnostics, task.processingDiagnostics...)
  			}
  
@@ -153,7 +213,7 @@ index d79eb9c3c2..d65638f9bd 100644
  			if task.libFile != nil {
  				libFiles = append(libFiles, file)
  				libFilesMap[path] = task.libFile
-@@ -629,6 +650,7 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+@@ -629,6 +659,7 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
  		sourceFilesFoundSearchingNodeModules: sourceFilesFoundSearchingNodeModules,
  		libFiles:                             libFilesMap,
  		missingFiles:                         missingFiles,
@@ -162,7 +222,7 @@ index d79eb9c3c2..d65638f9bd 100644
  		outputFileToProjectReferenceSource:   outputFileToProjectReferenceSource,
  		redirectTargetsMap:                   redirectTargetsMap,
 diff --git a/tsc/internal/compiler/program.go b/tsc/internal/compiler/program.go
-index 350b461de2..137bb94c79 100644
+index 350b461de2..c39c404a78 100644
 --- a/tsc/internal/compiler/program.go
 +++ b/tsc/internal/compiler/program.go
 @@ -285,7 +285,8 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
@@ -171,7 +231,7 @@ index 350b461de2..137bb94c79 100644
  	fileName := origin.FileName().Directory().ResolveFile(ref.FileName)
 -	supportedExtensionsBase := tsoptions.GetSupportedExtensions(p.Options(), p.CommandLine().ContentMapperExtensions())
 +	// Ledger(tsgo-extra-file-extensions) — README behavior table row.
-+	supportedExtensionsBase := tsoptions.GetSupportedExtensions(p.Options(), p.CommandLine().SupportedExtraExtensions())
++	supportedExtensionsBase := tsoptions.GetSupportedExtensions(p.Options(), p.CommandLine().SupportedRootExtensions())
  	supportedExtensions := tsoptions.GetSupportedExtensionsWithJsonIfResolveJsonModule(p.Options(), supportedExtensionsBase)
  	allowNonTsExtensions := p.Options().AllowNonTsExtensions.IsTrue()
  	if fileName.HasExtension() {
@@ -946,7 +1006,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..1413424e10 100644
+index 60c59b19a4..702b487755 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
@@ -1083,7 +1143,17 @@ index 60c59b19a4..1413424e10 100644
  	seenReconfiguredPrograms := collections.Set[SyntheticProjectID]{}
  	for _, request := range apiRequest.ReconfigurePrograms {
  		if seenReconfiguredPrograms.Has(request.ProgramID) {
-@@ -402,7 +470,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
+@@ -368,7 +436,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 	b.createdPrograms = createdPrograms
+ 	for path, fileName := range apiRequest.EnsureFiles {
+ 		b.didRequestFile(fileName, path, false /*configuredProjectsOnly*/, logger)
+-		if b.findDefaultProject(fileName, path) == nil {
++		// Fork-changed: the text of a file that is in no project, as at its placement above.
++		if b.findDefaultProject(fileName, path) == nil && !b.isOpenFile(path) {
+ 			return fmt.Errorf("no project found for opened file: %s", fileName)
+ 		}
+ 	}
+@@ -402,7 +471,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
  }
  
  func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, logger *logging.LogTree) {
@@ -1092,7 +1162,7 @@ index 60c59b19a4..1413424e10 100644
  
  	toPaths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
  		paths := make([]tspath.PathKey, 0, uris.Len())
-@@ -479,9 +547,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
+@@ -479,9 +548,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
  		return true
  	})
  
@@ -1113,7 +1183,7 @@ index 60c59b19a4..1413424e10 100644
  		path := b.toPathKey(fileName)
  		openFileResult := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
  		b.cleanupConfiguredProjects(&openFileResult.retain, logger)
-@@ -1594,6 +1670,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1671,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
@@ -1128,7 +1198,7 @@ index 60c59b19a4..1413424e10 100644
 +				if memo := entry.Value().apiOptionsWrap; memo.source == commandLine && memo.options == options {
 +					commandLine = memo.wrapped
 +				} else {
-+					wrapped := commandLine.WithClientOptions(options.CompilerOptions, options.ProjectReferences, options.HostExtensions)
++					wrapped := commandLine.WithClientOptions(options.CompilerOptions, options.ProjectReferences, options.ExtraFileExtensions, options.HostExtensions, options.RootExtensions)
 +					entry.Change(func(p *Project) {
 +						p.apiOptionsWrap = apiOptionsWrapMemo{source: commandLine, options: options, wrapped: wrapped}
 +					})
@@ -1138,7 +1208,7 @@ index 60c59b19a4..1413424e10 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1741,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1742,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program
@@ -1531,10 +1601,10 @@ index 7ca6e02444..d2f7e2df91 100644
  }
  
 diff --git a/tsc/internal/tsoptions/parsedcommandline.go b/tsc/internal/tsoptions/parsedcommandline.go
-index 8a116bf3fc..2dc5863799 100644
+index 8a116bf3fc..a58ce850f7 100644
 --- a/tsc/internal/tsoptions/parsedcommandline.go
 +++ b/tsc/internal/tsoptions/parsedcommandline.go
-@@ -69,6 +69,10 @@ type ParsedCommandLine struct {
+@@ -69,6 +69,11 @@ type ParsedCommandLine struct {
  
  	literalFileNamesLen         int
  	rootFileNamesForDiagnostics []string
@@ -1542,19 +1612,21 @@ index 8a116bf3fc..2dc5863799 100644
 +	// The host's extraFileExtensions this command line was parsed with.
 +	extraFileExtensions []FileExtensionInfo
 +	hostExtensions      []string
++	rootExtensions      []string
  	filePaths                   *collections.Set[tspath.PathKey]
  	filePathsOnce               sync.Once
  
-@@ -115,6 +119,8 @@ func (p *ParsedCommandLine) WithFileNames(fileNames []tspath.RootedFilePath) *Pa
+@@ -115,6 +120,9 @@ func (p *ParsedCommandLine) WithFileNames(fileNames []tspath.RootedFilePath) *Pa
  		includeGlobs:                p.includeGlobs,
  		literalFileNamesLen:         p.literalFileNamesLen,
  		rootFileNamesForDiagnostics: p.rootFileNamesForDiagnostics,
 +		extraFileExtensions:         p.extraFileExtensions, // Ledger(tsgo-extra-file-extensions)
 +		hostExtensions:              p.hostExtensions,
++		rootExtensions:              p.rootExtensions,
  	}
  }
  
-@@ -569,7 +575,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -569,7 +577,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		p.BaseDirectory(),
  		p.CompilerOptions(),
  		fs,
@@ -1563,7 +1635,7 @@ index 8a116bf3fc..2dc5863799 100644
  		p.ContentMapperFileMatcher(),
  	)
  	parsedConfig.FileNames = fileNames
-@@ -586,6 +592,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -586,6 +594,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		includeGlobs:                p.includeGlobs,
  		literalFileNamesLen:         literalFileNamesLen,
  		rootFileNamesForDiagnostics: p.rootFileNamesForDiagnostics,
