@@ -2844,14 +2844,12 @@ function attachTypeParameterNameSymbols(typeNode: any, typeParameters: readonly 
     const symByName = new Map<string, any>();
     for (const tp of typeParameters) {
         const sym = tp?.symbol ?? tp;
-        const name = symbolDisplayNameOf(sym);
-        if (name) symByName.set(name, sym);
+        if (sym) symByName.set(sym.escapedName, sym);
     }
     const visit = (node: any): void => {
         if (!node) return;
         if (node.kind === SyntaxKind.Identifier && !node.symbol) {
-            const name = node.escapedText ?? node.text;
-            const sym = symByName.get(String(name));
+            const sym = symByName.get(node.escapedText);
             if (sym) node.symbol = sym;
         }
         ts.forEachChild(node, visit);
@@ -2870,8 +2868,7 @@ function attachTypeReferenceSymbols(checker: any, type: any, typeNode: any): voi
     const ident = nameNode?.kind === SyntaxKind.QualifiedName ? nameNode.right : nameNode;
     if (ident?.kind === SyntaxKind.Identifier && !ident.symbol) {
         const sym = type.aliasSymbol ?? type.symbol;
-        const name = String(ident.escapedText ?? ident.text ?? "");
-        if (sym && symbolDisplayNameOf(sym) === name) ident.symbol = sym;
+        if (sym?.escapedName === ident.escapedText) ident.symbol = sym;
     }
     const argNodes = typeNode.typeArguments;
     if (!argNodes?.length) return;
@@ -3017,268 +3014,6 @@ function bridgeTypePredicateToHostNode(predicate: any, typeNode: any): any {
         ? factory.createIdentifier(predicate.parameterName ?? "")
         : factory.createThisTypeNode();
     return factory.createTypePredicateNode(assertsModifier, parameterName, typeNode);
-}
-/** Map tsgo internal symbol markers to stock display names (ast.EscapeAllInternalSymbolNames). */
-function unescapeTsgoSymbolName(name: string): string {
-    if (name.length === 0) return name;
-    const lead = name.charCodeAt(0);
-    // tsgo prefixes internal symbols with lone 0xFE; bridge UTF-8 may surface it as U+FFFD.
-    if (lead === 0x00FE || lead === 0xFFFD) return "__" + name.slice(1);
-    return name;
-}
-/** Unescaped display name — uniform over host SymbolObject and bridge Symbol. */
-function symbolDisplayNameOf(symbol: any): string {
-    if (!symbol) return "";
-    const raw = symbol.name ?? symbol.escapedName;
-    if (raw == null) return "";
-    const name = unescapeTsgoSymbolName(String(raw));
-    return (ts as any).unescapeLeadingUnderscores?.(name) ?? name;
-}
-
-function stripQuotedModuleName(escaped: string): string {
-    if (
-        escaped.length >= 2
-        && escaped.charCodeAt(0) === 0x22 /* " */
-        && escaped.charCodeAt(escaped.length - 1) === 0x22
-    ) {
-        return escaped.slice(1, -1);
-    }
-    return escaped;
-}
-
-function normalizePackageJsonRelativePath(p: string): string {
-    let s = p.replace(/\\/g, "/");
-    if (s.startsWith("./")) s = s.slice(2);
-    // package.json targets may carry emit extensions; binder module names do not.
-    s = s.replace(/\.(d\.)?[cm]?tsx?$/i, "").replace(/\.(mjs|cjs|js)$/i, "");
-    if (s.endsWith("/index")) s = s.slice(0, -"/index".length);
-    return s;
-}
-
-function collectPackageExportTargets(value: unknown, out: string[]): void {
-    if (typeof value === "string") {
-        out.push(value);
-        return;
-    }
-    if (Array.isArray(value)) {
-        for (const v of value) collectPackageExportTargets(v, out);
-        return;
-    }
-    if (value && typeof value === "object") {
-        for (const v of Object.values(value as Record<string, unknown>)) {
-            collectPackageExportTargets(v, out);
-        }
-    }
-}
-
-/**
- * Stock `symbolToString` → node builder `getSpecifierForModuleSymbol` maps a
- * file-path external module (`"…/node_modules/vue/dist/vue"`) back to the
- * package / relative specifier (`"vue"`, `"vue/server-renderer"`, `"./b"`).
- * FQN keeps the absolute binder name — only display mapping lives here.
- */
-function tryPackageSpecifierFromNodeModulesPath(barePath: string): string | undefined {
-    const nm = "/node_modules/";
-    const idx = barePath.lastIndexOf(nm);
-    if (idx < 0) return undefined;
-    const after = barePath.slice(idx + nm.length);
-    // Last segment must be a real package dir, not pnpm's `.pnpm` virtual store.
-    if (!after || after.charCodeAt(0) === 0x2E /* . */) return undefined;
-    const parsed = (ts as any).parsePackageName(after) as { packageName: string; rest: string };
-    if (!parsed?.packageName) return undefined;
-    const packageName = (ts as any).getPackageNameFromTypesPackageName(parsed.packageName) as string;
-    const packageRoot = barePath.slice(0, idx + nm.length + parsed.packageName.length);
-    const fileRel = normalizePackageJsonRelativePath(parsed.rest ?? "");
-
-    let pj: any;
-    try {
-        const text = (ts as any).sys?.readFile?.(packageRoot + "/package.json");
-        if (text) pj = JSON.parse(text);
-    }
-    catch {
-        pj = undefined;
-    }
-
-    if (pj?.exports != null) {
-        if (typeof pj.exports === "string") {
-            if (!fileRel || normalizePackageJsonRelativePath(pj.exports) === fileRel) {
-                return packageName;
-            }
-        }
-        else if (typeof pj.exports === "object") {
-            for (const key of Object.keys(pj.exports)) {
-                if (key === "./package.json") continue;
-                const targets: string[] = [];
-                collectPackageExportTargets(pj.exports[key], targets);
-                for (const t of targets) {
-                    if (normalizePackageJsonRelativePath(t) !== fileRel) continue;
-                    if (key === ".") return packageName;
-                    if (key.startsWith("./")) return packageName + key.slice(1);
-                }
-            }
-        }
-    }
-    for (const field of [pj?.types, pj?.typings, pj?.main, pj?.module]) {
-        if (typeof field === "string" && normalizePackageJsonRelativePath(field) === fileRel) {
-            return packageName;
-        }
-    }
-    if (!fileRel || fileRel === "index") return packageName;
-    return `${packageName}/${fileRel}`;
-}
-
-function tryRelativeModuleSpecifier(barePath: string, enclosing: any): string | undefined {
-    const sf = enclosing?.kind === SyntaxKind.SourceFile
-        ? enclosing
-        : enclosing?.getSourceFile?.();
-    const fromFile = sf?.fileName as string | undefined;
-    if (!fromFile || typeof (ts as any).getRelativePathFromFile !== "function") return undefined;
-    // Binder module names drop the extension; try the bare path first, then
-    // common declaration suffixes so getRelativePathFromFile can resolve.
-    const candidates = [barePath, barePath + ".ts", barePath + ".tsx", barePath + ".d.ts", barePath + ".js"];
-    const getCanon = (f: string) => f;
-    for (const to of candidates) {
-        try {
-            let rel = (ts as any).getRelativePathFromFile(fromFile, to, getCanon) as string;
-            if (!rel) continue;
-            rel = (ts as any).removeFileExtension?.(rel) ?? rel;
-            if (typeof (ts as any).ensurePathIsNonModuleName === "function") {
-                rel = (ts as any).ensurePathIsNonModuleName(rel);
-            }
-            if (rel && (rel.startsWith("./") || rel.startsWith("../"))) return rel;
-        }
-        catch {
-            /* try next */
-        }
-    }
-    return undefined;
-}
-
-/** Stock getSpecifierForModuleSymbol display form, or undefined to keep binder name. */
-function moduleSymbolDisplaySpecifier(symbol: any, enclosing?: any): string | undefined {
-    if (!enclosing || !isExternalModuleLikeSymbol(symbol)) return undefined;
-    const escaped = externalModuleEscapedName(symbol);
-    if (!isFilePathModuleName(escaped)) return undefined;
-    const bare = stripQuotedModuleName(escaped).replace(/\\/g, "/");
-    if (!bare) return undefined;
-    const pkg = tryPackageSpecifierFromNodeModulesPath(bare);
-    if (pkg) return `"${pkg}"`;
-    const rel = tryRelativeModuleSpecifier(bare, enclosing);
-    if (rel) return `"${rel}"`;
-    return undefined;
-}
-
-
-
-/** Parent symbol — host symbols hold the object; bridge symbols fetch by handle. */
-function symbolParentOf(symbol: any): any {
-    if (!symbol) return undefined;
-    const parent = symbol.parent;
-    if (parent && typeof parent === "object") return parent;
-    if (parent != null && typeof symbol.getParent === "function") {
-        try { return symbol.getParent(); } catch { return undefined; }
-    }
-    return undefined;
-}
-
-/**
- * Stock symbolToString/writeSymbol include the accessible parent chain only
- * when an enclosingDeclaration is provided (node builder: chain is built iff
- * `context.enclosingDeclaration || UseFullyQualifiedType`) and
- * DoNotIncludeSymbolChain is not set. Quickinfo passes the source file →
- * "Indexed.prop" / "Color.Red"; renameInfo and fixAddMissingMember pass
- * nothing (or DoNotIncludeSymbolChain) → bare "Foo" / "Red". Skip
- * SourceFile / module containers — stock's node builder omits those for
- * property display. Enum parents ARE included for EnumMember (quickinfo
- * `(enum member) Color.Red = 1`); bare calls stay bare so
- * `createPropertyAccessExpression(enumExpr, symbolToString(member))` in
- * fixAddMissingMember does not become an illegal Identifier.
- */
-
-// Stock getNameOfSymbolAsWritten (checker.ts:11293-11310): for a symbol whose
-// first named declaration has a ComputedPropertyName, the display name is the
-// declaration's name TEXT (`[key]`) when the symbol is late-bound
-// (CheckFlags.Late) or never received a usable literal name (escapedName
-// `__computed`); binder-literal names (`["kk"]` → symbol "kk") keep the symbol
-// name. The bridge otherwise reduces every name to the unescaped escapedName
-// (`kk`), diverging from stock quickinfo `(property) [key]: T`. The gate
-// (Late | __computed) keeps the host-declaration lookup off the hot path for
-// ordinary symbols.
-function symbolDisplayNameWithComputedDecl(symbol: any, getHostSf?: (fileName: string) => any | undefined): string {
-    const fallback = symbolDisplayNameOf(symbol);
-    if (!fallback || !getHostSf) return fallback;
-    const rawName = String(symbol?.escapedName ?? symbol?.name ?? "");
-    const lateLike = (remapCheckFlags(symbol?.checkFlags ?? 0) & CheckFlags.Late) !== 0 || rawName === "__computed";
-    let decls: readonly any[];
-    try {
-        decls = symbol?.declarations;
-    }
-    catch {
-        return fallback;
-    }
-    if (!decls?.length) return fallback;
-    for (const decl of decls) {
-        const hostDecl = remapDeclarationToHost(decl, getHostSf);
-        const name = hostDecl ? (ts as any).getNameOfDeclaration?.(hostDecl) : undefined;
-        if (!name) continue;
-        if (lateLike) {
-            return (ts as any).isComputedPropertyName?.(name)
-                ? ((ts as any).declarationNameToString?.(name) ?? fallback)
-                : fallback;
-        }
-        // Stock getNameOfSymbolAsWritten: a name written as a string/template
-        // literal prints as-written (quotes included) — 'data-test-id', 'foo',
-        // "onUpdate:modelValue". Bridge printed the bare unescaped name.
-        if ((ts as any).isStringLiteral?.(name) || (ts as any).isNoSubstitutionTemplateLiteral?.(name)) {
-            return (ts as any).declarationNameToString?.(name) ?? fallback;
-        }
-        return fallback;
-    }
-    return fallback;
-}
-
-function symbolToStringWithChain(symbol: any, enclosing?: any, flags?: number, getHostSf?: (fileName: string) => any | undefined): string {
-    // With enclosingDeclaration, stock's node builder remaps file-path module
-    // symbols to package/relative specifiers (QI: module "vue"); without it
-    // (and FQN) the absolute binder name is preserved.
-    if (enclosing) {
-        const moduleDisplay = moduleSymbolDisplaySpecifier(symbol, enclosing);
-        if (moduleDisplay) return moduleDisplay;
-    }
-    const name = symbolDisplayNameWithComputedDecl(symbol, getHostSf);
-    if (!name) return "";
-    if (!enclosing) {
-        return name;
-    }
-    if (flags != null && (flags & SymbolFormatFlags.DoNotIncludeSymbolChain)) {
-        return name;
-    }
-    // EnumMember is not Property-flagged; include it so enclosing quickinfo
-    // can form `Color.Red`. Module parents stay omitted below.
-    const propertyLike = SymbolFlags.Property | SymbolFlags.Method | SymbolFlags.Accessor
-        | SymbolFlags.GetAccessor | SymbolFlags.SetAccessor | SymbolFlags.EnumMember;
-    if (!((symbol.flags ?? 0) & propertyLike)) {
-        return name;
-    }
-    const parent = symbolParentOf(symbol);
-    if (!parent) return name;
-    // Module/source-file parents: stock omits them for property FQN display.
-    // Enum parents are kept for EnumMember (see above).
-    if (parent.flags & (SymbolFlags.Module | SymbolFlags.ValueModule | SymbolFlags.NamespaceModule)) {
-        return name;
-    }
-    const parentName = symbolDisplayNameOf(parent);
-    if (!parentName || parentName.startsWith('"') || parentName.startsWith("'")) {
-        return name;
-    }
-    // Internal container names (__object, __type, ...) are excluded from the
-    // stock symbol chain (rename displayName is bare "aaaBbb"); only
-    // getFullyQualifiedName includes them. Same "__"-not-"___" shape test as
-    // isReservedExportMemberName.
-    if (isReservedExportMemberName(parentName)) {
-        return name;
-    }
-    return `${parentName}.${name}`;
 }
 function isReservedExportMemberName(name: string): boolean {
     return name.length >= 2 && name.charCodeAt(0) === 95 /* _ */ && name.charCodeAt(1) === 95 && name.charCodeAt(2) !== 95;
@@ -8146,9 +7881,8 @@ export function createTsgoChecker(program: any): any {
             if (!rpcSym) {
                 // A host-bound symbol with no counterpart in the tsgo program (a
                 // package.json auto-import candidate's export, read from a light
-                // stub) has no node for Go to build: its name, as before.
-                const text = symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
-                if (text) writer.writeSymbol(text, symbol);
+                // stub) has no node for Go to build: its name.
+                writer.writeSymbol(symbol.name, symbol);
                 return;
             }
             // A host binder symbol carrying exportSymbol is the module-local
@@ -8174,26 +7908,13 @@ export function createTsgoChecker(program: any): any {
             const written = project.checker.writeSignature(signature, tsgoPlaceOf(enclosing), flags, kind, maximumLength, verbosityLevel);
             writeDisplayPartsOnto(writer, written, out);
         },
-        // tsgo has no symbolToString/getFullyQualifiedName RPC. Stock semantics
-        // for the common LS consumers (renameInfo displayName/fullDisplayName,
-        // definition names) reduce to the unescaped symbol name qualified by
-        // the parent chain — both symbol kinds (host SymbolObject and bridge
-        // Symbol) carry name/parent, so this is served uniformly in JS.
-        symbolToString(symbol: any, enclosing?: any, _meaning?: number, flags?: number): string {
-            return symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
+        symbolToString(symbol: any, enclosing?: any, meaning?: number, flags?: number): string {
+            return usingSingleLineStringWriter(writer => checkerProxyRef.writeSymbol(symbol, enclosing, meaning, flags, writer));
         },
         getFullyQualifiedName(symbol: any): string {
-            let name = symbolDisplayNameOf(symbol);
-            const seen = new Set<any>();
-            let parent = symbolParentOf(symbol);
-            while (parent && !seen.has(parent)) {
-                seen.add(parent);
-                const parentName = symbolDisplayNameOf(parent);
-                if (!parentName) break;
-                name = `${parentName}.${name}`;
-                parent = symbolParentOf(parent);
-            }
-            return name;
+            ensureProject();
+            const rpcSym = symbol.parent && resolveRpcSymbol(symbol);
+            return rpcSym ? project.checker.getFullyQualifiedName(rpcSym) : checkerProxyRef.symbolToString(symbol, undefined, undefined, SymbolFormatFlags.DoNotIncludeSymbolChain | SymbolFormatFlags.AllowAnyNodeKind);
         },
         getDocumentationCommentOfSymbol(symbol: any): string {
             if (!symbol) return "";
