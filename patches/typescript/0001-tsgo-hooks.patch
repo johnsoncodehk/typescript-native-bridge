@@ -562,7 +562,7 @@ index 07242439c3..9a9393cda4 100644
          case ScriptTarget.ES2024:
          case ScriptTarget.ES2023:
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..b566022ffb 100644
+index 4bcedabb7e..327d8d24e6 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -638,7 +638,7 @@ index 4bcedabb7e..b566022ffb 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +737,40 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +737,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -669,6 +669,8 @@ index 4bcedabb7e..b566022ffb 100644
 +                realpath: maybeBind(host, host.realpath),
 +                preferNonRecursiveWatch: host.preferNonRecursiveWatch,
 +                watchDirectoryOfFailedLookupLocation: compilerHost.watchDirectoryOfFailedLookupLocation!,
++                watchAffectingFileLocation: compilerHost.watchAffectingFileLocation!,
++                watchesProgramFile: returnTrue,
 +                onLookupChange: (fileOrDirectory, fileOrDirectoryPath) => {
 +                    cachedDirectoryStructureHost?.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
 +                    tnbProgramFiles?.clear();
@@ -679,7 +681,7 @@ index 4bcedabb7e..b566022ffb 100644
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -798,6 +863,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +865,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function nextSourceFileVersion(path: Path) {
@@ -688,7 +690,7 @@ index 4bcedabb7e..b566022ffb 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +878,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +880,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
@@ -707,7 +709,7 @@ index 4bcedabb7e..b566022ffb 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1132,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1134,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -721,7 +723,7 @@ index 4bcedabb7e..b566022ffb 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1061,6 +1147,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1061,6 +1149,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
              resolutionCache.invalidateResolutionOfFile(path);
          }
          nextSourceFileVersion(path);
@@ -735,7 +737,7 @@ index 4bcedabb7e..b566022ffb 100644
  
          // Update the program
          scheduleProgramUpdate();
-@@ -1123,6 +1216,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1123,6 +1218,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
