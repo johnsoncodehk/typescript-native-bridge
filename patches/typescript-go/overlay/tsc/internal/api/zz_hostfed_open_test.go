@@ -152,6 +152,55 @@ func TestHostFedContentOfFileInClosedProject(t *testing.T) {
 	}
 }
 
+// Nobody watches the files of a project that the client closed. It goes away although a
+// host-fed file of it stays open for another project, and when it is opened again it has
+// the packages that are on disk then.
+func TestClosedProjectIsReadAgain(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const (
+		a           = "/home/projects/a/tsconfig.json"
+		b           = "/home/projects/b/tsconfig.json"
+		both        = "/home/projects/both.ts"
+		packageFile = "/home/projects/a/node_modules/pkg/index.d.ts"
+	)
+	projectSession, utils := projecttestutil.Setup(map[string]any{
+		a:                          `{ "files": ["main.ts"] }`,
+		"/home/projects/a/main.ts": "import '../both';\nimport 'pkg';\n",
+		packageFile:                "export declare const v: number;\n",
+		"/home/projects/a/node_modules/pkg/package.json": `{ "name": "pkg", "version": "1.0.0", "types": "index.d.ts" }`,
+		b:                          `{ "files": ["main.ts"] }`,
+		"/home/projects/b/main.ts": "import '../both';\n",
+		both:                       "export {};\n",
+	})
+	defer projectSession.Close()
+	session := NewLSPSession(projectSession, nil)
+	defer session.Close()
+	request := func(payload string) {
+		t.Helper()
+		parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(payload))
+		assert.NilError(t, err)
+		_, err = session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
+		assert.NilError(t, err)
+	}
+	projectOf := func(configFileName string) *project.Project {
+		return projectSession.Snapshot().ProjectCollection.ConfiguredProject(tspath.PathKeyFromCanonical(configFileName))
+	}
+
+	request(`{"changes":{"openProjects":["` + a + `"]},"openFilesWithContent":[{"fileName":"` + both + `","content":"export const fed = 1;\n","scriptKind":3}]}`)
+	request(`{"changes":{"openProjects":["` + b + `"]}}`)
+	request(`{"changes":{"closeProjects":["` + a + `"]}}`)
+	assert.Assert(t, projectOf(a) == nil, "a file of another project keeps the closed project")
+	assert.Equal(t, projectOf(b).GetProgram().GetSourceFile(both).Text(), "export const fed = 1;\n")
+
+	const installed = "export declare const v: string;\n"
+	assert.NilError(t, utils.FS().WriteFile(packageFile, installed))
+	request(`{"changes":{"openProjects":["` + a + `"]}}`)
+	assert.Equal(t, projectOf(a).GetProgram().GetSourceFile(packageFile).Text(), installed)
+}
+
 // A host-fed file under no tsconfig (Volar's win32 drive-letter overlay) goes
 // to the inferred project like a didOpen'ed file; that it is "supported in an
 // inferred project" does not mean it is in one.
