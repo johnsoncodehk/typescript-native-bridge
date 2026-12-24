@@ -20,7 +20,8 @@
  * file is the same object with the same text, what others wrote on it (a new
  * field, a WeakMap entry, Volar's text) is there, a node that somebody held is
  * in the tree again, and what the services keep on a file is made again. The
- * trees of a program that nobody uses any more are given up too.
+ * trees of a program that nobody uses any more are given up too, and in tsserver,
+ * which keeps its program over an edit, those that nobody asks for after it.
  *
  * A program that somebody holds after its language service was disposed of, or
  * after its watch was closed, still reads its files, the library too.
@@ -41,6 +42,7 @@ import * as path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as v8 from 'node:v8';
 import * as vm from 'node:vm';
+import { withTsserver } from './tsserver-harness.mjs';
 import { resolveVolarRoot } from './volar-root.mjs';
 
 const require = createRequire(import.meta.url);
@@ -317,6 +319,33 @@ try {
 		assert.deepStrictEqual(own(idle.next(), idle.fixture.dir).slice(0, 2).map((file, i) => [file === idle.files[i], file.text]), [[false, 'export const other = 1;\n'], [false, text]], 'the next program does not start with a text that somebody wrote after the tree was given up');
 		assert.deepStrictEqual(closed.map(node => !node.deref()), [true, true], 'the trees of a service that was disposed of');
 		console.log('a tree that was given up is not missed: the object, what others wrote on it, a node that somebody held');
+	}
+
+	{
+		const { dir, write } = project(files), main = `${dir}/src/a.ts`;
+		write('plugins/node_modules/trees/index.js', `module.exports = () => ({ create({ languageService, session }) {
+			session?.addProtocolHandler('trees', ({ arguments: names }) => {
+				const program = languageService.getProgram(), files = program.getSourceFiles().filter(file => file.fileName.startsWith(${JSON.stringify(`${dir}/src/`)}));
+				for (const name of names) program.getSourceFile(name).statements;
+				return { response: files.filter(file => Object.hasOwn(file, 'statements')).map(file => file.fileName.slice(file.fileName.lastIndexOf('/') + 1)).sort(), responseRequired: true };
+			});
+			return languageService;
+		} });`);
+		const trees = await withTsserver({
+			tsserverPath: path.resolve(import.meta.dirname, '../lib/tsserver.js'),
+			args: ['--disableAutomaticTypingAcquisition', '--globalPlugins', 'trees', '--pluginProbeLocations', `${dir}/plugins`],
+		}, async ({ send }) => {
+			await send('updateOpen', { openFiles: [{ file: main, projectRootPath: dir }] });
+			const all = (await send('trees', ['a', 'b', 'c'].map(name => `${dir}/src/${name}.ts`))).body;
+			await sleep(5500);
+			const asked = (await send('trees', [])).body;
+			await send('updateOpen', { changedFiles: [{ fileName: main, textChanges: [{ start: { line: 1, offset: 1 }, end: { line: 1, offset: 1 }, newText: ' ' }] }] });
+			await send('trees', [main]);
+			await sleep(5500);
+			return [all, asked, (await send('trees', [])).body];
+		});
+		assert.deepStrictEqual(trees, [['a.ts', 'b.ts', 'c.ts'], ['a.ts', 'b.ts', 'c.ts'], ['a.ts']], 'the trees that tsserver has: files asked by name, 5 s later, and 5 s after an edit');
+		console.log('tsserver lets go of the trees that nobody asks for after an edit');
 	}
 
 	const volar = createRequire(path.join(resolveVolarRoot(), 'packages/tsc/package.json'));

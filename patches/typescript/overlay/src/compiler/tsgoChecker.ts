@@ -430,7 +430,8 @@ const _programShapeNoHost = new Map<string, TnbProgramShape>();
  * (replaceChangedFiles).
  */
 interface FileProgram {
-    readonly id: number;
+    /** Another number for every program, and after every edit that a program takes in (tsserver). */
+    generation: number;
     /** Before Go read a file for it. */
     readonly madeMs: number;
     readonly configFilePath: string;
@@ -457,7 +458,7 @@ interface FileProgram {
     /** Go is asked for the versions of the files (not in a project that is built once). */
     readonly hasVersions: boolean;
 }
-let _programCount = 0;
+let _generations = 0;
 /** The programs whose files Go still tells about (replaceChangedFiles), the newest first: the last one of each language
  * service, and of each config the last one that was made without a service. The next program takes the files that they have. */
 let _presentPrograms: WeakRef<FileProgram>[] = [];
@@ -481,8 +482,8 @@ let _filesWithTrees: WeakRef<SharedLightStub>[] = [];
 let _givesUpTrees = false;
 /**
  * A walk over a whole program (navigate to, implementations) reads every file of it, and keeps hundreds of megabytes that
- * stock has anyway. 5 s later the files let go of their trees, except those that a present program was asked for by name:
- * a search on every key reads the files once.
+ * stock has anyway. 5 s later the files let go of their trees, except those that a present program was asked for by name
+ * since its last edit: a search on every key reads the files once.
  */
 function giveUpTreesLater(): void {
     if (_givesUpTrees) return;
@@ -490,7 +491,7 @@ function giveUpTreesLater(): void {
     // Never holds a host process open.
     setTimeout(() => {
         _givesUpTrees = false;
-        const present = new Set(presentPrograms().filter(program => !program.closed).map(program => program.id));
+        const present = new Set(presentPrograms().filter(program => !program.closed).map(program => program.generation));
         _filesWithTrees = _filesWithTrees.filter(ref => {
             const file = ref.deref();
             if (!file?.__tnbParsed) return false;
@@ -690,7 +691,7 @@ class SharedLightStub {
     __tnbParsed = false;
     /** The module format that the tree was made with. */
     __tnbParsedFormat: any = undefined;
-    /** The last program that was asked for the file by its name (0: none was). */
+    /** The generation of the last program that was asked for the file by its name (0: none was). */
     __tnbAskedBy = 0;
     /** The tree after giveUpTree, as long as anybody has a node of it. */
     __tnbTree: WeakRef<any> | undefined = undefined;
@@ -790,7 +791,7 @@ function noteTree(file: SharedLightStub): void {
 const _givenUpTrees = new WeakMap<object, any>();
 /** What others wrote on the file stays: its text (Volar), and any field that is not one of the tree. */
 function giveUpTree(file: any): void {
-    const tree: any = { end: file.end }, written = isWritten(file) ? file.text : undefined;
+    const tree: any = { end: file.end, __tnbText: file.__tnbText }, written = isWritten(file) ? file.text : undefined;
     for (const field of treeFields) {
         if (!ts.hasProperty(file, field)) continue;
         tree[field] = file[field];
@@ -803,6 +804,7 @@ function giveUpTree(file: any): void {
     Object.setPrototypeOf(file, SharedLightStub.prototype);
     file.__tnbParsed = false;
     file.__tnbWrittenText = written;
+    if (!file.__tnbReplaced) file.__tnbText = undefined; // as before anybody read it
     file.__tnbTree = new WeakRef(tree);
 }
 function takeTreeBack(file: any): void {
@@ -4635,7 +4637,7 @@ export function createTsgoProgram(
 
     installSourceFileMethods();
     const program: FileProgram = {
-        id: ++_programCount,
+        generation: ++_generations,
         madeMs,
         configFilePath,
         parsedFor,
@@ -4764,7 +4766,7 @@ export function createTsgoProgram(
         askedByName.add(path);
         // The host has another kind for the same text now.
         if (file.__tnbParsed && file.scriptKind !== scriptKindOf(file)) replaceWith(file.__tnbText);
-        file.__tnbAskedBy = program.id;
+        file.__tnbAskedBy = program.generation;
         program.read(file);
         const missed = peekMissesByName.get(hostFileName);
         if (missed) {
@@ -5118,6 +5120,8 @@ export function createTsgoProgram(
                 else program.files.delete(path);
             }
             sourceFilesView = undefined;
+            program.generation = ++_generations;
+            giveUpTreesLater();
         },
         // As given, for the program's life: isProgramUptoDate compares them with
         // the host's present list, and another list is another program.
