@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -1555,6 +1556,33 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 	return extras, nil
 }
 
+func (s *Session) apiReferences(params []ReferencedProjectParams) (map[tspath.PathKey]*project.APIReference, error) {
+	if len(params) == 0 {
+		return nil, nil
+	}
+	if s.referenceOptions == nil {
+		s.referenceOptions = make(map[tspath.PathKey]*project.APIReference)
+	}
+	references := make(map[tspath.PathKey]*project.APIReference, len(params))
+	for _, p := range params {
+		fileName := p.File.ToFileName(s.currentDirectory())
+		path := s.pathKey(fileName)
+		held := s.referenceOptions[path]
+		if p.CompilerOptions != nil {
+			p.CompilerOptions.ConfigFilePath = fileName
+			// The same options stay the same reference: another one rebuilds the programs.
+			if held == nil || !reflect.DeepEqual(held.Options, p.CompilerOptions) {
+				held = &project.APIReference{Options: p.CompilerOptions}
+				s.referenceOptions[path] = held
+			}
+		} else if held == nil {
+			return nil, fmt.Errorf("%w: referencedProjects: no options were given for %s", ErrClientError, fileName)
+		}
+		references[path] = held
+	}
+	return references, nil
+}
+
 // addBridgeSnapshotRequest adds what the bridge's requests carry beyond
 // upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
@@ -1571,14 +1599,9 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
-		var references map[tspath.PathKey]*core.CompilerOptions
-		if len(p.ReferencedProjects) > 0 {
-			references = make(map[tspath.PathKey]*core.CompilerOptions, len(p.ReferencedProjects))
-			for _, reference := range p.ReferencedProjects {
-				fileName := reference.File.ToFileName(s.currentDirectory())
-				reference.CompilerOptions.ConfigFilePath = fileName
-				references[s.pathKey(fileName)] = reference.CompilerOptions
-			}
+		references, err := s.apiReferences(p.ReferencedProjects)
+		if err != nil {
+			return err
 		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
 			CompilerOptions:     p.CompilerOptions,
@@ -1870,6 +1893,23 @@ func (s *Session) handleGetFilesChangedOnDisk(ctx context.Context, params *GetFi
 		}
 	}
 	return changed, nil
+}
+
+// handleStartTracing starts the trace of `tsc --generateTrace`, for the programs
+// created after it.
+func (s *Session) handleStartTracing(params *StartTracingParams) (any, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: startTracing requires an LSP-connected API session", ErrClientError)
+	}
+	traceDir := tspath.ToRootedDirectoryPath(params.TraceDir, s.GetCurrentDirectory())
+	return nil, s.projectSession.StartAPITracing(traceDir, params.Name, params.ConfigFilePath)
+}
+
+func (s *Session) handleStopTracing() (any, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: stopTracing requires an LSP-connected API session", ErrClientError)
+	}
+	return nil, s.projectSession.StopAPITracing()
 }
 
 // handleGetMissingFilePaths returns the paths referenced during program
@@ -2866,6 +2906,10 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
 	case string(MethodGetFilesChangedOnDisk):
 		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
+	case string(MethodStartTracing):
+		return s.handleStartTracing(parsed.(*StartTracingParams))
+	case string(MethodStopTracing):
+		return s.handleStopTracing()
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetDuplicatePackageFiles):
