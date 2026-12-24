@@ -178,6 +178,9 @@ Compiler API.
   reaches the checker one program late if you read the file through the
   program, and never if you don't (a dependency). Programs without a
   `configFilePath`, language services, tsserver and watch programs are unaffected.
+- **Known gap: `impliedNodeFormat` of an earlier program.** When the `"type"` of a
+  `package.json` changes, a program that was made before the change gives the new
+  format for its files too. In stock it keeps the old one.
 
 ---
 
