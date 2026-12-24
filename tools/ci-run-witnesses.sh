@@ -31,7 +31,9 @@ rc=0
 	failed=()
 	for w in "$@"; do
 		echo "=== [$label] $w ==="
+		SECONDS=0
 		(cd "$dir/tools" && node "$w.mjs") || failed+=("$w")
+		echo "--- $w: ${SECONDS}s"
 	done
 	if ((${#failed[@]})); then
 		echo "$label FAILURES (${#failed[@]}): ${failed[*]}"

@@ -22,6 +22,12 @@
  * (tsgo's ChangeExtension keeps an extension it does not know), redirected
  * the source to itself and reported TS6305.
  *
+ * The references themselves are compared with stock too, over a solution of
+ * three projects. A program answers with the resolved references: without them
+ * a language service and a watch made a new program for every getProgram(), and
+ * tsserver, which finds the projects of a solution through them, left the ones
+ * that were not open out of references and rename.
+ *
  * Stock side: STOCK_TYPESCRIPT_PATH, else derived from STOCK_TSSERVER_PATH
  * (CI), else /tmp/stock-ts-p3/package/lib/typescript.js.
  * Exit: 0 = PASS, 1 = FAIL.
@@ -129,6 +135,88 @@ ${s.replace('changeExtension', '_changeExtension')}`);
 	process.exit(0);
 }
 
+// Child: everything a program says about its references, and what a language
+// service and a watch do when nothing, or a referenced config, changed.
+if (process.argv[2] === '--references') {
+	const [, , , tsPath, dir] = process.argv;
+	const { createRequire } = await import('node:module');
+	const ts = createRequire(import.meta.url)(tsPath);
+	const appConfig = path.join(dir, 'app', 'tsconfig.json');
+	const sharedConfig = path.join(dir, 'shared', 'tsconfig.json');
+	const rel = f => path.relative(dir, f).replaceAll('\\', '/');
+	const parse = f => ts.getParsedCommandLineOfConfigFile(f, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+	const describe = program => {
+		const seen = [];
+		const tree = ref => ref && { config: rel(ref.sourceFile.fileName), files: relFiles(dir, ref.commandLine.fileNames), references: ref.references?.map(tree) };
+		const answer = { given: program.getProjectReferences()?.map(ref => rel(ref.path)), resolved: program.getResolvedProjectReferences()?.map(tree) };
+		program.forEachResolvedProjectReference(ref => {
+			seen.push(rel(ref.sourceFile.fileName) + (program.getResolvedProjectReferenceByPath(ref.sourceFile.path) === ref ? '' : ' not found by its path'));
+		});
+		return { ...answer, seen };
+	};
+	const write = (file, change) => {
+		const config = JSON.parse(ts.sys.readFile(file));
+		change(config);
+		ts.sys.writeFile(file, JSON.stringify(config));
+	};
+	const print = (name, answer) => console.log(JSON.stringify([name, answer]));
+	const cfg = parse(appConfig);
+
+	print('createProgram', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences: cfg.projectReferences })));
+	print('createProgram without references', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options })));
+
+	const versions = new Map();
+	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
+	const service = ts.createLanguageService({
+		getCompilationSettings: () => cfg.options,
+		getScriptFileNames: () => cfg.fileNames,
+		getProjectReferences: () => cfg.projectReferences,
+		getScriptVersion: f => String(versions.get(f) ?? 1),
+		getScriptSnapshot: f => fileExists(f) ? ts.ScriptSnapshot.fromString(readFile(f)) : undefined,
+		getCurrentDirectory: () => dir,
+		getDefaultLibFileName: ts.getDefaultLibFilePath,
+		fileExists, readFile, readDirectory, directoryExists, getDirectories,
+		useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+	});
+	const programs = getProgram => new Set(Array.from({ length: 5 }, getProgram));
+	const [first, ...more] = programs(() => service.getProgram());
+	write(sharedConfig, config => config.include = ['src', 'more']);
+	versions.set(sharedConfig, 2);
+	const changed = service.getProgram();
+	print('language service', { programsOfFiveCalls: 1 + more.length, ...describe(first), afterChange: changed !== first && describe(changed) });
+
+	const watched = new Map();
+	const timers = [];
+	const watch = ts.createWatchProgram(ts.createWatchCompilerHost(appConfig, { noEmit: true }, {
+		...ts.sys,
+		watchFile(file, callback) {
+			const entry = [file, callback];
+			(watched.get(rel(file)) ?? watched.set(rel(file), new Set()).get(rel(file))).add(entry);
+			return { close: () => watched.get(rel(file)).delete(entry) };
+		},
+		watchDirectory: () => ({ close() {} }),
+		setTimeout: callback => timers.push(callback),
+		clearTimeout() {},
+		write() {},
+	}, ts.createSemanticDiagnosticsBuilderProgram, () => {}, () => {}));
+	const current = () => watch.getProgram().getProgram();
+	const touch = file => {
+		for (const [name, callback] of [...watched.get(rel(file)) ?? []]) callback(name, ts.FileWatcherEventKind.Changed, new Date());
+		while (timers.length) timers.shift()?.();
+	};
+	const watchers = () => watched.get('shared/tsconfig.json')?.size ?? 0;
+	const kept = programs(current);
+	const answer = { programsOfFiveCalls: kept.size, watchers: watchers() };
+	write(sharedConfig, config => config.include = ['src']);
+	touch(sharedConfig);
+	answer.afterChange = !kept.has(current()) && describe(current());
+	write(appConfig, config => config.references = []);
+	touch(appConfig);
+	print('watch', { ...answer, afterRemoval: describe(current()), watchersAfterRemoval: watchers() });
+	watch.close();
+	process.exit(0);
+}
+
 const extraExtension = '.foo';
 const extraExtensionCell = `solution builder (${extraExtension} source)`;
 // cell → files of stock's app program (the fixture's contract with stock).
@@ -198,10 +286,65 @@ for (const [cell, want] of Object.entries(cells)) {
 		console.log(`ok ${cell} ${stock}`);
 	}
 }
+
+// A solution: root → shared, app; app → shared, a missing one; shared → base.
+function solution(name) {
+	const dir = path.join(root, name);
+	const config = (references, extra) => ({ compilerOptions: { composite: true, strict: true, types: [], outDir: 'dist', target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler' }, include: ['src'], references, ...extra });
+	const files = {
+		'tsconfig.json': { files: [], references: [{ path: './shared' }, { path: './app' }] },
+		'base/tsconfig.json': config(undefined),
+		'base/src/base.ts': 'export const base = 1;\n',
+		'shared/tsconfig.json': config([{ path: '../base' }]),
+		'shared/src/hello.ts': 'export function hello() { return 1; }\n',
+		'shared/more/more.ts': 'export const more = 1;\n',
+		'app/tsconfig.json': config([{ path: '../shared' }, { path: '../missing' }]),
+		'app/src/main.ts': 'import { hello } from "../../shared/src/hello";\nhello();\n',
+	};
+	for (const [rel, content] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content));
+	}
+	return dir;
+}
+function answersAboutReferences(tsPath, side) {
+	const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--references', tsPath, solution(`references-${side}`)], { encoding: 'utf8' });
+	const answers = child.stdout.split('\n').filter(l => l.startsWith('[')).map(l => JSON.parse(l));
+	if (child.status !== 0) answers.push(['exit', `${child.status ?? child.signal}: ${child.stderr.slice(-500)}`]);
+
+	// tsserver with only hello.ts open: app has to be found through the solution.
+	const dir = solution(`server-${side}`);
+	const file = path.join(dir, 'shared/src/hello.ts');
+	const at = { file, line: 1, offset: 'export function h'.length };
+	const requests = [['open', { file }], ['references', at], ['rename', at], ['fileReferences', { file }]];
+	const server = spawnSync(process.execPath, [path.join(path.dirname(tsPath), 'tsserver.js'), '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], {
+		encoding: 'utf8',
+		input: requests.map(([command, args], i) => JSON.stringify({ seq: i + 1, type: 'request', command, arguments: args })).join('\n') + '\n',
+	});
+	const responses = server.stdout.split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l)).filter(m => m.type === 'response' && m.command !== 'open');
+	const rel = f => path.relative(dir, f).replaceAll('\\', '/');
+	const place = ref => `${rel(ref.file)}:${ref.start.line}:${ref.start.offset}`;
+	for (const { command, body, message } of responses) {
+		answers.push([`tsserver ${command}`, message ?? (body.refs?.map(place) ?? body.locs.map(l => `${rel(l.file)} x${l.locs.length}`)).sort()]);
+	}
+	return new Map(answers);
+}
+const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'tsserver references', 'tsserver rename', 'tsserver fileReferences'];
+const [stockAnswers, forkAnswers] = [[stockTs, 'stock'], [forkTs, 'fork']].map(args => answersAboutReferences(...args));
+for (const name of wantAnswers) {
+	const [stock, fork] = [stockAnswers, forkAnswers].map(answers => JSON.stringify(answers.get(name)));
+	if (stock !== undefined && fork === stock) {
+		console.log(`ok ${name} ${stock.slice(0, 200)}`);
+		continue;
+	}
+	console.error(`FAIL ${name}\n--- stock ---\n${stock ?? stockAnswers.get('exit')}\n--- fork ---\n${fork ?? forkAnswers.get('exit')}`);
+	failed++;
+}
+
 fs.rmSync(root, { recursive: true, force: true });
-const total = Object.keys(cells).length;
+const total = Object.keys(cells).length + wantAnswers.length;
 if (failed) {
-	console.error(`FAIL: ${failed}/${total} project-reference redirect cells diverged`);
+	console.error(`FAIL: ${failed}/${total} project-reference cells diverged`);
 	process.exit(1);
 }
-console.log(`PASS: all ${total} project-reference redirect cells match stock`);
+console.log(`PASS: all ${total} project-reference cells match stock`);

@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/api/proto.go b/tsc/internal/api/proto.go
-index 25439d5be1..4647b31a1d 100644
+index 25439d5be1..caaebb9f85 100644
 --- a/tsc/internal/api/proto.go
 +++ b/tsc/internal/api/proto.go
 @@ -313,6 +313,10 @@ type InitializeResponse struct {
@@ -53,7 +53,7 @@ index 25439d5be1..4647b31a1d 100644
 +	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
 +	// PrefetchDiagnostics starts the whole-program semantic pass for projects
 +	// opened by this request in the background, overlapping it with the
-+	// client's work between this response and its getGlobalDiagnostics call.
++	// client's work between this response and its getDiagnosticsBatch call.
 +	// Solution-build clients (tsc -b) set this; interactive (LSP) clients must
 +	// not, or every keystroke would trigger a full check.
 +	PrefetchDiagnostics bool `json:"prefetchDiagnostics,omitempty"`
@@ -153,27 +153,20 @@ index 25439d5be1..4647b31a1d 100644
  }
  
  type GetContextualTypeForArgumentParams struct {
-@@ -1741,12 +1811,13 @@ type SignatureUsageResponse struct {
- 
- // GetCompletionsAtPositionParams are the parameters for the getCompletionsAtPosition method.
- type GetCompletionsAtPositionParams struct {
--	Snapshot         SnapshotID         `json:"snapshot"`
--	Project          project.Handle     `json:"project"`
--	File             DocumentIdentifier `json:"file"`
--	Position         uint32             `json:"position"`
--	TriggerCharacter *string            `json:"triggerCharacter,omitempty"`
--	IncludeSymbol    bool               `json:"includeSymbol,omitempty"`
-+	Snapshot         SnapshotID              `json:"snapshot"`
-+	Project          project.Handle          `json:"project"`
-+	File             DocumentIdentifier      `json:"file"`
-+	Position         uint32                  `json:"position"`
-+	TriggerCharacter *string                 `json:"triggerCharacter,omitempty"`
-+	IncludeSymbol    bool                    `json:"includeSymbol,omitempty"`
-+	Preferences      *CompletionsPreferences `json:"preferences,omitempty"`
+@@ -1747,6 +1817,12 @@ type GetCompletionsAtPositionParams struct {
+ 	Position         uint32             `json:"position"`
+ 	TriggerCharacter *string            `json:"triggerCharacter,omitempty"`
+ 	IncludeSymbol    bool               `json:"includeSymbol,omitempty"`
++	// Preferences are the request's own; absent, the snapshot's hold.
++	Preferences *lsutil.UserPreferences `json:"preferences,omitempty"`
++	// SnippetText and LabelDetails say what the client can show. TypeScript 7
++	// reads them from the client's capabilities, stock from the preferences.
++	SnippetText  bool `json:"snippetText,omitempty"`
++	LabelDetails bool `json:"labelDetails,omitempty"`
  }
  
  // FormatNodeForInsertionParams are the parameters for the formatNodeForInsertion method.
-@@ -1766,20 +1837,42 @@ type CompletionEntryLabelDetailsResponse struct {
+@@ -1766,20 +1842,43 @@ type CompletionEntryLabelDetailsResponse struct {
  
  // CompletionEntryResponse represents a single completion item.
  type CompletionEntryResponse struct {
@@ -208,6 +201,7 @@ index 25439d5be1..4647b31a1d 100644
 +	// auto-import provider (dependencies/peerDependencies only).
 +	SourceDisplay       []DisplayPartResponse `json:"sourceDisplay,omitempty"`
 +	IsPackageJsonImport *bool                 `json:"isPackageJsonImport,omitzero"`
++	IsSnippet           bool                  `json:"isSnippet,omitzero"`
  }
  
  // CompletionInfoResponse wraps a list of completion entries.
@@ -222,11 +216,11 @@ index 25439d5be1..4647b31a1d 100644
 +	IsNewIdentifierLocation bool                       `json:"isNewIdentifierLocation"`
 +	OptionalSpanStart       *uint32                    `json:"optionalSpanStart,omitempty"`
 +	OptionalSpanLength      *uint32                    `json:"optionalSpanLength,omitempty"`
-+	DefaultCommitCharacters []string                   `json:"defaultCommitCharacters,omitempty"`
++	DefaultCommitCharacters []string                   `json:"defaultCommitCharacters,omitzero"`
  }
  
  // GetIntrinsicTypeParams is used for intrinsic type getters (anyType, stringType, etc.).
-@@ -2187,6 +2280,9 @@ type IndexInfoResponse struct {
+@@ -2187,6 +2286,9 @@ type IndexInfoResponse struct {
  	ValueType   TypeResponse `json:"valueType"`
  	IsReadonly  bool         `json:"isReadonly,omitempty"`
  	Declaration NodeHandle   `json:"declaration,omitempty"`
@@ -237,7 +231,7 @@ index 25439d5be1..4647b31a1d 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..c08d12d788 100644
+index 04c8946d53..2b04043c52 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -261,13 +255,13 @@ index 04c8946d53..c08d12d788 100644
 +	scopeSentSymbols map[SymbolID]struct{}
 +
 +	// semanticDiagMemo caches the per-file unfiltered semantic diagnostics of a
-+	// whole-program pass (handleGetGlobalDiagnostics), keyed by program identity
++	// whole-program pass (fullSemanticPass), keyed by program identity
 +	// so a snapshot update naturally invalidates it. handleEmitBuildInfo seeds
 +	// the incremental snapshot from this instead of re-running the full check.
 +	// Only non-incremental projects take this route; incremental-capable
 +	// projects are served through incrementalPrograms below instead.
 +	// semanticDiagInflight singleflights concurrent passes over the same
-+	// program (a build-mode prefetch goroutine racing the getGlobalDiagnostics
++	// program (a build-mode prefetch goroutine racing the getDiagnosticsBatch
 +	// RPC must share one pass, not run two).
 +	semanticDiagMemo     map[*compiler.Program]map[*ast.SourceFile][]*ast.Diagnostic
 +	semanticDiagInflight map[*compiler.Program]chan struct{}
@@ -507,7 +501,7 @@ index 04c8946d53..c08d12d788 100644
  		!registry.IsPreparedForImportingFile(sourceFile.FileName(), logicalProjectID, userPreferences) {
 -		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImports(ctx, workingSnapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), nil)
 +		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-+		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, workingSnapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), logicalProjectID, nil)
++		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, workingSnapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), logicalProjectID, &userPreferences, nil)
  		if s.projectSession != nil {
  			s.projectSession.TryAdoptSnapshotInBackground(workingSnapshot, preparedSnapshot)
  		}
@@ -576,7 +570,7 @@ index 04c8946d53..c08d12d788 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,7 +6177,6 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,33 +6177,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -584,40 +578,51 @@ index 04c8946d53..c08d12d788 100644
  	sd, err := s.getSnapshotData(params.Snapshot)
  	if err != nil {
  		return nil, err
-@@ -6063,11 +6193,27 @@ func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetPro
  	}
  
- 	// Global diagnostics are accumulated lazily by the project's checker pool as
+-	proj, err := sd.getProject(params.Project)
++	program, err := sd.getProgram(params.Project)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
+-	program := proj.GetProgram()
+-	if program == nil {
+-		return nil, fmt.Errorf("%w: project has no program", ErrClientError)
+-	}
+-
+-	// Global diagnostics are accumulated lazily by the project's checker pool as
 -	// files are checked. Force a full semantic pass so any global (non-file-specific)
 -	// diagnostics are produced; otherwise this would return an empty result for
 -	// projects using an external checker pool (the typical API case), since
 -	// compiler.Program.GetGlobalDiagnostics only reports for the internal pool.
 -	program.GetSemanticDiagnostics(ctx, nil)
-+	// files are checked. Ensure the semantic pass has run so any global
-+	// (non-file-specific) diagnostics are produced; otherwise this would return
-+	// an empty result for projects using an external checker pool (the typical
-+	// API case), since compiler.Program.GetGlobalDiagnostics only reports for
-+	// the internal pool.
-+	//
-+	// Incremental-capable projects run the pass through the buildinfo-backed
-+	// wrapper: only files affected since the last build are checked, so a
-+	// clean rebuild creates no checkers at all — exactly the native `tsgo
-+	// --incremental` behavior, where global diagnostics of a fully cached run
-+	// come out empty because nothing was checked. Non-incremental projects
-+	// force the whole-program pass; its per-file results are memoized on the
-+	// snapshot so handleEmitBuildInfo can serialize without repeating it.
-+	if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
-+		incrementalProgram.GetSemanticDiagnostics(ctx, nil)
-+		if ctx.Err() != nil {
-+			return nil, ctx.Err()
-+		}
-+	} else {
-+		sd.fullSemanticPass(ctx, program)
-+	}
+-
+-	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
+-		return d.File() == nil
+-	})
+-	return NewDiagnosticResponses(diags), nil
++	// No file is checked for this: what a file's check finds is in that file's
++	// semantic diagnostics, with or without a file of its own.
++	return NewDiagnosticResponses(program.GetGlobalDiagnostics(ctx)), nil
+ }
  
- 	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
- 		return d.File() == nil
-@@ -6174,10 +6320,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+ // resolveOptionalSourceFile resolves an optional DocumentIdentifier to a source file.
+@@ -6165,19 +6282,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+ 	if params.IncludeSymbol {
+ 		ctx = core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI)
+ 	}
++	ctx = params.withClientCapabilities(ctx)
+ 	sd, err := s.getSnapshotData(params.Snapshot)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	preferences := sd.snapshot.UserPreferences()
++	if params.Preferences != nil {
++		preferences = *params.Preferences
++	}
+ 	run := func(snapshot *project.Snapshot, program *compiler.Program) (*ls.CompletionList, error) {
+ 		sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -628,15 +633,11 @@ index 04c8946d53..c08d12d788 100644
 +		if proj == nil {
 +			return nil, fmt.Errorf("%w: project %d not found", ErrClientError, params.Project)
  		}
-+		// Per-request tri-states override the snapshot's preferences when present.
-+		langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{
-+			Host:  snapshot,
-+			prefs: mergeCompletionsPreferences(snapshot.GetPreferences(sourceFile.FileName().AsString()), params.Preferences),
-+		}, sourceFile.FileName().AsString())
++		langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: snapshot, prefs: preferences}, sourceFile.FileName().AsString())
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6195,7 +6346,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6195,7 +6318,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -646,11 +647,11 @@ index 04c8946d53..c08d12d788 100644
 +			return nil, projErr
 +		}
 +		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-+		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, sd.snapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), requested.ID(), nil)
++		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, sd.snapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), requested.ID(), &preferences, nil)
  		if s.projectSession != nil {
  			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, preparedSnapshot)
  		}
-@@ -6217,33 +6373,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6217,33 +6345,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil || result == nil {
  		return nil, err
  	}

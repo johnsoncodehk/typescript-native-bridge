@@ -10,8 +10,10 @@
 //
 // The main package.json in stagingDir is updated in place with the seven
 // optionalDependencies pinned to its own version. Sub-package manifests carry
-// os/cpu so npm installs only the matching one (non-matching optional deps are
-// skipped silently).
+// os/cpu, and libc on linux, so npm, pnpm and Yarn install only the matching
+// one (non-matching optional deps are skipped silently). The linux binaries need
+// glibc: on musl (Alpine) they end the process at load, so nothing is installed
+// there and the loader says that the platform is not supported.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -67,6 +69,7 @@ for (const p of PLATFORMS) {
 		repository: mainPkg.repository,
 		os: [p.os],
 		cpu: [p.arch],
+		...(p.os === "linux" ? { libc: ["glibc"] } : {}),
 		files: ["native", "LICENSE", "NOTICE"],
 		publishConfig: { access: "public" },
 	};

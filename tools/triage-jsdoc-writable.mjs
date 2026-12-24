@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 /**
- * Pin the jsDoc cache write on the tsgo-backed RemoteNode.
+ * JSDoc outside of the language service's own requests.
+ *
+ * 1. A program without a language service: the texts and tags of a symbol, with
+ *    and without a checker argument, and of a resolved signature (what ESLint's
+ *    no-deprecated reads). They were empty until some language service had
+ *    existed in the process, so this part comes first.
+ *
+ * 2. Pin the jsDoc cache write on the tsgo-backed RemoteNode.
  *
  * Stock TypeScript's NodeObject.jsDoc is a writable cache slot; the bridge's
  * NodeHandle (RemoteNode) exposes `jsDoc` as a getter-only property. Third-party
@@ -10,11 +17,11 @@
  * plugin's analysis caching and makes it re-run a ~400ms lib.dom.d.ts walk on
  * every diagnostics call.
  *
- * This witness asserts getJSDocTags works on a lib.dom.d.ts declaration node
+ * This part asserts getJSDocTags works on a lib.dom.d.ts declaration node
  * (i.e. the cache write does not throw).
  *
- * Exit 0: getJSDocTags returns without throwing. Exit 1: the jsDoc set throws
- * (the bridge-contract divergence).
+ * Exit 0: the texts are there and getJSDocTags returns without throwing.
+ * Exit 1: one of them is not so.
  *
  * Usage: node tools/triage-jsdoc-writable.mjs [path/to/typescript.js]
  */
@@ -32,6 +39,31 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-jsdoc-writable-'));
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'esnext', lib: ['lib.dom.d.ts'] }, include: ['*.ts'] }));
 const mainPath = path.join(dir, 'main.ts');
 fs.writeFileSync(mainPath, 'export const x: string = document.title;\n');
+
+{
+    const file = path.join(dir, 'doc.ts');
+    fs.writeFileSync(file, '/** the doc\n * @deprecated use g */\nexport function f() {}\nf();\n');
+    const program = ts.createProgram([file], { configFilePath: path.join(dir, 'tsconfig.json') });
+    const checker = program.getTypeChecker();
+    const [declaration, call] = program.getSourceFile(file).statements;
+    const symbol = checker.getSymbolAtLocation(declaration.name);
+    const signature = checker.getResolvedSignature(call.expression);
+    const tags = list => list.map(t => `@${t.name} ${ts.displayPartsToString(t.text)}`).join();
+    for (const [what, got, want] of [
+        ['symbol text', ts.displayPartsToString(symbol.getDocumentationComment(checker)), 'the doc'],
+        ['symbol text, no checker given', ts.displayPartsToString(symbol.getDocumentationComment(undefined)), 'the doc'],
+        ['symbol tags', tags(symbol.getJsDocTags(checker)), '@deprecated use g'],
+        ['symbol tags, no checker given', tags(symbol.getJsDocTags()), '@deprecated use g'],
+        ['signature text', ts.displayPartsToString(signature.getDocumentationComment(checker)), 'the doc'],
+        ['signature tags', tags(signature.getJsDocTags()), '@deprecated use g'],
+    ]) {
+        if (got === want) continue;
+        console.error(`FAIL without a language service, ${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+        process.exitCode = 1;
+    }
+    if (!process.exitCode) console.log('check:jsdoc-without-service ok');
+    fs.rmSync(file);
+}
 
 const host = {
     getScriptFileNames: () => [mainPath],
