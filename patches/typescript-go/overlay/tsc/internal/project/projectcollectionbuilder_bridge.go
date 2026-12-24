@@ -125,17 +125,15 @@ type APIProgramHost struct {
 	ImportedExtensions []string
 	RootExtensions     []string
 	TypingsLocation    tspath.RootedDirectoryPath
-	References         map[tspath.PathKey]*core.CompilerOptions
+	References         map[tspath.PathKey]*APIReference
 }
 
-// setAPIHost takes what of the client's host is not in the command line. Must
-// be called on a new project or within a dirty entry Change().
-func (p *Project) setAPIHost(host *APIProgramHost) {
-	p.apiHost = host
-	p.apiReferences = nil
-	if host != nil {
-		p.apiReferences = newAPIReferences(host.References)
+// references are the options that an API client gives for the projects that this one references.
+func (p *Project) references() map[tspath.PathKey]*APIReference {
+	if p.apiHost != nil {
+		return p.apiHost.References
 	}
+	return p.apiOptionsWrap.references()
 }
 
 // withHostInput completes the command line of a program the client describes

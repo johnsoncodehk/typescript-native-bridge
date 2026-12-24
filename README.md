@@ -123,12 +123,35 @@ On the **first** type-check in a process, TNB prints one dimmed line to **stderr
 ▎ TNB ACTIVE — `typescript` is the tsgo-backed fork
 ```
 
-**No banner = stock `typescript` is still loaded.** See [Troubleshooting](#troubleshooting).
+**No banner:** stock `typescript` is still loaded (see [Troubleshooting](#troubleshooting)),
+or what you ran has no `tsconfig.json` (see [the next section](#what-is-checked-by-typescript-7)).
 
 ```bash
 node -e "console.log(require.resolve('typescript'))"
 # should point at typescript-native-bridge, not node_modules/typescript@6.x
 ```
+
+---
+
+## What is checked by TypeScript 7
+
+**Programs that come from a config file.** A program without one is checked by the
+JavaScript checker of TypeScript 6, which is in this package too: it gives TypeScript 6's
+errors, at TypeScript 6's speed, and prints no banner.
+
+| How it is run | Checked by |
+|---|---|
+| `tsc -p`, `tsc` in a folder with a `tsconfig.json`, `tsc -b`, and tools that read one (`vue-tsc`, `svelte-check`, ESLint with `project`, …) | TypeScript 7 |
+| Editor: a file of a project with a `tsconfig.json` or `jsconfig.json` | TypeScript 7 |
+| `ts.createProgram`, `ts.createWatchProgram`, `ts.createLanguageService` with the options that TypeScript read from a config file | TypeScript 7 |
+| `tsc a.ts`, `tsc --ignoreConfig` | TypeScript 6 |
+| Editor: a file that no config file includes (an inferred project), and a project that the editor describes itself (`openExternalProject`) | TypeScript 6 |
+| The same API with options that you wrote yourself | TypeScript 6 |
+| `ts.transpileModule`, `ts.transpileDeclaration`, `ts.createSourceFile` | nothing: they do not check types, and run TypeScript 6's JavaScript |
+
+In the API the sign is `options.configFilePath`. `ts.getParsedCommandLineOfConfigFile` sets it;
+`ts.parseJsonConfigFileContent` and `ts.convertCompilerOptionsFromJson` set it when they are
+given the name of the config file.
 
 ---
 
@@ -292,6 +315,7 @@ every mark has a row here and every row a mark:
 | `tsgo-import-fix-meaning` — the quick fix that adds a missing import leaves out an export that cannot be used at the place: one that is only a type where a value is needed, and the reverse | `<Button />` was offered `import { Button } from "./types"`, an interface, and "Add all missing imports" takes the first offer — pristine tsgo's own LSP (typescript@7.1.2) does so; stock leaves them out | upstream issue pending | When upstream looks at how the name is used |
 | `tsgo-import-fix-require-member` — in a CommonJS file with `verbatimModuleSyntax`, the quick fix for a named export `plain` of `./n` writes `import n = require("./n")` and `n.plain` | pristine tsgo's own LSP writes `import plain = require("./n")`, where `plain` is the whole module; stock writes the first form | upstream issue pending | When upstream qualifies the name (the lines are there, commented out) |
 | `tsgo-config-eviction-at-finalize` — a snapshot request that closes files or projects evicts the configs nothing holds anymore once, when the new snapshot is finished, instead of in the middle of the request | The request that goes on to the next project of a build opens that project and closes the previous one and its files. The new project holds its own config, and those it references, only once its program is built; evicted in between, a config could not be loaded again by the same request, and the nil entry ended the process: `vue-tsc -b` in a fresh Vite Vue project (issue #141). Pristine TypeScript 7.1.2 ends the same way through its own API when two projects reference a third | upstream issue pending | When upstream can acquire a config it evicted earlier in the same request |
+| `tsgo-rename-in-strings-and-comments` — a rename with `findInStrings` or `findInComments` also changes the name in strings and in comments, except in a `/// <reference>` | The language service and tsserver's `rename` take both arguments. tsgo has the lines, commented out as not implemented, and its own LSP has nothing to ask for them with, so it behaves as before. TNB took the arguments and changed only the symbol | upstream issue pending | When upstream implements them |
 | `tsgo-program-counts` — the counts of a program (symbols, types, instantiations, sizes of the relation caches) add up all checkers of a program that belongs to a project, and the API's `getProgramStatistics` answers with them | `tsc --diagnostics` prints them. A project's program has other checkers than the one that answers the API's questions, and they check the files: that one alone counts 85 types and no instantiation after a whole check, where the `tsc` of TypeScript 7 counts all of its checkers | upstream issue pending | When `getProgramStatistics` counts every checker |
 | `tsgo-directory-order` — a directory that is listed again while its files are open or were read before is listed in the order of the disk, by name | The files of a config that uses `include`, and the `@types` packages of `"types": ["*"]`, are in the order of that listing. It came out of a Go map, so after a change of `tsconfig.json` the order was another one each time. When two files declare the same global, its type and the file that has the error (TS2403) moved with it. Pristine typescript@7.1.2 does the same in the editor, also when a file is added | upstream issue pending | When upstream sorts the listings it merges |
 

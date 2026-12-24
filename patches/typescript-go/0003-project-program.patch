@@ -654,7 +654,7 @@ index 3033f1c8bd..e36825034b 100644
  	}
  
 diff --git a/tsc/internal/project/compilerhost.go b/tsc/internal/project/compilerhost.go
-index eed2faa087..8c85bdf185 100644
+index eed2faa087..f3e461df2c 100644
 --- a/tsc/internal/project/compilerhost.go
 +++ b/tsc/internal/project/compilerhost.go
 @@ -7,6 +7,7 @@ import (
@@ -669,7 +669,7 @@ index eed2faa087..8c85bdf185 100644
  
  	sourceFS           *sourceFS
  	configFileRegistry *ConfigFileRegistry
-+	apiReferences      *apiReferences
++	apiReferences      map[tspath.PathKey]*APIReference
  
  	project              *Project
  	builder              *ProjectCollectionBuilder
@@ -679,7 +679,7 @@ index eed2faa087..8c85bdf185 100644
  
 -		sourceFS: newSourceFS(true, builder.fs),
 +		sourceFS:      newSourceFS(true, builder.fs),
-+		apiReferences: project.apiReferences,
++		apiReferences: project.references(),
  
  		project: project,
  		builder: builder,
@@ -688,13 +688,13 @@ index eed2faa087..8c85bdf185 100644
  func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePath, path tspath.PathKey) *tsoptions.ParsedCommandLine {
  	if c.builder == nil {
 -		return c.configFileRegistry.GetConfig(path)
-+		return c.apiReferences.commandLineOf(path, c.configFileRegistry.GetConfig(path))
++		return c.apiReferences[path].commandLineOf(c.configFileRegistry.GetConfig(path))
  	} else {
  		// acquireConfigForProject will bypass sourceFS, so track the file here.
  		c.sourceFS.Track(fileName)
 -		return c.builder.configFileRegistryBuilder.acquireConfigForProject(fileName, path, c.project, c.logger)
 +		commandLine := c.builder.configFileRegistryBuilder.acquireConfigForProject(fileName, path, c.project, c.logger)
-+		return c.apiReferences.commandLineOf(path, commandLine)
++		return c.apiReferences[path].commandLineOf(commandLine)
  	}
  }
  
@@ -977,10 +977,10 @@ index 8cbe0622fc..d81ce944ed 100644
  		assert.Assert(t, result.Changed.Has(testURI1), "close then open should mark as changed")
  		// Should have the new content
 diff --git a/tsc/internal/project/project.go b/tsc/internal/project/project.go
-index 393e6eda39..3d8603427e 100644
+index 393e6eda39..317c4d4f2c 100644
 --- a/tsc/internal/project/project.go
 +++ b/tsc/internal/project/project.go
-@@ -195,6 +195,21 @@ type Project struct {
+@@ -195,6 +195,19 @@ type Project struct {
  	installedTypingsInfo *ata.TypingsInfo
  	// typingsFiles are the root files added by the typings installer.
  	typingsFiles []tspath.RootedFilePath
@@ -995,25 +995,22 @@ index 393e6eda39..3d8603427e 100644
 +	// updateProgram — an unmemoized wrap would force a program rebuild on
 +	// every snapshot.
 +	apiOptionsWrap apiOptionsWrapMemo
-+	// apiReferences goes with apiOptionsWrap.options, or with apiHost.
-+	apiReferences *apiReferences
 +	// apiHost is what a program that an API client describes takes from the client's host.
 +	apiHost *APIProgramHost
  }
  
  var _ ls.Project = (*Project)(nil)
-@@ -450,6 +465,10 @@ func (p *Project) Clone() *Project {
+@@ -450,6 +463,9 @@ func (p *Project) Clone() *Project {
  
  		installedTypingsInfo: p.installedTypingsInfo,
  		typingsFiles:         p.typingsFiles,
 +		apiRootFiles:         p.apiRootFiles,
 +		apiOptionsWrap:       p.apiOptionsWrap,
-+		apiReferences:        p.apiReferences,
 +		apiHost:              p.apiHost,
  	}
  }
  
-@@ -469,25 +488,30 @@ func (p *Project) SetCommandLine(commandLine *tsoptions.ParsedCommandLine) {
+@@ -469,25 +485,30 @@ func (p *Project) SetCommandLine(commandLine *tsoptions.ParsedCommandLine) {
  	p.dirtyFilePath = ""
  }
  
@@ -1054,7 +1051,7 @@ index 393e6eda39..3d8603427e 100644
  
  			p.commandLineWithTypingsFiles = p.CommandLine.WithFileNames(newRootNames)
  		}
-@@ -594,6 +618,11 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
+@@ -594,6 +615,11 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
  		var typingsLocation tspath.RootedDirectoryPath
  		if p.GetTypeAcquisition().Enable.IsTrue() {
  			typingsLocation = p.host.sessionOptions.TypingsLocation
@@ -1066,7 +1063,7 @@ index 393e6eda39..3d8603427e 100644
  		}
  		newProgram, err = compiler.NewProgram(
  			programCtx,
-@@ -604,6 +633,7 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
+@@ -604,6 +630,7 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
  				TypingsLocation:             typingsLocation,
  				CreateCheckerPool:           createCheckerPool,
  				CreateModuleResolver:        createModuleResolver,
@@ -1163,7 +1160,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..b32a011b7a 100644
+index 60c59b19a4..8ca5ba2a5b 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -19,6 +19,7 @@ import (
@@ -1406,7 +1403,7 @@ index 60c59b19a4..b32a011b7a 100644
  	if !loaded {
  		syntheticProject := newSyntheticProject(projectID, b.sessionOptions.CurrentDirectory, compilerOptions, rootFileNames, projectReferences, contentMappers, b, logger)
 +		syntheticProject.CommandLine = b.withHostInput(syntheticProject.CommandLine, host)
-+		syntheticProject.setAPIHost(host)
++		syntheticProject.apiHost = host
  		syntheticProject.CommandLine.Errors = configFileParsingDiagnostics
  		syntheticProject.moduleResolverFactory = moduleResolverFactory
  		syntheticProject.moduleResolverID = moduleResolverID
@@ -1430,11 +1427,11 @@ index 60c59b19a4..b32a011b7a 100644
  				logger.Log(fmt.Sprintf("Updating synthetic project config with %d root files", len(rootFileNames)))
  			}
  			p.SetCommandLine(newCommandLine)
-+			p.setAPIHost(host)
++			p.apiHost = host
  			p.moduleResolverFactory = moduleResolverFactory
  			p.moduleResolverID = moduleResolverID
  		},
-@@ -1594,6 +1694,27 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1694,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
@@ -1451,9 +1448,6 @@ index 60c59b19a4..b32a011b7a 100644
 +				} else {
 +					wrapped := commandLine.WithClientOptions(options.CompilerOptions, options.ProjectReferences, options.ExtraFileExtensions, options.HostExtensions, options.RootExtensions)
 +					entry.Change(func(p *Project) {
-+						if p.apiOptionsWrap.options != options {
-+							p.apiReferences = newAPIReferences(options.References)
-+						}
 +						p.apiOptionsWrap = apiOptionsWrapMemo{source: commandLine, options: options, wrapped: wrapped}
 +					})
 +					commandLine = wrapped
@@ -1462,7 +1456,7 @@ index 60c59b19a4..b32a011b7a 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1768,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1765,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program

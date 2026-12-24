@@ -380,10 +380,10 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  */
 function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): TsgoSync.Snapshot {
     const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
-    const { fileName: file, ...projectOptions } = openProject;
+    const { fileName: file, referencedProjects, ...projectOptions } = openProject;
     const changes = {
         openProjects: [file],
-        projectOptions: [{ file, ...projectOptions }],
+        projectOptions: [{ file, ...projectOptions, referencedProjects: referencedProjects?.map(r => _syncedReferenceOptions.get(r.file) === r.compilerOptions ? { file: r.file } : r) }],
         additionalFiles,
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
@@ -396,6 +396,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
         ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
     });
     _lastLanguageServerSnapshot = snapshot;
+    referencedProjects?.forEach(r => _syncedReferenceOptions.set(r.file, r.compilerOptions));
     // With a base, Go leaves out a report that would be empty.
     const report = base ? snapshot.changes ?? {} : undefined;
     evictChangedLightStubs(report);
@@ -946,6 +947,14 @@ function toWireCompilerOptions(options: any, host: any): Record<string, any> {
     return out;
 }
 
+/** The same object for the same options: `tsc -b` parses a config once, and many projects reference it. */
+const _wireReferenceOptions = new WeakMap<object, Record<string, any>>();
+function wireReferenceOptions(options: ts.CompilerOptions, host: any): Record<string, any> {
+    let wire = _wireReferenceOptions.get(options);
+    if (!wire) _wireReferenceOptions.set(options, wire = toWireCompilerOptions(options, host));
+    return wire;
+}
+
 /** openProject wire entry: file name + effective options (see above) + the
  * project references the program was given. Both replace what tsgo reads in the
  * config on disk: a program without references reads the sources it imports.
@@ -1011,7 +1020,9 @@ const _lastSyncByConfig = new Map<string, { steady: SteadySyncParams; project: T
 function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean {
     const names = (x: readonly string[] | undefined, y: readonly string[] | undefined): boolean =>
         x === y || (!!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]));
-    return JSON.stringify(a.openProject) === JSON.stringify(b.openProject)
+    const { referencedProjects: ours = [], ...ownOptions } = a.openProject, { referencedProjects: theirs = [], ...otherOptions } = b.openProject;
+    return JSON.stringify(ownOptions) === JSON.stringify(otherOptions)
+        && ours.length === theirs.length && ours.every((r, i) => r.file === theirs[i].file && r.compilerOptions === theirs[i].compilerOptions)
         && names(a.additionalFiles, b.additionalFiles)
         && JSON.stringify(a.extraFileExtensions) === JSON.stringify(b.extraFileExtensions);
 }
@@ -1211,6 +1222,8 @@ const _syncedOverlayContentByFile: Map<string, string> = tnbBridgeProcessState()
 /** Delta-push count per file the bridge has applied (0 after a full-content
  * push) — mirrored to the Go session's overlayVersions as baseVersion. */
 const _syncedOverlayVersionByFile: Map<string, number> = tnbBridgeProcessState().syncedOverlayVersionByFile ??= new Map();
+/** By config: the options the bridge session holds for a referenced project. They are sent once, not with every project that references it. */
+const _syncedReferenceOptions: Map<string, object> = tnbBridgeProcessState().syncedReferenceOptions ??= new Map();
 /** Host edit deltas captured from ScriptInfo.editContent since the last
  * overlay push, keyed by host fileName (resolved at capture time). */
 const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: number; insertText: string }[]> = tnbBridgeProcessState().pendingOverlayEditsByFile ??= new Map();
@@ -4002,13 +4015,14 @@ export function tsgoGetRenameInfo(program: any, fileName: string, position: numb
 }
 
 /** @internal — Go-computed stock-shaped rename locations (issue #12 batch 2). */
-export function tsgoGetEditsForRename(program: any, fileName: string, position: number, findInStrings: boolean, findInComments: boolean, providePrefixAndSuffixTextForRename: boolean): any {
+export function tsgoGetEditsForRename(program: any, fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences: any): any {
     const r = tsgoLsApiRequest(program, "getEditsForRename", {
         file: fileName,
         position,
         findInStrings,
         findInComments,
-        providePrefixAndSuffixTextForRename,
+        providePrefixAndSuffixTextForRename: !!preferences?.providePrefixAndSuffixTextForRename,
+        quotePreference: preferences?.quotePreference,
     });
     if (r == null) return undefined;
     return r.map((e: any) => ({
@@ -4304,7 +4318,7 @@ export function createTsgoProgram(
     releaseReferences(oldProgram, host, references);
     const referencedProjects = ts.arrayFrom(ts.mapDefinedIterator(references.byPath.values(), ref => ref && !ts.optionsOfConfigAlone.has(ref.commandLine.options) ? {
         file: resolveHostFileName(ref.sourceFile.fileName, host),
-        compilerOptions: toWireCompilerOptions(ref.commandLine.options, host),
+        compilerOptions: wireReferenceOptions(ref.commandLine.options, host),
     } : undefined));
     if (referencedProjects.length) programCtx.overlayHostCtx.referencedProjects = referencedProjects;
     // tsgo reads the config, what it extends and the referenced ones from disk, whatever the host
