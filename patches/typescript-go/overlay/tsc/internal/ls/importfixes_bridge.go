@@ -33,16 +33,17 @@ func (l *LanguageService) GetImportFixes(ctx context.Context, file *ast.SourceFi
 		return nil, err
 	}
 	meaning := getMeaningFromLocation(astnav.GetTokenAtPosition(file, pos))
+	view := l.getCurrentAutoImportView(file, ch)
 	fixes := make([]ImportFix, 0, len(infos))
 	for _, info := range infos {
 		// Ledger(tsgo-import-fix-meaning) — README behavior table row.
 		if !info.export.IsUnresolvedAlias() && !symbolFlagsHaveMeaning(info.export.Flags, meaning) {
 			continue
 		}
-		fix := ImportFix{Fix: info.fix, NamespacePrefix: info.fix.NamespacePrefix, OutsideProgram: program.GetSourceFileByPath(info.export.Path) == nil}
+		fix := ImportFix{Fix: info.fix, NamespacePrefix: info.fix.NamespacePrefix, OutsideProgram: !view.InProgram(info.export)}
 		// Ledger(tsgo-import-fix-require-member) — README behavior table row.
 		if fix.Kind == lsproto.AutoImportFixKindAddNew && fix.ImportKind == lsproto.ImportKindCommonJS && !info.export.IsRenameable() {
-			fix.NamespacePrefix = namespaceNameOf(info.export, l.getCurrentAutoImportView(file, ch))
+			fix.NamespacePrefix = namespaceNameOf(info.export, view)
 		}
 		fixes = append(fixes, fix)
 	}

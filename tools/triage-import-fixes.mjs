@@ -65,6 +65,7 @@ const cases = {
 		paste: 'fn();\nlet pasted: Ifc;\n',
 	},
 	'a type is not offered for a value': {
+		main: 'src/main.tsx',
 		files: {
 			'tsconfig.json': tsconfig({ jsx: 'preserve' }),
 			'src/a.ts': 'export interface Ifc { a: 1 }\nexport type Both = 1;\nexport const Both = 1;\nexport const onlyValue = 1;\n',
@@ -235,9 +236,8 @@ async function answers(tsserverPath) {
 			return response.body;
 		};
 		for (const name of names) {
-			const { files, preferences, paste } = cases[name];
+			const { files, main = 'src/main.ts', preferences, paste } = cases[name];
 			const dir = path.join(root, String(Object.keys(cases).indexOf(name)));
-			const main = Object.keys(files).find(file => /\/main\.\w+$/.test(file));
 			const file = path.join(dir, main), text = files[main];
 			await ask('configure', { preferences: { importModuleSpecifierPreference: 'shortest', importModuleSpecifierEnding: 'auto', autoImportFileExcludePatterns: [], autoImportSpecifierExcludeRegexes: [], preferTypeOnlyAutoImports: false, quotePreference: 'auto', includePackageJsonAutoImports: 'auto', ...preferences } });
 			await ask('updateOpen', { openFiles: [{ file, fileContent: text, projectRootPath: dir }] });
