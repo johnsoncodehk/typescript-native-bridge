@@ -11,6 +11,12 @@
  * the first divergent sync is a full push (establishes the base), and the
  * sync after the second edit round must be delta-shaped with tiny payloads.
  *
+ * Then which file it is makes no difference: a file named like a default
+ * library (`lib.ts`, `lib.d.ts`, `lib.test.ts`), one of an installed package, a
+ * real default library and one outside the tsconfig's include reach the
+ * importing file while they are typed in, a rename finds its places in the
+ * typed text, and closing the tab unsaved takes the edit back.
+ *
  * Usage: node tools/triage-overlay-delta-sync.mjs
  * Exit: 0 = PASS.
  */
@@ -126,6 +132,80 @@ if (!sends.some(e => /deltaFiles=0/.test(e))) fail(`expected an initial full pus
 if (!sends.some(e => /deltaFiles=[1-9]/.test(e))) fail(`no delta-shaped sync after the second edit round: ${JSON.stringify(sends)}`);
 const byteLines = sends.map(e => +(e.match(/bytes=(\d+)/)?.[1] ?? Infinity));
 if (byteLines.some(b => b > 4000)) fail(`delta payload too large (full-text leak?): ${JSON.stringify(byteLines)}`);
+
+// ── Which file is edited ────────────────────────────────────────────────────
+const project = path.join(dir, 'names');
+const before = 'export declare const v: number;\nexport declare function hello(): void;\n';
+const typed = '// one more line\nexport declare const v: string;\nexport declare function hello(): void;\n';
+const importer = specifier => `import { v, hello } from "${specifier}";\nexport const x: number = v;\nhello();\n`;
+const edited = [
+	['other.ts', './other'],
+	['lib.ts', './lib'],
+	['types/lib.d.ts', './types/lib'],
+	['lib.test.ts', './lib.test'],
+	['../outside/shared.ts', '../outside/shared'],
+	['node_modules/pkg/index.d.ts', 'pkg'],
+];
+const write = (name, text) => {
+	fs.mkdirSync(path.dirname(path.join(project, name)), { recursive: true });
+	fs.writeFileSync(path.join(project, name), text);
+};
+write('tsconfig.json', JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], module: 'esnext', moduleResolution: 'bundler', target: 'es2022' } }));
+write('node_modules/pkg/package.json', '{ "name": "pkg", "version": "1.0.0", "types": "index.d.ts" }');
+edited.forEach(([name, specifier], i) => {
+	write(name, before);
+	write(`use${i}.ts`, importer(specifier));
+});
+write('array.ts', 'export const x: number = [1].typedIntoTheLibrary;\n');
+
+await withTsserver(
+	{ tsserverPath: tnbPath, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], env: tnbHarnessEnv(), deadlineMs: 5 * 60 * 1000 },
+	async ({ send }) => {
+		const open = file => send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file }] }, CMD);
+		const close = file => send('updateOpen', { changedFiles: [], closedFiles: [file], openFiles: [] }, CMD);
+		const codes = async file => {
+			const r = await send('semanticDiagnosticsSync', { file }, CMD);
+			return r?.success ? r.body.map(d => d.code).join() : `unsuccessful: ${r?.message}`;
+		};
+		const check = (what, got, expected) => {
+			if (got !== expected) fail(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+			else console.log(`ok ${what}: ${JSON.stringify(got)}`);
+		};
+		for (const [i, [name, specifier]] of edited.entries()) {
+			const file = path.join(project, name);
+			const use = path.join(project, `use${i}.ts`);
+			hostText.set(file, before);
+			await open(use);
+			await open(file);
+			check(`${name}, opened`, await codes(use), '');
+			await edit(send, file, 0, before.length, typed);
+			check(`${name}, typed in`, await codes(use), '2322');
+			const refs = await send('references', { file, ...lineCol(typed, typed.indexOf('hello')) }, CMD);
+			check(`${name}, references`, (refs?.body?.refs ?? []).map(r => `${path.basename(r.file)}:${r.start.line}:${r.start.offset}`).sort().join(' '),
+				[`${path.basename(name)}:3:25`, `use${i}.ts:1:13`, `use${i}.ts:3:1`].sort().join(' '));
+			if (!name.startsWith('node_modules')) {
+				const text = importer(specifier);
+				const rename = await send('rename', { file: use, ...lineCol(text, text.indexOf('hello')) }, CMD);
+				const inFile = rename?.body?.locs?.find(l => path.basename(l.file) === path.basename(name));
+				check(`${name}, rename`, (inFile?.locs ?? []).map(l => `${l.start.line}:${l.start.offset}`).join(), '3:25');
+			}
+			await close(file);
+			check(`${name}, closed unsaved`, await codes(use), '');
+			await close(use);
+		}
+		const array = path.join(project, 'array.ts');
+		await open(array);
+		const { body } = await send('projectInfo', { file: array, needFileNameList: true }, CMD);
+		const library = body.fileNames.find(f => f.endsWith('/lib.es5.d.ts'));
+		await open(library);
+		check('default library, opened', await codes(array), '2339');
+		await send('change', { file: library, line: 1, offset: 1, endLine: 1, endOffset: 1, insertString: 'interface Array<T> { typedIntoTheLibrary: string }\n' }, CMD);
+		check('default library, typed in', await codes(array), '2322');
+		await close(library);
+		check('default library, closed unsaved', await codes(array), '2339');
+	},
+);
+fs.rmSync(dir, { recursive: true, force: true });
 
 console.log(bad === 0 ? 'VERDICT: PASS' : 'VERDICT: FAIL');
 process.exit(bad === 0 ? 0 : 1);
