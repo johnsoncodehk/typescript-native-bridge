@@ -15,7 +15,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
-	"github.com/microsoft/TypeScript/tsc/internal/locale"
+	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/nodebuilder"
@@ -1372,85 +1372,67 @@ type RenameLocationPayload struct {
 	SuffixText string
 }
 
-// renameTriggerSpan mirrors stock's createTriggerSpanForNode (string literals
-// shrink by the quotes).
-func renameTriggerSpan(node *ast.Node, sourceFile *ast.SourceFile) core.TextRange {
-	span := plainSpanOfNode(node, sourceFile)
-	if ast.IsStringLiteralLike(node) && span.Len() > 2 {
-		return core.NewTextRange(span.Pos()+1, span.End()-1)
-	}
-	return span
-}
+// renamesFiles is what tsgo asks of its client before it answers for an import
+// path. A client of tsserver has no such capability to declare: it reads
+// fileToRename and renames the file itself.
+var renamesFiles = &lsproto.ResolvedClientCapabilities{Workspace: lsproto.ResolvedWorkspaceClientCapabilities{
+	WorkspaceEdit: lsproto.ResolvedWorkspaceEditClientCapabilities{
+		DocumentChanges:    true,
+		ResourceOperations: []lsproto.ResourceOperationKind{lsproto.ResourceOperationKindRename},
+	},
+}}
 
-// GetRenameInfoForAPI mirrors services/rename.ts getRenameInfo (identifier /
-// string-literal / label paths; module-specifier renames included).
-func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.SourceFile, position int, allowRenameOfImportPath bool) *RenameInfoPayload {
-	node := astnav.GetTouchingPropertyName(file, position)
-	node = getAdjustedLocation(node, true /*forRename*/, file)
-	if !nodeIsEligibleForRename(node) {
-		return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename this element."}
+// GetRenameInfoForAPI is services/rename.ts getRenameInfo. What can be renamed,
+// its span and its file are tsgo's own answer (getRenameInfoForNode); the names
+// and kinds that answer leaves out are Strada's.
+func (l *LanguageService) GetRenameInfoForAPI(ctx context.Context, file *ast.SourceFile, position int) *RenameInfoPayload {
+	node := getAdjustedLocation(astnav.GetTouchingPropertyName(file, position), true /*forRename*/, file)
+	info := getRenameInfoError(ctx, diagnostics.You_cannot_rename_this_element)
+	if nodeIsEligibleForRename(node) {
+		if answer, ok := l.getRenameInfoForNode(lsproto.WithClientCapabilities(ctx, renamesFiles), "" /*newName*/, node, file, l.program); ok {
+			info = answer
+		}
+	}
+	if !info.CanRename {
+		return &RenameInfoPayload{LocalizedErrorMessage: info.LocalizedErrorMessage}
+	}
+
+	payload := &RenameInfoPayload{
+		CanRename:       true,
+		FileToRename:    string(info.FileToRename),
+		DisplayName:     info.DisplayName,
+		FullDisplayName: info.DisplayName,
+		TriggerSpan:     l.converters.FromLSPRangeToOriginal(file, info.TriggerSpan),
 	}
 	c, done := l.program.GetTypeCheckerForFile(ctx, file)
 	defer done()
 	symbol := c.GetSymbolAtLocation(node)
-	if symbol == nil {
-		if ast.IsStringLiteralLike(node) {
-			typ := getContextualTypeFromParentOrAncestorTypeNode(node, c)
-			if typ != nil && (typ.IsStringLiteral() || (typ.IsUnion() && core.Every(typ.Types(), func(t *checker.Type) bool { return t.IsStringLiteral() }))) {
-				return &RenameInfoPayload{CanRename: true, DisplayName: node.Text(), FullDisplayName: node.Text(), Kind: "string", TriggerSpan: renameTriggerSpan(node, file)}
-			}
-		} else if ast.IsLabelName(node) {
-			name := node.Text()
-			return &RenameInfoPayload{CanRename: true, DisplayName: name, FullDisplayName: name, Kind: "label", TriggerSpan: renameTriggerSpan(node, file)}
+	switch {
+	case payload.FileToRename != "":
+		payload.DisplayName = payload.FileToRename
+		payload.FullDisplayName = node.Text()
+		payload.Kind = "directory"
+		if module := core.Find(symbol.Declarations(), ast.IsSourceFile); string(module.AsSourceFile().FileName()) == payload.FileToRename {
+			payload.Kind = "module"
 		}
-		return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename this element."}
-	}
-	if len(symbol.Declarations()) == 0 {
-		return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename this element."}
-	}
-	if msg := l.renameBlockedReason(file, node, symbol, c, l.program); msg != nil {
-		return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: msg.Localize(locale.FromContext(ctx))}
-	}
-	if ast.IsStringLiteralLike(node) && ast.TryGetImportFromModuleSpecifier(node) != nil {
-		if !allowRenameOfImportPath {
-			return nil
+	case symbol == nil:
+		payload.Kind = "string"
+		if ast.IsLabelName(node) {
+			payload.Kind = "label"
 		}
-		// Mirrors stock's getRenameInfoForModule.
-		if !tspath.IsExternalModuleNameRelative(node.Text()) {
-			return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename a module via a global import."}
+	default:
+		payload.Kind = symbolKindString(c, symbol, node)
+		payload.KindModifiers = symbolModifiersString(c, symbol)
+		payload.FullDisplayName = c.GetFullyQualifiedName(symbol)
+		// The name as written, where the symbol's is another one: `a` in
+		// `import { a as b }`, and a literal in a computed property name.
+		if ast.IsImportOrExportSpecifier(node.Parent) && node.Parent.PropertyName() == node ||
+			(ast.IsStringLiteralLike(node) || ast.IsNumericLiteral(node)) && node.Parent.Kind == ast.KindComputedPropertyName {
+			payload.DisplayName = node.Text()
+			payload.FullDisplayName = payload.DisplayName
 		}
-		var moduleSourceFile *ast.SourceFile
-		for _, d := range symbol.Declarations() {
-			if ast.IsSourceFile(d) {
-				moduleSourceFile = d.AsSourceFile()
-				break
-			}
-		}
-		if moduleSourceFile == nil {
-			return &RenameInfoPayload{CanRename: false, LocalizedErrorMessage: "You cannot rename this element."}
-		}
-		return &RenameInfoPayload{CanRename: true, Kind: "module", DisplayName: node.Text(), FullDisplayName: node.Text(), TriggerSpan: renameTriggerSpan(node, file)}
 	}
-	var specifierName string
-	if (ast.IsIdentifier(node) && node.Parent != nil && (ast.IsImportSpecifier(node.Parent) || ast.IsExportSpecifier(node.Parent)) && node.Parent.Name() == node) || (ast.IsStringLiteralLike(node) && node.Parent != nil && node.Parent.Kind == ast.KindComputedPropertyName) {
-		specifierName = scanner.GetTextOfNode(node)
-	}
-	displayName := specifierName
-	if displayName == "" {
-		displayName = c.SymbolToString(symbol)
-	}
-	fullDisplayName := specifierName
-	if fullDisplayName == "" {
-		fullDisplayName = c.GetFullyQualifiedName(symbol)
-	}
-	return &RenameInfoPayload{
-		CanRename:      true,
-		DisplayName:    displayName,
-		FullDisplayName: fullDisplayName,
-		Kind:           symbolKindString(c, symbol, node),
-		KindModifiers:  symbolModifiersString(c, symbol),
-		TriggerSpan:    renameTriggerSpan(node, file),
-	}
+	return payload
 }
 
 // getPrefixAndSuffixForRename mirrors Strada's getPrefixAndSuffixText.
@@ -1516,9 +1498,7 @@ func (l *LanguageService) FindRenameLocationsForAPI(ctx context.Context, file *a
 		if element := node.Parent.Parent; element != nil {
 			var out []*RenameLocationPayload
 			for _, tag := range []*ast.Node{element.AsJsxElement().OpeningElement.TagName(), element.AsJsxElement().ClosingElement.TagName()} {
-				sourceFile := ast.GetSourceFileOfNode(tag)
-				span := plainSpanOfNode(tag, sourceFile)
-				out = append(out, &RenameLocationPayload{DocumentSpanPayload: DocumentSpanPayload{FileName: sourceFile.FileName(), TextSpan: span}})
+				out = append(out, &RenameLocationPayload{DocumentSpanPayload: documentSpanOfNode(tag, element)})
 			}
 			return out
 		}

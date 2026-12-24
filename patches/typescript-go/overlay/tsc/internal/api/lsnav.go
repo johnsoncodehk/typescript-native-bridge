@@ -191,6 +191,19 @@ func (c lsNavContext) definitionInfo(d *ls.DefinitionInfoPayload) *DefinitionInf
 
 // ── Handlers ───────────────────────────────────────────────────────────────
 
+// fileAndPosition is the file a language-service request asks about and the
+// position in tsgo's offsets. A file the program does not hold is an error, as in
+// stock (getValidSourceFile): no answer would say that there is nothing here.
+func fileAndPosition(program *compiler.Program, file DocumentIdentifier, position uint32) (*ast.SourceFile, int, error) {
+	fileName := file.ToFileName(program.BaseDirectory())
+	sourceFile := program.GetSourceFile(fileName)
+	if sourceFile == nil {
+		return nil, 0, fmt.Errorf("Could not find source file: '%s'.", fileName)
+	}
+	return sourceFile, int(sourceFile.GetPositionMap().UTF16ToUTF8(int(position))), nil
+}
+
+// @gen-proto-nullable
 func (s *Session) handleQuickinfo(ctx context.Context, params *QuickinfoParams) (*QuickinfoResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -200,16 +213,14 @@ func (s *Session) handleQuickinfo(ctx context.Context, params *QuickinfoParams) 
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
-	if sourceFile == nil {
-		return nil, nil
+	sourceFile, internalPos, err := fileAndPosition(program, params.File, params.Position)
+	if err != nil {
+		return nil, err
 	}
 	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
-	positionMap := sourceFile.GetPositionMap()
-	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
 	verbosity := -1
 	if params.VerbosityLevel != nil {
 		verbosity = int(*params.VerbosityLevel)
@@ -238,6 +249,7 @@ func (s *Session) handleQuickinfo(ctx context.Context, params *QuickinfoParams) 
 	}, nil
 }
 
+// @gen-proto-nullable
 func (s *Session) handleReferences(ctx context.Context, params *ReferencesParams) ([]*ReferencedSymbolResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -247,16 +259,14 @@ func (s *Session) handleReferences(ctx context.Context, params *ReferencesParams
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
-	if sourceFile == nil {
-		return nil, nil
+	sourceFile, internalPos, err := fileAndPosition(program, params.File, params.Position)
+	if err != nil {
+		return nil, err
 	}
 	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
-	positionMap := sourceFile.GetPositionMap()
-	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
 	symbols := langSvc.FindReferencesForAPI(ctx, sourceFile, internalPos)
 	if symbols == nil {
 		return nil, nil
@@ -282,6 +292,7 @@ func (s *Session) handleReferences(ctx context.Context, params *ReferencesParams
 	return out, nil
 }
 
+// @gen-proto-nullable
 func (s *Session) handleDefinitionAndBoundSpan(ctx context.Context, params *DefinitionAndBoundSpanParams) (*DefinitionAndBoundSpanResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -291,16 +302,14 @@ func (s *Session) handleDefinitionAndBoundSpan(ctx context.Context, params *Defi
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
-	if sourceFile == nil {
-		return nil, nil
+	sourceFile, internalPos, err := fileAndPosition(program, params.File, params.Position)
+	if err != nil {
+		return nil, err
 	}
 	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
-	positionMap := sourceFile.GetPositionMap()
-	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
 	result := langSvc.GetDefinitionAndBoundSpanForAPI(ctx, sourceFile, internalPos)
 	if result == nil {
 		return nil, nil
@@ -612,6 +621,7 @@ type SignatureHelpParameterResponse struct {
 	IsRest        bool                  `json:"isRest"`
 }
 
+// @gen-proto-nullable
 func (s *Session) handleSignatureHelp(ctx context.Context, params *SignatureHelpParams) (*SignatureHelpItemsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -621,16 +631,14 @@ func (s *Session) handleSignatureHelp(ctx context.Context, params *SignatureHelp
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
-	if sourceFile == nil {
-		return nil, nil
+	sourceFile, internalPos, err := fileAndPosition(program, params.File, params.Position)
+	if err != nil {
+		return nil, err
 	}
 	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
-	positionMap := sourceFile.GetPositionMap()
-	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
 	reason := ""
 	if params.TriggerReason != nil {
 		reason = *params.TriggerReason
@@ -723,32 +731,21 @@ func (s *Session) handleGetRenameInfo(ctx context.Context, params *RenameInfoPar
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
-	if sourceFile == nil {
-		return nil, nil
+	sourceFile, internalPos, err := fileAndPosition(program, params.File, params.Position)
+	if err != nil {
+		return nil, err
 	}
 	proj := sd.snapshot.ProjectCollection.GetProjectByHandle(params.Project)
 	if proj == nil {
 		return nil, fmt.Errorf("%w: project not found", ErrClientError)
 	}
-	// The rename guards (wouldRenameInOtherNodeModules) read
-	// useAliasesForRenames from the language service's preferences. Stock reads
-	// providePrefixAndSuffixTextForRename unset as off — the import specifier is
-	// then followed to its declaration — while the project session holds the
-	// LSP default (on).
+	// tsgo reads both preferences from the language service. Stock reads an unset
+	// one as off, while the project session holds the LSP defaults (on).
 	prefs := sd.snapshot.GetPreferences("")
 	prefs.ProvidePrefixAndSuffixTextForRename = core.BoolToTristate(params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename)
+	prefs.AllowRenameOfImportPath = core.BoolToTristate(params.AllowRenameOfImportPath != nil && *params.AllowRenameOfImportPath)
 	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: sd.snapshot, prefs: prefs}, "")
-	positionMap := sourceFile.GetPositionMap()
-	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
-	allowImportPath := true
-	if params.AllowRenameOfImportPath != nil {
-		allowImportPath = *params.AllowRenameOfImportPath
-	}
-	payload := langSvc.GetRenameInfoForAPI(ctx, sourceFile, internalPos, allowImportPath)
-	if payload == nil {
-		return nil, nil
-	}
+	payload := langSvc.GetRenameInfoForAPI(ctx, sourceFile, internalPos)
 	resp := &RenameInfoResponse{
 		CanRename:             payload.CanRename,
 		FileToRename:          payload.FileToRename,
@@ -759,15 +756,13 @@ func (s *Session) handleGetRenameInfo(ctx context.Context, params *RenameInfoPar
 	}
 	if payload.CanRename {
 		resp.KindModifiers = &payload.KindModifiers
-	}
-	if payload.CanRename {
-		conv := lsNavContext{program}
-		start, length := conv.span(sourceFile.FileName(), payload.TriggerSpan)
+		start, length := lsNavContext{program}.span(sourceFile.FileName(), payload.TriggerSpan)
 		resp.TriggerSpan = &TextSpanWire{Start: start, Length: length}
 	}
 	return resp, nil
 }
 
+// @gen-proto-nullable
 func (s *Session) handleGetEditsForRename(ctx context.Context, params *EditsForRenameParams) ([]*RenameLocationResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -777,16 +772,14 @@ func (s *Session) handleGetEditsForRename(ctx context.Context, params *EditsForR
 	if err != nil {
 		return nil, err
 	}
-	sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
-	if sourceFile == nil {
-		return nil, nil
+	sourceFile, internalPos, err := fileAndPosition(program, params.File, params.Position)
+	if err != nil {
+		return nil, err
 	}
 	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
 	if err != nil {
 		return nil, err
 	}
-	positionMap := sourceFile.GetPositionMap()
-	internalPos := int(positionMap.UTF16ToUTF8(int(params.Position)))
 	providePrefixSuffix := params.ProvidePrefixAndSuffixTextForRename != nil && *params.ProvidePrefixAndSuffixTextForRename
 	locs := langSvc.FindRenameLocationsForAPI(ctx, sourceFile, internalPos, params.FindInStrings, params.FindInComments, providePrefixSuffix)
 	if locs == nil {
