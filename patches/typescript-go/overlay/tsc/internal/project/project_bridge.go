@@ -111,10 +111,12 @@ func newLookupLocations(files, missingDirectories []string) *LookupLocations {
 // APIProjectOptions is what an API client gives for a project it opens, in
 // place of what the project's config on disk says (see api.OpenProjectParams).
 type APIProjectOptions struct {
-	CompilerOptions   *core.CompilerOptions
-	ProjectReferences []*core.ProjectReference
-	HostExtensions    []string
-	TypingsLocation   tspath.RootedDirectoryPath
+	CompilerOptions     *core.CompilerOptions
+	ProjectReferences   []*core.ProjectReference
+	ExtraFileExtensions []tsoptions.FileExtensionInfo
+	HostExtensions      []string
+	RootExtensions      []string
+	TypingsLocation     tspath.RootedDirectoryPath
 }
 
 // apiOptionsWrapMemo keys a ParsedCommandLine.WithClientOptions result by
