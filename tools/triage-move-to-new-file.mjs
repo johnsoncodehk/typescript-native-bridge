@@ -38,6 +38,12 @@ export const stays = moved;
 	'user.ts': `import { moved } from './main.js';
 moved;
 `,
+	'all.ts': `import * as all from './main.js';
+all.moved;
+`,
+	'all.cts': `import all = require('./main.cjs');
+all.moved;
+`,
 };
 const SETUPS = {
 	nodenext: { module: 'nodenext' },
