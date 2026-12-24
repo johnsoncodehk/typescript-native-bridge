@@ -2674,6 +2674,58 @@ index 4ddf29cbc9..88ad766b0b 100644
      /**
       * Drop local cache ownership without releasing server-side snapshots or leases.
       * Caller-held ASTs may keep detached records alive; newly cached records need not
+diff --git a/packages/typescript/src/api/sync/generatorSupport.ts b/packages/typescript/src/api/sync/generatorSupport.ts
+index d271ddf2b2..bdf3c5a03d 100644
+--- a/packages/typescript/src/api/sync/generatorSupport.ts
++++ b/packages/typescript/src/api/sync/generatorSupport.ts
+@@ -10,11 +10,46 @@ export function cacheGeneratorMethod<Sync extends (...args: any[]) => any, Gen e
+     sync: Sync,
+     gen: Gen,
+ ): Sync & { readonly gen: Gen; } {
+-    const method = Object.assign(sync, { gen });
++    const method = Object.assign(withOwnObjects(owner, sync), { gen: withOwnObjects(owner, gen) });
+     Object.defineProperty(owner, name, { configurable: true, value: method });
+     return method;
+ }
+ 
++/** What a snapshot's objects hold: the registry that gives their handles a meaning. */
++interface Owned {
++    readonly objectRegistry?: { readonly snapshotId: number; };
++}
++
++/**
++ * A type crosses as a number that counts from the start in every checker, so the server cannot tell a type of another
++ * snapshot or project from its own: it answers for whatever type has the number. Every method of the client is made
++ * here, and refuses such an object.
++ */
++function withOwnObjects<Method extends (...args: any[]) => any>(owner: Owned, method: Method): Method {
++    return ((...args: any[]) => {
++        for (const arg of args) requireOwnObject(owner, arg);
++        return method(...args);
++    }) as Method;
++}
++
++function requireOwnObject(owner: Owned, value: any): void {
++    if (value === null || typeof value !== "object") return;
++    if (Array.isArray(value)) {
++        for (const element of value) requireOwnObject(owner, element);
++        return;
++    }
++    const registry = (value as Owned).objectRegistry;
++    if (registry !== undefined) {
++        // The registry has methods of its own.
++        if (registry !== (owner.objectRegistry ?? owner)) throw new Error(`api: client error: snapshot ${registry.snapshotId} not found`);
++        return;
++    }
++    // An index info and a type predicate.
++    for (const name of ["type", "keyType", "valueType"]) {
++        if (Object.hasOwn(value, name)) requireOwnObject(owner, value[name]);
++    }
++}
++
+ export function apiRequest<Method extends keyof APIMethodInfo>(
+     method: Method,
+     params: APIMethodInfo[Method]["params"],
 diff --git a/packages/typescript/src/ast/ast.ts b/packages/typescript/src/ast/ast.ts
 index d7d8414126..56851de910 100644
 --- a/packages/typescript/src/ast/ast.ts
