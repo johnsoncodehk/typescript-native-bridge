@@ -55,7 +55,7 @@ index ab3630c486..1c1d189469
                          transformAsyncSource(source, fileName, /*attachGenerators*/ true),
                      ].join("\n")
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..24ac63f765 100644
+index ace52ce7ef..97ec30a25d 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -561,7 +561,7 @@ index ace52ce7ef..24ac63f765 100644
 +    /**
 +     * Emit JS/declaration output for a file (or the whole program). Output files
 +     * are returned for the caller to write, so --noEmit and custom writeFile hosts
-+     * stay in control. `emitOnly`: 0=All, 1=Js, 2=Dts; a forced .d.ts is `forceDtsEmit`.
++     * stay in control. `emitOnly`: 0=All, 1=Js, 2=Dts, 3=BuilderSignature; a forced .d.ts is `forceDtsEmit`.
 +     */
 +    async emitToHost(options?: { file?: DocumentIdentifier; emitOnly?: number; forceDtsEmit?: boolean; forBuildInfo?: boolean; force?: boolean; }): Promise<EmitToHostResponse> {
 +        const data = await this.client.apiRequest("emitToHost", {

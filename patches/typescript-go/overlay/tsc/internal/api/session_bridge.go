@@ -1336,7 +1336,9 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 	}
 
 	emitOnly := compiler.EmitAll
-	if params.ForceDtsEmit {
+	if params.EmitOnly != nil && compiler.EmitOnly(*params.EmitOnly) == compiler.EmitOnlyBuilderSignature {
+		emitOnly = compiler.EmitOnlyBuilderSignature
+	} else if params.ForceDtsEmit {
 		// Forced declaration emit: TypeScript 7.1 spells 7.0's
 		// EmitOnlyForcedDts as declarations plus ForceEmit.
 		emitOnly = compiler.EmitOnlyDts
@@ -1374,8 +1376,20 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 		EmitOnly:          emitOnly,
 		ForceEmit:         params.ForceDtsEmit,
 		WriteFile: func(fileName tspath.RootedFilePath, text string, data *compiler.WriteFileData) error {
+			text, byteOrderMark := strings.CutPrefix(text, "\uFEFF")
+			output := &EmitToHostOutputFile{
+				FileName:           string(fileName),
+				Text:               text,
+				WriteByteOrderMark: byteOrderMark,
+				SourceFile:         string(data.SourceFile.FileName()),
+				Diagnostics:        NewDiagnosticResponses(data.Diagnostics),
+			}
+			if data.SourceMapUrlPos != -1 {
+				pos := int(core.UTF16Len(text[:data.SourceMapUrlPos]))
+				output.SourceMapUrlPos = &pos
+			}
 			mu.Lock()
-			outputs = append(outputs, &EmitToHostOutputFile{FileName: string(fileName), Text: text, SourceFile: string(data.SourceFile.FileName())})
+			outputs = append(outputs, output)
 			mu.Unlock()
 			return nil
 		},
