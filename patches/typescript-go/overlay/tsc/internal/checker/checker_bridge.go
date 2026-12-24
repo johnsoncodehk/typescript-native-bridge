@@ -55,9 +55,23 @@ func (c *Checker) recordFoundGlobals(links *SourceFileLinks) func() {
 	}
 }
 
-// recordDiscarded keeps an error that was found while a type was printed for the
-// message of an error that was itself found while a type was printed. Its own
-// message says "?" for every type, so TypeScript 7 does not report it.
+// TypeScript 7 drops an error in two cases, both while the message of another one
+// is made: when the types of the message lead to it at the second level (its own
+// message would say "?" for every type), and when it is a missing property or a
+// type that is not iterable. Those wait in a list until the file is checked, and
+// the ones that come while the list is worked off are forgotten.
+
+// discardDeferredDiagnostics works off the forgotten ones. What they report counts
+// as discarded.
+func (c *Checker) discardDeferredDiagnostics(from int) {
+	c.discarding = true
+	for i := from; i < len(c.deferredDiagnosticCallbacks); i++ {
+		c.deferredDiagnosticCallbacks[i]()
+	}
+	c.discarding = false
+}
+
+// recordDiscarded remembers an error that is not reported.
 func (c *Checker) recordDiscarded(diagnostic *ast.Diagnostic) {
 	if file := diagnostic.File(); file != nil {
 		if c.discardedDiagnostics == nil {
