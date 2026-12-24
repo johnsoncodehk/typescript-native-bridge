@@ -5872,7 +5872,8 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.insertText !== undefined ? { insertText: e.insertText } : {}),
             ...(e.filterText !== undefined ? { filterText: e.filterText } : {}),
             ...(e.replacementStart !== undefined ? { replacementSpan: { start: e.replacementStart, length: e.replacementLength } } : {}),
-            ...(e.commitCharacters !== undefined ? { commitCharacters: e.commitCharacters } : {}),
+            // As in stock: `.`, `,` and `;` are part of a string and of a word that is only a guess.
+            ...(e.elementKind === "string" || e.elementKind === "warning" ? { commitCharacters: [] } : {}),
             ...(e.data !== undefined ? { data: e.data } : {}),
             ...(e.symbol !== undefined ? { symbol: objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol) } : {}),
             ...(e.hasAction ? { hasAction: true } : {}),
