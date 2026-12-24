@@ -122,7 +122,7 @@ export default class App extends Component<{ Args: Args }> {
 {@render row('hello')}
 `,
 		},
-		run: (dir) => execFileSync('npx', ['svelte-check', '--tsconfig', './tsconfig.json'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
+		run: (dir) => execFileSync('npx', ['svelte-check', '--tsconfig', './tsconfig.json', '--output', 'human-verbose'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
 		check(out) {
 			const t = stripAnsi(out);
 			if (t.includes("Cannot find name 'svelteHTML'")) return 'false positive: svelteHTML unresolved';

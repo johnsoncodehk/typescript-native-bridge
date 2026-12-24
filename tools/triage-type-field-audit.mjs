@@ -40,7 +40,7 @@
  * recurses into base types and reads .target on each, and those types never
  * passed an adapter method (the leak the issue hit).
  *
- * Out of scope: signature payloads (triage-adv6b-generic-sig) and
+ * Out of scope: signature payloads (triage-editor-requests) and
  * transport differential (triage-arena-parity). SubstitutionType (`NoInfer<T>`)
  * is compared by triage-checker-fullwalk.
  *
