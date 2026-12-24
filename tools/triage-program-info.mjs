@@ -77,6 +77,11 @@ const FIXTURE = {
 	].join('\n'),
 	'src/shared.ts': 'export const sharedValue: string = "s";\n',
 	'src/broken.ts': '/// <reference path="./does-not-exist.ts" />\nexport const z: number = 1;\n',
+	// The import in the body of an ambient module is the only reason the package
+	// is there: explainFiles finds it by its index in the file's imports (#54).
+	'src/ambient.d.ts': 'declare module "ambient" {\n\timport { Dep } from "fake-dep";\n\texport const dep: Dep;\n}\n',
+	'node_modules/fake-dep/package.json': JSON.stringify({ name: 'fake-dep', types: 'index.d.ts' }),
+	'node_modules/fake-dep/index.d.ts': 'export interface Dep { d: number }\n',
 	'node_modules/@types/fake-types/package.json': JSON.stringify({
 		name: '@types/fake-types',
 		version: '1.0.0',
