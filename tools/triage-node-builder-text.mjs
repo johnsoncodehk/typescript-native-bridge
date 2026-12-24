@@ -7,7 +7,8 @@
  * file: a printer that writes into a file took every string literal from those
  * positions of that file (`"abc"` came out as `t s1: `), and the parentheses of
  * `readonly ("y" | "z")[]` and `(() => void)[]` were lost, so the type itself
- * was another one.
+ * was another one. The names that symbolToString and getFullyQualifiedName give
+ * are stock's too, for each symbol of a file.
  *
  * Usage: STOCK_TSSERVER_PATH=... node tools/triage-node-builder-text.mjs
  * Exit: 0 = PASS, 1 = FAIL.
@@ -59,12 +60,20 @@ const receiver: Shape = null!;
 receiver.missing("a" as const, [] as ("y" | "z")[]);
 export function extracted(b: boolean): (n: number) => "x" { return ((cb: (n: number) => "x", _: boolean) => cb)(n => "x", b && !b); }
 `;
+const NAMES = `
+export default function theName() {}
+const key = 'lit', sym = Symbol();
+enum E { A, 'b-c' }
+namespace N1.N2 { export class D { d = E.A } }
+class K { [key] = 1; ['kk'] = 2; 'quoted-name' = 3; [sym] = 4; ___three = 5; #priv = 6; static s = N1.N2.D; [Symbol.iterator]() { return this.#priv; } }
+const { kk, ___three, lit } = new K();
+`;
 
 if (process.argv[2] === '--child') {
 	const [, , , tsPath, dir] = process.argv;
 	const isStock = tsPath !== path.join(repoRoot, 'lib', 'typescript.js');
 	const ts = createRequire(import.meta.url)(tsPath);
-	const files = ['types.ts', 'fixes.ts'].map(f => path.join(dir, f));
+	const files = ['types.ts', 'fixes.ts', 'names.ts'].map(f => path.join(dir, f));
 	const options = { strict: true, isolatedDeclarations: true, declaration: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, configFilePath: path.join(dir, 'tsconfig.json') };
 	const service = ts.createLanguageService({
 		getScriptFileNames: () => files,
@@ -78,7 +87,7 @@ if (process.argv[2] === '--child') {
 	});
 	const program = service.getProgram();
 	const checker = program.getTypeChecker();
-	const [types, fixes] = files.map(f => program.getSourceFile(f));
+	const [types, fixes, names] = files.map(f => program.getSourceFile(f));
 	const printer = ts.createPrinter({ removeComments: true });
 	const { NodeBuilderFlags: F, SyntaxKind: K, SymbolFlags: S } = ts;
 	const flags = F.NoTruncation | F.IgnoreErrors;
@@ -121,6 +130,17 @@ if (process.argv[2] === '--child') {
 	record('entity name', checker.symbolToEntityName(C, S.Type, undefined, flags));
 	record('expression', checker.symbolToExpression(C, S.Value, undefined, flags));
 
+	// Of what a node names, of the binder's symbol of a declaration, and of the members of a type.
+	const name = (key, symbol, at) => { result[`name ${key}`] = [checker.symbolToString(symbol), checker.symbolToString(symbol, at), checker.getFullyQualifiedName(symbol)]; };
+	ts.forEachChild(names, function walk(node) {
+		const key = `${node.pos} ${K[node.kind]}`;
+		const symbol = ts.isPropertyName(node) && checker.getSymbolAtLocation(node);
+		if (symbol) name(key, symbol, node);
+		if (node.symbol) name(`${key} declaration`, node.symbol, node);
+		if (ts.isClassDeclaration(node)) checker.getPropertiesOfType(checker.getTypeAtLocation(node)).forEach((p, i) => { name(`${key} member ${i}`, p, node); });
+		ts.forEachChild(node, walk);
+	});
+
 	// The edits of every quick fix and of the return type and constant refactorings.
 	const format = ts.getDefaultFormatCodeSettings('\n');
 	const edits = changes => changes.flatMap(c => c.textChanges.map(t => `${t.span.start}+${t.span.length} ${t.newText}`));
@@ -146,7 +166,8 @@ const stock = process.env.STOCK_TYPESCRIPT_PATH
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-node-builder-')));
 fs.writeFileSync(path.join(dir, 'types.ts'), TYPES);
 fs.writeFileSync(path.join(dir, 'fixes.ts'), FIXES);
-fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "isolatedDeclarations": true, "declaration": true, "target": "es2022", "module": "nodenext" }, "files": ["types.ts", "fixes.ts"] }');
+fs.writeFileSync(path.join(dir, 'names.ts'), NAMES);
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "isolatedDeclarations": true, "declaration": true, "target": "es2022", "module": "nodenext" }, "files": ["types.ts", "fixes.ts", "names.ts"] }');
 fs.mkdirSync(path.join(dir, 'node_modules/dual'), { recursive: true });
 fs.writeFileSync(path.join(dir, 'node_modules/dual/package.json'), '{ "name": "dual", "version": "1.0.0", "exports": { "import": { "types": "./dual.d.mts" }, "require": { "types": "./dual.d.cts" } } }');
 fs.writeFileSync(path.join(dir, 'node_modules/dual/dual.d.mts'), 'export interface Dual { from: "import" }\n');
