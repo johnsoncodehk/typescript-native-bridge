@@ -46,7 +46,7 @@ interface TnbProgramContext {
         /** The host's root files. The tsconfig expansion may miss some: a language service's getScriptFileNames
          * shims (svelte2tsx globals, glint readDirectory extras). Go drops from the program what a send leaves
          * out, so each one names them all (#5847). */
-        roots?: string[];
+        roots: string[];
     };
     /** Files the host names at the creation: its roots and open files, resolved. */
     hostFiles: ReadonlySet<string>;
@@ -377,10 +377,11 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  */
 function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): TsgoSync.Snapshot {
     const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const { fileName: file, ...projectOptions } = openProject;
     const changes = {
-        openProjects: [openProject.fileName],
-        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions, typingsLocation: openProject.typingsLocation }],
-        ...(additionalFiles?.length ? { additionalFiles } : {}),
+        openProjects: [file],
+        projectOptions: [{ file, ...projectOptions }],
+        additionalFiles,
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
     };
@@ -957,12 +958,14 @@ function openProjectParam({ host, configFilePath, options, projectReferences, us
         fileName: configFilePath,
         compilerOptions,
         projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path, host) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+        extraFileExtensions: _extraExtensions.get(options)?.files,
         importedExtensions: _extraExtensions.get(options)?.imported,
+        rootExtensions: _extraExtensions.get(options)?.root,
         // Only a project of tsserver that acquires types has one.
         typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
     };
 }
-type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; importedExtensions?: string[]; typingsLocation?: string };
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; extraFileExtensions?: any[]; importedExtensions?: string[]; rootExtensions?: string[]; typingsLocation?: string };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -974,7 +977,7 @@ type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>
 type SteadySyncParams = {
     openProject: OpenProjectParam;
     extraFileExtensions?: any[];
-    additionalFiles?: string[];
+    additionalFiles: string[];
 };
 /** The one-shot half: consumed by the send that carries it. */
 /** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
@@ -992,7 +995,7 @@ function steadySyncParams(ctx: TnbProgramContext["overlayHostCtx"]): SteadySyncP
     return {
         openProject: openProjectParam(ctx),
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
-        ...(roots?.length ? { additionalFiles: roots } : {}),
+        additionalFiles: roots,
     };
 }
 
@@ -1171,7 +1174,7 @@ function ensureBridgeSession(): void {
 // can always tell their tooling is running on the fork. No banner means stock
 // `typescript` is in use (the override didn't take effect).
 let _tnbDebugAnnounced = false;
-type ExtraExtensions = { files: any[] | undefined; imported: string[] };
+type ExtraExtensions = { files: any[] | undefined; imported: string[]; root: string[] };
 /** By the options of the program (see collectExtraFileExtensions). */
 const _extraExtensions = new WeakMap<object, ExtraExtensions>();
 /** Per config, and per extension that only imports have: a file that the host's resolution took an import to (learnImportedExtensions). */
@@ -1290,8 +1293,7 @@ const _diskStampByFile: Map<string, DiskStamp> = tnbBridgeProcessState().diskSta
  * few milliseconds, and some keep whole seconds or every second one only: a
  * write shortly before the read has the stamp of one shortly after it. */
 const stampShowsWrites = ({ mtimeMs, readMs }: DiskStamp): boolean => mtimeMs < readMs - (mtimeMs % 1000 ? 50 : 2000);
-/** The stamp of a file that is not there: a program looks for the config of every reference. */
-const MISSING_DISK_STAMP = "";
+const hasDiskStamp = (known: DiskStamp, st: import("fs").Stats | undefined): boolean => known.ino === st?.ino && (!st || known.mtimeMs === st.mtimeMs && known.size === st.size);
 
 /** One program creation's stamping: files are stamped at most once, against
  * the time Go's reads for this creation can start. */
@@ -1300,9 +1302,6 @@ interface DiskStampPass {
     stamped: Set<string>;
 }
 
-function diskStamp(st: import("fs").Stats): string {
-    return `${st.mtimeMs}:${st.size}:${st.ino}`;
-}
 /** As in Go's file system, what cannot be looked at is not there. */
 function statOnDisk(f: string): import("fs").Stats | undefined {
     try {
@@ -1333,7 +1332,7 @@ export function tnbSessionHoldsText(configFilePath: string, fileName: string, te
     const stamp = _diskStampByFile.get(f);
     if (stamp && stampShowsWrites(stamp)) {
         const st = nodeFs().statSync(f, { throwIfNoEntry: false });
-        if (st && diskStamp(st) === stamp.stamp) return readDiskText(f) === text;
+        if (st && hasDiskStamp(stamp, st)) return readDiskText(f) === text;
     }
     return _projectCache.get(configFilePath)?.program.getSourceFile(toTsgoFileName(f))?.text === text;
 }
@@ -1373,8 +1372,7 @@ export interface TnbLookupWatch {
  * come and go, not of a rewritten one.
  *
  * Lookups that failed — a looked-up path not on disk, a directory the build
- * found missing — get directory watchers, and so does a directory whose names
- * the build took (a type root of `"types": ["*"]`). Stock's
+ * found missing — get directory watchers. Stock's
  * resolution cache watches each resolution's failed lookups; resolution runs
  * in Go, so a thin program gives its host none, and a missing import created
  * later, or a package installed during watch, never reached Go (TS2307
@@ -1403,7 +1401,6 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let packageJsons = new Map<Path, string>();
     let files = new Set<Path>();
     let missingDirectories = new Map<Path, string>();
-    let listedDirectories = new Map<Path, string>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
     // (Go clones the program and keeps what the build looked up): Go answers
@@ -1421,14 +1418,12 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
-        const listed = listedDirectories.get(ts.getDirectoryPath(path));
-        if (listed) tnbNoteExternalFileChange(listed);
         if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
         else {
             // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
             const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(path + ts.directorySeparator) && nodeFs().existsSync(name));
-            if (!created.length && !listed) return;
+            if (!created.length) return;
             for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
         }
         // The path may be on disk now where it was not, or the other way round:
@@ -1471,24 +1466,16 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             const locations = project.program.getLookupLocations(readKey);
             if (!locations) return;
             readKey = locations.key;
-            // Go answers the names the build looked up (not its folded paths):
-            // stock's rule names the watched directory from the name.
-            const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
-            const paths = names.map(n => host.toPath(n));
-            files = new Set(paths.slice(0, locations.files.length));
-            missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
+            files = new Set();
+            missingDirectories = new Map();
             packageJsons = new Map();
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
-            listedDirectories = new Map(locations.listed.map((n: string) => wireFileNameToHost(n)).map((name: string) => [host.toPath(name), name]));
-            listedDirectories.forEach((dir, dirPath) => wanted.set(dirPath, { dir, nonRecursive: true }));
             const symlinked = new Map<Path, boolean>();
-            for (let i = 0; i < names.length; i++) {
-                if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
-                    if (ts.getBaseFileName(names[i]) === "package.json") packageJsons.set(paths[i], names[i]);
-                    continue;
-                }
-                const toWatch = ts.getDirectoryToWatchFailedLookupLocation(names[i], paths[i], rootDir, rootPath, rootPathComponents, isRootWatchable, host.getCurrentDirectory, host.preferNonRecursiveWatch);
-                if (!toWatch) continue;
+            // Go answers the names the build looked up (not its folded paths):
+            // stock's rule names the watched directory from the name.
+            const watchFailedLookup = (name: string, path: Path) => {
+                const toWatch = ts.getDirectoryToWatchFailedLookupLocation(name, path, rootDir, rootPath, rootPathComponents, isRootWatchable, host.getCurrentDirectory, host.preferNonRecursiveWatch);
+                if (!toWatch) return;
                 let { dir, dirPath } = toWatch;
                 const { nonRecursive, packageDir, packageDirPath } = toWatch;
                 if (packageDir && packageDirPath && host.realpath) {
@@ -1503,6 +1490,20 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                     }
                 }
                 wanted.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
+            };
+            for (const folder of locations.folders) {
+                const directory = wireFileNameToHost(folder.directory);
+                for (const n of folder.files ?? []) {
+                    const name = ts.combinePaths(directory, n), path = host.toPath(name);
+                    files.add(path);
+                    if (!nodeFs().existsSync(name)) watchFailedLookup(name, path);
+                    else if (n === "package.json") packageJsons.set(path, name);
+                }
+                for (const n of folder.missingDirectories ?? []) {
+                    const name = ts.combinePaths(directory, n), path = host.toPath(name);
+                    missingDirectories.set(path, name);
+                    watchFailedLookup(name, path);
+                }
             }
             moveFileWatchers();
             watchers.forEach((watcher, key) => {
@@ -1532,8 +1533,7 @@ function restampDiskFile(f: string, readMs: number, readAgain = false): "same" |
     const st = statOnDisk(f);
     const prev = _diskStampByFile.get(f);
     // A stamped file gone from disk moved too: Go still serves the read it froze.
-    const stamp = st ? diskStamp(st) : MISSING_DISK_STAMP;
-    if (prev?.stamp === stamp) {
+    if (prev && hasDiskStamp(prev, st)) {
         if (!readAgain && stampShowsWrites(prev)) return "same";
         if (prev.text !== undefined && prev.text === readDiskText(f)) {
             noteSameDiskText(prev, readMs, prev.text);
@@ -1542,7 +1542,7 @@ function restampDiskFile(f: string, readMs: number, readAgain = false): "same" |
         if (!readAgain) return "unknown";
     }
     const state = tnbBridgeProcessState();
-    _diskStampByFile.set(f, { stamp, mtimeMs: st?.mtimeMs ?? -Infinity, readMs, since: state.diskStampMoves = (state.diskStampMoves ?? 0) + 1 });
+    _diskStampByFile.set(f, { mtimeMs: st?.mtimeMs ?? -Infinity, size: st?.size, ino: st?.ino, readMs, since: state.diskStampMoves = (state.diskStampMoves ?? 0) + 1 });
     return prev ? "changed" : "same";
 }
 /** The text on disk was the one that Go has, at `readMs`. It is kept only while a later write may leave the stamp as it is. */
@@ -1589,65 +1589,74 @@ function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): str
 }
 
 /**
- * Where the disk has to be looked at again to know whether the lookups of a
- * config's program would end as they did (Go's Project.LookupFolders): the
- * package.json files that its build read, and the folders of what else it looked
- * up. The next program that reads the disk itself hears of a change there as
- * little as of one of a file (_diskStampByFile), so its creation looks.
+ * Where the lookups of a config's program looked (Go's Project.LookupLocations),
+ * for the next program that reads the disk itself: it hears of an installed
+ * package or another package.json as little as of a rewritten file
+ * (_diskStampByFile), so its creation looks at the package.json files that were
+ * read and at the folders of all other names. In element-plus these are 600
+ * folders for 8,000 names.
  */
 interface ProgramLookups {
     key: string;
     since: number;
     read: readonly string[];
     folders: readonly string[];
-    /** How often a stamp had moved (DiskStamp.since) at the last look; 0 before that. */
-    lookedAt: number;
-    /** The same, when a lookup was last found changed. */
-    changedAt: number;
+    /** Every move of a stamp up to this one (DiskStamp.since) has been looked into. */
+    lastMoveLookedInto: number;
+    /** A program that was created before this move of a stamp had other lookups. */
+    lastMoveThatChangedOne: number;
 }
 const _lookupsByConfig = new Map<string, ProgramLookups>();
 
-/** Look at the disk, and signal the lookups that would end otherwise now. */
-function noteChangedLookups(lookups: ProgramLookups, project: TsgoSync.Project | undefined, pass: DiskStampPass): void {
-    const changed = restampDiskFiles(lookups.read, pass);
-    // No stamp tells how the texts were when a language service had the program built.
-    if (!lookups.lookedAt) changed.push(...filesChangedOnDisk(lookups.read));
+/** Take the stamps again: what may have changed since the stamps were last looked into. */
+function restampLookups(lookups: ProgramLookups, pass: DiskStampPass): { files: string[]; folders: string[]; } {
+    const files = restampDiskFiles(lookups.read, pass);
     const folders = lookups.folders.filter(folder => {
         if (!pass.stamped.has(folder)) {
             pass.stamped.add(folder);
-            // A name that came shortly before the last look may not show in the stamp.
+            // A name that came shortly before the last stamp may not show in it.
             if (restampDiskFile(folder, pass.goReadStartMs) === "unknown") restampDiskFile(folder, pass.goReadStartMs, /*readAgain*/ true);
         }
         // The stamp may have moved for another config, which looked up its own names only.
-        return _diskStampByFile.get(folder)!.since > lookups.lookedAt;
+        return _diskStampByFile.get(folder)!.since > lookups.lastMoveLookedInto;
     });
-    const inFolders = project && folders.length ? _api.getChangedLookups(project.id, folders) : undefined;
-    for (const f of [...changed, ...inFolders?.changed.map(n => wireFileNameToHost(n)) ?? []]) tnbNoteExternalFileChange(f);
-    for (const f of inFolders?.created ?? []) _pendingCreatedPaths.add(wireFileNameToHost(f));
-    const state = tnbBridgeProcessState();
-    // A text can differ under the same stamp.
-    if (changed.length || inFolders?.changed.length || inFolders?.created.length) lookups.changedAt = state.diskStampMoves = (state.diskStampMoves ?? 0) + 1;
-    lookups.lookedAt = state.diskStampMoves ?? 0;
+    lookups.lastMoveLookedInto = tnbBridgeProcessState().diskStampMoves ?? 0;
+    return { files, folders };
 }
 
-/** Take over where the build of the config's present program looked, and signal what changed since. */
+/** Signal the changed files, and what Go finds changed in the folders. */
+function signalChangedLookups(lookups: ProgramLookups, project: TsgoSync.Project | undefined, files: readonly string[], folders: readonly string[]): void {
+    const { changed, created } = project && folders.length ? _api.getChangedLookups(project.id, folders) : { changed: [], created: [] };
+    if (!files.length && !changed.length && !created.length) return;
+    for (const f of files) tnbNoteExternalFileChange(f);
+    for (const f of changed) tnbNoteExternalFileChange(wireFileNameToHost(f));
+    for (const f of created) _pendingCreatedPaths.add(wireFileNameToHost(f));
+    // A move of its own: a text can differ although the stamp is the same.
+    const state = tnbBridgeProcessState();
+    lookups.lastMoveThatChangedOne = lookups.lastMoveLookedInto = state.diskStampMoves = (state.diskStampMoves ?? 0) + 1;
+}
+
+/** After a build: take over where it looked. */
 function readLookups(configFilePath: string, project: TsgoSync.Project, pass: DiskStampPass): void {
     const last = _lookupsByConfig.get(configFilePath);
-    const answer = project.program.getLookupFolders(last?.key);
+    const answer = project.program.getLookupLocations(last?.key);
     if (!answer) return;
-    // Lookups of this creation, and those that a clone adds to ones stamped before, saw what the
-    // disk has now. Ones that a language service made may be older than any stamp.
-    const upToDate = answer.since >= pass.goReadStartMs || answer.since === last?.since;
     const lookups: ProgramLookups = {
         key: answer.key,
         since: answer.since,
         read: answer.read.map((n: string) => wireFileNameToHost(n)),
-        folders: answer.folders.map((n: string) => wireFileNameToHost(n)),
-        lookedAt: upToDate ? Infinity : 0,
-        changedAt: last?.changedAt ?? 0,
+        folders: answer.folders.map(folder => wireFileNameToHost(folder.directory)),
+        lastMoveLookedInto: 0,
+        lastMoveThatChangedOne: last?.lastMoveThatChangedOne ?? 0,
     };
     _lookupsByConfig.set(configFilePath, lookups);
-    noteChangedLookups(lookups, project, pass);
+    const { files } = restampLookups(lookups, pass);
+    // The build for this creation found the names that the disk has now, and a clone keeps
+    // lookups whose folders have stamps. Those of a build for a language service may be older
+    // than any stamp.
+    const foundWhatIsThere = answer.since >= pass.goReadStartMs || answer.since === last?.since;
+    if (foundWhatIsThere) signalChangedLookups(lookups, project, files, []);
+    else signalChangedLookups(lookups, project, filesChangedOnDisk(lookups.read), lookups.folders);
 }
 
 /**
@@ -1749,7 +1758,7 @@ function diskTextState(host: any, fileName: string): string | undefined {
 	const version = String(host.getScriptVersion(fileName));
 	if (!host.projectService) return version;
 	const st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
-	return st ? `${version} ${diskStamp(st)}` : undefined;
+	return st ? `${version} ${st.mtimeMs}:${st.size}:${st.ino}` : undefined;
 }
 
 /**
@@ -1776,7 +1785,7 @@ function hostTextMayDiffer(host: any, fileName: string, info: any, signalled: bo
 	if (state !== undefined) return _diskTextStatesByHost.get(host)?.get(fileName) !== state;
 	if (host?.getScriptSnapshot?.(fileName)) return true;
 	const stamp = _diskStampByFile.get(fileName);
-	return (!stamp || stamp.stamp === MISSING_DISK_STAMP) && !nodeFs().existsSync(fileName);
+	return (!stamp || stamp.ino === undefined) && !nodeFs().existsSync(fileName);
 }
 
 /** What an updateSnapshot tells Go about the host's files. */
@@ -3231,7 +3240,9 @@ function hostResolvesImportOf(host: any, fileName: string, options: any): boolea
 
 /**
  * The extensions beyond TypeScript's that a program has: `files`, the `extraFileExtensions` field sent with
- * tsgo snapshots, and `imported`, those of them that an import resolves to.
+ * tsgo snapshots, `imported`, those that an import resolves to, and `root`, those that a root file or a
+ * reference may have without `allowNonTsExtensions`. A `.vue` root file can be TS6054 and in the program
+ * all the same, because an import reaches it.
  *
  * `runTsc` (@volar/typescript) registers language-plugin extensions where
  * stock computes its input extensions, `getSupportedExtensions` — by wrapping
@@ -3245,9 +3256,9 @@ function hostResolvesImportOf(host: any, fileName: string, options: any): boolea
  */
 function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<string>, options: any, host: any): ExtraExtensions {
     // Explicit opt-out in tsconfig must be respected.
-    if (options.allowArbitraryExtensions === false) return { files: undefined, imported: [] };
+    if (options.allowArbitraryExtensions === false) return { files: undefined, imported: [], root: [] };
     const builtin = BUILTIN_SCRIPT_EXTENSIONS;
-    const imported = new Set<string>();
+    const root = new Set<string>();
     for (const extension of ts.flatten(ts.getSupportedExtensions(options))) {
         const ext = extension.toLowerCase();
         // Declaration extensions (.d.ts / .d.cts / .d.mts) are builtin script
@@ -3255,9 +3266,10 @@ function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<
         // to their base before the builtin check so a plain-.ts host does not
         // spuriously inject allowArbitraryExtensions.
         const base = ext.startsWith(".d.") ? ext.slice(2) : ext;
-        if (!builtin.has(base)) imported.add(ext);
+        if (!builtin.has(base)) root.add(ext);
     }
-    const files = new Set(imported);
+    const imported = new Set(root);
+    const files = new Set(root);
     for (const fn of fileNames) {
         const dot = fn.lastIndexOf(".");
         if (dot < 0) continue;
@@ -3273,6 +3285,7 @@ function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<
         // ScriptKind.Deferred — include extension in all project contexts.
         files: files.size ? [...files].map(extension => ({ extension, scriptKind: 7 })) : undefined,
         imported: [...imported],
+        root: [...root],
     };
 }
 
@@ -3284,17 +3297,17 @@ function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<
  */
 function learnImportedExtensions({ configFilePath, options, host }: TnbProgramContext["overlayHostCtx"], fileNames: readonly string[]): boolean {
     if (options.allowArbitraryExtensions === false) return false;
-    const { files, imported } = _extraExtensions.get(options)!;
+    const known = _extraExtensions.get(options)!;
     const learned = new Map<string, string>();
     for (const fn of fileNames) {
         const fileName = wireFileNameToHost(fn);
         const ext = ts.getAnyExtensionFromPath(fileName).toLowerCase();
-        if (!imported.includes(ext) && hostResolvesImportOf(host, fileName, options)) learned.set(ext, fileName);
+        if (!known.imported.includes(ext) && hostResolvesImportOf(host, fileName, options)) learned.set(ext, fileName);
     }
     if (!learned.size) return false;
     _importedExtraFiles.set(configFilePath, new Map([..._importedExtraFiles.get(configFilePath) ?? [], ...learned]));
     // A new object: the parameters of the last send hold the old one (sameSteadySyncParams).
-    _extraExtensions.set(options, { files, imported: [...imported, ...learned.keys()] });
+    _extraExtensions.set(options, { ...known, imported: [...known.imported, ...learned.keys()] });
     options.allowArbitraryExtensions = true;
     return true;
 }
@@ -4342,7 +4355,7 @@ export function createTsgoProgram(
         hostFiles: new Set(Array.from(names, n => resolveHostFileNameMemoized(n, host))),
         ownTextFiles: new Set(),
         heldByService: lsHost !== host,
-        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.() },
+        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.(), roots: [] },
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
     const references = resolveProjectReferences(projectReferences, options, host);
@@ -4361,7 +4374,10 @@ export function createTsgoProgram(
             tnbNoteExternalFileChange(f);
         }
         const lookups = _lookupsByConfig.get(configFilePath);
-        if (lookups) noteChangedLookups(lookups, _projectCache.get(configFilePath), programCtx.diskStampPass);
+        if (lookups) {
+            const { files, folders } = restampLookups(lookups, programCtx.diskStampPass);
+            signalChangedLookups(lookups, _projectCache.get(configFilePath), files, folders);
+        }
     }
     const extraExtensions = collectExtraFileExtensions(configFilePath, names, options, lsHost);
     programCtx.overlayHostCtx.extraFileExtensions = extraExtensions.files;
@@ -6361,7 +6377,7 @@ export function createTsgoChecker(program: any): any {
      */
     function textsOfOthers(liveNames: TnbProgramNames): string[] | undefined {
         const others: string[] = [];
-        if ((_lookupsByConfig.get(configFilePath!)?.changedAt ?? 0) > own.diskStampMoves) return undefined;
+        if ((_lookupsByConfig.get(configFilePath!)?.lastMoveThatChangedOne ?? 0) > own.diskStampMoves) return undefined;
         for (const f of own.names.names) {
             if (isBundledLibPath(f)) continue;
             const text = own.hostTexts.get(f), held = _syncedOverlayContentByFile.get(f);

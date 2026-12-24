@@ -10,8 +10,10 @@ const TNB_BRIDGE_STATE_KEY = Symbol.for("typescript-native-bridge.bridgeState");
 
 /** A file on disk as Go last read it (_diskStampByFile). */
 export interface DiskStamp {
-    stamp: string;
     mtimeMs: number;
+    size: number | undefined;
+    /** Undefined for a file that is not there: a program looks for the config of every reference. */
+    ino: number | undefined;
     /** When Go last read the file, or the text on disk was found to be the one it has. */
     readMs: number;
     /** diskStampMoves when the file got this stamp, or when Go last read the file again. */

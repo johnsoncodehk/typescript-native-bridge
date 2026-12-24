@@ -28,8 +28,14 @@ type OpenProjectParams struct {
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 	// ProjectReferences has the shape of createPrograms' projectReferences.
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
+	// ExtraFileExtensions are the extensions beyond TypeScript's that the client's root files have. The
+	// field of the same name beside the changes is for the configs of the whole session.
+	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
 	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
 	ImportedExtensions []string `json:"importedExtensions,omitempty"`
+	// RootExtensions are the extensions that the client's compiler has for its own: a root file or a
+	// reference may have one without allowNonTsExtensions.
+	RootExtensions []string `json:"rootExtensions,omitempty"`
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`
 }
@@ -111,27 +117,15 @@ type GetLookupLocationsParams struct {
 	Known    string         `json:"known,omitempty"`
 }
 
-// LookupLocationsResponse is the getLookupLocations payload: the files the
-// program build probed without the program holding them, the directories it
-// listed and those it found missing, each as the name it was looked up under
-// (not folded to its path), with the key they hash to. The lists are absent
-// when the key is the caller's Known one.
+// LookupLocationsResponse is the getLookupLocations payload
+// (project.LookupLocations). Both lists are absent when the key is the caller's
+// Known one.
 type LookupLocationsResponse struct {
-	Key                string   `json:"key"`
-	Files              []string `json:"files,omitempty"`
-	Listed             []string `json:"listed,omitempty"`
-	MissingDirectories []string `json:"missingDirectories,omitempty"`
-}
-
-// LookupFoldersResponse is the getLookupFolders payload
-// (project.LookupFolders). Its params are GetLookupLocationsParams, and the
-// lists are absent when the key is the caller's Known one.
-type LookupFoldersResponse struct {
 	Key string `json:"key"`
 	// Since is in milliseconds of the epoch.
-	Since   int64    `json:"since"`
-	Read    []string `json:"read,omitempty"`
-	Folders []string `json:"folders,omitempty"`
+	Since   int64                   `json:"since"`
+	Read    []string                `json:"read,omitempty"`
+	Folders []*project.LookupFolder `json:"folders,omitempty"`
 }
 
 // GetChangedLookupsParams are parameters for the getChangedLookups method. The
@@ -654,7 +648,6 @@ const (
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
-	MethodGetLookupFolders                                    Method = "getLookupFolders"
 	MethodGetChangedLookups                                   Method = "getChangedLookups"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
@@ -764,7 +757,6 @@ func init() {
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
-		MethodGetLookupFolders:                                    unmarshallerFor[GetLookupLocationsParams],
 		MethodGetChangedLookups:                                   unmarshallerFor[GetChangedLookupsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],

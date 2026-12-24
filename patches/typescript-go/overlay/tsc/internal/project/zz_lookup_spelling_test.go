@@ -36,9 +36,17 @@ func TestLookupLocationsKeepSpelling(t *testing.T) {
 	project := session.Snapshot().ProjectCollection.ConfiguredProject(tspath.PathKey("/home/projects/ts/app/tsconfig.json"))
 	assert.Assert(t, project != nil)
 	locations := project.LookupLocations()
-	assert.Assert(t, slices.Contains(locations.Files, "/home/projects/TS/Lib/o.ts"), "files: %v", locations.Files)
-	assert.Assert(t, slices.Contains(locations.MissingDirectories, "/home/projects/TS/App/node_modules"), "missing directories: %v", locations.MissingDirectories)
-	for _, name := range slices.Concat(locations.Files, locations.MissingDirectories) {
-		assert.Assert(t, !strings.HasPrefix(name, "/home/projects/ts/"), "folded: %s", name)
+	names := func(directory string) (files, missingDirectories []string) {
+		for _, folder := range locations.Folders {
+			assert.Assert(t, !strings.HasPrefix(folder.Directory, "/home/projects/ts/"), "folded: %s", folder.Directory)
+			if folder.Directory == directory {
+				files, missingDirectories = folder.Files, folder.MissingDirectories
+			}
+		}
+		return files, missingDirectories
 	}
+	files, _ := names("/home/projects/TS/Lib")
+	assert.Assert(t, slices.Contains(files, "o.ts"), "files: %v", files)
+	_, missingDirectories := names("/home/projects/TS/App")
+	assert.Assert(t, slices.Contains(missingDirectories, "node_modules"), "missing directories: %v", missingDirectories)
 }

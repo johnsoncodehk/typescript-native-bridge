@@ -32,7 +32,7 @@ const pkg = (name, more) => JSON.stringify({ name, version: '1.0.0', types: 'i.d
 const v = type => `export declare const v: ${type};\n`;
 const installed = (type = 'string', dir = 'node_modules/dep') => ({ [`${dir}/package.json`]: pkg('dep'), [`${dir}/i.d.ts`]: v(type) });
 
-/** `files`: beside src/a.ts; `change`: files to write (null: delete), or a function. */
+/** `files`: beside src/a.ts; `change`: files to write (null: delete), or a function; `late`: only the first config has a program before the change. */
 const cases = {
 	'types of a package.json': {
 		files: { ...installed('number'), 'node_modules/dep/two.d.ts': v('string') },
@@ -69,11 +69,6 @@ const cases = {
 		change: { 'src/near.ts': 'export const v = "";\n' },
 	},
 	'a root file that was missing': { roots: ['src/late.ts'], change: { 'src/late.ts': 'export const late: string = 1;\n' } },
-	'an @types package beside another, types: ["*"]': {
-		options: { types: ['*'] },
-		files: { 'node_modules/@types/one/index.d.ts': 'declare const one: string;\n', 'src/a.ts': 'one; two;\n' },
-		change: { 'node_modules/@types/two/index.d.ts': 'declare const two: string;\n' },
-	},
 	'package installed in the same tick': {
 		files: installed('string', 'node_modules/other'),
 		change: root => {
@@ -85,6 +80,8 @@ const cases = {
 		written: root => fs.utimesSync(path.join(root, 'node_modules'), Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000)),
 	},
 	'package installed, two configs': { configs: ['tsconfig.json', 'tsconfig.b.json'], change: installed() },
+	'types of a package.json, and the first program of another config': { configs: ['tsconfig.json', 'tsconfig.b.json'], late: true, files: { ...installed('number'), 'node_modules/dep/two.d.ts': v('string') }, change: { 'node_modules/dep/package.json': pkg('dep', { types: 'two.d.ts' }) } },
+	'package removed, and the first program of another config': { configs: ['tsconfig.json', 'tsconfig.b.json'], late: true, files: installed(), change: root => fs.rmSync(path.join(root, 'node_modules/dep'), { recursive: true }) },
 	'package installed after a language service': { serviceFirst: true, change: installed() },
 	'nothing changed': {
 		// `main` is a folder: what is there by the name of a file that was looked for is no such file.
@@ -124,7 +121,7 @@ function age(dir) {
 function runCases(typescriptPath, filter) {
 	const ts = createRequire(import.meta.url)(typescriptPath);
 	const results = {};
-	for (const [name, { app = '', files = {}, links = {}, roots = [], options = {}, configs = ['tsconfig.json'], change, written, serviceFirst, keepsProgram, firstAgain }] of Object.entries(cases)) {
+	for (const [name, { app = '', files = {}, links = {}, roots = [], options = {}, configs = ['tsconfig.json'], change, written, late, serviceFirst, keepsProgram, firstAgain }] of Object.entries(cases)) {
 		if (!name.includes(filter)) continue;
 		const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'looked-up-'));
 		try {
@@ -145,7 +142,7 @@ function runCases(typescriptPath, filter) {
 				const { fileNames, options } = parsed[0];
 				ts.createLanguageService({ ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames, getScriptFileNames: () => fileNames, getScriptVersion: () => '1', getScriptSnapshot: f => fs.existsSync(f) ? ts.ScriptSnapshot.fromString(fs.readFileSync(f, 'utf8')) : undefined, getCurrentDirectory: () => dir, getCompilationSettings: () => options, getDefaultLibFileName: ts.getDefaultLibFilePath }).getProgram().getSemanticDiagnostics();
 			}
-			const first = serviceFirst ? [] : parsed.map(create);
+			const first = serviceFirst ? [] : (late ? parsed.slice(0, 1) : parsed).map(create);
 			const result = results[name] = { first: first.map(answer) };
 			const tnb = globalThis[Symbol.for('typescript-native-bridge.bridgeState')];
 			const before = tnb?.projectCache.get(parsed[0].options.configFilePath);

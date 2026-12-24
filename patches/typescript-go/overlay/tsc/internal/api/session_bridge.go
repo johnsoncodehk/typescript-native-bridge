@@ -1552,22 +1552,28 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 // upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
 // ref or already held).
-func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) {
+func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) error {
 	for _, p := range changes.ProjectOptions {
 		if p.CompilerOptions == nil {
 			continue
+		}
+		extras, err := decodeExtraFileExtensions(p.ExtraFileExtensions)
+		if err != nil {
+			return err
 		}
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
-			CompilerOptions:   p.CompilerOptions,
-			ProjectReferences: p.ProjectReferences,
-			HostExtensions:    p.ImportedExtensions,
-			TypingsLocation:   tspath.RootedDirectoryPath(p.TypingsLocation),
+			CompilerOptions:     p.CompilerOptions,
+			ProjectReferences:   p.ProjectReferences,
+			ExtraFileExtensions: extras,
+			HostExtensions:      p.ImportedExtensions,
+			RootExtensions:      p.RootExtensions,
+			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
 		}
 	}
-	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
+	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
 		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))
 		for _, f := range changes.AdditionalFiles {
 			files = append(files, f.ToFileName(s.currentDirectory()))
@@ -1577,6 +1583,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			apiRequest.AdditionalFiles[p.ToFileName(s.currentDirectory())] = files
 		}
 	}
+	return nil
 }
 
 // applyLanguageServerBridgeChanges applies the session-state part of a
@@ -1881,13 +1888,12 @@ func (s *Session) handleGetDuplicatePackageFiles(ctx context.Context, params *Ge
 	return program.DuplicatePackageFiles(), nil
 }
 
-// handleGetLookupLocations returns what the project's program build probed
-// without the program holding it, and the directories it found missing
-// (Project.LookupLocations): a host with no LSP file watching watches them so
-// a created import target or an installed package reaches Go. The host asks
-// after every program update, and an edit usually leaves the locations as
-// they were (a cloned program keeps its build's): the key lets the answer
-// skip resending them.
+// handleGetLookupLocations returns what the project's program build looked up
+// without the program holding it (Project.LookupLocations), so that a created
+// import target or an installed package reaches Go. The host asks after every
+// program update, and an edit usually leaves the locations as they were (a
+// cloned program keeps its build's): the key lets the answer skip resending
+// them.
 func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLookupLocationsParams) (*LookupLocationsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -1899,24 +1905,9 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	}
 	locations := proj.LookupLocations()
 	if locations.Key == params.Known {
-		return &LookupLocationsResponse{Key: locations.Key}, nil
+		return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli()}, nil
 	}
-	return &LookupLocationsResponse{Key: locations.Key, Files: locations.Files, Listed: locations.Listed, MissingDirectories: locations.MissingDirectories}, nil
-}
-
-// handleGetLookupFolders returns where a host that is told of no change has to
-// look at the disk before the next program (Project.LookupFolders).
-func (s *Session) handleGetLookupFolders(ctx context.Context, params *GetLookupLocationsParams) (*LookupFoldersResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-	proj, err := sd.getProject(params.Project)
-	if err != nil {
-		return nil, err
-	}
-	folders := proj.LookupFolders(params.Known)
-	return &LookupFoldersResponse{Key: folders.Key, Since: folders.Since.UnixMilli(), Read: folders.Read, Folders: folders.Folders}, nil
+	return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli(), Read: locations.Read, Folders: locations.Folders}, nil
 }
 
 // handleGetChangedLookups returns the lookups in the folders that would end
@@ -2877,8 +2868,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetDuplicatePackageFiles(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
 		return s.handleGetLookupLocations(ctx, parsed.(*GetLookupLocationsParams))
-	case string(MethodGetLookupFolders):
-		return s.handleGetLookupFolders(ctx, parsed.(*GetLookupLocationsParams))
 	case string(MethodGetChangedLookups):
 		return s.handleGetChangedLookups(ctx, parsed.(*GetChangedLookupsParams))
 	case string(MethodGetFileIncludeReasons):

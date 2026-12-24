@@ -4,8 +4,8 @@ package project
 // carries only edits to upstream code.
 
 import (
-	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
@@ -56,7 +56,7 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]tim
 }
 
 // lookupRecord is what the lookups of a program build leave for LookupLocations
-// and LookupFolders besides upstream's seenFiles and missingDirectories.
+// and ChangedLookups besides upstream's seenFiles and missingDirectories.
 type lookupRecord struct {
 	// since is when the first lookup may have begun.
 	since time.Time
@@ -68,12 +68,9 @@ type lookupRecord struct {
 	readFiles collections.SyncSet[tspath.PathKey]
 	// realpaths are the answers for seen files that may be reached by a link.
 	realpaths collections.SyncMap[tspath.PathKey, tspath.RootedPath]
-	// listed are the names that a lookup found in a directory (a type root of
-	// `"types": ["*"]`). The directory is among the seen files, so that a change
-	// of it dirties the project.
-	listed collections.SyncMap[tspath.PathKey, []string]
 	// missingSpellings keeps the name a missing directory was probed under.
 	missingSpellings collections.SyncMap[tspath.PathKey, tspath.RootedDirectoryPath]
+	locations        atomic.Pointer[lookupLocationsEntry]
 }
 
 func (fs *sourceFS) noteRead(path tspath.PathKey, file FileHandle) FileHandle {
@@ -85,21 +82,6 @@ func (fs *sourceFS) noteRead(path tspath.PathKey, file FileHandle) FileHandle {
 		}
 	}
 	return file
-}
-
-func (fs *sourceFS) noteListing(directory tspath.RootedDirectoryPath, entries vfs.Entries) vfs.Entries {
-	if fs.tracking {
-		path := fs.caseSensitivity.PathKey(directory.AsPath())
-		fs.lookups.listed.LoadOrStore(path, listedNames(entries))
-		fs.track(tspath.RootedFilePath(directory), path)
-	}
-	return entries
-}
-
-func listedNames(entries vfs.Entries) []string {
-	names := slices.Concat(entries.Files, entries.Directories)
-	slices.Sort(names)
-	return names
 }
 
 // missingSpelling is the name a missing directory was first probed under.
