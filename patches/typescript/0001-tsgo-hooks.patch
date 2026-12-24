@@ -409,7 +409,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..5efa5811a5 100644
+index b44a155f01..efb9661074 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -428,7 +428,26 @@ index b44a155f01..5efa5811a5 100644
      toFileNameLowerCase,
      tokenToString,
      toPath as ts_toPath,
-@@ -1528,6 +1530,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
+@@ -1229,7 +1231,8 @@ export function isProgramUptoDate(
+     program: Program | undefined,
+     rootFileNames: string[],
+     newOptions: CompilerOptions,
+-    getSourceVersion: (path: Path, fileName: string) => string | undefined,
++    /** TNB: absent when the caller has compared the versions itself. */
++    getSourceVersion: ((path: Path, fileName: string) => string | undefined) | undefined,
+     fileExists: (fileName: string) => boolean,
+     hasInvalidatedResolutions: HasInvalidatedResolutions,
+     hasInvalidatedLibResolutions: HasInvalidatedLibResolutions,
+@@ -1274,7 +1277,7 @@ export function isProgramUptoDate(
+     }
+ 
+     function sourceFileVersionUptoDate(sourceFile: SourceFile) {
+-        return sourceFile.version === getSourceVersion(sourceFile.resolvedPath, sourceFile.fileName);
++        return !getSourceVersion || sourceFile.version === getSourceVersion(sourceFile.resolvedPath, sourceFile.fileName);
+     }
+ 
+     function projectReferenceUptoDate(oldRef: ProjectReference, newRef: ProjectReference, index: number) {
+@@ -1528,6 +1531,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
          }
      }
  
@@ -1608,7 +1627,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..71debe0d8d 100644
+index 9885093ed6..a88b80768d 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -1682,10 +1701,10 @@ index 9885093ed6..71debe0d8d 100644
 +        // createLanguageService, plus a content (host script version) check for
 +        // createLanguageService. Returns false when a rebuild is required.
 +        const thinProgramUpToDate = !tsgoProgram || tsgoProgram.__tnbIsProgramUptoDate?.(rootFileNames, newSettings) === true;
-+        // It asks the service's own `program`: a closure here that names the
-+        // program to be replaced would keep it for the life of the new one, whose
-+        // `compilerHost` shares this scope, and so on back to the first.
-+        const getSourceVersion = (_path: any, fileName: string) => (program as any)?.__tnbGetSourceVersion?.(fileName) ?? host.getScriptVersion(fileName);
++        // That was the comparison of the versions: a file's own `version` is the
++        // hash of its content, which nobody here needs, and to know it takes the
++        // file graph of the whole program.
++        const getSourceVersion = tsgoProgram ? undefined : (_path: Path, fileName: string) => host.getScriptVersion(fileName);
 +        if (thinProgramUpToDate && isProgramUptoDate(program, rootFileNames, newSettings, getSourceVersion, fileName => compilerHost!.fileExists(fileName), hasInvalidatedResolutions, hasInvalidatedLibResolutions, hasChangedAutomaticTypeDirectiveNames, getParsedCommandLine, projectReferences)) {
 +            tsgoProgram?.__tnbSyncOverlay?.();
              compilerHost = undefined;
