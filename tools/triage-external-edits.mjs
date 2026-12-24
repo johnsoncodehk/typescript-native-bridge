@@ -81,6 +81,7 @@
  */
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -91,7 +92,8 @@ const tnbPackageRoot = path.dirname(fs.realpathSync(path.join(repoRoot, 'lib')))
 const cacheRoot = '/tmp/tnb-fw-fixtures';
 const stockDir = path.join(cacheRoot, 'stock-ts');
 const estreeDir = path.join(cacheRoot, 'estree');
-const scratchRoot = '/tmp/tnb-49-repro';
+const scratchRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'external-edits-')));
+process.on('exit', () => fs.rmSync(scratchRoot, { recursive: true, force: true }));
 const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
 function ensureStock() {
@@ -174,7 +176,6 @@ function runEstree() {
 	// Driver must live inside the fixture: ESM resolves the bare
 	// @typescript-eslint import relative to the driver file, not cwd.
 	const driver = path.join(estreeDir, '.tnb-49-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, ESTREE_DRIVER);
 	const tsLink = path.join(estreeDir, 'node_modules', 'typescript');
 	const linkTo = (target) => { fs.rmSync(tsLink, { force: true, recursive: true }); fs.symlinkSync(target, tsLink); };
@@ -268,7 +269,6 @@ const TSSERVER_RESYNC_MODES = ['reopen', 'changedFiles', 'reload'];
 
 function runTsserver() {
 	const driver = path.join(scratchRoot, 'tsserver-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, TSSERVER_DRIVER);
 	const parse = (out) => ({
 		before: +out.match(/before external rewrite: diags\(b\.ts\) = (\d+)/)?.[1],
@@ -408,7 +408,6 @@ const TSSLOOKUP_MODES = ['outside', 'pkg', 'types', 'edit', 'pkgedit2', 'found',
 
 function runTsslookupCase() {
 	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
 	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', types: '[[2304],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]' };
 	for (const mode of TSSLOOKUP_MODES) {
@@ -574,7 +573,6 @@ console.log('sameObject:', sf1 === sf2);
 
 function runStablecacheCase() {
 	const driver = path.join(scratchRoot, 'stablecache-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, STABLE_DRIVER);
 	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
 	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
@@ -603,7 +601,8 @@ function runStablecacheCase() {
 // can't be ordered against Go's read), an aged file rewritten to the SAME
 // size (only mtime moves), a back-to-back rewrite, then an imported file
 // deleted (stock: TS2307 from its importer — Go must forget its frozen read)
-// and recreated (seen again). `service` mode does all of it beside a language
+// and recreated (seen again), then rewritten twice with the same size and the
+// same time, as on a file system that keeps whole seconds. `service` mode does all of it beside a language
 // service; every stage then carries the service's own answer, which stays.
 
 const CREATEPROGRAM_DRIVER = `
@@ -663,6 +662,12 @@ fs.unlinkSync(a);
 console.log('stage deleted:', JSON.stringify(build()));
 fs.writeFileSync(a, "export const a = 'y';\\n");
 console.log('stage recreated:', JSON.stringify(build()));
+const wholeSecond = Math.ceil(Date.now() / 1000) + 30; // however long the steps take
+for (const value of ['x', 'y', 'x']) {
+	fs.writeFileSync(a, "export const a = '" + value + "';\\n");
+	fs.utimesSync(a, wholeSecond, wholeSecond);
+	console.log('stage same-time-' + value + ':', JSON.stringify(build()));
+}
 const older = program(project('older', 'export {};\\nconst { info } = { info: 1 };\\n', { noUnusedLocals: true }));
 build();
 console.log('stage older-program:', JSON.stringify(older.getSemanticDiagnostics().flatMap(d => [d.code, d.start, d.length])));
@@ -670,10 +675,9 @@ console.log('stage older-program:', JSON.stringify(older.getSemanticDiagnostics(
 
 function runCreateprogramCase() {
 	const driver = path.join(scratchRoot, 'createprogram-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, CREATEPROGRAM_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
-	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]', deleted: '[2307]', recreated: '[2322]', 'older-program': '[6133,17,8]' };
+	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]', deleted: '[2307]', recreated: '[2322]', 'same-time-x': '[]', 'same-time-y': '[2322]', 'older-program': '[6133,17,8]' };
 	for (const mode of ['alone', 'service']) {
 		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), mode], scratchRoot);
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), mode], scratchRoot);
@@ -685,7 +689,7 @@ function runCreateprogramCase() {
 			return fail('createprogram', `${mode}: stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites, a deletion and a recreate reach tsgo across plain createProgram calls, also beside a language service, stock-identical)');
+	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites, a deletion, a recreate and rewrites within the same second reach tsgo across plain createProgram calls, also beside a language service, stock-identical)');
 	return true;
 }
 
@@ -734,7 +738,6 @@ console.log('stage a-disk:', JSON.stringify(build('a')));
 
 function runLatefileCase() {
 	const driver = path.join(scratchRoot, 'latefile-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, LATEFILE_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
 	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
@@ -869,7 +872,6 @@ if (process.argv[3] !== 'clone') {
 
 function runWatchreuseCase() {
 	const driver = path.join(scratchRoot, 'watchreuse-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, WATCHREUSE_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
 	const expectedByMode = {
@@ -953,7 +955,6 @@ const HOSTTEXT_PINNED = {
 
 function runHosttextCase() {
 	const driver = path.join(scratchRoot, 'hosttext-driver.mjs');
-	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, HOSTTEXT_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
 	const expectedStock = { disk: '[]', 'host-1': '["b.ts:2322"]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' };
