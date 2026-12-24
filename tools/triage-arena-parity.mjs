@@ -556,16 +556,14 @@ function arenaCall(method, params) {
 		d.parameters = params;
 		d.documentation = readParts(off + 32) ?? [];
 		const tc = view.getUint32(off + 44, true);
-		if (tc) {
-			let t = view.getUint32(off + 40, true);
-			d.tags = new Array(tc);
-			for (let i = 0; i < tc; i++) {
-				const tag = { name: strz(view.getUint32(t, true)) };
-				const text = readParts(t + 4);
-				if (text) tag.text = text;
-				d.tags[i] = tag;
-				t += 12;
-			}
+		let t = view.getUint32(off + 40, true);
+		d.tags = new Array(tc);
+		for (let i = 0; i < tc; i++) {
+			const tag = { name: strz(view.getUint32(t, true)) };
+			const text = readParts(t + 4);
+			if (text) tag.text = text;
+			d.tags[i] = tag;
+			t += 12;
 		}
 		return d;
 	};

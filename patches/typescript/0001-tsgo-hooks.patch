@@ -409,7 +409,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..5efa5811a5 100644
+index b44a155f01..efb9661074 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -428,7 +428,26 @@ index b44a155f01..5efa5811a5 100644
      toFileNameLowerCase,
      tokenToString,
      toPath as ts_toPath,
-@@ -1528,6 +1530,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
+@@ -1229,7 +1231,8 @@ export function isProgramUptoDate(
+     program: Program | undefined,
+     rootFileNames: string[],
+     newOptions: CompilerOptions,
+-    getSourceVersion: (path: Path, fileName: string) => string | undefined,
++    /** TNB: absent when the caller has compared the versions itself. */
++    getSourceVersion: ((path: Path, fileName: string) => string | undefined) | undefined,
+     fileExists: (fileName: string) => boolean,
+     hasInvalidatedResolutions: HasInvalidatedResolutions,
+     hasInvalidatedLibResolutions: HasInvalidatedLibResolutions,
+@@ -1274,7 +1277,7 @@ export function isProgramUptoDate(
+     }
+ 
+     function sourceFileVersionUptoDate(sourceFile: SourceFile) {
+-        return sourceFile.version === getSourceVersion(sourceFile.resolvedPath, sourceFile.fileName);
++        return !getSourceVersion || sourceFile.version === getSourceVersion(sourceFile.resolvedPath, sourceFile.fileName);
+     }
+ 
+     function projectReferenceUptoDate(oldRef: ProjectReference, newRef: ProjectReference, index: number) {
+@@ -1528,6 +1531,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
          }
      }
  
@@ -1132,7 +1151,7 @@ index 56331182c0..2a978c35cb 100644
              this.projectService.logErrorForScriptInfoNotFound(normalizedFile);
              return Errors.ThrowNoProject();
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
-index 6034c9dfc3..4b084334c1 100644
+index 6034c9dfc3..50b88d72a7 100644
 --- a/src/services/codefixes/importFixes.ts
 +++ b/src/services/codefixes/importFixes.ts
 @@ -35,6 +35,7 @@ import {
@@ -1167,15 +1186,7 @@ index 6034c9dfc3..4b084334c1 100644
      isExternalModuleReference,
      isFullSourceFile,
      isIdentifier,
-@@ -111,6 +115,7 @@ import {
-     last,
-     makeImport,
-     makeStringLiteral,
-+    map,
-     mapDefined,
-     memoizeOne,
-     ModuleKind,
-@@ -154,6 +159,7 @@ import {
+@@ -154,6 +158,7 @@ import {
      toSorted,
      tryCast,
      tryGetModuleSpecifierFromDeclaration,
@@ -1183,7 +1194,7 @@ index 6034c9dfc3..4b084334c1 100644
      TypeChecker,
      TypeOnlyAliasDeclaration,
      UserPreferences,
-@@ -962,6 +968,20 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
+@@ -962,6 +967,20 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
      const mergedModuleSymbol = program.getTypeChecker().getMergedSymbol(moduleSymbol);
      const moduleSourceFile = isFileExcluded && mergedModuleSymbol.declarations && getDeclarationOfKind(mergedModuleSymbol, SyntaxKind.SourceFile);
      const moduleSymbolExcluded = moduleSourceFile && isFileExcluded(moduleSourceFile as SourceFile);
@@ -1204,7 +1215,7 @@ index 6034c9dfc3..4b084334c1 100644
      return getExportInfoMap(importingFile, host, program, preferences, cancellationToken)
          .search(importingFile.path, preferCapitalized, name => name === symbolName, info => {
              const checker = getChecker(info[0].isFromPackageJson);
-@@ -1257,13 +1277,14 @@ function getNewImportFixes(
+@@ -1257,13 +1276,14 @@ function getNewImportFixes(
  ): { computedWithoutCacheCount: number; fixes: readonly (FixAddNewImport | FixAddJsdocTypeImport)[]; } {
      const isJs = hasJSFileExtension(sourceFile.fileName);
      const compilerOptions = program.getCompilerOptions();
@@ -1222,7 +1233,7 @@ index 6034c9dfc3..4b084334c1 100644
  
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
-@@ -1371,7 +1392,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
+@@ -1371,7 +1391,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
          return fix && [{ fix, symbolName, errorIdentifierText: symbolToken.text }];
      }
      else {
@@ -1231,7 +1242,7 @@ index 6034c9dfc3..4b084334c1 100644
      }
  
      const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
-@@ -1387,11 +1408,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
+@@ -1387,11 +1407,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
  }
  
  function getFixInfosWithoutDiagnostic(context: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] | undefined {
@@ -1616,7 +1627,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..71debe0d8d 100644
+index 9885093ed6..a88b80768d 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -1690,10 +1701,10 @@ index 9885093ed6..71debe0d8d 100644
 +        // createLanguageService, plus a content (host script version) check for
 +        // createLanguageService. Returns false when a rebuild is required.
 +        const thinProgramUpToDate = !tsgoProgram || tsgoProgram.__tnbIsProgramUptoDate?.(rootFileNames, newSettings) === true;
-+        // It asks the service's own `program`: a closure here that names the
-+        // program to be replaced would keep it for the life of the new one, whose
-+        // `compilerHost` shares this scope, and so on back to the first.
-+        const getSourceVersion = (_path: any, fileName: string) => (program as any)?.__tnbGetSourceVersion?.(fileName) ?? host.getScriptVersion(fileName);
++        // That was the comparison of the versions: a file's own `version` is the
++        // hash of its content, which nobody here needs, and to know it takes the
++        // file graph of the whole program.
++        const getSourceVersion = tsgoProgram ? undefined : (_path: Path, fileName: string) => host.getScriptVersion(fileName);
 +        if (thinProgramUpToDate && isProgramUptoDate(program, rootFileNames, newSettings, getSourceVersion, fileName => compilerHost!.fileExists(fileName), hasInvalidatedResolutions, hasInvalidatedLibResolutions, hasChangedAutomaticTypeDirectiveNames, getParsedCommandLine, projectReferences)) {
 +            tsgoProgram?.__tnbSyncOverlay?.();
              compilerHost = undefined;
