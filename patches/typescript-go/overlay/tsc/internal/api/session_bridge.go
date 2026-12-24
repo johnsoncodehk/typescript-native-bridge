@@ -2817,17 +2817,7 @@ func (s *Session) handleGetIndexInfosAtLocation(ctx context.Context, params *Che
 
 	results := make([]*IndexInfoResponse, len(infos))
 	for i, info := range infos {
-		results[i] = &IndexInfoResponse{
-			KeyType:    *setup.newTypeResponse(info.KeyType()),
-			ValueType:  *setup.newTypeResponse(info.ValueType()),
-			IsReadonly: info.IsReadonly(),
-		}
-		if info.Declaration() != nil {
-			results[i].Declaration = nodeHandleFrom(info.Declaration())
-			if sym := setup.checker.GetSymbolOfDeclaration(info.Declaration()); sym != nil {
-				results[i].Symbol = setup.newSymbolResponse(sym)
-			}
-		}
+		results[i] = setup.newIndexInfoResponse(info)
 	}
 
 	return results, nil
