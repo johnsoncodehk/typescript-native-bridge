@@ -306,7 +306,7 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["resolveExternalModuleName", ["node", "symbol"]],
     ["getRestTypeOfSignature", ["signature", "type"]],
     ["getTypeArgumentsForResolvedSignature", ["signature", "types"]],
-    ["getTargetOfSignature", ["signature", "symbol"]],
+    ["getTargetOfSignature", ["signature", "signature"]],
     ["getThisParameterOfSignature", ["signature", "symbol"]],
     ["getTypeParametersOfSignature", ["signature", "types"]],
     ["hasEffectiveRestParameter", ["signature", "bool"]],
