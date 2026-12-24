@@ -1239,7 +1239,8 @@ const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: num
  * equal to CURRENT disk becomes updateSnapshot fileChanges.changed (Go's
  * SnapshotFS froze the FIRST disk read, so "same as disk" is not "same as Go
  * saw" — the changed entry drops the frozen entry and Go re-reads), and a
- * file gone from disk becomes fileChanges.deleted.
+ * file gone from disk becomes fileChanges.deleted. A file that Go finds on
+ * disk as it read it is no change (diskFileChanges).
  * Process-global: it mirrors the shared tsgo session's disk view.
  */
 const _pendingExternalChangePaths: Set<string> = tnbBridgeProcessState().pendingExternalChangePaths ??= new Set();
@@ -1300,12 +1301,17 @@ function drainExternalFileChanges(): { drained: Set<string> | undefined; fileCha
  * the deletion stays invisible (stock re-reads and reports TS2307). Files with
  * a synced overlay are excluded: the overlay supersedes disk in Go's reads,
  * and whether the host still serves the file is planOverlayPush's call.
+ * A signal says that a file may differ from what Go read, and Go compares: a
+ * host's first read of a file is one too (it cannot tell whether the file
+ * changed since Go's read), and tsserver reads every file of a project for the
+ * first time after Go built it.
  */
 function diskFileChanges(files: Iterable<string>): DiskFileChanges | undefined {
+    const signalled = [...files].filter(f => !_syncedOverlayContentByFile.has(f));
+    if (!signalled.length) return undefined;
     let changed: string[] | undefined;
     let deleted: string[] | undefined;
-    for (const f of files) {
-        if (_syncedOverlayContentByFile.has(f)) continue;
+    for (const f of _api.getFilesChangedOnDisk(signalled)) {
         if (nodeFs().existsSync(f)) (changed ??= []).push(f);
         else (deleted ??= []).push(f);
     }
