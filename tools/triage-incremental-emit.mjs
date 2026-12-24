@@ -156,16 +156,18 @@ const stock = answers('stock', path.dirname(process.env.STOCK_TSSERVER_PATH));
 const fork = answers('fork', path.resolve(import.meta.dirname, '../lib'));
 fs.rmSync(root, { recursive: true, force: true });
 
-// Stock forgets the error (`incremental`) or repeats it for good (`composite`).
-const retried = {
+const expected = {
+	// Stock forgets the error (`incremental`) or repeats it for good (`composite`).
 	'incremental: -b again, not writable': '1, error TS5033, error TS5033, incremental out of date',
 	'incremental: -b, writable': '0, incremental out of date -> a.js,b.js',
 	'composite: -b, writable': '0, composite out of date -> a.d.ts,a.js,b.d.ts,b.js',
 	'composite: -b again, writable': '0, composite up to date',
+	// The project that is built again without a change writes the same build info; stock gives it a new time only.
+	'solution: another type upstream': '0, up out of date, down out of date -> other.d.ts,other.js,tsconfig.tsbuildinfo,tsconfig.tsbuildinfo',
 };
 let failed = 0;
 for (const [name, answer] of stock) {
-	const want = retried[name] ?? answer;
+	const want = expected[name] ?? answer;
 	if (fork.get(name) === want) continue;
 	failed++;
 	console.error(`FAIL ${name}\n  want ${want}\n  got  ${fork.get(name)}`);
