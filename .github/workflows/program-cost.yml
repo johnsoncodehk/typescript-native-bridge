@@ -2,12 +2,12 @@
 name: program-cost
 on: { push: { branches: [ci/program-cost] } }
 permissions: { contents: read, actions: read }
-env: { BASE: '51651635082', NEW: '51655517450' } # master bf30854, and #231 (991f62c) on top of it
+env: { BASE: '51662318156', NEW: '51666363697' } # master 83fb771, and #231 (a0fac4c) on top of it
 jobs:
   measure:
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    strategy: { fail-fast: false, matrix: { part: [prof, lintA, lintB] } }
+    strategy: { fail-fast: false, matrix: { part: [core, ep, prof, build, again] } }
     env: { GH_TOKEN: '${{ github.token }}', LINT: /tmp/lint }
     steps:
       - uses: actions/checkout@v7
