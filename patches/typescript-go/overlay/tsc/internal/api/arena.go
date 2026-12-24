@@ -28,11 +28,8 @@ import (
 )
 
 const (
-	// arenaSize is negotiated with the JS side (it allocates the buffer).
-	// 4 MiB is ~80x the largest hot-class response we expect (a full property
-	// table of a big component type). An oversize response escapes out-of-band
-	// as the call's napi return value (the JSON doc) instead of ever
-	// overflowing.
+	// The JS side allocates the buffer, and a larger one for an answer that does
+	// not fit (arenaKindTooSmall).
 	arenaRespOffset    = 1 << 20 // responses begin 1 MiB in
 	arenaRespHeaderLen = 16      // kind u8 + pad + payloadLen u32 + newStrOff u32 + newStrLen u32
 )
@@ -41,6 +38,8 @@ const (
 	arenaKindNull   = 0
 	arenaKindRecord = 1
 	arenaKindError  = 4
+	// The answer waits for a buffer of at least the u32 bytes at +16 (SetArena).
+	arenaKindTooSmall = 5
 )
 
 // strref id for "absent" (a nil slice/map field or missing string).
@@ -53,21 +52,29 @@ type arena struct {
 	newStrs []string // strings interned by the current call, announced to JS
 	// write cursors for the current call: records and packed arrays grow up
 	// from arenaRespOffset, strings grow down from the arena end. A write that
-	// would cross the other region fails the encode (JSON escape) instead of
-	// corrupting memory.
+	// would cross the other region fails the encode instead of corrupting
+	// memory; the cursors go on, so that they say how much room it takes.
 	recOff  int // record region cursor (after header)
 	packOff int // packed-array region cursor (starts after all fixed records)
 	strOff  int // string-pack cursor (grows downward from arena end)
 	failed  bool
+	waiting any // the answer of the last call when it did not fit
 }
 
-// SetArena installs the session's arena from a V8-allocated buffer pointer.
+// SetArena installs the session's arena from a V8-allocated buffer pointer. An
+// answer that waits for a larger one is written into it.
 func (s *Session) SetArena(ptr unsafe.Pointer, length int) {
 	if length < arenaRespOffset+arenaRespHeaderLen+4096 {
 		panic("arena too small")
 	}
+	buf := unsafe.Slice((*byte)(ptr), length)
+	if a := s.arena; a != nil && a.waiting != nil {
+		a.buf = buf
+		a.answer(a.waiting)
+		return
+	}
 	s.arena = &arena{
-		buf:    unsafe.Slice((*byte)(ptr), length),
+		buf:    buf,
 		strTab: make(map[string]uint32, 4096),
 	}
 	s.arena.strs = append(s.arena.strs, "") // id 0 = absent
@@ -79,6 +86,26 @@ func (a *arena) begin() {
 	a.strOff = len(a.buf)
 	a.newStrs = a.newStrs[:0]
 	a.failed = false
+	a.waiting = nil
+}
+
+// answer writes the result of a call. One that does not fit waits for a larger
+// buffer, and the client is told how large (arenaKindTooSmall).
+func (a *arena) answer(res any) {
+	a.begin()
+	a.encodeResult(res)
+	if !a.failed {
+		return
+	}
+	size := max(a.recOff, a.packOff) + 4 + len(a.buf) - a.strOff
+	for _, s := range a.newStrs {
+		size += 4 + len(s)
+	}
+	a.rewindStrings()
+	a.begin()
+	a.waiting = res
+	a.u32(a.rec(4), uint32(size))
+	a.finish(arenaKindTooSmall)
 }
 
 // rec/pack reserve n bytes in their region. Writers no-op once failed, so an
@@ -932,7 +959,7 @@ func (a *arena) encodeExpandedParameters(v [][]*SymbolResponse) {
 const (
 	completionInfoRecordSize  = 32
 	completionEntryRecordSize = 96
-	autoImportFixRecordSize   = 36
+	autoImportFixRecordSize   = 32
 )
 
 // encodeCompletionEntry writes a CompletionEntryResponse record (96 bytes fixed).
@@ -1019,21 +1046,20 @@ func (a *arena) encodeCompletionEntry(off int, r *CompletionEntryResponse) {
 		fixOff := a.pack(autoImportFixRecordSize)
 		a.u32(off+88, uint32(fixOff))
 		a.u32(fixOff+0, uint32(autoImportFix.Kind))
-		a.u32(fixOff+4, a.str(autoImportFix.Name))
-		a.u32(fixOff+8, uint32(autoImportFix.ImportKind))
-		a.u32(fixOff+12, uint32(autoImportFix.AddAsTypeOnly))
-		a.u32(fixOff+16, uint32(autoImportFix.ImportIndex))
-		a.u32(fixOff+20, a.str(autoImportFix.NamespacePrefix))
+		a.u32(fixOff+4, uint32(autoImportFix.ImportKind))
+		a.u32(fixOff+8, uint32(autoImportFix.AddAsTypeOnly))
+		a.u32(fixOff+12, uint32(autoImportFix.ImportIndex))
+		a.u32(fixOff+16, a.str(autoImportFix.NamespacePrefix))
 		var fixFlags uint32
 		if autoImportFix.UseRequire {
 			fixFlags |= 1
 		}
 		if autoImportFix.UsagePosition != nil {
 			fixFlags |= 2
-			a.u32(fixOff+24, autoImportFix.UsagePosition.Line)
-			a.u32(fixOff+28, autoImportFix.UsagePosition.Character)
+			a.u32(fixOff+20, autoImportFix.UsagePosition.Line)
+			a.u32(fixOff+24, autoImportFix.UsagePosition.Character)
 		}
-		a.u32(fixOff+32, fixFlags)
+		a.u32(fixOff+28, fixFlags)
 	}
 	// offset map (u32 unless noted):
 	//   0 name / 4 elementKind / 8 kindModifiers / 12 sortText / 16 insertText
@@ -1043,9 +1069,10 @@ func (a *arena) encodeCompletionEntry(off int, r *CompletionEntryResponse) {
 	//   65 flags2 u8 (isSnippet) / 66-67 pad / 68 dataModuleSpecifier / 72 dataExportName / 76 dataFileName
 	//   80 sourceDisplay (ptr,count of {text,kind} records)
 	//   88 autoImportFix pointer / 92 dataAmbientModuleName. The packed fix record is:
-	//   0 kind / 4 name / 8 importKind / 12 addAsTypeOnly / 16 importIndex
-	//   20 namespacePrefix / 24 usageLine / 28 usageChar / 32 flags
-	//   (useRequire, hasUsagePosition).
+	//   0 kind / 4 importKind / 8 addAsTypeOnly / 12 importIndex
+	//   16 namespacePrefix / 20 usageLine / 24 usageChar / 28 flags
+	//   (useRequire, hasUsagePosition). Its name and its module specifier are
+	//   those of the entry and of the entry's data.
 }
 
 // encodeCompletionsResponse writes a CompletionInfoResponse record (32 bytes).
