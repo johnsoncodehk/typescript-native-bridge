@@ -117,16 +117,14 @@ let _tnbVersionForFile: ((hostFileName: string) => string) | undefined;
  * module-level slot above. */
 function ensureTnbVersion(sf: any, hostFileName: string): void {
     if (!sf) return;
-    try {
-        const own = Object.getOwnPropertyDescriptor(sf, "version");
-        if (own && !own.configurable) return;
-        if (own && own.value !== undefined && own.value !== "1") return;
-        Object.defineProperty(sf, "version", {
-            configurable: true,
-            enumerable: false,
-            get: () => _tnbVersionForFile?.(hostFileName) ?? "1",
-        });
-    } catch { /* best-effort */ }
+    const own = Object.getOwnPropertyDescriptor(sf, "version");
+    if (own && !own.configurable) return;
+    if (own && own.value !== undefined && own.value !== "1") return;
+    Object.defineProperty(sf, "version", {
+        configurable: true,
+        enumerable: false,
+        get: () => _tnbVersionForFile?.(hostFileName) ?? "1",
+    });
 }
 
 /** Vendored @typescript/native-preview at vendor/native-preview/. */
@@ -546,7 +544,7 @@ export function isBuiltOnce(options: ts.CompilerOptions): boolean {
 }
 
 /** Fetch (or return the cached) builder file graph for a config's current tsgo project. */
-function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): TnbBuilderMetaState | undefined {
+function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): TnbBuilderMetaState {
     // The answer is a pure function of the Go program: reuse it until the
     // content epoch advances (Go-reported changes), not until the vendored
     // Project wrapper flips. Falls back to proj-keying when the epoch is
@@ -558,13 +556,7 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
     if (cached && (cached.proj.deref() === proj || (epoch !== undefined && cached.epoch === epoch))) return cached;
     const byPath = new Map<string, TnbBuilderMeta>();
     const byHostFile = new Map<string, TnbBuilderMeta>();
-    let entries: readonly any[];
-    try {
-        entries = proj.program.getBuilderFileGraph() ?? [];
-    } catch {
-        return undefined;
-    }
-    for (const e of entries) {
+    for (const e of proj.program.getBuilderFileGraph() ?? []) {
         const hostFileName = wireFileNameToHost(e.fileName);
         const meta: TnbBuilderMeta = {
             version: e.version,
@@ -1711,11 +1703,7 @@ let _tsgoVersion: string | undefined;
  * @internal
  */
 export function tnbGetTsgoBuildInfoVersion(): string | undefined {
-    try {
-        ensureBridgeSession();
-    } catch {
-        return undefined;
-    }
+    ensureBridgeSession();
     return _tsgoVersion;
 }
 // Refs set by ensureProject so NodeHandle prototype hooks can route to the
@@ -2081,7 +2069,7 @@ function attachHostSourceFileMetadata(sf: any, hostFileName: string): any {
     sf.resolvedPath = canon as Path;
     ensureHostSourceFileModuleRefs(sf);
     if (!("version" in sf)) {
-        try { Object.defineProperty(sf, "version", { value: "1", writable: true, configurable: true, enumerable: false }); } catch {}
+        Object.defineProperty(sf, "version", { value: "1", writable: true, configurable: true, enumerable: false });
     }
     return sf;
 }
@@ -2102,7 +2090,7 @@ function ensureHostSourceFileBound(sf: any, options: any): void {
         if (sf.__tnbSoftBound) return;
         sf.__tnbSoftBound = true;
         if (sf.symbol === undefined) {
-            try { bindSourceFile(sf, options); } catch { /* best-effort */ }
+            bindSourceFile(sf, options);
         }
         ensureHostSourceFileModuleRefs(sf);
         return;
@@ -2112,7 +2100,7 @@ function ensureHostSourceFileBound(sf: any, options: any): void {
         ensureHostSourceFileModuleRefs(sf);
         return;
     }
-    try { bindSourceFile(sf, options); } catch { /* best-effort */ }
+    bindSourceFile(sf, options);
     sf.__tnbHostBound = true;
     ensureHostSourceFileModuleRefs(sf);
 }
@@ -2726,11 +2714,7 @@ function attachTypeReferenceSymbols(checker: any, type: any, typeNode: any): voi
     }
     const argNodes = typeNode.typeArguments;
     if (!argNodes?.length) return;
-    let typeArgs: readonly any[] | undefined;
-    try {
-        typeArgs = type.aliasSymbol ? type.aliasTypeArguments : checker.getTypeArguments(type);
-    }
-    catch { return; }
+    const typeArgs: readonly any[] | undefined = type.aliasSymbol ? type.aliasTypeArguments : checker.getTypeArguments(type);
     if (!typeArgs || typeArgs.length !== argNodes.length) return;
     for (let i = 0; i < argNodes.length; i++) {
         attachTypeReferenceSymbols(checker, typeArgs[i], argNodes[i]);
@@ -3386,7 +3370,7 @@ function mapTsgoDiagnostics(program: any, raw: readonly any[] | undefined, getSo
     if (!raw?.length) return [];
     return raw.map(d => {
         const converted = convertTsgoDiagnostic(d, getSourceFile);
-        try { rollUpUnusedBindingPatternDiagnostic(converted, program); } catch { /* best-effort span parity */ }
+        rollUpUnusedBindingPatternDiagnostic(converted, program);
         return converted;
     });
 }
@@ -5283,20 +5267,18 @@ export function createTsgoProgram(
         const result = backed ?? anySf;
         ensureTnbVersion(result, hostFileName);
         if (result && result !== anySf) {
-            try {
-                // Canonical path identity: BuilderState keys fileInfos and the
-                // referencedMap by resolvedPath — it must match the light-stub
-                // and builder-meta canonicalization or dependency edges dangle.
-                if (result.resolvedPath === undefined) {
-                    Object.defineProperty(result, "resolvedPath", { value: canon, writable: true, configurable: true });
-                }
-                if (result.path === undefined) {
-                    Object.defineProperty(result, "path", { value: canon, writable: true, configurable: true });
-                }
-                if (result.originalFileName === undefined) {
-                    Object.defineProperty(result, "originalFileName", { value: hostFileName, writable: true, configurable: true });
-                }
-            } catch {}
+            // Canonical path identity: BuilderState keys fileInfos and the
+            // referencedMap by resolvedPath — it must match the light-stub
+            // and builder-meta canonicalization or dependency edges dangle.
+            if (result.resolvedPath === undefined) {
+                Object.defineProperty(result, "resolvedPath", { value: canon, writable: true, configurable: true });
+            }
+            if (result.path === undefined) {
+                Object.defineProperty(result, "path", { value: canon, writable: true, configurable: true });
+            }
+            if (result.originalFileName === undefined) {
+                Object.defineProperty(result, "originalFileName", { value: hostFileName, writable: true, configurable: true });
+            }
         }
         ensureFileModuleMeta(result);
         // Lib shells wrap the shared (client SourceFileCache) RemoteSourceFile;
@@ -5595,7 +5577,7 @@ export function createTsgoProgram(
         if (!usage) return undefined;
         const sf = usage.getSourceFile?.();
         if (!sf || typeof usage.getStart !== "function") return undefined;
-        try { return usage.getStart(sf); } catch { return undefined; }
+        return usage.getStart(sf);
     };
     const useSourceOfReferences = !!references.resolved && !options.disableSourceOfProjectReferenceRedirect && programCtx.overlayHostCtx.useSourceOfProjectReferenceRedirect;
     // The program has the source of a referenced project under the name of its
@@ -5623,14 +5605,12 @@ export function createTsgoProgram(
         if (!file) return false;
         const id = programFileId(file);
         if (!id) return false;
-        try {
-            const moduleKind = ts.getEmitModuleKind(optionsForFile(file));
-            if ((ModuleKind.Node16 <= moduleKind && moduleKind <= ModuleKind.NodeNext) || moduleKind === ModuleKind.Preserve) {
-                return false;
-            }
-            const fmt = goProgram()?.getEmitModuleFormatOfFile?.(id);
-            return typeof fmt === "number" && fmt < ModuleKind.ES2015;
-        } catch { return false; }
+        const moduleKind = ts.getEmitModuleKind(optionsForFile(file));
+        if ((ModuleKind.Node16 <= moduleKind && moduleKind <= ModuleKind.NodeNext) || moduleKind === ModuleKind.Preserve) {
+            return false;
+        }
+        const fmt = goProgram()?.getEmitModuleFormatOfFile?.(id);
+        return typeof fmt === "number" && fmt < ModuleKind.ES2015;
     };
     /** Content-derived SourceFile version: Go hash when known, host script version otherwise. */
     const versionForFile = (hostFileName: string): string => {
@@ -6206,10 +6186,7 @@ export function createTsgoProgram(
             // tsgo version — so a JS-serialized file would poison the Go
             // incremental state and every later build would start cold.
             if (!(options as any).tscBuild && typeof writeFile === "function") {
-                let builderBuildInfo: any;
-                try {
-                    builderBuildInfo = thinProgram.getBuildInfo();
-                } catch { /* fall through to the Go path */ }
+                const builderBuildInfo = thinProgram.getBuildInfo();
                 if (builderBuildInfo?.version) {
                     // Written through stock's emitter, as stock Program.emitBuildInfo
                     // does: its `host.getBuildInfo() || { version }` is where build
@@ -6240,9 +6217,7 @@ export function createTsgoProgram(
             const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
                 const outFileName = wireFileNameToHost(o.fileName);
-                let buildInfo: any;
-                try { buildInfo = JSON.parse(o.text); } catch { /* write text regardless */ }
-                if (write) writeOutput(write, writeErrors, outFileName, o, undefined, buildInfo !== undefined ? { buildInfo } : undefined);
+                if (write) writeOutput(write, writeErrors, outFileName, o, undefined, { buildInfo: JSON.parse(o.text) });
                 emittedFiles?.push(outFileName);
             }
             return {
@@ -6293,18 +6268,18 @@ export function createTsgoProgram(
         getImpliedNodeFormatForEmit: (file: any) => {
             const id = programFileId(file);
             if (!id) return undefined;
-            try { return goProgram()?.getImpliedNodeFormatForEmit?.(id); } catch { return undefined; }
+            return goProgram()?.getImpliedNodeFormatForEmit?.(id);
         },
         getDefaultResolutionModeForFile: (file: any) => {
             const id = programFileId(file);
             if (!id) return undefined;
-            try { return goProgram()?.getDefaultResolutionModeForFile?.(id); } catch { return undefined; }
+            return goProgram()?.getDefaultResolutionModeForFile?.(id);
         },
         getModeForUsageLocation: (file: any, usage: any) => {
             const id = programFileId(file);
             const pos = usagePosition(usage);
             if (!id || typeof pos !== "number") return undefined;
-            try { return goProgram()?.getModeForUsageLocationAtPosition?.(id, pos); } catch { return undefined; }
+            return goProgram()?.getModeForUsageLocationAtPosition?.(id, pos);
         },
         getModeForResolutionAtIndex: (file: any, index: number) => {
             if (!file) return undefined;
@@ -6314,14 +6289,14 @@ export function createTsgoProgram(
         getEmitModuleFormatOfFile: (file: any) => {
             const id = programFileId(file);
             if (!id) return ts.getEmitModuleKind(options);
-            try { return goProgram()?.getEmitModuleFormatOfFile?.(id) ?? ts.getEmitModuleKind(options); } catch { return ts.getEmitModuleKind(options); }
+            return goProgram()?.getEmitModuleFormatOfFile?.(id) ?? ts.getEmitModuleKind(options);
         },
         shouldTransformImportCall: (file: any) => shouldTransformImportCallForFile(file),
         getEmitSyntaxForUsageLocation: (file: any, usage: any) => {
             const id = programFileId(file);
             const pos = usagePosition(usage);
             if (!id || typeof pos !== "number") return undefined;
-            try { return goProgram()?.getEmitSyntaxForUsageLocation?.(id, pos); } catch { return undefined; }
+            return goProgram()?.getEmitSyntaxForUsageLocation?.(id, pos);
         },
         // ── ModuleSpecifierResolutionHost / project metadata ──
         useCaseSensitiveFileNames: () => host?.useCaseSensitiveFileNames?.() ?? false,
