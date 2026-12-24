@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 /**
  * Witness: the root files that a host names are in the program where the
- * config lists none: `"files": []`, as the root `tsconfig.json` of a Vite
- * template with its `references`, or an `include` that matches nothing. TNB
- * passed over the host's files for such a config, and the program was empty,
- * without an error.
+ * config does not list them.
+ *
+ * - The config lists none: `"files": []`, as the root `tsconfig.json` of a Vite
+ *   template with its `references`, or an `include` that matches nothing. TNB
+ *   passed over the host's files for such a config, and the program was empty,
+ *   without an error.
+ * - The config lists others. The first program of a config left out the host's
+ *   files and with them their errors: a file that is not there (TS6053), one
+ *   that TypeScript does not read (TS6054), JavaScript without `allowJs` (TS6504).
  *
  * Compared with stock for `createProgram`, a watch over files, a watch over the
  * config and a language service: root files, files and errors, among them those
@@ -28,6 +33,8 @@ const FILES = {
 	'other.ts': "import { shared } from './app/shared';\nexport const other: string = shared;\n",
 	'globals.d.ts': 'declare const fromGlobals: number;\n',
 	'uses.ts': 'export const uses: string = fromGlobals;\n',
+	'App.vue': '<template></template>\n',
+	'script.js': 'export {};\n',
 	'app/shared.ts': 'export const shared = 1;\n',
 	'app/tsconfig.json': '{ "compilerOptions": { "composite": true, "types": [], "lib": ["es5"] }, "files": ["shared.ts"] }',
 };
@@ -36,7 +43,10 @@ const CONFIGS = {
 	'"files": [] with references': { files: [], references: [{ path: './app' }] },
 	'"include" of nothing': { include: ['none'] },
 	'"include": []': { include: [] },
+	'"files" with others': { files: ['part.ts'] },
 };
+/** Not asked of a config that lists files: one that the host leaves out stays in TNB's program. */
+const LEAVES_OUT = ['createProgram with other files', 'createProgram without files', 'a language service'];
 
 const libDir = process.argv[2];
 if (libDir) {
@@ -53,6 +63,7 @@ if (libDir) {
 			fs.writeFileSync(`${dir}/${file}`, text);
 		}
 		for (const [question, ask] of Object.entries(questions(ts, dir))) {
+			if (config.files?.length && LEAVES_OUT.includes(question)) continue;
 			let answer;
 			try {
 				answer = ask();
@@ -93,6 +104,7 @@ function questions(ts, dir) {
 	};
 	const GLOBALS = ['globals.d.ts', 'uses.ts'];
 	return {
+		'the first program, with files that it cannot take': () => create(['main.ts', ...GLOBALS, 'missing.ts', 'App.vue', 'script.js'], parse()),
 		createProgram: () => create(['main.ts'], parse()),
 		'createProgram again': () => create(['main.ts'], parse()),
 		'createProgram with other files': () => create(['other.ts', ...GLOBALS], parse()),

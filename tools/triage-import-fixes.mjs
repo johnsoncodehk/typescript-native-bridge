@@ -100,6 +100,17 @@ const cases = {
 	'header, quotes and line endings': {
 		files: { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val = 1;\n', 'src/main.ts': "#!/usr/bin/env node\r\n/* license */\r\n\r\n// é 😀\r\nconst s = 'é😀'; val;\r\nexport {};\r\n" },
 	},
+	'a default export and the name of its file': {
+		files: {
+			'tsconfig.json': tsconfig(),
+			'src/useStore.ts': 'const store = 1;\nexport default store;\n',
+			'src/useList.ts': 'const list = 1;\nexport { list as default };\n',
+			'src/useObject.ts': 'export default { a: 1 };\n',
+			'src/useNamed.ts': 'const named = 1;\nexport default named;\n',
+			'src/main.ts': 'useStore;\nuseList;\nuseObject;\nnamed;\nexport {};\n',
+		},
+		known: { '1:1 useStore': [], '2:1 useList': [], all: true },
+	},
 	'packages': {
 		files: {
 			'tsconfig.json': tsconfig({ types: ['node'] }),
