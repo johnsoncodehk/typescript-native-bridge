@@ -1597,6 +1597,7 @@ const COVERAGE = new Map([
 	// IDE-sim and arena-parity witnesses). relation-battery = the curated-mode
 	// relations.ts matrix (triage-checker-differential, not the full walk).
 	['getResolvedSignature', 'exempt: signature-from-node lookup — IDE sims/volar path'],
+	['getTypePredicateOfSignature', 'exempt: triage-asked-once compares it with stock'],
 	['getContextualType', 'exempt: contextual typing — sim-nav/volar path'],
 	['getContextualTypeForArgumentAtIndex', 'exempt: contextual typing — sim-nav/volar path'],
 	['getBaseTypeOfLiteralType', 'exempt: services helper — sim-nav/volar path'],

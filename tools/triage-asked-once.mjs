@@ -150,8 +150,14 @@ const nodesOf = (ts, program, name, test) => {
 			if (symbol && !symbols.has(symbol)) symbols.set(symbol, `${symbol.name} (${show(n)})`);
 		}
 		for (const [symbol, name] of symbols) for (const place of places) asked.push([`${name} at ${show(place)}`, () => checker.getTypeOfSymbolAtLocation(symbol, place)]);
-		for (const call of nodesOf(ts, program, 'calls.ts', ts.isCallExpression)) for (let index = 0; index < 6; index++) asked.push([`argument ${index} of ${show(call)}`, () => checker.getContextualTypeForArgumentAtIndex(call, index)]);
-		for (const [question, ask] of backwards ? asked.reverse() : asked) out.set(question, checker.typeToString(ask()));
+		for (const call of nodesOf(ts, program, 'calls.ts', ts.isCallExpression)) {
+			for (let index = 0; index < 6; index++) asked.push([`argument ${index} of ${show(call)}`, () => checker.getContextualTypeForArgumentAtIndex(call, index)]);
+			const signature = () => checker.getResolvedSignature(call), symbol = checker.getSymbolAtLocation(call.expression);
+			asked.push([`${show(call)} returns`, () => signature().getReturnType()], [`${show(call)} narrows to`, () => checker.getTypePredicateOfSignature(signature())?.type], [`constraint of what ${show(call)} returns`, () => checker.getBaseConstraintOfType(signature().getReturnType())]);
+			if (symbol.flags & ts.SymbolFlags.Alias) asked.push([`${show(call)} is`, () => checker.getTypeOfSymbol(checker.getAliasedSymbol(symbol))], [`${show(call)} is at once`, () => checker.getTypeOfSymbol(checker.getImmediateAliasedSymbol(symbol))]);
+		}
+		// Each is asked twice: the second answer is the remembered one.
+		for (const [question, ask] of backwards ? asked.reverse() : asked) out.set(question, [ask(), ask()].map(type => type ? checker.typeToString(type) : 'nothing').filter((text, i, all) => !i || text !== all[0]).join(', then '));
 		return out;
 	};
 	const right = answers(stock, false);
