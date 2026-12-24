@@ -17,9 +17,8 @@ import (
 // a script of ScriptKind. It is not a content mapper: the host owns the text,
 // and resolution and emit naming follow stock, not the mapper rules.
 type FileExtensionInfo struct {
-	Extension      string
-	IsMixedContent bool
-	ScriptKind     core.ScriptKind
+	Extension  string
+	ScriptKind core.ScriptKind
 }
 
 func (p *ParsedCommandLine) ExtraFileExtensions() []FileExtensionInfo {
