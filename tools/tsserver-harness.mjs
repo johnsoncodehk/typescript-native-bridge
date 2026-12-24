@@ -195,12 +195,15 @@ export async function withTsserver(options, fn) {
 	}, deadlineMs);
 
 	let seq = 1;
-	const send = (command, arguments_, timeoutMs = 60_000) => Promise.race([
-		server.message({ seq: seq++, type: 'request', command, arguments: arguments_ }),
-		new Promise((_, reject) => {
-			setTimeout(() => reject(new Error(`${command} timeout after ${timeoutMs}ms`)), timeoutMs);
-		}),
-	]);
+	const send = (command, arguments_, timeoutMs = 60_000) => {
+		let timer;
+		return Promise.race([
+			server.message({ seq: seq++, type: 'request', command, arguments: arguments_ }),
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`${command} timeout after ${timeoutMs}ms`)), timeoutMs);
+			}),
+		]).finally(() => clearTimeout(timer));
+	};
 
 	try {
 		return await fn({ send, server });
