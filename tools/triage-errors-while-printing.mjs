@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * The errors of a file are the same whatever was checked before it (Ledger(tsgo-errors-while-printing)).
+ * A file has at least every error that TypeScript 7 finds when a new checker checks it, whatever was
+ * checked before (Ledger(tsgo-errors-while-printing)).
  *
  * The message of an error prints a type, and that can check an expression for the first time. When the
  * message of the error found there prints a type that leads to a third error, TypeScript 7 drops the
- * third one, and does not find it again: the type is cached. Which errors that are depends on the files
- * that the same checker saw before: `tsc --singleThreaded` of 7.1.2 misses the error of line 7 here, and
- * so did `tsc --incremental` and every program that asks for one file after the other. c.ts is the same
- * in one file: there 7.1.2 always misses the error of line 9, and TypeScript 6 reports it.
+ * third one, and does not find it again: the type is cached. a.ts does that to line 7 of b.ts:
+ * `tsc --singleThreaded` of 7.1.2 misses that error, and so did `tsc --incremental` and every program that
+ * asks for one file after the other.
+ *
+ * c.ts does it to its own line 9. TypeScript 6 reports that error, `tsc` of 7.1.2 does not, and we do as
+ * 7.1.2. When c.ts fails here with a fourth error, TypeScript 7 reports it now: add it to `want`, and look
+ * whether the row in the README can go.
  *
  * Usage: node tools/triage-errors-while-printing.mjs
  */
@@ -48,7 +52,7 @@ export const t0 = { h: () => num(t1) };
 	'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', lib: ['es2022'], types: [] }, files: ['b.ts', 'c.ts'] }),
 };
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(root, name), text);
-const want = ['a.ts:2 TS2322', 'b.ts:4 TS2339', 'b.ts:7 TS2345', 'b.ts:8 TS2345', 'c.ts:3 TS2345', 'c.ts:6 TS2339', 'c.ts:9 TS2345', 'c.ts:10 TS2345'].sort();
+const want = ['a.ts:2 TS2322', 'b.ts:4 TS2339', 'b.ts:7 TS2345', 'b.ts:8 TS2345', 'c.ts:3 TS2345', 'c.ts:6 TS2339', 'c.ts:10 TS2345'].sort();
 
 let failures = 0;
 function check(name, got) {
@@ -83,5 +87,5 @@ for (const order of [['a.ts', 'b.ts', 'c.ts'], ['c.ts', 'b.ts', 'a.ts']]) {
 }
 
 fs.rmSync(root, { recursive: true, force: true });
-console.log(failures ? `FAIL: ${failures}` : 'PASS: the errors of a file do not depend on what was checked before');
+console.log(failures ? `FAIL: ${failures}` : 'PASS: no error of a file is lost because of what was checked before');
 process.exit(failures ? 1 : 0);
