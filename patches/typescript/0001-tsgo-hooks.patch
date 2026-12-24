@@ -410,6 +410,19 @@ index c17cc4ef9c..4ed0106a5d 100644
  
      return {
          options,
+diff --git a/src/compiler/moduleSpecifiers.ts b/src/compiler/moduleSpecifiers.ts
+index 8860677e6c..8f3a51c50c 100644
+--- a/src/compiler/moduleSpecifiers.ts
++++ b/src/compiler/moduleSpecifiers.ts
+@@ -465,7 +465,7 @@ function computeModuleSpecifiers(
+         forEach(
+             host.getFileIncludeReasons().get(toPath(modulePath.path, host.getCurrentDirectory(), info.getCanonicalFileName)),
+             reason => {
+-                if (reason.kind !== FileIncludeKind.Import || reason.file !== importingSourceFile.path) return undefined;
++                if (reason.kind !== FileIncludeKind.Import || reason.file !== importingSourceFile.path || reason.index < 0) return undefined;
+                 // If the candidate import mode doesn't match the mode we're generating for, don't consider it
+                 // TODO: maybe useful to keep around as an alternative option for certain contexts where the mode is overridable
+                 const existingMode = host.getModeForResolutionAtIndex(importingSourceFile, reason.index);
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts
@@ -428,7 +441,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..efb9661074 100644
+index b44a155f01..544fee2c0c 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -447,7 +460,23 @@ index b44a155f01..efb9661074 100644
      toFileNameLowerCase,
      tokenToString,
      toPath as ts_toPath,
-@@ -1229,7 +1231,8 @@ export function isProgramUptoDate(
+@@ -1177,6 +1179,7 @@ export interface ReferenceFileLocation {
+     pos: number;
+     end: number;
+     packageId: PackageId | undefined;
++    text?: string;
+ }
+ 
+ /** @internal */
+@@ -1193,6 +1196,7 @@ export function isReferenceFileLocation(location: ReferenceFileLocation | Synthe
+ 
+ /** @internal */
+ export function getReferencedFileLocation(program: Program, ref: ReferencedFile): ReferenceFileLocation | SyntheticReferenceFileLocation {
++    if (ref.location) return ref.location;
+     const file = Debug.checkDefined(program.getSourceFileByPath(ref.file));
+     const { kind, index } = ref;
+     let pos: number | undefined, end: number | undefined, packageId: PackageId | undefined;
+@@ -1229,7 +1233,8 @@ export function isProgramUptoDate(
      program: Program | undefined,
      rootFileNames: string[],
      newOptions: CompilerOptions,
@@ -457,7 +486,7 @@ index b44a155f01..efb9661074 100644
      fileExists: (fileName: string) => boolean,
      hasInvalidatedResolutions: HasInvalidatedResolutions,
      hasInvalidatedLibResolutions: HasInvalidatedLibResolutions,
-@@ -1274,7 +1277,7 @@ export function isProgramUptoDate(
+@@ -1274,7 +1279,7 @@ export function isProgramUptoDate(
      }
  
      function sourceFileVersionUptoDate(sourceFile: SourceFile) {
@@ -466,7 +495,7 @@ index b44a155f01..efb9661074 100644
      }
  
      function projectReferenceUptoDate(oldRef: ProjectReference, newRef: ProjectReference, index: number) {
-@@ -1528,6 +1531,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
+@@ -1528,6 +1533,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
          }
      }
  
@@ -821,10 +850,37 @@ index 04ca4db0fd..5aacad0925 100644
  
  function watchPackageJsonFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
 diff --git a/src/compiler/types.ts b/src/compiler/types.ts
-index 4d8d22afb5..d06d706652 100644
+index 4d8d22afb5..6bc122242f 100644
 --- a/src/compiler/types.ts
 +++ b/src/compiler/types.ts
-@@ -5260,6 +5260,19 @@ export interface TypeChecker {
+@@ -14,7 +14,9 @@ import {
+     PackageJsonInfoCache,
+     Pattern,
+     ProgramDiagnostics,
++    ReferenceFileLocation,
+     SymlinkCache,
++    SyntheticReferenceFileLocation,
+     ThisContainer,
+ } from "./_namespaces/ts.js";
+ 
+@@ -4640,6 +4642,8 @@ export interface ReferencedFile {
+     kind: ReferencedFileKind;
+     file: Path;
+     index: number;
++    /** TNB: Go tells it with the reason, so that no SourceFile is made of each file that refers to another one. */
++    location?: ReferenceFileLocation | SyntheticReferenceFileLocation;
+ }
+ 
+ /** @internal */
+@@ -4916,6 +4920,7 @@ export interface Program extends ScriptReferenceHost {
+      */
+     isEmittedFile(file: string): boolean;
+     /** @internal */ getFileIncludeReasons(): MultiMap<Path, FileIncludeReason>;
++    /** @internal TNB: the files of --explainFiles, where they are not getSourceFiles(). */ getFilesToExplain?(): readonly SourceFile[];
+     /** @internal */ useCaseSensitiveFileNames(): boolean;
+     /** @internal */ getCanonicalFileName: GetCanonicalFileName;
+ 
+@@ -5260,6 +5265,19 @@ export interface TypeChecker {
       * @internal
       */
      isValidPropertyAccessForCompletions(node: PropertyAccessExpression | ImportTypeNode | QualifiedName, type: Type, property: Symbol): boolean;
@@ -844,7 +900,7 @@ index 4d8d22afb5..d06d706652 100644
      /** Follow all aliases to get the original symbol. */
      getAliasedSymbol(symbol: Symbol): Symbol;
      /** Follow a *single* alias to get the immediately aliased symbol. */
-@@ -7684,10 +7697,11 @@ export const enum ScriptTarget {
+@@ -7684,10 +7702,11 @@ export const enum ScriptTarget {
      ES2023 = 10,
      ES2024 = 11,
      ES2025 = 12,
@@ -857,7 +913,7 @@ index 4d8d22afb5..d06d706652 100644
  }
  
  export const enum LanguageVariant {
-@@ -8128,6 +8142,13 @@ export type HasInvalidatedLibResolutions = (libFileName: string) => boolean;
+@@ -8128,6 +8147,13 @@ export type HasInvalidatedLibResolutions = (libFileName: string) => boolean;
  export type HasChangedAutomaticTypeDirectiveNames = () => boolean;
  
  export interface CompilerHost extends ModuleResolutionHost {
@@ -891,6 +947,28 @@ index 07242439c3..9a9393cda4 100644
          case ScriptTarget.ES2025:
          case ScriptTarget.ES2024:
          case ScriptTarget.ES2023:
+diff --git a/src/compiler/watch.ts b/src/compiler/watch.ts
+index 0bb26dedff..c752cceb90 100644
+--- a/src/compiler/watch.ts
++++ b/src/compiler/watch.ts
+@@ -351,7 +351,7 @@ function listFiles<T extends BuilderProgram>(program: Program | T, write: (s: st
+ export function explainFiles(program: Program, write: (s: string) => void): void {
+     const reasons = program.getFileIncludeReasons();
+     const relativeFileName = (fileName: string) => convertToRelativePath(fileName, program.getCurrentDirectory(), program.getCanonicalFileName);
+-    for (const file of program.getSourceFiles()) {
++    for (const file of program.getFilesToExplain?.() ?? program.getSourceFiles()) {
+         write(`${toFileName(file, relativeFileName)}`);
+         reasons.get(file.path)?.forEach(reason => write(`  ${fileIncludeReasonToDiagnostics(program, reason, relativeFileName).messageText}`));
+         explainIfFileIsRedirectAndImpliedFormat(file, program.getCompilerOptionsForFile(file), relativeFileName)?.forEach(d => write(`  ${d.messageText}`));
+@@ -447,7 +447,7 @@ export function fileIncludeReasonToDiagnostics(program: Program, reason: FileInc
+     const options = program.getCompilerOptions();
+     if (isReferencedFile(reason)) {
+         const referenceLocation = getReferencedFileLocation(program, reason);
+-        const referenceText = isReferenceFileLocation(referenceLocation) ? referenceLocation.file.text.substring(referenceLocation.pos, referenceLocation.end) : `"${referenceLocation.text}"`;
++        const referenceText = isReferenceFileLocation(referenceLocation) ? referenceLocation.text ?? referenceLocation.file.text.substring(referenceLocation.pos, referenceLocation.end) : `"${referenceLocation.text}"`;
+         let message: DiagnosticMessage;
+         Debug.assert(isReferenceFileLocation(referenceLocation) || reason.kind === FileIncludeKind.Import, "Only synthetic references are imports");
+         switch (reason.kind) {
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
 index 4bcedabb7e..7a09de53d1 100644
 --- a/src/compiler/watchPublic.ts
