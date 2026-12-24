@@ -25,7 +25,8 @@ actually use:
   `.vue`) — tsgo's LSP doesn't support that plugin model.
 
 TNB keeps the **classic package surface** and puts the v7 engine (tsgo 7.x) behind it
-in-process — so one `typescript` override accelerates all of them at once.
+in-process — so one `typescript` override moves all of them to it at once. Checking gets
+faster; type-aware ESLint gets slower (see [Performance](#performance)).
 
 ---
 
@@ -169,7 +170,7 @@ the [differences from tsgo](#behavior-and-differences-from-tsgo)).
 | `svelte-check` | ✅ | fixture project: output identical to stock (incl. `svelteHTML` ambient shims) |
 | `glint` | ✅ | fixture project: same error set as stock (transformed `.gts` virtual files) |
 | `mdx-tsc` | ✅ | fixture project: diagnostic output identical to stock (Volar `runTsc`, errors mapped to MDX source spans) |
-| ESLint + typescript-eslint (type-aware rules) | ✅ | 1,000-file type-aware corpus: lint output byte-identical to stock |
+| ESLint + typescript-eslint (type-aware rules) | ✅ | 1,000-file type-aware corpus: lint output byte-identical to stock; vuejs/core with every type-aware rule: 28 of 12,461 messages differ, where TypeScript 7 finds another type, and 70 have a type written in another way. [Slower than stock](#performance) |
 | `tsserver` + `@vue/typescript-plugin` | ✅ | the volar language-tools test suite passes |
 | `tsslint` | ✅ | runs as the volar repo's own linter |
 
@@ -213,14 +214,26 @@ again since the move to TypeScript 7.1. Your repo will differ — measure:
 | Workload | Stock `typescript` | TNB | |
 |---|---|---|---|
 | `vue-tsc -b` full check (elk.zone, ~2,000 files) | 9.7s | **3.2s** | ~3× |
-| type-aware ESLint, single-run (1,000 plain-TS files, one program) | 2.3s | 2.4s | +1.5% |
-| same, 3,000 files | 6.9s | 6.8s | ~parity |
-| JS heap peak (1,000-file ESLint fixture) | 769MB | 631MB | −18% |
 | peak RSS, whole-process (vue-tsc -b; TNB's includes the in-process Go checker) | 1.8GB | 3.3GB | ~1.9× — structural |
 
-**The rule is simple: wherever the time is in the checker, TNB is faster.** The
-question for any workload is how much of its time that phase is — and how much of
-it pays the JS↔Go boundary instead.
+**Type-aware ESLint is slower than with stock.** Measured in December 2026 on
+vuejs/core v3.5.48 (442 files, one run, Linux with 4 cores) with ESLint 9.27.0 and
+typescript-eslint 8.56.1; median of 7 runs:
+
+| Rules | | TypeScript 6.0.3 | `6.0.3-tsgo.7.1.2.bridge.2` | the version after it |
+|---|---|---|---|---|
+| `recommended-type-checked` | time | 29.4s | 44.9s (+53%) | 41.1s (+40%) |
+| | memory of the process | 2.2GB | 2.6GB | 2.3GB |
+| every type-aware rule | time | 37.0s | 73.2s (+99%) | 62.5s (+69%) |
+| | memory of the process | 2.3GB | 2.9GB | 2.6GB |
+
+A rule asks about one expression at a time, and each question goes from JavaScript to Go
+and back: 2.2 million questions with the recommended rules. `no-misused-promises` alone
+takes 10 of the 13 seconds that the recommended rules take longer. ESLint without type
+information is not affected.
+
+**The rule is simple: where one request has a whole program or file checked, TNB is
+faster; where a tool asks about every expression by itself, it is slower.**
 
 **`vue-tsc -b` (checker-dominated — the big win):** the whole-program semantic
 pass drops from ~5.5s (JS checker) to ~1.5s (Go checker), and most of stock's
@@ -238,14 +251,6 @@ p50 quickinfo **0.16ms**, completionInfo **0.23ms**, references **1.5ms** (p95
 7.4 / 9.0 / 48ms — means are tail-dominated). Per-request byte figures in older
 revisions of this section described the bridge-internal JS↔Go channel, not the
 editor-facing tsserver wire.
-
-**The carve-out — single-run type-aware ESLint is the workload with the least to
-gain.** Its time is in parsing, AST conversion and rule execution (work both
-sides pay), and its type-aware queries arrive as tens of thousands of tiny calls
-(~44K checker RPCs per 1,000 files after the bridge's per-generation memoizing)
-that measure the JS↔Go boundary, not the engine. TNB lands within ~2% of stock
-at both sizes — parity, not a win; peak JS heap stays at or below stock. The
-memory wins live on the long-session editor path (see release notes).
 
 ---
 
@@ -452,7 +457,7 @@ stock 6.0.3's API in front of TypeScript 7.1.2's checker), but keeps the classic
 API and its own LSP instead — see [Why not just use TypeScript 7?](#why-not-just-use-typescript-7-tsgo)
 
 **How much faster is it?** See [Performance](#performance) — biggest on `vue-tsc`-style
-full-program workloads. Measure on your own repo.
+full-program workloads; type-aware ESLint is slower. Measure on your own repo.
 
 ---
 
