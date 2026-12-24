@@ -1563,7 +1563,7 @@ index 28d29136da..5cd0ecb6cc 100644
   * True if the first character of `lowercaseCharacters` is the first character
   * of some "word" in `identiferString` (where the string is split into "words"
 diff --git a/src/services/exportInfoMap.ts b/src/services/exportInfoMap.ts
-index dfd00ce2e9..a4d7849469 100644
+index dfd00ce2e9..cd2d9550e6 100644
 --- a/src/services/exportInfoMap.ts
 +++ b/src/services/exportInfoMap.ts
 @@ -4,7 +4,9 @@ import {
@@ -1576,7 +1576,12 @@ index dfd00ce2e9..a4d7849469 100644
      createMultiMap,
      Debug,
      emptyArray,
-@@ -27,8 +29,11 @@ import {
+@@ -23,12 +25,16 @@ import {
+     getRegexFromPattern,
+     getSubPatternFromSpec,
+     getSymbolId,
++    hasHostBoundSymbols,
+     hostGetCanonicalFileName,
      hostUsesCaseSensitiveFileNames,
      InternalSymbolName,
      isExternalModuleNameRelative,
@@ -1588,7 +1593,7 @@ index dfd00ce2e9..a4d7849469 100644
      isKnownSymbol,
      isNonGlobalAmbientModule,
      isPrivateIdentifierSymbol,
-@@ -50,6 +55,7 @@ import {
+@@ -50,6 +56,7 @@ import {
      SourceFile,
      startsWith,
      Statement,
@@ -1596,7 +1601,7 @@ index dfd00ce2e9..a4d7849469 100644
      stripQuotes,
      Symbol,
      SymbolFlags,
-@@ -83,6 +89,8 @@ export interface SymbolExportInfo {
+@@ -83,6 +90,8 @@ export interface SymbolExportInfo {
      readonly moduleSymbol: Symbol;
      /** Set if `moduleSymbol` is an external module, not an ambient module */
      moduleFileName: string | undefined;
@@ -1605,7 +1610,7 @@ index dfd00ce2e9..a4d7849469 100644
      exportKind: ExportKind;
      targetFlags: SymbolFlags;
      /** True if export was only found via the package.json AutoImportProvider (for telemetry). */
-@@ -118,7 +126,7 @@ interface CachedSymbolExportInfo {
+@@ -118,7 +127,7 @@ interface CachedSymbolExportInfo {
  export interface ExportInfoMap {
      isUsableByFile(importingFile: Path): boolean;
      clear(): void;
@@ -1614,7 +1619,7 @@ index dfd00ce2e9..a4d7849469 100644
      get(importingFile: Path, key: ExportMapInfoKey): readonly SymbolExportInfo[] | undefined;
      search<T>(importingFile: Path, preferCapitalized: boolean, matches: (name: string, targetFlags: SymbolFlags) => boolean, action: (info: readonly SymbolExportInfo[], symbolName: string, isFromAmbientModule: boolean, key: ExportMapInfoKey) => T | undefined): T | undefined;
      releaseSymbols(): void;
-@@ -160,7 +168,7 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
+@@ -160,7 +169,7 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
              symbols.clear();
              usableByFileName = undefined;
          },
@@ -1623,7 +1628,7 @@ index dfd00ce2e9..a4d7849469 100644
              if (importingFile !== usableByFileName) {
                  cache.clear();
                  usableByFileName = importingFile;
-@@ -197,21 +205,22 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
+@@ -197,21 +206,22 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
              // 3. Otherwise, we have a default/namespace import that can be imported by any name, and
              //    `symbolTableKey` will be something undesirable like `export=` or `default`, so we try to
              //    get a better name.
@@ -1651,7 +1656,7 @@ index dfd00ce2e9..a4d7849469 100644
                  id,
                  symbolTableKey,
                  symbolName,
-@@ -221,11 +230,18 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
+@@ -221,11 +231,18 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
                  moduleFileName: moduleFile?.fileName,
                  packageName,
                  exportKind,
@@ -1672,7 +1677,7 @@ index dfd00ce2e9..a4d7849469 100644
          },
          get: (importingFile, key) => {
              if (importingFile !== usableByFileName) return;
-@@ -279,7 +295,12 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
+@@ -279,7 +296,12 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
      return cache;
  
      function rehydrateCachedInfo(info: CachedSymbolExportInfo): SymbolExportInfo {
@@ -1686,7 +1691,7 @@ index dfd00ce2e9..a4d7849469 100644
          const { id, exportKind, targetFlags, isFromPackageJson, moduleFileName } = info;
          const [cachedSymbol, cachedModuleSymbol] = symbols.get(id) || emptyArray;
          if (cachedSymbol && cachedModuleSymbol) {
-@@ -287,17 +308,22 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
+@@ -287,17 +309,22 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
                  symbol: cachedSymbol,
                  moduleSymbol: cachedModuleSymbol,
                  moduleFileName,
@@ -1712,7 +1717,7 @@ index dfd00ce2e9..a4d7849469 100644
                  : checker.tryFindAmbientModule(info.moduleName),
          );
          const symbol = info.symbol || cachedSymbol || Debug.checkDefined(
-@@ -311,6 +337,7 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
+@@ -311,6 +338,7 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
              symbol,
              moduleSymbol,
              moduleFileName,
@@ -1720,7 +1725,7 @@ index dfd00ce2e9..a4d7849469 100644
              exportKind,
              targetFlags,
              isFromPackageJson,
-@@ -374,14 +401,21 @@ export function isImportable(
+@@ -374,14 +402,21 @@ export function isImportable(
      packageJsonFilter: PackageJsonImportFilter | undefined,
      moduleSpecifierResolutionHost: ModuleSpecifierResolutionHost,
      moduleSpecifierCache: ModuleSpecifierCache | undefined,
@@ -1744,7 +1749,7 @@ index dfd00ce2e9..a4d7849469 100644
          return !packageJsonFilter
              || packageJsonFilter.allowsImportingAmbientModule(toModule, moduleSpecifierResolutionHost)
              || fileContainsPackageImport(fromFile, moduleName);
-@@ -405,7 +439,7 @@ export function isImportable(
+@@ -405,7 +440,7 @@ export function isImportable(
              const file = program.getSourceFile(toPath);
              // Determine to import using toPath only if toPath is what we were looking at
              // or there doesnt exist the file in the program by the symlink
@@ -1753,7 +1758,7 @@ index dfd00ce2e9..a4d7849469 100644
                  isImportablePath(
                      fromFile.fileName,
                      toPath,
-@@ -429,6 +463,81 @@ function fileContainsPackageImport(sourceFile: SourceFile, packageName: string)
+@@ -429,6 +464,81 @@ function fileContainsPackageImport(sourceFile: SourceFile, packageName: string)
      return sourceFile.imports && sourceFile.imports.some(i => i.text === packageName || i.text.startsWith(packageName + "/"));
  }
  
@@ -1835,7 +1840,7 @@ index dfd00ce2e9..a4d7849469 100644
  /**
   * Don't include something from a `node_modules` that isn't actually reachable by a global import.
   * A relative import to node_modules is usually a bad idea.
-@@ -441,15 +550,106 @@ function isImportablePath(
+@@ -441,15 +551,106 @@ function isImportablePath(
      host: ModuleSpecifierResolutionHost,
  ): boolean {
      // If it's in a `node_modules` but is not reachable from here via a global import, don't bother.
@@ -1948,7 +1953,7 @@ index dfd00ce2e9..a4d7849469 100644
  }
  
  /** @internal */
-@@ -459,24 +659,42 @@ export function forEachExternalModuleToImportFrom(
+@@ -459,24 +660,42 @@ export function forEachExternalModuleToImportFrom(
      preferences: UserPreferences,
      useAutoImportProvider: boolean,
      cb: (module: Symbol, moduleFile: SourceFile | undefined, program: Program, isFromPackageJson: boolean) => void,
@@ -1990,17 +1995,17 @@ index dfd00ce2e9..a4d7849469 100644
 +                else if (program.getSourceFile(file.fileName)) {
 +                    return;
 +                }
-+            }
-+            else if (checker.resolveName(module.name, /*location*/ undefined, SymbolFlags.Module, /*excludeGlobals*/ false)) {
-+                return;
              }
 -        });
++            else if (checker.resolveName(module.name, /*location*/ undefined, SymbolFlags.Module, /*excludeGlobals*/ false)) {
++                return;
++            }
 +            cb(module, file, autoImportProvider, /*isFromPackageJson*/ true);
 +        }, autoImportProvider);
          host.log?.(`forEachExternalModuleToImportFrom autoImportProvider: ${timestamp() - start}`);
      }
  }
-@@ -490,7 +708,92 @@ function getIsExcludedPatterns(preferences: UserPreferences, useCaseSensitiveFil
+@@ -490,7 +709,88 @@ function getIsExcludedPatterns(preferences: UserPreferences, useCaseSensitiveFil
      });
  }
  
@@ -2033,10 +2038,6 @@ index dfd00ce2e9..a4d7849469 100644
 +        }
 +    }
 +    return map;
-+}
-+
-+function isTsgoBackedExternalModuleFile(fileName: string): boolean {
-+    return fileName.includes("/node_modules/") || fileName.includes("/lib.");
 +}
 +
 +/**
@@ -2074,7 +2075,7 @@ index dfd00ce2e9..a4d7849469 100644
 +}
 +
 +function getModuleSymbolOfExternalSourceFile(checker: TypeChecker, sourceFile: SourceFile, moduleSymbolBySourceFile: Map<Path, Symbol> | undefined, program: Program): Symbol | undefined {
-+    const skipSourceFileSymbol = (program as any).isTsgoBackedProgram && isTsgoBackedExternalModuleFile(sourceFile.fileName);
++    const skipSourceFileSymbol = (program as any).isTsgoBackedProgram && !hasHostBoundSymbols(sourceFile.fileName);
 +    if (sourceFile.symbol && !skipSourceFileSymbol) {
 +        return checker.getMergedSymbol(sourceFile.symbol);
 +    }
@@ -2094,7 +2095,7 @@ index dfd00ce2e9..a4d7849469 100644
      const isExcluded = excludePatterns && getIsExcluded(excludePatterns, host);
  
      for (const ambient of checker.getAmbientModules()) {
-@@ -500,7 +803,10 @@ function forEachExternalModule(checker: TypeChecker, allSourceFiles: readonly So
+@@ -500,7 +800,10 @@ function forEachExternalModule(checker: TypeChecker, allSourceFiles: readonly So
      }
      for (const sourceFile of allSourceFiles) {
          if (isExternalOrCommonJsModule(sourceFile) && !isExcluded?.(sourceFile)) {
@@ -2106,7 +2107,7 @@ index dfd00ce2e9..a4d7849469 100644
          }
      }
  }
-@@ -533,6 +839,544 @@ export function getIsFileExcluded(host: LanguageServiceHost, preferences: UserPr
+@@ -533,6 +836,544 @@ export function getIsFileExcluded(host: LanguageServiceHost, preferences: UserPr
      return getIsExcluded(getIsExcludedPatterns(preferences, hostUsesCaseSensitiveFileNames(host)), host);
  }
  
@@ -2651,7 +2652,7 @@ index dfd00ce2e9..a4d7849469 100644
  /** @internal */
  export function getExportInfoMap(importingFile: SourceFile | FutureSourceFile, host: LanguageServiceHost, program: Program, preferences: UserPreferences, cancellationToken: CancellationToken | undefined): ExportInfoMap {
      const start = timestamp();
-@@ -552,42 +1396,17 @@ export function getExportInfoMap(importingFile: SourceFile | FutureSourceFile, h
+@@ -552,42 +1393,17 @@ export function getExportInfoMap(importingFile: SourceFile | FutureSourceFile, h
      }
  
      host.log?.("getExportInfoMap: cache miss or empty; calculating new results");
@@ -2907,7 +2908,7 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..da68384c7f 100644
+index 9885093ed6..11cce443bd 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -330,6 +330,9 @@ import {
@@ -3017,16 +3018,17 @@ index 9885093ed6..da68384c7f 100644
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2232,6 +2282,8 @@ export function createLanguageService(
-     }
- 
-     function getCompletionsAtPosition(fileName: string, position: number, options: GetCompletionsAtPositionOptions = emptyOptions, formattingSettings?: FormatCodeSettings): CompletionInfo | undefined {
+@@ -2238,7 +2288,8 @@ export function createLanguageService(
+             includeCompletionsForModuleExports: options.includeCompletionsForModuleExports || options.includeExternalModuleExports,
+             includeCompletionsWithInsertText: options.includeCompletionsWithInsertText || options.includeInsertTextCompletions,
+         };
+-        synchronizeHostData();
 +        const tsgoProgram = synchronizeTsgoProgram();
-+        if (tsgoProgram) return tsgoGetCompletionsAtPosition(tsgoProgram, host, fileName, position, options);
-         // Convert from deprecated options names to new names
-         const fullPreferences: UserPreferences = {
-             ...identity<UserPreferences>(options), // avoid excess property check
-@@ -2275,7 +2327,8 @@ export function createLanguageService(
++        if (tsgoProgram) return tsgoGetCompletionsAtPosition(tsgoProgram, host, fileName, position, fullPreferences, options.triggerCharacter, options.includeSymbol, formattingSettings);
+         return Completions.getCompletionsAtPosition(
+             host,
+             program,
+@@ -2275,7 +2326,8 @@ export function createLanguageService(
      }
  
      function getQuickInfoAtPosition(fileName: string, position: number, maximumLength?: number, verbosityLevel?: number): QuickInfo | undefined {
@@ -3036,7 +3038,7 @@ index 9885093ed6..da68384c7f 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2455,8 @@ export function createLanguageService(
+@@ -2402,7 +2454,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -3046,7 +3048,7 @@ index 9885093ed6..da68384c7f 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2469,13 @@ export function createLanguageService(
+@@ -2415,7 +2468,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -3061,7 +3063,7 @@ index 9885093ed6..da68384c7f 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2490,11 @@ export function createLanguageService(
+@@ -2430,7 +2489,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -3074,7 +3076,7 @@ index 9885093ed6..da68384c7f 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2533,8 @@ export function createLanguageService(
+@@ -2469,7 +2532,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -3084,7 +3086,7 @@ index 9885093ed6..da68384c7f 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2562,8 @@ export function createLanguageService(
+@@ -2497,7 +2561,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -3094,7 +3096,7 @@ index 9885093ed6..da68384c7f 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3321,8 @@ export function createLanguageService(
+@@ -3255,7 +3320,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {

@@ -1,5 +1,5 @@
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..75d186ab25 100644
+index ace52ce7ef..329bbd69fb 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -515,31 +515,19 @@ index ace52ce7ef..75d186ab25 100644
          });
          return data ? this.objectRegistry.getOrCreateType(data) : undefined;
      }
-@@ -3630,95 +3943,1084 @@ export class Checker {
+@@ -3630,82 +3943,1071 @@ export class Checker {
          });
          return data ? data.map(d => this.objectRegistry.getOrCreateType(d)) : [];
      }
 -}
--
+ 
 -export class Printer {
 -    private client: Client;
--
++    // ── typescript-native-bridge RPC methods ──
+ 
 -    /** @internal */
 -    static create(client: Client): Printer {
 -        return new Printer(client);
--    }
- 
--    private constructor(client: Client) {
--        this.client = client;
--    }
-+    // ── typescript-native-bridge RPC methods ──
- 
--    async printNode(node: Node, options: PrintNodeOptions = {}): Promise<string> {
--        return this.client.apiRequest("printNode", {
--            ...encodePrintNode(node, options.emitContext),
--            preserveSourceNewlines: options.preserveSourceNewlines,
--            neverAsciiEscape: options.neverAsciiEscape,
--            terminateUnterminatedLiterals: options.terminateUnterminatedLiterals,
 +    /**
 +     * Auto-import export index for every external/ambient module in one batch,
 +     * mirroring stock exportInfoMap populate. Its symbols are light: their
@@ -549,13 +537,13 @@ index ace52ce7ef..75d186ab25 100644
 +        const blob = await this.client.apiRequestBinary("getModuleExportMap", {
 +            snapshot: this.snapshotId,
 +            project: this.project.handle,
-         });
++        });
 +        if (!blob) return { modules: [] };
 +        return decodeModuleExportMapBlob(blob, this.snapshotId, light => this.objectRegistry.getOrCreateLightSymbol(light));
      }
  
--    async printFile(sourceFile: SourceFile, options: PrintNodeOptions = {}): Promise<string> {
--        return this.printNode(sourceFile, options);
+-    private constructor(client: Client) {
+-        this.client = client;
 +    /** Batch-resolve auto-import module specifiers for many module symbols; `undefined` means every module of the export map (which stays on the server). */
 +    async getModuleSpecifiersBatch(
 +        file: DocumentIdentifier,
@@ -587,40 +575,32 @@ index ace52ce7ef..75d186ab25 100644
 +        };
      }
  
--    createEmitContext(): EmitContext {
--        return createEmitContext();
+-    async printNode(node: Node, options: PrintNodeOptions = {}): Promise<string> {
+-        return this.client.apiRequest("printNode", {
+-            ...encodePrintNode(node, options.emitContext),
+-            preserveSourceNewlines: options.preserveSourceNewlines,
+-            neverAsciiEscape: options.neverAsciiEscape,
+-            terminateUnterminatedLiterals: options.terminateUnterminatedLiterals,
 +    /** Ambient module names and their light module symbols (no checker pass on the server). */
 +    async getAmbientModuleIndex(): Promise<{ modules: readonly { moduleName: string; moduleSymbol: Symbol; }[]; }> {
 +        const data = await this.client.apiRequest("getAmbientModuleIndex", {
 +            snapshot: this.snapshotId,
 +            project: this.project.handle,
-+        });
+         });
 +        return {
 +            modules: (data?.modules ?? []).flatMap(mod =>
 +                mod.moduleSymbol ? [{ moduleName: mod.moduleName, moduleSymbol: this.objectRegistry.getOrCreateLightSymbol(mod.moduleSymbol) }] : []
 +            ),
 +        };
      }
--}
  
--export class NodeHandle<out T extends Node = Node> {
-     /**
--     * The project where this handle was first materialized, used as the default for {@link resolve}.
--     * Node handles are only meaningful within a project's program, so the producing project
--     * is remembered so callers don't have to pass it explicitly.
+-    async printFile(sourceFile: SourceFile, options: PrintNodeOptions = {}): Promise<string> {
+-        return this.printNode(sourceFile, options);
++    /**
 +     * getSymbolsInScope for repeated calls in one snapshot: scope results are
 +     * dominated by globals identical at every location, so the server sends a
 +     * symbol's payload once per snapshot and its bare id afterwards.
-      */
--    private readonly canonicalProject: Project | undefined;
--    /** The owning source file of a file-owned symbol's declaration. */
--    private readonly fileOwner: SourceFileOwner | undefined;
--    readonly index: number;
--    readonly kind: SyntaxKind;
--    /** Identity of the exact parsed source file, shared across programs that reuse that AST. */
--    readonly sourceFileId: string;
--    /** Retrieval metadata; never used to substitute a different source-file AST. */
--    readonly path: PathKey;
++     */
 +    async getSymbolsInScopeDedup(location: Node, meaning: SymbolFlags): Promise<readonly Symbol[]> {
 +        const data = await this.client.apiRequest("getSymbolsInScopeDedup", {
 +            snapshot: this.snapshotId,
@@ -646,11 +626,10 @@ index ace52ce7ef..75d186ab25 100644
 +            result.push(symbol);
 +        }
 +        return result;
-+    }
+     }
  
--    /** @internal */
--    static create<T extends Node = Node>(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner): NodeHandle<T> {
--        return new NodeHandle<T>(handle, canonicalProject, fileOwner);
+-    createEmitContext(): EmitContext {
+-        return createEmitContext();
 +    async getResolvedSignatureForSignatureHelp(
 +        node: Node,
 +        argumentCount?: number,
@@ -667,15 +646,23 @@ index ace52ce7ef..75d186ab25 100644
 +            candidates: (data.candidates ?? []).map(c => this.objectRegistry.getOrCreateSignature(c)),
 +        };
      }
+-}
  
--    private constructor(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner) {
--        const parsed = parseNodeHandleFromCompiler(handle);
--        this.index = parsed.index;
--        this.kind = parsed.kind;
--        this.sourceFileId = parsed.sourceFileId;
--        this.path = parsed.path;
--        this.canonicalProject = canonicalProject;
--        this.fileOwner = fileOwner;
+-export class NodeHandle<out T extends Node = Node> {
+-    /**
+-     * The project where this handle was first materialized, used as the default for {@link resolve}.
+-     * Node handles are only meaningful within a project's program, so the producing project
+-     * is remembered so callers don't have to pass it explicitly.
+-     */
+-    private readonly canonicalProject: Project | undefined;
+-    /** The owning source file of a file-owned symbol's declaration. */
+-    private readonly fileOwner: SourceFileOwner | undefined;
+-    readonly index: number;
+-    readonly kind: SyntaxKind;
+-    /** Identity of the exact parsed source file, shared across programs that reuse that AST. */
+-    readonly sourceFileId: string;
+-    /** Retrieval metadata; never used to substitute a different source-file AST. */
+-    readonly path: PathKey;
 +    async getExpandedParameters(signature: Signature, skipUnionExpanding?: boolean): Promise<readonly (readonly Symbol[])[]> {
 +        const groups = await this.client.apiRequest("getExpandedParameters", {
 +            snapshot: this.snapshotId,
@@ -685,6 +672,35 @@ index ace52ce7ef..75d186ab25 100644
 +        });
 +        if (!groups?.length) return [];
 +        return groups.map(group => group.map(data => this.objectRegistry.getOrCreateSymbol(data)));
++    }
+ 
+-    /** @internal */
+-    static create<T extends Node = Node>(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner): NodeHandle<T> {
+-        return new NodeHandle<T>(handle, canonicalProject, fileOwner);
++    async hasEffectiveRestParameter(signature: Signature): Promise<boolean> {
++        return this.client.apiRequest("hasEffectiveRestParameter", {
++            snapshot: this.snapshotId,
++            project: this.project.handle,
++            signature: signature.id,
++        });
+     }
+ 
+-    private constructor(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner) {
+-        const parsed = parseNodeHandleFromCompiler(handle);
+-        this.index = parsed.index;
+-        this.kind = parsed.kind;
+-        this.sourceFileId = parsed.sourceFileId;
+-        this.path = parsed.path;
+-        this.canonicalProject = canonicalProject;
+-        this.fileOwner = fileOwner;
++    async getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol: Symbol): Promise<readonly Type[] | undefined> {
++        const data = await this.client.apiRequest("getLocalTypeParametersOfClassOrInterfaceOrTypeAlias", {
++            snapshot: this.snapshotId,
++            project: this.project.handle,
++            symbol: symbol.reference,
++        });
++        if (!data?.length) return undefined;
++        return data.map(d => this.objectRegistry.getOrCreateType(d));
      }
  
 -    /**
@@ -700,30 +716,6 @@ index ace52ce7ef..75d186ab25 100644
 -            return this.resolveInFile(sourceFile);
 -        }
 -        if (!project) throw new Error(`Node handle for source file '${this.sourceFileId}' has no project context`);
--        const sourceFile = await project.program.getSourceFileByPath(this.path);
--        if (!sourceFile) {
--            throw new Error("Node handle source file is not part of the requested program");
--        }
--        return this.resolveInFile(sourceFile as unknown as RemoteSourceFile);
-+    async hasEffectiveRestParameter(signature: Signature): Promise<boolean> {
-+        return this.client.apiRequest("hasEffectiveRestParameter", {
-+            snapshot: this.snapshotId,
-+            project: this.project.handle,
-+            signature: signature.id,
-+        });
-     }
- 
--    private resolveInFile(sourceFile: RemoteSourceFile): T | undefined {
-+    async getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(symbol: Symbol): Promise<readonly Type[] | undefined> {
-+        const data = await this.client.apiRequest("getLocalTypeParametersOfClassOrInterfaceOrTypeAlias", {
-+            snapshot: this.snapshotId,
-+            project: this.project.handle,
-+            symbol: symbol.reference,
-+        });
-+        if (!data?.length) return undefined;
-+        return data.map(d => this.objectRegistry.getOrCreateType(d));
-+    }
-+
 +    async getContextualTypeForObjectLiteralElement(element: Node, contextFlags?: number): Promise<Type | undefined> {
 +        const data = await this.client.apiRequest("getContextualTypeForObjectLiteralElement", {
 +            snapshot: this.snapshotId,
@@ -1515,7 +1507,7 @@ index ace52ce7ef..75d186ab25 100644
 +        }
 +        rawModules[i] = { symbol, nameId, fileNameId, defaultExport, namedExports };
 +    }
-+    const decoder = new TextDecoder();
++    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 +    const strs = new Array<string>(strCount);
 +    for (let i = 0; i < strCount; i++) {
 +        const len = u32();
@@ -1650,15 +1642,10 @@ index ace52ce7ef..75d186ab25 100644
 +            return this.resolveInFile(sourceFile);
 +        }
 +        if (!project) throw new Error(`Node handle for source file '${this.sourceFileId}' has no project context`);
-+        const sourceFile = await project.program.getSourceFileByPath(this.path);
-+        if (!sourceFile) {
-+            throw new Error("Node handle source file is not part of the requested program");
-+        }
-+        return this.resolveInFile(sourceFile as unknown as RemoteSourceFile);
-+    }
-+
-+    private resolveInFile(sourceFile: RemoteSourceFile): T | undefined {
-         if (sourceFile.nodeId !== this.sourceFileId) {
+         const sourceFile = await project.program.getSourceFileByPath(this.path);
+         if (!sourceFile) {
+             throw new Error("Node handle source file is not part of the requested program");
+@@ -3718,7 +5020,7 @@ export class NodeHandle<out T extends Node = Node> {
              throw new Error(`Node handle source file is not part of the requested program`);
          }
          const node = sourceFile.getOrCreateNodeAtIndex(this.index);
