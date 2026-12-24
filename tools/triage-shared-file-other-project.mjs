@@ -15,6 +15,9 @@
  *
  * Expected values are stock 6.0.3's (measured with the same sequence).
  *
+ * The last part is about which of two projects an open file is in when only
+ * imports bring it into both. It asks stock too: the answers differ.
+ *
  * Usage: node tools/triage-shared-file-other-project.mjs
  * Exit: 0 = PASS.
  */
@@ -25,6 +28,7 @@ import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const tsserverPath = path.join(repoRoot, 'lib', 'tsserver.js');
+const stockPath = process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/lib/tsserver.js';
 
 let bad = 0;
 const check = (label, actual, expected) => {
@@ -79,6 +83,45 @@ for (const withImporter of [false, true]) {
 	finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+}
+
+// Ledger(ts7-shared-file-project) — README row: no tsconfig.json lists s.ts, and
+// both projects import it. b alone is strict, so the error says which one it is in.
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-shared-imported-')));
+try {
+	const files = {
+		'a/tsconfig.json': '{ "compilerOptions": { "strict": false, "types": [] } }',
+		'b/tsconfig.json': '{ "compilerOptions": { "strict": true, "types": [] } }',
+		'a/main.ts': "import { s } from '../shared/s';\ns;\n",
+		'b/main.ts': "import { s } from '../shared/s';\ns;\n",
+		'b/other.ts': 'export {};\n',
+		'shared/s.ts': 'export const s: string = null;\n',
+	};
+	for (const [file, text] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+		fs.writeFileSync(path.join(root, file), text);
+	}
+	for (const [name, server, kept] of [['stock', stockPath, [2322]], ['TNB', tsserverPath, []]]) {
+		await withTsserver({ tsserverPath: server, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], env: tnbHarnessEnv() }, async ({ send }) => {
+			const open = file => send('updateOpen', { openFiles: [{ file: path.join(root, file), fileContent: files[file], projectRootPath: root }] });
+			const close = file => send('updateOpen', { closedFiles: [path.join(root, file)] });
+			const errors = async () => {
+				const response = await send('semanticDiagnosticsSync', { file: path.join(root, 'shared/s.ts') });
+				return response.success ? response.body.map(d => d.code) : response.message;
+			};
+			await open('a/main.ts');
+			await open('shared/s.ts');
+			await close('a/main.ts');
+			await open('b/other.ts');
+			check(`${name}: s.ts opened with a, then only b has other open files`, await errors(), kept);
+			await close('shared/s.ts');
+			await open('shared/s.ts');
+			check(`${name}: s.ts opened again`, await errors(), [2322]);
+		});
+	}
+}
+finally {
+	fs.rmSync(root, { recursive: true, force: true });
 }
 console.log(bad ? `FAIL ${bad} check(s)` : 'PASS');
 process.exit(bad ? 1 : 0);
