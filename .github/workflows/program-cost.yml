@@ -7,7 +7,7 @@ jobs:
   measure:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy: { fail-fast: false, matrix: { what: [memory, time] } }
+    strategy: { fail-fast: false, matrix: { what: [tsc] } }
     env: { GH_TOKEN: '${{ github.token }}', LINT: /tmp/lint }
     steps:
       - uses: actions/checkout@v7
@@ -34,6 +34,9 @@ jobs:
         run: |
           node .measure/run.cjs 3 /tmp/core 'packages/reactivity/src/ref.ts::isRef' 'unref' 'ShallowRef' -- stock=/tmp/s/node_modules/typescript/lib before=/tmp/base/lib after=/tmp/new/lib nodes=/tmp/nodes/lib
           cd $GITHUB_WORKSPACE && VUE=/tmp/tools node .measure/run.cjs 3 /tmp/ep 'packages/utils/vue/props/runtime.ts::buildProps' 'buildProp' 'definePropType' -- stock=/tmp/s/node_modules/typescript/lib before=/tmp/base/lib after=/tmp/new/lib nodes=/tmp/nodes/lib
+      - name: Time of tsc
+        if: matrix.what == 'tsc'
+        run: node .measure/tsc.cjs 9 /tmp/core before=/tmp/base after=/tmp/new nodes=/tmp/nodes
       - name: Time of the command lines
         if: matrix.what == 'time'
         run: |
