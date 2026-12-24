@@ -241,7 +241,7 @@ index 0567712f11..a62d6339c1 100644
              const declaration = getParseTreeNode(declarationIn, isFunctionLike);
              return declaration ? getSignatureFromDeclaration(declaration) : undefined;
 diff --git a/src/compiler/commandLineParser.ts b/src/compiler/commandLineParser.ts
-index c17cc4ef9c..582d4a5bbc 100644
+index c17cc4ef9c..4ed0106a5d 100644
 --- a/src/compiler/commandLineParser.ts
 +++ b/src/compiler/commandLineParser.ts
 @@ -122,6 +122,7 @@ import {
@@ -252,7 +252,18 @@ index c17cc4ef9c..582d4a5bbc 100644
  
  const compileOnSaveCommandLineOption: CommandLineOption = {
      name: "compileOnSave",
-@@ -140,130 +141,6 @@ const jsxOptionMap = new Map(Object.entries({
+@@ -137,133 +138,17 @@ const jsxOptionMap = new Map(Object.entries({
+     "react": JsxEmit.React,
+ }));
+ 
++/**
++ * TNB: the options that are what their config says, with nothing put over it as `tsc -b` does with its flags.
++ * tsgo reads the same from the config.
++ *
++ * @internal
++ */
++export const optionsOfConfigAlone: WeakSet<CompilerOptions> = new WeakSet<CompilerOptions>();
++
  /** @internal */
  export const inverseJsxOptionMap: Map<string, string> = new Map(mapIterator(jsxOptionMap.entries(), ([key, value]: [string, JsxEmit]) => ["" + value, key] as const));
  
@@ -383,7 +394,7 @@ index c17cc4ef9c..582d4a5bbc 100644
  /**
   * An array of supported "lib" reference file names used to determine the order for inclusion
   * when referenced, as well as for spelling suggestions. This ensures the correct ordering for
-@@ -587,6 +464,7 @@ export const targetOptionDeclaration: CommandLineOptionOfCustomType = {
+@@ -587,6 +472,7 @@ export const targetOptionDeclaration: CommandLineOptionOfCustomType = {
          es2023: ScriptTarget.ES2023,
          es2024: ScriptTarget.ES2024,
          es2025: ScriptTarget.ES2025,
@@ -391,6 +402,14 @@ index c17cc4ef9c..582d4a5bbc 100644
          esnext: ScriptTarget.ESNext,
      })),
      affectsSourceFile: true,
+@@ -3089,6 +2975,7 @@ function parseJsonConfigFileContentWorker(
+     const configFileSpecs = getConfigFileSpecs();
+     if (sourceFile) sourceFile.configFileSpecs = configFileSpecs;
+     setConfigFileInOptions(options, sourceFile);
++    if (!some(Object.keys(existingOptions), name => name !== "tscBuild")) optionsOfConfigAlone.add(options);
+ 
+     return {
+         options,
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts
@@ -491,19 +510,67 @@ index da7c2f2889..82243fb299 100644
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..12af41de80 100644
+index 04ca4db0fd..5aacad0925 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
-@@ -112,6 +112,8 @@ import {
+@@ -40,10 +40,12 @@ import {
+     emitFilesAndReportErrors,
+     EmitResult,
+     emptyArray,
++    ensureTrailingDirectorySeparator,
+     ExitStatus,
+     ExtendedConfigCacheEntry,
+     FileWatcher,
+     FileWatcherCallback,
++    FileWatcherEventKind,
+     findIndex,
+     firstOrUndefinedIterator,
+     flattenDiagnosticMessageText,
+@@ -68,19 +70,23 @@ import {
+     getNormalizedAbsolutePath,
+     getParsedCommandLineOfConfigFile,
+     getPendingEmitKindWithSeen,
+-    getSourceFileVersionAsHashFromText,
+     getTsBuildInfoEmitOutputFilePath,
+     getWatchErrorSummaryDiagnosticMessage,
+     hasProperty,
+     identity,
+     IncrementalBuildInfo,
+     IncrementalBundleEmitBuildInfo,
++    IncrementalBundleEmitBuildInfoFileInfo,
+     IncrementalMultiFileEmitBuildInfo,
++    IncrementalMultiFileEmitBuildInfoFileInfo,
+     isIgnoredFileFromWildCardWatching,
+     isIncrementalBuildInfo,
+     isIncrementalCompilation,
+     isPackageJsonInfo,
++    isRootedDiskPath,
+     isSolutionConfig,
++    isString,
++    last,
+     loadWithModeAwareCache,
+     maybeBind,
+     missingFileModifiedTime,
+@@ -93,6 +99,7 @@ import {
+     parseConfigHostFromCompilerHostLike,
+     ParsedCommandLine,
+     Path,
++    pathIsRelative,
+     PollingInterval,
+     Program,
+     ProgramHost,
+@@ -112,6 +119,10 @@ import {
      Status,
      sys,
      System,
++    tnbGetTextVersion,
 +    tnbGetTsgoBuildInfoVersion,
++    tnbNoteExternalFileChange,
 +    tnbOwnModuleResolver,
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -342,7 +344,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
+@@ -342,7 +353,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
  }
  
  export function createSolutionBuilderWithWatch<T extends BuilderProgram>(host: SolutionBuilderWithWatchHost<T>, rootNames: readonly string[], defaultOptions: BuildOptions, baseWatchOptions?: WatchOptions): SolutionBuilder<T> {
@@ -512,7 +579,16 @@ index 04ca4db0fd..12af41de80 100644
  }
  
  type ConfigFileCacheEntry = ParsedCommandLine | Diagnostic;
-@@ -434,6 +436,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+@@ -354,6 +365,8 @@ interface SolutionBuilderStateCache {
+     originalWriteFile: CompilerHost["writeFile"] | undefined;
+     originalReadFileWithCache: CompilerHost["readFile"];
+     originalGetSourceFile: CompilerHost["getSourceFile"];
++    /** The times of files that are not watched. Many projects can read the same file. */
++    modifiedTimes: Map<Path, Date>;
+ }
+ 
+ interface FileWatcherWithModifiedTime {
+@@ -434,6 +447,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
      const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
      const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
      setGetSourceFileAsHashVersioned(compilerHost);
@@ -521,7 +597,7 @@ index 04ca4db0fd..12af41de80 100644
      compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
      compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
      compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
-@@ -455,6 +459,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+@@ -455,6 +470,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
                  moduleResolutionCache,
                  createModuleResolutionLoader,
              );
@@ -529,7 +605,58 @@ index 04ca4db0fd..12af41de80 100644
          compilerHost.getModuleResolutionCache = () => moduleResolutionCache;
      }
      if (!compilerHost.resolveTypeReferenceDirectiveReferences && !compilerHost.resolveTypeReferenceDirectives) {
-@@ -1537,17 +1542,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -772,6 +788,7 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
+         originalWriteFile,
+         originalReadFileWithCache,
+         originalGetSourceFile,
++        modifiedTimes: new Map(),
+     };
+ }
+ 
+@@ -1094,6 +1111,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+             (name, text, writeByteOrderMark, onError, sourceFiles, data) => {
+                 const path = toPath(state, name);
+                 emittedOutputs.set(toPath(state, name), name);
++                state.cache?.modifiedTimes.delete(path);
+                 if (data?.buildInfo) {
+                     // Update buildInfo cache
+                     now ||= getCurrentTime(state.host);
+@@ -1155,6 +1173,8 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+             buildResult |= BuildResultFlags.AnyErrors;
+         }
+         afterProgramDone(state, program);
++        // The program can have other files than before
++        if (!state.watchAllProjectsPending) watchInputFiles(state, project, projectPath, config);
+         step = BuildStep.QueueReferencingProjects;
+         return emitResult;
+     }
+@@ -1372,8 +1392,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
+     return !!(value as FileWatcherWithModifiedTime).watcher;
+ }
+ 
+-function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T>, fileName: string): Date {
+-    const path = toPath(state, fileName);
++function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T>, fileName: string, path: Path = toPath(state, fileName)): Date {
+     const existing = state.filesWatched.get(path);
+     if (state.watch && !!existing) {
+         if (!isFileWatcherWithModifiedTime(existing)) return existing;
+@@ -1382,11 +1401,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
+     // In watch mode we store the modified times in the cache
+     // This is either Date | FileWatcherWithModifiedTime because we query modified times first and
+     // then after complete compilation of the project, watch the files so we dont want to loose these modified times.
+-    const result = ts_getModifiedTime(state.host, fileName);
++    const result = !state.watch && state.cache?.modifiedTimes.get(path) || ts_getModifiedTime(state.host, fileName);
+     if (state.watch) {
+         if (existing) (existing as FileWatcherWithModifiedTime).modifiedTime = result;
+         else state.filesWatched.set(path, result);
+     }
++    else {
++        state.cache?.modifiedTimes.set(path, result);
++    }
+     return result;
+ }
+ 
+@@ -1537,17 +1559,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -561,6 +688,138 @@ index 04ca4db0fd..12af41de80 100644
      ) {
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
+@@ -1639,7 +1671,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+                 const resolvedInputPath = buildInfoVersionMap.roots.get(inputPath);
+                 version = buildInfoVersionMap.fileInfos.get(resolvedInputPath ?? inputPath);
+                 const text = version ? state.readFileWithCache(resolvedInputPath ?? inputFile) : undefined;
+-                currentVersion = text !== undefined ? getSourceFileVersionAsHashFromText(host, text) : undefined;
++                currentVersion = text !== undefined ? tnbGetTextVersion(text) : undefined;
+                 if (version && version === currentVersion) pseudoInputUpToDate = true;
+             }
+ 
+@@ -1777,6 +1809,26 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+     );
+     if (dependentPackageFileStatus) return dependentPackageFileStatus;
+ 
++    const otherInputStatus = forEachOtherInput(state, buildInfo, buildInfoPath, (inputFile, inputPath, existed, version): UpToDateStatus | undefined => {
++        if (seenRoots.has(inputPath)) return undefined;
++        const inputTime = getModifiedTime(state, inputFile, inputPath);
++        if (inputTime === missingFileModifiedTime) return existed ? { type: UpToDateStatusType.ErrorReadingFile, fileName: inputFile } : undefined;
++        if (existed && inputTime <= oldestOutputFileTime) return undefined;
++        if (version) {
++            const text = state.readFileWithCache(inputFile);
++            if (text !== undefined && tnbGetTextVersion(text) === version) {
++                pseudoInputUpToDate = true;
++                return undefined;
++            }
++        }
++        return {
++            type: UpToDateStatusType.OutOfDateWithSelf,
++            outOfDateOutputFileName: oldestOutputFileName,
++            newerInputFileName: inputFile,
++        };
++    });
++    if (otherInputStatus) return otherInputStatus;
++
+     // Up to date
+     return {
+         type: pseudoUpToDate ?
+@@ -1790,6 +1842,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+     };
+ }
+ 
++/**
++ * Calls `callback` for each file that the last build read and the config does not list, until it answers: the other
++ * files of the program with the version they had, and without a version the package.json files it found or looked for.
++ * TypeScript 7 compares and watches them. TypeScript 6 does not: the project stays "up to date" after an edit of a file
++ * that it imports from outside of `include`, or an update of a package.
++ */
++function forEachOtherInput<T extends BuilderProgram, U>(
++    state: SolutionBuilderState<T>,
++    buildInfo: BuildInfo & { packageJsons?: readonly string[]; missingPackageJsons?: readonly string[]; },
++    buildInfoPath: string,
++    callback: (fileName: string, path: Path, existed: boolean, version?: string) => U | undefined,
++): U | undefined {
++    const { getCurrentDirectory, getCanonicalFileName } = state.compilerHost;
++    const directories = [ensureTrailingDirectorySeparator(getDirectoryPath(getNormalizedAbsolutePath(buildInfoPath, getCurrentDirectory())))];
++    const visit = (name: string, existed: boolean, version?: string) => {
++        const fileName = getFileName(name);
++        return callback(fileName, getCanonicalFileName(fileName) as Path, existed, version);
++    };
++    return forEach(buildInfo.packageJsons, name => visit(name, /*existed*/ true)) ||
++        forEach(buildInfo.missingPackageJsons, name => visit(name, /*existed*/ false)) ||
++        (isIncrementalBuildInfo(buildInfo) ? forEach<IncrementalMultiFileEmitBuildInfoFileInfo | IncrementalBundleEmitBuildInfoFileInfo, U>(buildInfo.fileInfos, (info, index) => {
++            const name = buildInfo.fileNames[index];
++            // A default library has only its name. It changes with the version of the compiler.
++            return pathIsRelative(name) || isRootedDiskPath(name) ? visit(name, /*existed*/ true, isString(info) ? info : info.version) : undefined;
++        }) : undefined);
++
++    // The names are normalized: a relative one starts with "./" or with each "../" that it has. A build can have a hundred thousand.
++    function getFileName(name: string) {
++        if (!pathIsRelative(name)) return name;
++        let depth = 0;
++        while (name.startsWith("../", depth * 3)) depth++;
++        while (directories.length <= depth) directories.push(ensureTrailingDirectorySeparator(getDirectoryPath(last(directories))));
++        return directories[depth] + name.slice(depth ? depth * 3 : 2);
++    }
++}
++
+ function hasSameBuildInfo<T extends BuilderProgram>(state: SolutionBuilderState<T>, buildInfoCacheEntry: BuildInfoCacheEntry, resolvedRefPath: ResolvedConfigFilePath) {
+     const refBuildInfo = state.buildInfoCache.get(resolvedRefPath)!;
+     return refBuildInfo.path === buildInfoCacheEntry.path;
+@@ -2179,23 +2267,48 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+ 
+ function watchInputFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
+     if (!state.watch) return;
++    const inputs = new Set(parsed.fileNames);
++    const otherInputs = new Set<string>();
++    const packageJsons = new Set<string>();
++    const { path: buildInfoPath, buildInfo } = state.buildInfoCache.get(resolvedPath) || {};
++    if (buildInfoPath && buildInfo) {
++        const roots = new Set(parsed.fileNames.map(fileName => toPath(state, fileName)));
++        forEachOtherInput(state, buildInfo, buildInfoPath, (fileName, path, _existed, version) => {
++            if (roots.has(path)) return;
++            otherInputs.add(fileName);
++            if (version === undefined) packageJsons.add(fileName);
++            inputs.add(fileName);
++        });
++    }
+     mutateMap(
+         getOrCreateValueMapFromConfigFileMap(state.allWatchedInputFiles, resolvedPath),
+-        new Set(parsed.fileNames),
++        inputs,
+         {
+             createNewValue: input =>
+                 watchFile(
+                     state,
+                     input,
+-                    () => invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update),
+-                    PollingInterval.Low,
++                    otherInputs.has(input) ?
++                        otherInputChanged :
++                        () => invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update),
++                    // A package.json that is not there is polled, and there can be thousands
++                    packageJsons.has(input) ? PollingInterval.High : PollingInterval.Low,
+                     parsed?.watchOptions,
+-                    WatchType.SourceFile,
++                    packageJsons.has(input) ? WatchType.PackageJson : WatchType.SourceFile,
+                     resolved,
+                 ),
+             onDeleteValue: closeFileWatcher,
+         },
+     );
++
++    function otherInputChanged(fileName: string, eventKind: FileWatcherEventKind) {
++        // Another project of this build can have written the file. This project then is built after it, or is still to be built.
++        const isPending = state.projectPendingBuild.has(resolvedPath);
++        if (!isPending && eventKind !== FileWatcherEventKind.Deleted && ts_getModifiedTime(state.host, fileName) <= state.buildInfoCache.get(resolvedPath)!.modifiedTime) return;
++        tnbNoteExternalFileChange(fileName);
++        if (isPending) invalidateProject(state, resolvedPath, ProgramUpdateLevel.Update);
++        else invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update);
++    }
+ }
+ 
+ function watchPackageJsonFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
 diff --git a/src/compiler/types.ts b/src/compiler/types.ts
 index 4d8d22afb5..d06d706652 100644
 --- a/src/compiler/types.ts
@@ -1399,7 +1658,7 @@ index 28d29136da..789283271e 100644
      readonly name: string;
      readonly needsConvertPropertyAccess: boolean;
 diff --git a/src/services/findAllReferences.ts b/src/services/findAllReferences.ts
-index a2ed0feb79..9db15771d7 100644
+index a2ed0feb79..d9f4fe4d1f 100644
 --- a/src/services/findAllReferences.ts
 +++ b/src/services/findAllReferences.ts
 @@ -1326,7 +1326,8 @@ export namespace Core {
@@ -1412,6 +1671,17 @@ index a2ed0feb79..9db15771d7 100644
          if (scope) {
              getReferencesInContainer(scope, scope.getSourceFile(), search, state, /*addReferencesHere*/ !(isSourceFile(scope) && !contains(state.sourceFiles, scope)));
          }
+@@ -1364,8 +1365,8 @@ export namespace Core {
+         // If the symbol is declared as part of a declaration like `{ type: "a" } | { type: "b" }`, use the property on the union type to get more references.
+         return firstDefined(symbol.declarations, decl => {
+             if (!decl.parent) {
+-                // Ignore UMD module and global merge
+-                if (symbol.flags & SymbolFlags.Transient) return undefined;
++                // Ignore UMD module and global merge, and `module` and `exports` of a CommonJS file, which tsgo's binder makes
++                if (symbol.flags & (SymbolFlags.Transient | SymbolFlags.ModuleExports)) return undefined;
+                 // Assertions for GH#21814. We should be handling SourceFile symbols in `getReferencedSymbolsForModule` instead of getting here.
+                 Debug.fail(`Unexpected symbol at ${Debug.formatSyntaxKind(node.kind)}: ${Debug.formatSymbol(symbol)}`);
+             }
 @@ -1455,6 +1456,17 @@ export namespace Core {
              return this.sourceFilesSet.has(sourceFile.fileName);
          }

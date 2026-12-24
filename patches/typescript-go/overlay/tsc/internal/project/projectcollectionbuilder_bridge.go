@@ -39,7 +39,8 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 	// API-supplied extra roots (additionalFiles): host-computed root files the
 	// tsconfig expansion misses (e.g. LanguageService getScriptFileNames shim
 	// d.ts). Added regardless of the default-project search's node_modules
-	// boundary — the client asserted them as program roots explicitly.
+	// boundary, and also where the config lists no file of its own — the client
+	// asserted them as program roots explicitly.
 	for configPath, files := range b.apiState.additionalFiles {
 		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 			continue
@@ -49,7 +50,7 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 			continue
 		}
 		project := entry.Value()
-		if project.CommandLine == nil || len(project.CommandLine.FileNames()) == 0 {
+		if project.CommandLine == nil {
 			continue
 		}
 		for _, f := range files {

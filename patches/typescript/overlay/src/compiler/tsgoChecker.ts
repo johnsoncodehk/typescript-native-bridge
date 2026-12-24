@@ -46,7 +46,10 @@ interface TnbProgramContext {
         /** The host's root files. The tsconfig expansion may miss some: a language service's getScriptFileNames
          * shims (svelte2tsx globals, glint readDirectory extras). Go drops from the program what a send leaves
          * out, so each one names them all (#5847). */
-        roots?: string[];
+        roots: string[];
+        /** The projects that this one references, directly or through another one, with options that are not what
+         * their configs say (see optionsOfConfigAlone). */
+        referencedProjects?: ReferencedProjectParam[];
     };
     /** Files the host names at the creation: its roots and open files, resolved. */
     hostFiles: ReadonlySet<string>;
@@ -377,10 +380,11 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  */
 function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): TsgoSync.Snapshot {
     const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const { fileName: file, ...projectOptions } = openProject;
     const changes = {
-        openProjects: [openProject.fileName],
-        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions, typingsLocation: openProject.typingsLocation }],
-        ...(additionalFiles?.length ? { additionalFiles } : {}),
+        openProjects: [file],
+        projectOptions: [{ file, ...projectOptions }],
+        additionalFiles,
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
     };
@@ -950,19 +954,23 @@ function toWireCompilerOptions(options: any, host: any): Record<string, any> {
  * createProgram and a plain language-service host read the referenced
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
-function openProjectParam({ host, configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
+function openProjectParam({ host, configFilePath, options, projectReferences, referencedProjects, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
     const compilerOptions = toWireCompilerOptions(options, host);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
     return {
         fileName: configFilePath,
         compilerOptions,
         projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path, host) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+        extraFileExtensions: _extraExtensions.get(options)?.files,
         importedExtensions: _extraExtensions.get(options)?.imported,
+        rootExtensions: _extraExtensions.get(options)?.root,
+        referencedProjects,
         // Only a project of tsserver that acquires types has one.
         typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
     };
 }
-type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; importedExtensions?: string[]; typingsLocation?: string };
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; extraFileExtensions?: any[]; importedExtensions?: string[]; rootExtensions?: string[]; typingsLocation?: string; referencedProjects?: ReferencedProjectParam[] };
+type ReferencedProjectParam = { file: string; compilerOptions: Record<string, any> };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -974,7 +982,7 @@ type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>
 type SteadySyncParams = {
     openProject: OpenProjectParam;
     extraFileExtensions?: any[];
-    additionalFiles?: string[];
+    additionalFiles: string[];
 };
 /** The one-shot half: consumed by the send that carries it. */
 /** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
@@ -992,7 +1000,7 @@ function steadySyncParams(ctx: TnbProgramContext["overlayHostCtx"]): SteadySyncP
     return {
         openProject: openProjectParam(ctx),
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
-        ...(roots?.length ? { additionalFiles: roots } : {}),
+        additionalFiles: roots,
     };
 }
 
@@ -1171,7 +1179,7 @@ function ensureBridgeSession(): void {
 // can always tell their tooling is running on the fork. No banner means stock
 // `typescript` is in use (the override didn't take effect).
 let _tnbDebugAnnounced = false;
-type ExtraExtensions = { files: any[] | undefined; imported: string[] };
+type ExtraExtensions = { files: any[] | undefined; imported: string[]; root: string[] };
 /** By the options of the program (see collectExtraFileExtensions). */
 const _extraExtensions = new WeakMap<object, ExtraExtensions>();
 /** Per config, and per extension that only imports have: a file that the host's resolution took an import to (learnImportedExtensions). */
@@ -1840,6 +1848,12 @@ let _tsgoVersion: string | undefined;
 export function tnbGetTsgoBuildInfoVersion(): string | undefined {
     ensureBridgeSession();
     return _tsgoVersion;
+}
+
+/** The version that a build info has for a file with this text. It is tsgo's hash, not one of `host.createHash`. */
+export function tnbGetTextVersion(text: string): string {
+    ensureBridgeSession();
+    return _client!.apiRequest("getTextVersion", { text });
 }
 // Refs set by ensureProject so NodeHandle prototype hooks can route to the
 // currently-active project (scope manager reads `declaration.getSourceFile()`
@@ -3154,7 +3168,9 @@ function hostResolvesImportOf(host: any, fileName: string, options: any): boolea
 
 /**
  * The extensions beyond TypeScript's that a program has: `files`, the `extraFileExtensions` field sent with
- * tsgo snapshots, and `imported`, those of them that an import resolves to.
+ * tsgo snapshots, `imported`, those that an import resolves to, and `root`, those that a root file or a
+ * reference may have without `allowNonTsExtensions`. A `.vue` root file can be TS6054 and in the program
+ * all the same, because an import reaches it.
  *
  * `runTsc` (@volar/typescript) registers language-plugin extensions where
  * stock computes its input extensions, `getSupportedExtensions` — by wrapping
@@ -3168,9 +3184,9 @@ function hostResolvesImportOf(host: any, fileName: string, options: any): boolea
  */
 function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<string>, options: any, host: any): ExtraExtensions {
     // Explicit opt-out in tsconfig must be respected.
-    if (options.allowArbitraryExtensions === false) return { files: undefined, imported: [] };
+    if (options.allowArbitraryExtensions === false) return { files: undefined, imported: [], root: [] };
     const builtin = BUILTIN_SCRIPT_EXTENSIONS;
-    const imported = new Set<string>();
+    const root = new Set<string>();
     for (const extension of ts.flatten(ts.getSupportedExtensions(options))) {
         const ext = extension.toLowerCase();
         // Declaration extensions (.d.ts / .d.cts / .d.mts) are builtin script
@@ -3178,9 +3194,10 @@ function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<
         // to their base before the builtin check so a plain-.ts host does not
         // spuriously inject allowArbitraryExtensions.
         const base = ext.startsWith(".d.") ? ext.slice(2) : ext;
-        if (!builtin.has(base)) imported.add(ext);
+        if (!builtin.has(base)) root.add(ext);
     }
-    const files = new Set(imported);
+    const imported = new Set(root);
+    const files = new Set(root);
     for (const fn of fileNames) {
         const dot = fn.lastIndexOf(".");
         if (dot < 0) continue;
@@ -3196,6 +3213,7 @@ function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<
         // ScriptKind.Deferred — include extension in all project contexts.
         files: files.size ? [...files].map(extension => ({ extension, scriptKind: 7 })) : undefined,
         imported: [...imported],
+        root: [...root],
     };
 }
 
@@ -3207,17 +3225,17 @@ function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<
  */
 function learnImportedExtensions({ configFilePath, options, host }: TnbProgramContext["overlayHostCtx"], fileNames: readonly string[]): boolean {
     if (options.allowArbitraryExtensions === false) return false;
-    const { files, imported } = _extraExtensions.get(options)!;
+    const known = _extraExtensions.get(options)!;
     const learned = new Map<string, string>();
     for (const fn of fileNames) {
         const fileName = wireFileNameToHost(fn);
         const ext = ts.getAnyExtensionFromPath(fileName).toLowerCase();
-        if (!imported.includes(ext) && hostResolvesImportOf(host, fileName, options)) learned.set(ext, fileName);
+        if (!known.imported.includes(ext) && hostResolvesImportOf(host, fileName, options)) learned.set(ext, fileName);
     }
     if (!learned.size) return false;
     _importedExtraFiles.set(configFilePath, new Map([..._importedExtraFiles.get(configFilePath) ?? [], ...learned]));
     // A new object: the parameters of the last send hold the old one (sameSteadySyncParams).
-    _extraExtensions.set(options, { files, imported: [...imported, ...learned.keys()] });
+    _extraExtensions.set(options, { ...known, imported: [...known.imported, ...learned.keys()] });
     options.allowArbitraryExtensions = true;
     return true;
 }
@@ -4265,11 +4283,16 @@ export function createTsgoProgram(
         hostFiles: new Set(Array.from(names, n => resolveHostFileNameMemoized(n, host))),
         ownTextFiles: new Set(),
         heldByService: lsHost !== host,
-        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.() },
+        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.(), roots: [] },
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
     const references = resolveProjectReferences(projectReferences, options, host);
     releaseReferences(oldProgram, host, references);
+    const referencedProjects = ts.arrayFrom(ts.mapDefinedIterator(references.byPath.values(), ref => ref && !ts.optionsOfConfigAlone.has(ref.commandLine.options) ? {
+        file: resolveHostFileName(ref.sourceFile.fileName, host),
+        compilerOptions: toWireCompilerOptions(ref.commandLine.options, host),
+    } : undefined));
+    if (referencedProjects.length) programCtx.overlayHostCtx.referencedProjects = referencedProjects;
     // tsgo reads the config, what it extends and the referenced ones from disk, whatever the host
     // is. Its own probe (detectStaleDiskFiles) does not see them once its cache was cleaned.
     const configFileNames = [configFilePath, ...options.configFile?.extendedSourceFiles ?? [], ...references.configFileNames];
@@ -4407,6 +4430,12 @@ export function createTsgoProgram(
                         referencingFiles.add(reason.file);
                     }
                     if (r.index !== undefined) reason.index = r.index;
+                    else if (r.specifierEnd !== undefined) {
+                        Object.defineProperty(reason, "index", {
+                            enumerable: true,
+                            get: () => thinProgram.getSourceFileByPath(reason.file).imports.findIndex((specifier: ts.Node) => specifier.end === r.specifierEnd),
+                        });
+                    }
                     if (r.typeReference !== undefined) reason.typeReference = r.typeReference;
                     if (r.packageId !== undefined) reason.packageId = r.packageId;
                     map.add(key, reason);

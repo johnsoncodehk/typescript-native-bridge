@@ -223,13 +223,12 @@ jobs:
 
       - name: Go witnesses
         # The bridge's own tests are the zz_*_test.go files of the overlay; what
-        # each one holds stands in its comment. TestProjectCollectionBuilder is
-        # upstream's, for the configs that nothing holds anymore: the bridge
-        # changes when they are evicted (README row
-        # tsgo-config-eviction-at-finalize). ./internal/api/... runs whole,
-        # upstream's tests with the bridge's port of it. About a minute; no cgo.
+        # each one holds stands in its comment. ./internal/project/... and
+        # ./internal/api/... run whole, upstream's tests too: where the bridge
+        # changes what one holds, the patch changes that test and names the
+        # README row. About a minute; no cgo.
         run: |
-          go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling|TestProjectCollectionBuilder$)' ./internal/project/
+          go test -count=1 ./internal/project/...
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay|TestFindReferencesForAPITripleSlash)$' ./internal/ls/
           go test -count=1 -run '^TestMarkBucketsDirtyTwoFilesInOneUpdate$' ./internal/ls/autoimport/
           go test -count=1 ./internal/api/...

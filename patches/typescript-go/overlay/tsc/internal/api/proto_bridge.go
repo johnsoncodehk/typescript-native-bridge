@@ -28,10 +28,24 @@ type OpenProjectParams struct {
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 	// ProjectReferences has the shape of createPrograms' projectReferences.
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
+	// ExtraFileExtensions are the extensions beyond TypeScript's that the client's root files have. The
+	// field of the same name beside the changes is for the configs of the whole session.
+	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
 	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
 	ImportedExtensions []string `json:"importedExtensions,omitempty"`
+	// RootExtensions are the extensions that the client's compiler has for its own: a root file or a
+	// reference may have one without allowNonTsExtensions.
+	RootExtensions []string `json:"rootExtensions,omitempty"`
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`
+	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
+	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each.
+	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
+}
+
+type ReferencedProjectParams struct {
+	File            DocumentIdentifier    `json:"file"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -580,6 +594,12 @@ type EmitToHostResponse struct {
 	OutputFiles  []*EmitToHostOutputFile `json:"outputFiles,omitempty"`
 }
 
+// GetTextVersionParams are parameters for the getTextVersion method: the text of
+// a file as the host reads it.
+type GetTextVersionParams struct {
+	Text string `json:"text"`
+}
+
 // EmitBuildInfoParams are parameters for the emitBuildInfo method. The response
 // is an EmitToHostResponse whose outputFiles carry the serialized .tsbuildinfo for
 // the JS host to write.
@@ -721,6 +741,7 @@ const (
 	MethodGetDiagnosticsBatch                                 Method = "getDiagnosticsBatch"
 	MethodGetFileProgramDiagnostics                           Method = "getFileProgramDiagnostics"
 	MethodEmitBuildInfo                                       Method = "emitBuildInfo"
+	MethodGetTextVersion                                      Method = "getTextVersion"
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
 	MethodEmitToHost                                          Method = "emitToHost"
@@ -829,6 +850,7 @@ func init() {
 		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodGetFileProgramDiagnostics:                           unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodEmitBuildInfo:                                       unmarshallerFor[EmitBuildInfoParams],
+		MethodGetTextVersion:                                      unmarshallerFor[GetTextVersionParams],
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],
 		MethodEmitToHost:                                          unmarshallerFor[EmitToHostParams],
