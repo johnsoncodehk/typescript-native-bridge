@@ -346,6 +346,16 @@ func (h *requestPrefsHost) GetPreferences(string) lsutil.UserPreferences {
 	return h.prefs
 }
 
+// takesCommitCharacters is what tsgo asks of its client before it says which
+// characters accept a completion. A client of tsserver has nothing to declare:
+// it always gets them.
+var takesCommitCharacters = &lsproto.ResolvedClientCapabilities{TextDocument: lsproto.ResolvedTextDocumentClientCapabilities{
+	Completion: lsproto.ResolvedCompletionClientCapabilities{
+		CompletionItem: lsproto.ResolvedClientCompletionItemOptions{CommitCharactersSupport: true},
+		CompletionList: lsproto.ResolvedCompletionListCapabilities{ItemDefaults: []string{"commitCharacters"}},
+	},
+}}
+
 func mergeCompletionsPreferences(base lsutil.UserPreferences, p *CompletionsPreferences) lsutil.UserPreferences {
 	if p != nil {
 		set := func(dst *core.Tristate, v *bool) {

@@ -906,8 +906,8 @@ class ArenaClient {
             d.optionalSpanStart = v.getUint32(off + 8, true);
             d.optionalSpanLength = v.getUint32(off + 12, true);
         }
-        const dcc = this.strArray(off + 16);
-        if (dcc) d.defaultCommitCharacters = dcc;
+        // None at all is an answer of its own: no character accepts an entry.
+        if (f2 & 4) d.defaultCommitCharacters = this.strArray(off + 16) ?? [];
         return d;
     }
 

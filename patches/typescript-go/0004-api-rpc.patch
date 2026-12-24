@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/api/proto.go b/tsc/internal/api/proto.go
-index 25439d5be1..4647b31a1d 100644
+index 25439d5be1..86a9fc13cd 100644
 --- a/tsc/internal/api/proto.go
 +++ b/tsc/internal/api/proto.go
 @@ -313,6 +313,10 @@ type InitializeResponse struct {
@@ -222,7 +222,7 @@ index 25439d5be1..4647b31a1d 100644
 +	IsNewIdentifierLocation bool                       `json:"isNewIdentifierLocation"`
 +	OptionalSpanStart       *uint32                    `json:"optionalSpanStart,omitempty"`
 +	OptionalSpanLength      *uint32                    `json:"optionalSpanLength,omitempty"`
-+	DefaultCommitCharacters []string                   `json:"defaultCommitCharacters,omitempty"`
++	DefaultCommitCharacters []string                   `json:"defaultCommitCharacters,omitzero"`
  }
  
  // GetIntrinsicTypeParams is used for intrinsic type getters (anyType, stringType, etc.).
@@ -237,7 +237,7 @@ index 25439d5be1..4647b31a1d 100644
  
  // SourceFileResponse contains the binary-encoded AST data for a source file.
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..c08d12d788 100644
+index 04c8946d53..34db422f11 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -617,7 +617,15 @@ index 04c8946d53..c08d12d788 100644
  
  	diags := core.Filter(proj.GetProjectDiagnostics(ctx), func(d *ast.Diagnostic) bool {
  		return d.File() == nil
-@@ -6174,10 +6320,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6162,6 +6308,7 @@ func (s *Session) handleGetSignatureUsages(ctx context.Context, params *GetSigna
+ // handleGetCompletionsAtPosition returns completions at a position in a document.
+ // @gen-proto-nullable
+ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *GetCompletionsAtPositionParams) (*CompletionInfoResponse, error) {
++	ctx = lsproto.WithClientCapabilities(ctx, takesCommitCharacters)
+ 	if params.IncludeSymbol {
+ 		ctx = core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI)
+ 	}
+@@ -6174,10 +6321,15 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -636,7 +644,7 @@ index 04c8946d53..c08d12d788 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6195,7 +6346,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6195,7 +6347,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -650,7 +658,7 @@ index 04c8946d53..c08d12d788 100644
  		if s.projectSession != nil {
  			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, preparedSnapshot)
  		}
-@@ -6217,33 +6373,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6217,33 +6374,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil || result == nil {
  		return nil, err
  	}
