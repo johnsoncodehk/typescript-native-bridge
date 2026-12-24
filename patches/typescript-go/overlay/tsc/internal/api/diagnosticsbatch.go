@@ -65,3 +65,22 @@ func (s *Session) handleGetDiagnosticsBatch(ctx context.Context, params *GetProj
 	}
 	return entries, nil
 }
+
+// handleGetFileProgramDiagnostics returns the program's own diagnostics that
+// have a place in one of its files (a reference to a missing file). The semantic
+// diagnostics of the file contain them too; a builder keeps the two apart.
+func (s *Session) handleGetFileProgramDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	var diagnostics []*ast.Diagnostic
+	for _, file := range program.GetSourceFiles() {
+		diagnostics = append(diagnostics, program.GetIncludeProcessorDiagnostics(file)...)
+	}
+	return NewDiagnosticResponses(diagnostics), nil
+}

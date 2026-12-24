@@ -136,7 +136,7 @@ const groups = [
 			'triage-orphan-leak',
 			'triage-background-process', // ~8s
 			'triage-exit-codes',
-			'triage-global-diagnostics', // ~25s (five projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
+			'triage-global-diagnostics', // ~30s (six projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
 			'triage-diag-message-chain',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',

@@ -6100,12 +6100,9 @@ export function createTsgoProgram(
     // the project object). A tsgo snapshot is immutable, so these results are
     // deterministic per project object — this mirrors stock Program semantics,
     // where diagnostics are stable for the lifetime of a Program instance.
-    //
-    // getProgramDiagnostics is called once per source file by the builder's
-    // ensureHasErrorsForState walk (the overlay intentionally surfaces the
-    // whole-program result regardless of the file argument), so one RPC per
-    // project replaces thousands of identical ones.
-    let programDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
+    let optionsDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
+    // The builder asks getProgramDiagnostics once per source file.
+    let fileProgramDiagnosticsCache: { proj: TsgoSync.Project; byPath: Map<string, any[]> } | undefined;
     // A builder asks twice per project (emitFilesAndReportErrors + buildInfo
     // hasSyntaxOrGlobalErrors).
     let globalDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
@@ -6120,10 +6117,15 @@ export function createTsgoProgram(
     // Stock Program caches bind-and-check diagnostics per file for its
     // lifetime; the builder re-asks several times per file (buildinfo walk +
     // emitFilesAndReportErrors), so this converts repeat RPCs into hits.
-    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]> } | undefined;
+    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]>; withoutFile: Set<string> } | undefined;
+    // Each of tsgo's checkers finds a missing global type for itself. A program
+    // has that error (it is without a file) once, with the file asked first.
+    const mapSemanticDiagnosticsOfFile = (diagnostics: any, withoutFile: Set<string>) =>
+        mapTsgoDiagnostics(diagnostics, getDiagnosticSourceFile)
+            .filter((d: any) => d.file || ts.tryAddToSet(withoutFile, `${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`));
     const getPerFileDiagCache = (proj: TsgoSync.Project) => {
         if (!perFileDiagCache || perFileDiagCache.proj !== proj) {
-            perFileDiagCache = { proj, syntactic: new Map(), semantic: new Map() };
+            perFileDiagCache = { proj, syntactic: new Map(), semantic: new Map(), withoutFile: new Set() };
             // Build mode: the builder asks for both kinds for every program
             // file (buildinfo walk + emitFilesAndReportErrors) — ~2 RPCs per
             // file whose Go-side results are already memoized after the
@@ -6138,7 +6140,7 @@ export function createTsgoProgram(
                 for (const entry of entries) {
                     const hostFileName = wireFileNameToHost(entry.fileName);
                     const syntactic = mapTsgoDiagnostics(entry.syntactic, getDiagnosticSourceFile);
-                    const semantic = mapTsgoDiagnostics(entry.semantic, getDiagnosticSourceFile);
+                    const semantic = mapSemanticDiagnosticsOfFile(entry.semantic, perFileDiagCache.withoutFile);
                     // Builder callers pass sourceFile.fileName, which may be
                     // the canonical (lowercased) path rather than tsgo's
                     // original-casing name — index under both.
@@ -6164,7 +6166,7 @@ export function createTsgoProgram(
         const cache = getPerFileDiagCache(proj);
         let result = cache.semantic.get(fileName);
         if (!result) {
-            result = mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), getDiagnosticSourceFile);
+            result = mapSemanticDiagnosticsOfFile(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), cache.withoutFile);
             cache.semantic.set(fileName, result);
         }
         return result;
@@ -6596,7 +6598,13 @@ export function createTsgoProgram(
             };
         },
         getConfigFileParsingDiagnostics: () => configDiags,
-        getOptionsDiagnostics: () => thinProgram.getProgramDiagnostics(),
+        getOptionsDiagnostics: () => {
+            const proj = liveProject();
+            if (!optionsDiagnosticsCache || optionsDiagnosticsCache.proj !== proj) {
+                optionsDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
+            }
+            return optionsDiagnosticsCache.result;
+        },
         // One request answers a whole call, so a cancelled one stops before it.
         getSemanticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
@@ -6640,33 +6648,26 @@ export function createTsgoProgram(
                 return mapTsgoDiagnostics(proj.program.getDeclarationDiagnostics?.(tsgoFileArg(sourceFile.fileName)), getDiagnosticSourceFile);
             }
             // Whole-program requests are memoized per tsgo project object
-            // (same invalidation rule as programDiagnosticsCache).
+            // (same invalidation rule as optionsDiagnosticsCache).
             if (!declarationDiagnosticsCache || declarationDiagnosticsCache.proj !== proj) {
                 declarationDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getDeclarationDiagnostics?.(), getDiagnosticSourceFile) };
             }
             return declarationDiagnosticsCache.result;
         },
         getDiagnostics: () => [],
-        getBindAndCheckDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
+        // tsgo's semantic diagnostics of a file contain the program's own in it.
+        getBindAndCheckDiagnostics: (sourceFile: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
-            const proj = liveProject();
-            if (sourceFile?.fileName) {
-                return [
-                    ...getSyntacticDiagnosticsForFile(proj, sourceFile.fileName),
-                    ...getSemanticDiagnosticsForFile(proj, sourceFile.fileName),
-                ];
-            }
-            return [
-                ...mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile),
-                ...mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile),
-            ];
+            const semantic = getSemanticDiagnosticsForFile(liveProject(), sourceFile.fileName);
+            const own = thinProgram.getProgramDiagnostics(sourceFile);
+            return own.length ? semantic.filter(d => !own.some((o: any) => ts.compareDiagnostics(d, o) === ts.Comparison.EqualTo)) : semantic;
         },
-        getProgramDiagnostics: () => {
+        getProgramDiagnostics: (sourceFile: any) => {
             const proj = liveProject();
-            if (!programDiagnosticsCache || programDiagnosticsCache.proj !== proj) {
-                programDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
+            if (fileProgramDiagnosticsCache?.proj !== proj) {
+                fileProgramDiagnosticsCache = { proj, byPath: ts.arrayToMultiMap(mapTsgoDiagnostics(proj.program.getFileProgramDiagnostics(), getDiagnosticSourceFile), (d: any) => canonicalSourceFilePath(d.file.fileName)) };
             }
-            return programDiagnosticsCache.result;
+            return fileProgramDiagnosticsCache.byPath.get(sourceFile.path) ?? ts.emptyArray;
         },
         // Go-reported missing paths (batch RPC, epoch-memoized): tsc --watch
         // and tsserver install file watchers from this list
