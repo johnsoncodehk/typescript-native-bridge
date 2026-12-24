@@ -4,6 +4,7 @@ package checker
 // carries only edits to upstream code.
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
@@ -142,4 +143,36 @@ func (t *Type) ThisType() *Type {
 		return iface.thisType
 	}
 	return nil
+}
+
+// An error without a file (`Cannot find global type 'Disposable'`) is found
+// either while the checker is created or by the check of the first file that
+// needs the type. Every checker finds the first kind, so they are the
+// program's; the second kind belongs to that file's diagnostics. Both are kept
+// where they are found: the errors a checker has at some later moment depend on
+// what it was asked before.
+
+// InitialGlobals returns the errors without a file that every checker of the
+// program has as soon as it is created.
+func (c *Checker) InitialGlobals() []*ast.Diagnostic {
+	return c.initialGlobals
+}
+
+// GlobalsFoundInFile returns the errors without a file that this checker found
+// while it checked the file.
+func (c *Checker) GlobalsFoundInFile(file *ast.SourceFile) []*ast.Diagnostic {
+	return c.sourceFileLinks.Get(file).foundGlobals
+}
+
+// recordFoundGlobals adds what is found until the returned function runs to the
+// file's links.
+func (c *Checker) recordFoundGlobals(links *SourceFileLinks) func() {
+	known := c.diagnostics.GetGlobalDiagnostics()
+	return func() {
+		for _, diagnostic := range c.diagnostics.GetGlobalDiagnostics() {
+			if _, ok := slices.BinarySearchFunc(known, diagnostic, ast.CompareDiagnostics); !ok {
+				links.foundGlobals = append(links.foundGlobals, diagnostic)
+			}
+		}
+	}
 }

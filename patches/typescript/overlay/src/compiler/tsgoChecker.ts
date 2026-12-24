@@ -6789,11 +6789,8 @@ export function createTsgoProgram(
     // whole-program result regardless of the file argument), so one RPC per
     // project replaces thousands of identical ones.
     let programDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
-    // Build-mode (tsc -b) global diagnostics: the solution builder asks twice
-    // per project (emitFilesAndReportErrors + buildInfo hasSyntaxOrGlobalErrors).
-    // The wire call joins the whole-program pass updateSnapshot's prefetch
-    // already started (Go singleflight) and memoizes it — the warm memo is
-    // what getDiagnosticsBatch and emitBuildInfo then consume.
+    // A builder asks twice per project (emitFilesAndReportErrors + buildInfo
+    // hasSyntaxOrGlobalErrors).
     let globalDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
     // Declaration diagnostics: the builder asks per file (buildinfo state) and
     // once whole-program (emitFilesAndReportErrors). One whole-program RPC —
@@ -7307,7 +7304,7 @@ export function createTsgoProgram(
             };
         },
         getConfigFileParsingDiagnostics: () => configDiags,
-        getOptionsDiagnostics: () => [],
+        getOptionsDiagnostics: () => thinProgram.getProgramDiagnostics(),
         getSemanticDiagnostics: (sourceFile?: any) => {
             const proj = liveProject();
             if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
@@ -7318,37 +7315,18 @@ export function createTsgoProgram(
             if (sourceFile?.fileName) return getSyntacticDiagnosticsForFile(proj, sourceFile.fileName);
             return mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile);
         },
-        // Stock contract: options/global-level diagnostics with NO per-file
-        // semantic pass — stock returns the checker's deferred global
-        // collection, which is options-level on a cold program and only grows
-        // with globals discovered by checks already run. The tsgo wire
-        // getGlobalDiagnostics forces a whole-program semantic pass (upstream
-        // engine design, api/session.go handleGetGlobalDiagnostics — not ours
-        // to override), and tsserver calls this on every cold configured-
-        // project load via sendConfigFileDiagEvent, so the full pass was paid
-        // on a path stock serves for free (~1.5s on hoppscotch-common). tsgo's
-        // cheap equivalent is GetProgramDiagnostics (options + program-level
-        // diagnostics), memoized by the sibling method. Residual gap: file-less
-        // globals tsgo discovers while checking files are not included — the
-        // wire has no cheap "pool globals so far" read.
-        //
-        // Build mode (tsc -b) takes the wire call instead: the builder's two
-        // asks per project arrive after updateSnapshot's prefetch has already
-        // started the whole-program pass, so the RPC joins it (singleflight)
-        // instead of running a second pass — and the memo it seeds is what
-        // getDiagnosticsBatch (warm ~3ms vs ~2s cold) and emitBuildInfo
-        // (seeded ~11ms vs ~900ms re-check) consume. Delegating here stranded
-        // that memo chain: the pass ran twice and elk's vue-tsc -b went 3.5s
-        // -> 5.8s wall (bridge.8 regression).
-        getGlobalDiagnostics: (options as any).tscBuild
-            ? () => {
-                const proj = liveProject();
-                if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
-                    globalDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getGlobalDiagnostics?.(), getDiagnosticSourceFile)] };
-                }
-                return globalDiagnosticsCache.result;
+        // Stock contract: the errors without a file that exist before any file
+        // is checked (a missing global type every program needs). The ones a
+        // file's check finds (`Disposable` for a `using`) are in that file's
+        // semantic diagnostics, so no pass runs here: tsserver asks on every
+        // project load (sendConfigFileDiagEvent).
+        getGlobalDiagnostics: () => {
+            const proj = liveProject();
+            if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
+                globalDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getGlobalDiagnostics(), getDiagnosticSourceFile) };
             }
-            : () => thinProgram.getProgramDiagnostics(),
+            return globalDiagnosticsCache.result;
+        },
         getSuggestionDiagnostics: (sourceFile?: any) => {
             const raw = sourceFile?.fileName
                 ? liveProject().program?.getSuggestionDiagnostics?.(tsgoFileArg(sourceFile.fileName))
@@ -8708,7 +8686,7 @@ export function createTsgoChecker(program: any): any {
             : { closeParams: undefined, staleSnapshots: undefined };
         // Build mode: ask tsgo to start the whole-program semantic pass in the
         // background as soon as the project opens — it overlaps with the JS
-        // builder's work between this call and getGlobalDiagnostics, which
+        // builder's work between this call and getDiagnosticsBatch, which
         // then joins the in-flight pass (Go-side singleflight). Never set for
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
@@ -8769,7 +8747,7 @@ export function createTsgoChecker(program: any): any {
                 // snapshot's in-flight pass — re-request it here so the
                 // whole-program check restarts on the virtual-content
                 // state and overlaps the remaining builder work instead
-                // of running synchronously inside getGlobalDiagnostics.
+                // of running synchronously inside getDiagnosticsBatch.
                 const late = syncSnapshot(configFilePath!, steady, {
                     openFilesWithContent: lateOverlays,
                     ...(lateChanges ? { fileChanges: lateChanges } : {}),

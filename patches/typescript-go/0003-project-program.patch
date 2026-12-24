@@ -112,7 +112,7 @@ index d79eb9c3c2..e55cd06761 100644
  				missingFiles.Add(path)
  				continue
 diff --git a/tsc/internal/compiler/program.go b/tsc/internal/compiler/program.go
-index 350b461de2..8c257d374a 100644
+index 350b461de2..006b050195 100644
 --- a/tsc/internal/compiler/program.go
 +++ b/tsc/internal/compiler/program.go
 @@ -146,6 +146,20 @@ type Program struct {
@@ -227,6 +227,73 @@ index 350b461de2..8c257d374a 100644
  	}
  	return diagnostics
  }
+@@ -966,7 +1020,7 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
+ // file's cached diagnostics and leaves noEmit filtering to the builder.
+ func (p *Program) GetSemanticDiagnosticsForIncremental(ctx context.Context, sourceFiles []*ast.SourceFile) map[*ast.SourceFile][]*ast.Diagnostic {
+ 	allDiags := p.collectCheckerDiagnosticsFromFiles(ctx, sourceFiles, func(ctx context.Context, c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
+-		return p.getBindAndCheckDiagnosticsWithChecker(ctx, c, file, true /*includeDeferredGlobals*/)
++		return p.getBindAndCheckDiagnosticsWithChecker(ctx, c, file)
+ 	})
+ 	result := make(map[*ast.SourceFile][]*ast.Diagnostic, len(sourceFiles))
+ 	for i, diags := range allDiags {
+@@ -1666,9 +1720,9 @@ func (p *Program) GetGlobalDiagnostics(ctx context.Context) []*ast.Diagnostic {
+ 		}
+ 		return p.compilerCheckerPool.GetGlobalDiagnostics()
+ 	}
+-	// For external pools (project system), global diagnostics are collected
+-	// incrementally as checkers are used, not via a bulk query.
+-	return nil
++	// Ledger(tsgo-errors-without-file) — README behavior table row.
++	// The ones a file's check finds are in that file's semantic diagnostics.
++	return p.checkerPool.(passCheckerPool).InitialGlobals(ctx)
+ }
+ 
+ func (p *Program) GetDeclarationDiagnostics(ctx context.Context, sourceFile *ast.SourceFile) []*ast.Diagnostic {
+@@ -1686,7 +1740,7 @@ func FilterNoEmitSemanticDiagnostics(diagnostics []*ast.Diagnostic, options *cor
+ 
+ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *checker.Checker, sourceFile *ast.SourceFile) []*ast.Diagnostic {
+ 	return core.Concatenate(
+-		FilterNoEmitSemanticDiagnostics(p.getBindAndCheckDiagnosticsWithChecker(ctx, c, sourceFile, false /*includeDeferredGlobals*/), p.Options()),
++		FilterNoEmitSemanticDiagnostics(p.getBindAndCheckDiagnosticsWithChecker(ctx, c, sourceFile), p.Options()),
+ 		p.GetIncludeProcessorDiagnostics(sourceFile),
+ 	)
+ }
+@@ -1694,33 +1748,16 @@ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *chec
+ // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file using a
+ // caller-provided checker, including bind diagnostics, checker diagnostics, and handling
+ // of @ts-ignore/@ts-expect-error directives.
+-func (p *Program) getBindAndCheckDiagnosticsWithChecker(ctx context.Context, fileChecker *checker.Checker, sourceFile *ast.SourceFile, includeDeferredGlobals bool) []*ast.Diagnostic {
++func (p *Program) getBindAndCheckDiagnosticsWithChecker(ctx context.Context, fileChecker *checker.Checker, sourceFile *ast.SourceFile) []*ast.Diagnostic {
+ 	compilerOptions := p.Options()
+ 	if p.SkipTypeChecking(sourceFile, false) {
+ 		return nil
+ 	}
+-	var previousGlobals []*ast.Diagnostic
+-	if includeDeferredGlobals {
+-		previousGlobals = fileChecker.GetGlobalDiagnostics()
+-	}
+ 
+ 	// Checker creation forces binding, so bind diagnostics will be populated.
+ 	diags := slices.Clip(sourceFile.BindDiagnostics())
+ 	diags = append(diags, fileChecker.GetDiagnostics(ctx, sourceFile)...)
+-
+-	if includeDeferredGlobals {
+-		if fileChecker.WasCanceled() {
+-			return nil
+-		}
+-		currentGlobals := fileChecker.GetGlobalDiagnostics()
+-		if len(currentGlobals) > len(previousGlobals) {
+-			for _, diagnostic := range currentGlobals {
+-				if _, found := slices.BinarySearchFunc(previousGlobals, diagnostic, ast.CompareDiagnostics); !found {
+-					diags = append(diags, diagnostic)
+-				}
+-			}
+-		}
+-	}
++	diags = append(diags, fileChecker.GlobalsFoundInFile(sourceFile)...)
+ 
+ 	isPlainJS := ast.IsPlainJSFile(sourceFile, compilerOptions.CheckJs)
+ 	if isPlainJS {
 diff --git a/tsc/internal/execute/incremental/programtosnapshot.go b/tsc/internal/execute/incremental/programtosnapshot.go
 index a1f6884977..538f78f394 100644
 --- a/tsc/internal/execute/incremental/programtosnapshot.go
