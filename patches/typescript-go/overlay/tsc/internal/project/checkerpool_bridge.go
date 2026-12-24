@@ -61,3 +61,21 @@ func (p *checkerPool) LeasePassCheckers(ctx context.Context, groups [][]*ast.Sou
 		}
 	}
 }
+
+// InitialGlobals answers from any checker there is: the errors are the same in
+// all of them, so the question neither waits for a pass that holds the query
+// slots nor creates a checker beside it. Without one, the query checker it
+// creates is the one the next diagnostics use.
+func (p *checkerPool) InitialGlobals(ctx context.Context) []*ast.Diagnostic {
+	p.mu.Lock()
+	for _, c := range append(slices.Clone(p.checkers), p.persistentChecker) {
+		if c != nil {
+			p.mu.Unlock()
+			return c.InitialGlobals()
+		}
+	}
+	p.mu.Unlock()
+	c, release := p.GetChecker(ctx, nil)
+	defer release()
+	return c.InitialGlobals()
+}

@@ -4,6 +4,8 @@ package api
 // carries only edits to upstream code.
 
 import (
+	"context"
+
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
@@ -400,15 +402,6 @@ type GetCandidateSignaturesForStringLiteralCompletionsParams struct {
 	EditingArgument NodeHandle     `json:"editingArgument"`
 }
 
-// GetSymbolsOfParameterPropertyDeclarationParams are parameters for
-// getSymbolsOfParameterPropertyDeclaration.
-type GetSymbolsOfParameterPropertyDeclarationParams struct {
-	Snapshot      SnapshotID     `json:"snapshot"`
-	Project       project.Handle `json:"project"`
-	Location      NodeHandle     `json:"location"`
-	ParameterName string         `json:"parameterName"`
-}
-
 // FillMissingTypeArgumentsParams are parameters for fillMissingTypeArguments.
 type FillMissingTypeArgumentsParams struct {
 	Snapshot                SnapshotID     `json:"snapshot"`
@@ -535,11 +528,6 @@ type ModuleKindResponse struct {
 	Kind int32 `json:"kind"`
 }
 
-// RedirectTargetsResponse lists redirect target paths for a program file.
-type RedirectTargetsResponse struct {
-	Targets []string `json:"targets"`
-}
-
 // EmitToHostParams are parameters for the emit method.
 type EmitToHostParams struct {
 	Snapshot SnapshotID          `json:"snapshot"`
@@ -590,16 +578,18 @@ type TextEditWire struct {
 	InsertText   string `json:"insertText"`
 }
 
-// CompletionsPreferences mirrors the editor completion preferences the tsserver
-// session forwards (nil fields keep the snapshot defaults). Only the fields the
-// ls pipeline actually reads are wired (insert-text/snippet/package-json behavior
-// is hardcoded in the pipeline and matches editor defaults).
-type CompletionsPreferences struct {
-	IncludeCompletionsForModuleExports                *bool `json:"includeCompletionsForModuleExports,omitempty"`
-	IncludeCompletionsForImportStatements             *bool `json:"includeCompletionsForImportStatements,omitempty"`
-	IncludeAutomaticOptionalChainCompletions          *bool `json:"includeAutomaticOptionalChainCompletions,omitempty"`
-	IncludeCompletionsWithClassMemberSnippets         *bool `json:"includeCompletionsWithClassMemberSnippets,omitempty"`
-	IncludeCompletionsWithObjectLiteralMethodSnippets *bool `json:"includeCompletionsWithObjectLiteralMethodSnippets,omitempty"`
+// withClientCapabilities gives a completion request the capabilities its client
+// states in it; the completion code reads them from the context.
+func (p *GetCompletionsAtPositionParams) withClientCapabilities(ctx context.Context) context.Context {
+	var capabilities lsproto.ResolvedClientCapabilities
+	completion := &capabilities.TextDocument.Completion
+	completion.CompletionItem.SnippetSupport = p.SnippetText
+	completion.CompletionItem.LabelDetailsSupport = p.LabelDetails
+	// tsgo asks before it says which characters accept a completion. A client
+	// of tsserver has nothing to declare: it always gets them.
+	completion.CompletionItem.CommitCharactersSupport = true
+	completion.CompletionList.ItemDefaults = []string{"commitCharacters"}
+	return lsproto.WithClientCapabilities(ctx, &capabilities)
 }
 
 type TnbCompletionDataResponse struct {
@@ -623,7 +613,6 @@ const (
 	MethodGetDefaultResolutionModeForFile                     Method = "getDefaultResolutionModeForFile"
 	MethodGetEmitModuleFormatOfFile                           Method = "getEmitModuleFormatOfFile"
 	MethodGetEmitSyntaxForUsageLocation                       Method = "getEmitSyntaxForUsageLocation"
-	MethodGetRedirectTargets                                  Method = "getRedirectTargets"
 	MethodGetResolvedSignatureForSignatureHelp                Method = "getResolvedSignatureForSignatureHelp"
 	MethodGetExpandedParameters                               Method = "getExpandedParameters"
 	MethodHasEffectiveRestParameter                           Method = "hasEffectiveRestParameter"
@@ -728,7 +717,6 @@ func init() {
 		MethodGetDefaultResolutionModeForFile:                     unmarshallerFor[FileQueryParams],
 		MethodGetEmitModuleFormatOfFile:                           unmarshallerFor[FileQueryParams],
 		MethodGetEmitSyntaxForUsageLocation:                       unmarshallerFor[GetModeForUsageLocationAtPositionParams],
-		MethodGetRedirectTargets:                                  unmarshallerFor[FileQueryParams],
 		MethodGetResolvedSignatureForSignatureHelp:                unmarshallerFor[GetResolvedSignatureForSignatureHelpParams],
 		MethodGetExpandedParameters:                               unmarshallerFor[GetExpandedParametersParams],
 		MethodHasEffectiveRestParameter:                           unmarshallerFor[HasEffectiveRestParameterParams],

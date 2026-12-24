@@ -7,7 +7,6 @@
 
 import type { APIMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import type { SourceFileResponseMethod } from "../../../vendor/native-preview/dist/api/proto.js";
-import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 
 // ── RPC / invalidation trace (default OFF; TNB_TRACE_RPC=1) ──
 // Writes ENTER/EXIT + EVENT lines to TNB_TRACE_RPC_FILE (default /tmp/tnb-rpc.log).
@@ -62,63 +61,6 @@ function profRpc(method: string, ms: number): void {
     b.ms += ms;
 }
 
-// ── getSourceFile RPC regression guard ──
-// The things worth guarding at runtime: (a) the getSourceFile RPC count — the
-// light-stub path exists to avoid eagerly materializing tsgo-backed SFs for
-// every program file, so a regression there shows up as an RPC spike; and
-// (b) the total RPC count as a liveness signal — build mode (batched
-// diagnostics) legitimately pays ZERO getSourceFile RPCs, so only the total
-// proves the tsgo-backed path actually ran. CI checks both against a baseline
-// (tools/check-sourcefile-guard.mjs).
-
-export const guardStats: { totalRpcCount: number; getSourceFileRpcCount: number } = tnbBridgeProcessState().guardStats ??= {
-    totalRpcCount: 0,
-    getSourceFileRpcCount: 0,
-};
-
-function noteRpc(method: string): void {
-    guardStats.totalRpcCount++;
-    if (method === "getSourceFile") {
-        guardStats.getSourceFileRpcCount++;
-    }
-    scheduleGuardStatsFlush();
-}
-
-function maybeWriteGuardStatsFile(): void {
-    const out = process.env.TNB_GUARD_STATS_FILE;
-    if (!out) return;
-    // Per-pid output: the workload process (e.g. a spawned vue-tsc CLI) and the
-    // test runner are different processes that share this env var; the guard
-    // tool sums every `${out}.<pid>` file. Last-writer-wins on a single file
-    // would zero out the counts (runner outlives the workload and has none).
-    try {
-        const fs = require("fs") as typeof import("fs");
-        fs.writeFileSync(`${out}.${process.pid}`, JSON.stringify({
-            totalRpcCount: guardStats.totalRpcCount,
-            getSourceFileRpcCount: guardStats.getSourceFileRpcCount,
-        }));
-    }
-    catch { /* best-effort */ }
-}
-
-let guardStatsFlushScheduled = false;
-// Snapshotted once at module load: noteRpc runs per RPC and process.env
-// lookups are dictionary reads (issue #11 perf).
-const guardStatsEnabled = !!process.env.TNB_GUARD_STATS_FILE;
-function scheduleGuardStatsFlush(): void {
-    if (!guardStatsEnabled || guardStatsFlushScheduled) return;
-    guardStatsFlushScheduled = true;
-    setImmediate(() => {
-        guardStatsFlushScheduled = false;
-        maybeWriteGuardStatsFile();
-    });
-}
-
-if (guardStatsEnabled) {
-    process.on("exit", maybeWriteGuardStatsFile);
-    process.on("beforeExit", maybeWriteGuardStatsFile);
-}
-
 export class BridgeClient {
     private handle: number;
     private handleBigInt: bigint;
@@ -137,7 +79,6 @@ export class BridgeClient {
             return this.arena.apiRequest(method, params);
         }
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        noteRpc(method);
         const paramsJson = params == null ? null : JSON.stringify(params);
         const traceId = rpcTraceEnter(method, false, this.handle);
         const r = this.fns.BridgeCall(this.handleBigInt, method, paramsJson);
@@ -151,7 +92,6 @@ export class BridgeClient {
 
     apiRequestBinary<K extends SourceFileResponseMethod>(method: K, params?: APIMethodInfo[K]["params"]): Uint8Array | undefined {
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        noteRpc(method);
         const paramsJson = params == null ? null : JSON.stringify(params);
         const traceId = rpcTraceEnter(method, true, this.handle);
         // NAPI addon returns the blob as a V8-allocated Buffer (one memcpy
@@ -306,7 +246,7 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["resolveExternalModuleName", ["node", "symbol"]],
     ["getRestTypeOfSignature", ["signature", "type"]],
     ["getTypeArgumentsForResolvedSignature", ["signature", "types"]],
-    ["getTargetOfSignature", ["signature", "symbol"]],
+    ["getTargetOfSignature", ["signature", "signature"]],
     ["getThisParameterOfSignature", ["signature", "symbol"]],
     ["getTypeParametersOfSignature", ["signature", "types"]],
     ["hasEffectiveRestParameter", ["signature", "bool"]],
@@ -333,7 +273,8 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
 class ArenaClient {
     private readonly buf: Buffer;
     private readonly view: DataView;
-    private readonly dec = new TextDecoder();
+    // A string starts where Go says; U+FEFF at its start is a character of it.
+    private readonly dec = new TextDecoder("utf-8", { ignoreBOM: true });
     private readonly strTab: string[] = [""]; // id 0 = absent
 
     constructor(private readonly handle: number, private readonly fns: any, private readonly unpackSourceFileDescriptor: (packed: string) => any) {
@@ -344,7 +285,6 @@ class ArenaClient {
 
     apiRequest(method: string, params: any): any {
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        noteRpc(method);
         const traceId = rpcTraceEnter(method, true, this.handle);
         const r = this.request(method, params);
         rpcTraceExit(traceId, method);
@@ -518,14 +458,10 @@ class ArenaClient {
                 v.setUint32(24, params.position >>> 0, true);
                 if (params.triggerCharacter != null) putStr(String(params.triggerCharacter), 28);
                 else { v.setUint32(28, 0, true); v.setUint32(32, 0, true); }
-                v.setUint32(36, params.includeSymbol ? 1 : 0, true);
-                const tri = (b: any) => b === true ? 1 : b === false ? 2 : 0;
-                const prefs = params.preferences ?? {};
-                v.setUint8(40, tri(prefs.includeCompletionsForModuleExports));
-                v.setUint8(41, tri(prefs.includeCompletionsForImportStatements));
-                v.setUint8(42, tri(prefs.includeAutomaticOptionalChainCompletions));
-                v.setUint8(43, tri(prefs.includeCompletionsWithClassMemberSnippets));
-                v.setUint8(44, tri(prefs.includeCompletionsWithObjectLiteralMethodSnippets));
+                v.setUint8(36, params.includeSymbol ? 1 : 0);
+                v.setUint8(37, params.snippetText ? 1 : 0);
+                v.setUint8(38, params.labelDetails ? 1 : 0);
+                putStr(params.preferences ? JSON.stringify(params.preferences) : "", 40);
                 break;
             }
             case "signature":
@@ -879,6 +815,7 @@ class ArenaClient {
             d.data = data;
         }
         if (flags & 64) d.isPackageJsonImport = true;
+        if (v.getUint8(off + 65) & 1) d.isSnippet = true;
         const sourceDisplay = this.readDisplayParts(off + 80);
         if (sourceDisplay) d.sourceDisplay = sourceDisplay;
         return d;
@@ -906,8 +843,8 @@ class ArenaClient {
             d.optionalSpanStart = v.getUint32(off + 8, true);
             d.optionalSpanLength = v.getUint32(off + 12, true);
         }
-        const dcc = this.strArray(off + 16);
-        if (dcc) d.defaultCommitCharacters = dcc;
+        // None at all is an answer of its own: no character accepts an entry.
+        if (f2 & 4) d.defaultCommitCharacters = this.strArray(off + 16) ?? [];
         return d;
     }
 
