@@ -5,7 +5,9 @@
  * (BridgeCall), once over the V8-arena binary transport (BridgeSetArena +
  * BridgeCallArena, decoded here) — and requires deep-equal results, ids
  * included (same session ⇒ same handles). Any encoder/decoder drift (offset,
- * string-table desync, result shape) fails the gate.
+ * string-table desync, result shape) fails the gate. The buffer starts as small
+ * as the bridge takes it, so that answers do not fit and Go writes them into the
+ * larger one it gets.
  *
  * Usage: node tools/triage-arena-parity.mjs
  */
@@ -62,6 +64,7 @@ export declare const hold: Holder<number>["hold"];
 export interface Holder<T> { hold(x: T): T }
 `;
 fs.writeFileSync(aTs, aSrc);
+fs.writeFileSync(path.join(dir, 'b.ts'), 'export function onlyInB() {}\n');
 
 // ── Session + snapshot (JSON transport for setup — document payloads) ────
 const h = addon.newSession(dir, hostCaseSensitive);
@@ -80,9 +83,13 @@ if (snapshot == null || !project) { console.error('updateSnapshot: no snapshot/p
 // ── Arena client (hand mirror of the wire contract; production decoding is
 // additionally covered by the volar/sim gates) ─────────────────────────────
 const ARENA_RESP_OFFSET = 1 << 20;
-const arenaBuf = Buffer.alloc(4 * 1024 * 1024);
-addon.setArena(h, arenaBuf);
-const view = new DataView(arenaBuf.buffer, arenaBuf.byteOffset, arenaBuf.byteLength);
+let arenaBuf, view, grown = 0;
+const setBuffer = size => {
+	arenaBuf = Buffer.alloc(size);
+	view = new DataView(arenaBuf.buffer, arenaBuf.byteOffset, arenaBuf.byteLength);
+	addon.setArena(h, arenaBuf);
+};
+setBuffer(ARENA_RESP_OFFSET + 16 + 4096);
 const dec = new TextDecoder();
 const strTab = [''];
 // Which record each method answers with, from the table that TNB itself decodes
@@ -229,8 +236,11 @@ function arenaCall(method, params) {
 		default: // type / objectId shapes
 			view.setUint32(16, typeId >>> 0, true); break;
 	}
-	const escape = addon.callArena(h, method);
-	if (typeof escape === 'string') return JSON.parse(escape);
+	addon.callArena(h, method);
+	if (view.getUint8(ARENA_RESP_OFFSET) === 5) {
+		grown++;
+		setBuffer(view.getUint32(ARENA_RESP_OFFSET + 16, true));
+	}
 	// response: header at ARENA_RESP_OFFSET
 	const kind = view.getUint8(ARENA_RESP_OFFSET);
 	const nsOff = view.getUint32(ARENA_RESP_OFFSET + 8, true);
@@ -487,21 +497,21 @@ function arenaCall(method, params) {
 			if (moduleSpecifier !== undefined) data.moduleSpecifier = moduleSpecifier;
 			if (flags & 128) {
 				const fixOff = view.getUint32(off + 88, true);
-				const fixFlags = view.getUint32(fixOff + 32, true);
+				const fixFlags = view.getUint32(fixOff + 28, true);
+				// The record leaves out the name and the module: they are the entry's.
 				const autoImport = {
-					importKind: view.getUint32(fixOff + 8, true),
-					addAsTypeOnly: view.getUint32(fixOff + 12, true),
-					importIndex: view.getUint32(fixOff + 16, true),
+					name: d.name,
+					importKind: view.getUint32(fixOff + 4, true),
+					addAsTypeOnly: view.getUint32(fixOff + 8, true),
+					importIndex: view.getUint32(fixOff + 12, true),
 				};
 				const fixKind = view.getUint32(fixOff, true);
 				if (fixKind) autoImport.kind = fixKind;
-				const fixName = str(view.getUint32(fixOff + 4, true));
-				if (fixName) autoImport.name = fixName;
 				if (fixFlags & 1) autoImport.useRequire = true;
 				if (moduleSpecifier) autoImport.moduleSpecifier = moduleSpecifier;
-				const namespacePrefix = str(view.getUint32(fixOff + 20, true));
+				const namespacePrefix = str(view.getUint32(fixOff + 16, true));
 				if (namespacePrefix) autoImport.namespacePrefix = namespacePrefix;
-				if (fixFlags & 2) autoImport.usagePosition = { line: view.getUint32(fixOff + 24, true), character: view.getUint32(fixOff + 28, true) };
+				if (fixFlags & 2) autoImport.usagePosition = { line: view.getUint32(fixOff + 20, true), character: view.getUint32(fixOff + 24, true) };
 				data.tnbCompletionData = { autoImport };
 			}
 			d.data = data;
@@ -956,6 +966,8 @@ query('getAmbientModuleIndex', P({}), '(no ambient modules in fixture)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('callResult = add') }), '(mid-expression)');
 query('getCompletionsAtPosition', P({ file: aTs, position: aSrc.length }), '(eof)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('model: Model'), includeSymbol: true }), '(includeSymbol)');
+const toImport = query('getCompletionsAtPosition', P({ file: aTs, position: aSrc.length, preferences: { unstable: { includeCompletionsForModuleExports: true } } }), '(auto-imports)');
+if (!toImport?.entries.find(e => e.name === 'onlyInB')?.data?.tnbCompletionData) { fail++; console.log('FAIL getCompletionsAtPosition: no entry to import from another file'); }
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('w?: number; }') + 'w?: number; '.length, snippetText: true, labelDetails: true, preferences: { unstable: { includeCompletionsWithClassMemberSnippets: true, quotePreference: 'single' } } }), '(preferences, snippets)');
 query('signatureHelp', P({ file: aTs, position: pos('add(1') + 4 }), '(inside add call)');
 query('signatureHelp', P({ file: aTs, position: pos('model: Model') }), '(not a call site: null-ish)');
@@ -988,5 +1000,6 @@ checkRenameBytes('getRenameInfo', { providePrefixAndSuffixTextForRename: true },
 checkRenameBytes('getRenameInfo', { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true }, [1, 1, 0], '(both, byte30 zero)');
 
 addon.disposeSession(H);
+if (!grown) { fail++; console.log('FAIL: every answer fitted the smallest buffer'); }
 console.log(`\nVERDICT: ${fail === 0 ? 'PASS' : 'FAIL'} (${pass} ok, ${fail} mismatches)`);
 process.exit(fail === 0 ? 0 : 1);
