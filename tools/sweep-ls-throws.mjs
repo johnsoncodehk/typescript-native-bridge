@@ -6,9 +6,6 @@
  * TNB must not reach a checker method it does not implement either, also where
  * the caller swallows the error (TNB_TRACE_THROW).
  *
- * The fixtures stay in /tmp/tnb-sweep-fixtures: triage-quickinfo-emptyparity
- * and triage-refs-exportspec read them.
- *
  * Usage: node tools/sweep-ls-throws.mjs
  */
 import * as fs from 'node:fs';
