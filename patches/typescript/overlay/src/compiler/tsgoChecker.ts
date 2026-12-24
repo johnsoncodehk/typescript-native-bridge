@@ -5693,36 +5693,43 @@ function tnbComputeNamedDeclarations(sourceFile: any): Map<string, any[]> {
 // Wire (flat) → stock (nested) span mapping for the LS nav bridge results.
 
 /** @internal — LS bridge entry for services-layer interception (issue #12 batch 2). */
-/** Per-config overlay-sync hooks, registered at thin-program creation so the
- * module-level lsnav wire entry (tsgoLsApiRequest) can sync on demand. */
+/** Per-config overlay-sync hooks, registered at thin-program creation so
+ * syncedProjectForQuery can sync on demand. */
 const _overlaySyncByConfig = new Map<string, (requestedFileName?: string) => void>();
+
+/**
+ * The config's current project — never a creation-time capture: every new
+ * snapshot disposes the one before it, so a captured wrapper fails with
+ * "snapshot N not found". A cache miss after construction is a broken
+ * invariant — fail loudly instead of serving the stale handle.
+ */
+function liveProjectOf(configFilePath: string): TsgoSync.Project {
+    const proj = _projectCache.get(configFilePath);
+    if (!proj?.program) {
+        throw new Error(`tsgoChecker: project for ${configFilePath} not found — refusing to serve a stale snapshot handle`);
+    }
+    return proj;
+}
+
+/**
+ * The project to ask about a file: the config's current one once Go holds the
+ * file's host text. The snapshot otherwise only advances on thin-program
+ * rebuilds, and a host edit that has not triggered one yet serves the stale
+ * overlay (volar #5847: completions overtook the fixture.ts content push and
+ * the export map rebuilt from the empty era). The sync can replace the
+ * snapshot, so the request, and the registry for the objects its answer
+ * names, come from the project returned here, not from one read before.
+ */
+function syncedProjectForQuery(configFilePath: string, fileName: string): TsgoSync.Project {
+    if (isOverlayCandidatePath(fileName)) _overlaySyncByConfig.get(configFilePath)?.(fileName);
+    return liveProjectOf(configFilePath);
+}
 
 /** The bridge's language-service methods: scoped to a project's snapshot, asked about one file. */
 type LsFileMethod = { [K in TsgoSync.ProjectScopedMethod]: TsgoApiMethodInfo[K]["params"] extends { file: TsgoSync.DocumentIdentifier; } ? K : never }[TsgoSync.ProjectScopedMethod];
 
-export function tsgoLsApiRequest<K extends LsFileMethod>(program: any, method: K, params: Omit<TsgoApiMethodInfo[K]["params"], "snapshot" | "project"> & { file: string; }): TsgoApiMethodInfo[K]["result"] | undefined {
-    const configFilePath = program?.getCompilerOptions?.()?.configFilePath;
-    let proj = configFilePath ? _projectCache.get(configFilePath) : undefined;
-    if (!proj?.checker) return undefined;
-    // The RPC reads the cached project's snapshotId, which only advances on
-    // thin-program rebuilds; a host edit that hasn't triggered one yet serves
-    // the stale overlay (volar #5847: completions overtook the fixture.ts
-    // content push and the export map rebuilt from the empty era). Sync the
-    // requesting file's overlay first (skip when already synced; delta when
-    // edit-shaped). Checker-adapter queries already do this via
-    // pushHostOverlayToTsgo; the lsnav wire path was the gap.
-    if (isOverlayCandidatePath(params.file)) {
-        _overlaySyncByConfig.get(configFilePath!)?.(params.file);
-        // The sync swaps in a fresh project (and disposes the stale snapshot
-        // the captured proj references) — re-read before the RPC. A miss here
-        // means the sync disposed the old snapshot without registering its
-        // replacement; serving the captured proj would fail with
-        // "snapshot N not found" deeper in, so fail loudly at the source.
-        proj = _projectCache.get(configFilePath);
-        if (!proj?.checker) {
-            throw new Error(`tsgoLsApiRequest(${method}): project for ${configFilePath} not found after overlay sync — refusing to serve a stale snapshot handle`);
-        }
-    }
+export function tsgoLsApiRequest<K extends LsFileMethod>(program: any, method: K, params: Omit<TsgoApiMethodInfo[K]["params"], "snapshot" | "project"> & { file: string; }): TsgoApiMethodInfo[K]["result"] {
+    const proj = syncedProjectForQuery(program.getCompilerOptions().configFilePath, params.file);
     return proj.request(method, { ...params, file: toTsgoFileName(params.file) });
 }
 
@@ -5767,10 +5774,9 @@ export function tsgoGetSignatureHelp(program: any, fileName: string, position: n
 
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */
 export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, options: any): any {
-    const configFilePath = program?.getCompilerOptions?.()?.configFilePath;
-    const registry = configFilePath && (_projectCache.get(configFilePath)?.checker as any)?.objectRegistry;
-    const r = tsgoLsApiRequest(program, "getCompletionsAtPosition", {
-        file: fileName,
+    const proj = syncedProjectForQuery(program.getCompilerOptions().configFilePath, fileName);
+    const r = proj.request("getCompletionsAtPosition", {
+        file: toTsgoFileName(fileName),
         position,
         ...(options?.triggerCharacter != null ? { triggerCharacter: options.triggerCharacter } : {}),
         ...(options?.includeSymbol ? { includeSymbol: true } : {}),
@@ -5810,7 +5816,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.replacementStart !== undefined ? { replacementSpan: { start: e.replacementStart, length: e.replacementLength } } : {}),
             ...(e.commitCharacters !== undefined ? { commitCharacters: e.commitCharacters } : {}),
             ...(e.data !== undefined ? { data: e.data } : {}),
-            ...(e.symbol !== undefined && registry ? { symbol: registry.getOrCreateSymbol(e.symbol) } : {}),
+            ...(e.symbol !== undefined ? { symbol: objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol) } : {}),
             ...(e.hasAction ? { hasAction: true } : {}),
             ...(e.source !== undefined ? { source: e.source } : {}),
             ...(e.sourceDisplay !== undefined ? { sourceDisplay: e.sourceDisplay } : {}),
@@ -6084,19 +6090,7 @@ export function createTsgoProgram(
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterCreateChecker ms=${Date.now()-_tp0}`);
 
     // The tsgo project is now created (ensureProject ran inside createTsgoChecker).
-    // Every RPC below resolves it through the module-level cache (liveProject) —
-    // never a creation-time capture: the first overlay sync disposes that
-    // snapshot (updateSnapshot releases the previous generation), so a captured
-    // wrapper fails with "snapshot N not found". A cache miss after
-    // construction is a broken invariant — fail loudly instead of serving the
-    // stale handle.
-    const liveProject = (): TsgoSync.Project => {
-        const proj = _projectCache.get(configFilePath!);
-        if (!proj?.program) {
-            throw new Error(`tsgoChecker: project for ${configFilePath} not found — refusing to serve a stale snapshot handle`);
-        }
-        return proj;
-    };
+    const liveProject = () => liveProjectOf(configFilePath);
 
     // Build a thin Program object that delegates to the tsgo project.
     // File-name list is a pure function of the Go program — memoized per
@@ -7051,22 +7045,6 @@ export function createTsgoProgram(
     /** Per-program symlink cache for hosts without one (see getSymlinkCache). */
     let symlinkCache: any;
 
-    // Wire-query freshness: every lsnav call below reads the cached project's
-    // snapshotId, which only advances on thin-program rebuilds; a host edit
-    // that hasn't triggered one yet serves a stale (or disposed) snapshot —
-    // "snapshot N not found" (sim-xfile references on .vue, #5847
-    // completions). Sync the requesting file's overlay (via the checker's
-    // registered sync hook — same indirection as tsgoLsApiRequest) and
-    // re-read the project before the RPC. The live read is unconditional —
-    // the creation-time capture is disposed by the first sync, never a
-    // fallback.
-    const syncedProjectForQuery = (fileName: string): any => {
-        if (isOverlayCandidatePath(fileName)) {
-            _overlaySyncByConfig.get(configFilePath!)?.(fileName);
-        }
-        return liveProject();
-    };
-
     // getSourceFiles(). Stock returns its program's one `files` array, and
     // watch.getProgram() walks it on every call (isProgramUptoDate), which
     // typescript-estree makes once per linted file. This array is that one
@@ -7467,10 +7445,9 @@ export function createTsgoProgram(
         // of dozens of inner checker RPCs. Services reroute here for tsgo-backed
         // programs; bridge errors propagate (no silent stock fallback).
         getQuickInfoAtPositionTsgo: (fileName: string, position: number, maximumHoverLength?: number, verbosityLevel?: number) => {
-            const proj = syncedProjectForQuery(fileName);
-            if (!proj?.checker) return undefined;
+            const proj = syncedProjectForQuery(configFilePath, fileName);
             const r = proj.request("quickinfo", {
-                file: tsgoFileArg(fileName),
+                file: toTsgoFileName(fileName),
                 position,
                 maximumHoverLength: maximumHoverLength ?? 0,
                 ...(verbosityLevel != null ? { verbosityLevel } : {}),
@@ -7494,10 +7471,9 @@ export function createTsgoProgram(
             };
         },
         findReferencesTsgo: (fileName: string, position: number) => {
-            const proj = syncedProjectForQuery(fileName);
-            if (!proj?.checker) return undefined;
+            const proj = syncedProjectForQuery(configFilePath, fileName);
             const symbols = proj.request("references", {
-                file: tsgoFileArg(fileName),
+                file: toTsgoFileName(fileName),
                 position,
             });
             if (symbols == null) return undefined;
@@ -7512,15 +7488,14 @@ export function createTsgoProgram(
             }));
         },
         getDefinitionAndBoundSpanTsgo: (fileName: string, position: number) => {
-            const proj = syncedProjectForQuery(fileName);
-            if (!proj?.checker) return undefined;
+            const proj = syncedProjectForQuery(configFilePath, fileName);
             const r = proj.request("definitionAndBoundSpan", {
-                file: tsgoFileArg(fileName),
+                file: toTsgoFileName(fileName),
                 position,
             });
             if (r == null) return undefined;
             return {
-                definitions: r.definitions.map(lsNavDefinitionToStock),
+                definitions: r.definitions!.map(lsNavDefinitionToStock),
                 textSpan: { start: r.start, length: r.length },
             };
         },
