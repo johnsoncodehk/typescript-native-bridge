@@ -182,6 +182,14 @@ Compiler API.
 - **Known gap: `impliedNodeFormat` of an earlier program.** When the `"type"` of a
   `package.json` changes, a program that was made before the change gives the new
   format for its files too. In stock it keeps the old one.
+- **Known gap: a library file has two objects.** `getSourceFiles()` lists a
+  `lib.*.d.ts` as one object, and `getSourceFile()` gives another one, which takes
+  its place in the list from then on. In stock they are the same one.
+- **Known gap: a syntax tree that a tool changes.** A file gives up its tree after 5
+  seconds, and is parsed again when it is read, unless the present program was asked
+  for it by name. If a tool has put another value into `statements` or `flags`, that
+  value is gone, unless the tool still holds a node of the tree. What it writes into
+  `text`, or into a field of its own, stays.
 
 ---
 

@@ -6,16 +6,21 @@
  * "is the declaration in another file". So every way to a file gives the same
  * object: getSourceFiles(), getSourceFile(), getSourceFileByPath(), the
  * diagnostics, a declaration, and the parent of a statement, whichever comes
- * first. TNB had one for the list and another one with the syntax tree.
+ * first. TNB had one for the list and another one with the syntax tree. (The
+ * files of the library are still two objects, see the README.)
  *
- * An earlier program keeps its files: after an edit it gives the text and the
- * tree that it had, and the program after it another object for the changed file
- * alone.
+ * The files of a program are those that it was made from, whenever somebody
+ * reads them: after an edit an earlier program gives the text and the tree that
+ * it had, its errors are shown at the lines where they were, and another service
+ * of the same config, with other texts or other options, changes nothing. The
+ * program after an edit has another object for the changed file alone, also when
+ * a project that shares a file with it does not have the file any more.
  *
- * A tree that only a walk over the program has read is given up after 5 s, which
- * nobody may notice: the file is the same object, what others wrote on it (a
+ * A tree that only a walk over the program has read is given up after 5 s: the
+ * file is the same object with the same text, what others wrote on it (a new
  * field, a WeakMap entry, Volar's text) is there, a node that somebody held is
- * in the tree again, and what the services keep on a file is made again.
+ * in the tree again, and what the services keep on a file is made again. The
+ * trees of a program that nobody uses any more are given up too.
  *
  * A program that somebody holds after its language service was disposed of, or
  * after its watch was closed, still reads its files, the library too.
@@ -68,8 +73,9 @@ const files = {
 	'src/script.ts': 'const inScript = 1;\n',
 	'src/d.d.ts': 'declare const d: number;\n',
 };
-function serviceOf(ts, { dir }) {
+function serviceOf(ts, { dir }, compilerOptions) {
 	const { fileNames, options } = configOf(ts, dir), edited = {};
+	Object.assign(options, compilerOptions);
 	const textOf = file => edited[file] ?? ts.sys.readFile(file);
 	const service = ts.createLanguageService({
 		...ts.sys,
@@ -85,14 +91,14 @@ function serviceOf(ts, { dir }) {
 		service,
 		program: () => service.getProgram(),
 		close: () => service.dispose(),
-		edit: text => edited[`${dir}/src/b.ts`] = text,
+		edit: (text, name = 'src/b.ts') => edited[`${dir}/${name}`] = text,
 	};
 }
 /** How a program is made, and made again after an edit of b.ts. */
 const ways = {
 	createProgram(ts, { dir, write }) {
 		const { fileNames, options } = configOf(ts, dir);
-		return { program: () => ts.createProgram(fileNames, options), edit: text => write('src/b.ts', text) };
+		return { program: () => ts.createProgram(fileNames, options), edit: (text, name = 'src/b.ts') => write(name, text) };
 	},
 	'a language service': serviceOf,
 	'a watch program'(ts, { dir, write }) {
@@ -105,9 +111,9 @@ const ways = {
 		return {
 			program: () => watch.getProgram().getProgram(),
 			close: () => watch.close(),
-			edit(text) {
-				write('src/b.ts', text);
-				watchers.get(`${dir}/src/b.ts`)(`${dir}/src/b.ts`, ts.FileWatcherEventKind.Changed);
+			edit(text, name = 'src/b.ts') {
+				write(name, text);
+				watchers.get(`${dir}/${name}`)(`${dir}/${name}`, ts.FileWatcherEventKind.Changed);
 			},
 		};
 	},
@@ -155,11 +161,11 @@ try {
 		for (const isRead of [true, false]) {
 			const answers = ts => {
 				const fixture = project(files), { program, edit } = make(ts, fixture), first = program();
-				const listed = own(first, fixture.dir), before = isRead && viewOf(first, fixture.dir);
+				const listed = own(first, fixture.dir);
+				if (isRead) viewOf(first, fixture.dir);
 				edit('export const b = "two";\n');
 				const second = program(), now = own(second, fixture.dir);
-				const out = { second: viewOf(second, fixture.dir), listed: own(first, fixture.dir).map((file, i) => file === listed[i]) };
-				if (isRead) assert.deepStrictEqual(viewOf(first, fixture.dir), before, `${way}: the files of the earlier program`);
+				const out = { second: viewOf(second, fixture.dir), first: viewOf(first, fixture.dir), listed: own(first, fixture.dir).map((file, i) => file === listed[i]) };
 				// createProgram without an old program parses all files in stock.
 				if (way !== 'createProgram') out.kept = now.map(file => `${path.basename(file.fileName)} ${listed.includes(file)}`);
 				else out.changed = listed.includes(now.find(file => file.fileName.endsWith('/b.ts')));
@@ -169,6 +175,82 @@ try {
 		}
 	}
 	console.log('an earlier program keeps its files, and only the changed file is another object in the next one');
+
+	const wrong = { 'src/a.ts': 'export const a: string = 1;\n', 'src/b.ts': 'export const b: string = 2;\n', 'src/c.ts': 'export const c = 3;\n' };
+	for (const [way, make] of Object.entries(ways)) {
+		for (const next of [true, false]) {
+			const answers = ts => {
+				const fixture = project(wrong), { program, edit } = make(ts, fixture), errors = program().getSemanticDiagnostics();
+				edit(`// one\n// two\n${wrong['src/a.ts']}`, 'src/a.ts');
+				edit('');
+				if (next) program();
+				return ts.formatDiagnosticsWithColorAndContext(errors, { getCurrentDirectory: () => fixture.dir, getCanonicalFileName: name => name, getNewLine: () => '\n' });
+			};
+			assert.deepStrictEqual(answers(sides.tnb), answers(sides.stock), `${way}: errors that are shown after the files were changed${next ? ', and another program was made' : ''}`);
+		}
+	}
+	console.log('errors are shown in the text that was checked');
+
+	{
+		const answers = ts => {
+			const fixture = project(files), out = [];
+			const older = serviceOf(ts, fixture), newer = serviceOf(ts, fixture, { target: ts.ScriptTarget.ES5, moduleDetection: ts.ModuleDetectionKind.Force });
+			older.edit('\nexport const b = 11;\n');
+			newer.edit('\n\n\nexport const b = "two";\n');
+			const first = older.program(), second = newer.program();
+			const look = () => out.push([first, second].map(program => own(program, fixture.dir).map(file => [path.basename(file.fileName), file.text, file.languageVersion, file.statements.map(statement => statement.getStart()), ts.isExternalModule(file), program.getSourceFile(file.fileName) === file])));
+			look();
+			newer.close();
+			look();
+			out.push(older.program() === first, older.service.getNavigateToItems('b', undefined, `${fixture.dir}/src/b.ts`).map(({ textSpan }) => textSpan));
+			return out;
+		};
+		assert.deepStrictEqual(answers(sides.tnb), answers(sides.stock), 'two services of one config, with other texts and options');
+		const answersOfDropped = ts => {
+			const fixture = project({ 'src/a.ts': files['src/a.ts'], 'src/b.ts': files['src/b.ts'] });
+			fixture.write('tsconfig.json', '{ "files": ["src/a.ts"], "compilerOptions": { "target": "es2022" } }');
+			const [one, two] = [serviceOf(ts, fixture), serviceOf(ts, fixture)], files1 = own(one.program(), fixture.dir);
+			two.edit('export const a = 1;\n', 'src/a.ts');
+			const names = own(two.program(), fixture.dir).map(file => path.basename(file.fileName));
+			fixture.write('src/b.ts', 'export const other = 2;\n');
+			ts.createProgram(configOf(ts, fixture.dir).fileNames, configOf(ts, fixture.dir).options);
+			return [names, files1.map(file => [file.text, file.statements.length])];
+		};
+		assert.deepStrictEqual(answersOfDropped(sides.tnb), answersOfDropped(sides.stock), 'a file that another service of the config has dropped');
+		console.log('two services of one config have their own texts and options');
+	}
+
+	{
+		const answers = ts => {
+			const fixture = project({ 'src/a.ts': 'import { s } from "../shared/s";\nexport const a = s;\n', 'two/src/t.ts': 'import { s } from "../../shared/s";\nexport const t = s;\n', 'two/src/u.ts': 'export const u = 1;\n', 'shared/s.ts': 'export const s = 1;\n' });
+			const config = fs.readFileSync(`${fixture.dir}/tsconfig.json`, 'utf8'), shared = `${fixture.dir}/shared/s.ts`;
+			fixture.write('two/tsconfig.json', config);
+			const one = serviceOf(ts, fixture), two = serviceOf(ts, { dir: `${fixture.dir}/two` });
+			one.program();
+			const file = two.program().getSourceFile(shared), { statements } = file;
+			one.edit('export const a = 1;\n', 'src/a.ts');
+			const left = one.program().getSourceFile(shared) === undefined;
+			two.edit('export const u = 2;\n', 'src/u.ts');
+			const next = two.program().getSourceFile(shared);
+			return [left, next === file, next.statements === statements];
+		};
+		assert.deepStrictEqual(answers(sides.tnb), answers(sides.stock), 'a file that another project does not have any more');
+		console.log('a file stays while a project has it');
+	}
+
+	{
+		const answers = ts => {
+			const fixture = project({ ...files, 'package.json': '{ "type": "module" }' }, { module: 'nodenext', moduleResolution: 'nodenext' });
+			const { fileNames, options } = configOf(ts, fixture.dir), file = ts.createProgram(fileNames, options).getSourceFile(`${fixture.dir}/src/b.ts`);
+			const copy = ts.transform(file, [context => node => context.factory.updateSourceFile(node, [...node.statements])], options).transformed[0];
+			const out = [copy !== file, copy.impliedNodeFormat, copy.packageJsonLocations?.length, copy.packageJsonScope?.contents.packageJsonContent.type];
+			file.impliedNodeFormat = ts.ModuleKind.CommonJS;
+			file.packageJsonScope = undefined;
+			return [...out, file.impliedNodeFormat, file.packageJsonScope];
+		};
+		assert.deepStrictEqual(answers(sides.tnb), answers(sides.stock), 'the module format of a copy, and one that a tool writes');
+		console.log('a copy of a file has the module format');
+	}
 
 	for (const [way, make] of Object.entries(ways)) {
 		if (way === 'createProgram') continue;
@@ -205,7 +287,19 @@ try {
 		at('c.ts').text = 'export let   c = 1;\n'; // as Volar's fillSourceFileText
 		const heldNode = at('a.ts').statements[1].declarationList.declarations[0], heldTree = at('a.ts').statements;
 		const nodes = Object.fromEntries(['c.ts', 'script.ts', 'd.d.ts'].map(name => [name, new WeakRef(at(name).statements[0])]));
+		const idle = { fixture: project(files) };
+		idle.next = ways.createProgram(ts, idle.fixture).program;
+		idle.program = idle.next();
+		idle.files = own(idle.program, idle.fixture.dir);
+		assert.ok(idle.files.every(file => file.text === '' || file.statements.length));
+		const closed = (() => {
+			const fixture = project(files), { program, close } = serviceOf(ts, fixture), [a, b] = own(program(), fixture.dir);
+			const nodes = [a, program().getSourceFile(b.fileName)].map(file => new WeakRef(file.statements[0]));
+			close();
+			return nodes;
+		})();
 		await sleep(5500);
+		idle.fixture.write('src/b.ts', 'export const other = 1;\n');
 		collectGarbage();
 		await sleep(0);
 		for (const [name, node] of Object.entries(nodes)) assert.ok(!node.deref(), `the tree of ${name} is given up: without that, nothing is tested here`);
@@ -217,6 +311,11 @@ try {
 		assert.strictEqual(at('c.ts').text, 'export let   c = 1;\n', 'the text that Volar wrote, after the tree was read again');
 		at('c.ts').text = files['src/c.ts'];
 		assert.deepStrictEqual(services(), before, 'what the services keep on a file');
+		const [changed, written] = idle.files, { text } = written;
+		assert.deepStrictEqual([changed.text, changed.statements.length, own(idle.program, idle.fixture.dir)[0] === changed, idle.program.getSourceFile(changed.fileName) === changed], [files['src/b.ts'], 1, true, true], 'a file that was changed on disk after its tree was given up');
+		written.text = 'written';
+		assert.deepStrictEqual(own(idle.next(), idle.fixture.dir).slice(0, 2).map((file, i) => [file === idle.files[i], file.text]), [[false, 'export const other = 1;\n'], [false, text]], 'the next program does not start with a text that somebody wrote after the tree was given up');
+		assert.deepStrictEqual(closed.map(node => !node.deref()), [true, true], 'the trees of a service that was disposed of');
 		console.log('a tree that was given up is not missed: the object, what others wrote on it, a node that somebody held');
 	}
 

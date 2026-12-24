@@ -125,7 +125,7 @@ let _tnbVersionForFile: ((hostFileName: string) => string) | undefined;
  * generation's scope pins that generation island even when it only reads the
  * module-level slot above. */
 function ensureTnbVersion(sf: any, hostFileName: string): void {
-    if (!sf || sf.__tnbParsed) return;
+    if (!sf) return;
     const own = Object.getOwnPropertyDescriptor(sf, "version");
     if (own && !own.configurable) return;
     if (own && own.value !== undefined && own.value !== "1") return;
@@ -396,7 +396,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
     _lastLanguageServerSnapshot = snapshot;
     // With a base, Go leaves out a report that would be empty.
     const report = base ? snapshot.changes ?? {} : undefined;
-    replaceChangedFiles(report);
+    replaceChangedFiles(report, base);
     noteProjectEpochs(snapshot, report);
     // LS generations flip per program rebuild: dispose the previous
     // generation of the same project so its decoded RemoteSourceFiles and
@@ -425,17 +425,59 @@ const _programShapeByHost = new WeakMap<object, Map<string, TnbProgramShape>>();
 const _programShapeNoHost = new Map<string, TnbProgramShape>();
 
 /**
- * The file objects by path (canonicalSourceFilePath), then by the options that a parse depends on: one per file and
- * text for every program, as in stock's document registry. The symbols of a file are shared by every program that has
- * its content, and refineNavSymbol puts their declarations into the file's tree (remapSymbolDeclarationsToHost), so
- * with a tree for each program find-all-references would miss those of the others. Held weakly: the programs hold
- * their files (TnbFiles).
+ * A program and its files. As in stock, it has all of them from its creation on, each with the text that it was made from.
+ * Go holds that text: a file takes it when somebody reads the file, and at the latest when Go goes on to another text
+ * (replaceChangedFiles).
  */
-const _fileObjects = new Map<string, Map<string, WeakRef<SharedLightStub>>>();
-/** The files of a program by path, made when asked for. The next program of the config goes on with the same table while
- * none of them is replaced, and with a copy without the replaced ones otherwise: an earlier program keeps its files. */
-type TnbFiles = Map<string, SharedLightStub>;
+interface FileProgram {
+    readonly id: number;
+    /** Before Go read a file for it. */
+    readonly madeMs: number;
+    readonly configFilePath: string;
+    /** The options that a parse depends on. Programs that agree on them share their files, one for each text, as in stock's
+     * document registry: the symbols of a file are shared by every program that has its content, and refineNavSymbol puts their
+     * declarations into the file's tree (remapSymbolDeclarationsToHost), so with a tree for each program find-all-references
+     * would miss those of the others. */
+    readonly parsedFor: string;
+    /** By path (canonicalSourceFilePath). */
+    readonly files: Map<string, SharedLightStub>;
+    /** The service or the build is done with the program, so its host is not asked any more. */
+    closed: boolean;
+    /** Reads a file, and gives the object that has its tree: the file itself, or the client's one of a library. */
+    read(file: SharedLightStub): any;
+    moduleFormat(hostFileName: string): Partial<ts.CreateSourceFileOptions>;
+    scriptKind(file: SharedLightStub): ScriptKind;
+    /** A text that a CompilerHost has of its own. */
+    ownText(hostFileName: string): string | undefined;
+    /** Somebody wrote the file after Go had read it. tsserver does not watch a file that it has not read: it reads it now, and tells Go (scriptInfo.ts). */
+    noteWritten(hostFileName: string): void;
+    /** The language service host, or the CompilerHost. */
+    readonly host: any;
+    readonly ofService: boolean;
+    /** Go is asked for the versions of the files (not in a project that is built once). */
+    readonly hasVersions: boolean;
+}
 let _programCount = 0;
+/** The programs whose files Go still tells about (replaceChangedFiles), the newest first: the last one of each language
+ * service, and of each config the last one that was made without a service. The next program takes the files that they have. */
+let _presentPrograms: WeakRef<FileProgram>[] = [];
+function presentPrograms(): FileProgram[] {
+    _presentPrograms = _presentPrograms.filter(ref => ref.deref());
+    return _presentPrograms.map(ref => ref.deref()!);
+}
+/** The program that takes its place has been made, or its build is done. */
+function leavePresentPrograms(program: FileProgram, isBuilt = false): void {
+    _presentPrograms = _presentPrograms.filter(ref => ref.deref() !== program);
+    const present = presentPrograms();
+    for (const [path, file] of program.files) {
+        const heir = present.find(other => other.files.get(path) === file);
+        // Hardly anybody reads the files of a build that is done.
+        if (!heir) noteReplaced(file, program, isBuilt ? undefined : () => textInGo(program.configFilePath, file.fileName));
+        else if (file.__tnbProgram === program) file.__tnbProgram = heir;
+    }
+    giveUpTreesLater();
+}
+let _filesWithTrees: WeakRef<SharedLightStub>[] = [];
 let _givesUpTrees = false;
 /**
  * A walk over a whole program (navigate to, implementations) reads every file of it, and keeps hundreds of megabytes that
@@ -448,13 +490,15 @@ function giveUpTreesLater(): void {
     // Never holds a host process open.
     setTimeout(() => {
         _givesUpTrees = false;
-        const present = new Set(Array.from(_fileOwners.values(), owner => owner.program.id));
-        for (const { program } of _fileOwners.values()) {
-            for (const file of program.files.values()) {
-                // A package's declaration file is read again by each of the auto-import scans that follow an edit.
-                if (file.__tnbParsed && !present.has(file.__tnbAskedBy) && !(file.__tnbAskedBy && isStableHostSfPath(file.fileName))) giveUpTree(file);
-            }
-        }
+        const present = new Set(presentPrograms().filter(program => !program.closed).map(program => program.id));
+        _filesWithTrees = _filesWithTrees.filter(ref => {
+            const file = ref.deref();
+            if (!file?.__tnbParsed) return false;
+            // A package's declaration file is read again by each of the auto-import scans that follow an edit.
+            if (present.has(file.__tnbAskedBy) || file.__tnbAskedBy && isStableHostSfPath(file.fileName)) return true;
+            giveUpTree(file);
+            return false;
+        });
     }, 5000).unref?.();
 }
 declare class WeakRef<T extends object> {
@@ -499,22 +543,31 @@ let _stubVersionInputsSeq = 0;
 const _lightSfHostNameByRawPath = new Map<string, string>();
 
 /**
- * A file object stands for one text of its file, as in stock. Go's snapshot change report says when a file has another
- * one: the same event on which the client's SourceFileCache stops carrying the file into the new snapshot
- * (retainForSnapshot). From then on it is replaced: the programs that have it keep it, and no other gets it.
+ * A file object stands for one text of its file, as in stock. Go's snapshot change report says when a file has another one:
+ * the same event on which the client's SourceFileCache stops carrying the file into the new snapshot (retainForSnapshot).
+ * From then on it says nothing of the file's text to the programs that have the object, nor of a file that left the project,
+ * so they take the text now: from `base`, the snapshot before.
  */
-function replaceChangedFiles(changes: TsgoSync.Snapshot["changes"]): void {
-    // A snapshot requested without a live base has no change report: nothing proves that any file is current.
-    const paths = changes
-        ? Object.values(changes.changedProjects ?? {}).flatMap(c => [...c?.changedFiles ?? [], ...c?.deletedFiles ?? []])
-        : [..._fileObjects.keys()];
-    for (const path of paths) {
-        _fileObjects.get(path)?.forEach(file => replaceFile(file.deref()));
-        _fileObjects.delete(path);
+function replaceChangedFiles(changes: TsgoSync.Snapshot["changes"], base: TsgoSync.Snapshot | undefined): void {
+    const changed = Object.values(changes?.changedProjects ?? {}).flatMap(c => c?.changedFiles ?? []);
+    for (const program of presentPrograms()) {
+        const project = base?.getConfiguredProject(program.configFilePath);
+        // A snapshot requested without a live base has no change report: nothing proves that any file is current.
+        const paths = project ? [...changed, ...changes?.changedProjects?.[project.id]?.deletedFiles ?? []] : program.files.keys();
+        for (const path of paths) {
+            const file = program.files.get(path);
+            if (file) noteReplaced(file, program, () => project?.program.getSourceFile(toTsgoFileName(file.fileName))?.text);
+        }
     }
 }
-function replaceFile(file: SharedLightStub | undefined): void {
-    if (file) file.__tnbReplaced = true;
+/** From here on nobody tells what becomes of the file's text in Go. */
+function noteReplaced(file: SharedLightStub, program: FileProgram, textInGoNow: (() => string | undefined) | undefined): void {
+    if (file.__tnbReplaced) return;
+    file.__tnbReplaced = true;
+    if (file.__tnbText !== undefined) return;
+    file.scriptKind = program.scriptKind(file);
+    // A file that only left the project, or that Go parsed again for another reason, has its text on disk.
+    file.__tnbText = _syncedOverlayContentByFile.get(file.fileName) ?? (textInGoNow && (unwrittenDiskText(file) ?? textInGoNow()));
 }
 
 /**
@@ -574,9 +627,9 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
  */
 function tnbSharedStubVersion(stub: SharedLightStub): string {
     if (stub.__tnbVersionSeq === _stubVersionInputsSeq) return stub.__tnbVersion;
-    const { configFilePath, closed, program } = ownerOf(stub);
+    const { configFilePath, closed, hasVersions, host } = stub.__tnbProgram;
     const hostFileName = stub.fileName;
-    const proj = program.hasVersions && !closed ? _projectCache.get(configFilePath) : undefined;
+    const proj = hasVersions && !closed ? _projectCache.get(configFilePath) : undefined;
     const state = proj?.program ? ensureBuilderMetaCurrent(configFilePath, proj) : undefined;
     const version = proj && _latestVersionByPath.get(canonicalSourceFilePath(hostFileName));
     if (version !== undefined) {
@@ -587,54 +640,14 @@ function tnbSharedStubVersion(stub: SharedLightStub): string {
         }
         return version;
     }
-    const hv = program.host?.getScriptVersion?.(hostFileName);
+    const hv = host?.getScriptVersion?.(hostFileName);
     return typeof hv === "string" && hv.length ? hv : "1";
-}
-
-/** What a file asks for what it does not carry: the present program of its config. */
-interface TnbFileOwner {
-    configFilePath: string;
-    /** The service or the build is done with the config, so its host and tsgo are not asked any more. */
-    closed: boolean;
-    program: {
-        id: number;
-        /** The options that a parse depends on. */
-        parsedFor: string;
-        readonly files: TnbFiles;
-        /** Reads a file, and gives the object that has its tree: the file itself, or the client's one of a library. */
-        read: (file: SharedLightStub) => any;
-        moduleFormat: (hostFileName: string) => Partial<ts.CreateSourceFileOptions>;
-        host: any;
-        /** Go is asked for the versions of the files (not in a project that is built once). */
-        hasVersions: boolean;
-    };
-}
-const _fileOwners = new Map<string, TnbFileOwner>();
-/** When the config of a file was closed, another one that has the file owns it. */
-function ownerOf(file: SharedLightStub): TnbFileOwner {
-    if (file.__tnbOwner.closed) {
-        for (const owner of _fileOwners.values()) if (owner.program.files.get(file.path) === file) return file.__tnbOwner = owner;
-    }
-    return file.__tnbOwner;
-}
-function closeFileOwner(configFilePath: string): void {
-    const owner = _fileOwners.get(configFilePath);
-    if (owner) owner.closed = true;
-    _fileOwners.delete(configFilePath);
-}
-function forgetReadVersion(hostFileName: string): void {
-    _fileObjects.get(canonicalSourceFilePath(hostFileName))?.forEach(ref => {
-        const file = ref.deref();
-        if (file) file.__tnbReadVersion = undefined;
-    });
 }
 
 /**
  * The SourceFile of a program file: the only object for one text of it
- * (_fileObjects), without its text and its syntax tree until somebody reads
- * them. Only path-derived constants and primitives are
- * captured — the version/line getters read current stores, so the object
- * never pins a generation's closures.
+ * (FileProgram), without its text and its syntax tree until somebody reads
+ * them.
  *
  * AST fields (imports/statements/referencedFiles…) are NOT empty the way a
  * naive stub's would be: whole-program enumeration (auto-import scan,
@@ -644,7 +657,7 @@ function forgetReadVersion(hostFileName: string): void {
  * (__tnbTakeTree) — never at project load (issue #41: the cold-open heap is
  * metadata-only).
  *
- * text/lineStarts are real too, lazily disk-read on first access: position →
+ * text/lineStarts are real too, lazily read on first access: position →
  * line/character mapping (definitionAndBoundSpan, references) runs against
  * stubs for every closed file a query surfaces, and an empty text collapses
  * every span to line 1. Only files surfaced in answers pay the read; the memo
@@ -661,15 +674,18 @@ class SharedLightStub {
     readonly path: string;
     readonly resolvedPath: string;
     readonly originalFileName: string;
-    readonly scriptKind: number;
+    scriptKind: ScriptKind;
     readonly isDeclarationFile: boolean;
     readonly pos = 0;
-    __tnbOwner: TnbFileOwner;
+    /** The last program that took the file, a present one while there is any: it is asked for what the file does not carry. */
+    __tnbProgram: FileProgram;
     __tnbText: string | undefined = undefined;
     /** What Volar wrote over the text (fillSourceFileText). */
     __tnbWrittenText: string | undefined = undefined;
-    /** The file has another text now, and another object (replaceChangedFiles). */
+    /** Go has another text for the file, or none, so the next program gets another object (replaceChangedFiles). */
     __tnbReplaced = false;
+    /** Go read the text later than that. */
+    readonly __tnbMadeMs: number;
     /** The syntax tree is in this object. */
     __tnbParsed = false;
     /** The module format that the tree was made with. */
@@ -678,13 +694,11 @@ class SharedLightStub {
     __tnbAskedBy = 0;
     /** The tree after giveUpTree, as long as anybody has a node of it. */
     __tnbTree: WeakRef<any> | undefined = undefined;
-    /** The host's version of the file when the tree was made. */
-    __tnbReadVersion: string | undefined = undefined;
     __tnbLineStarts: readonly number[] | undefined = undefined;
     __tnbVersionSeq = -1;
     __tnbVersion = "";
 
-    constructor(hostFileName: string, owner: TnbFileOwner) {
+    constructor(hostFileName: string, program: FileProgram) {
         const tsgoPath = canonicalSourceFilePath(hostFileName);
         this.fileName = hostFileName;
         this.path = tsgoPath;
@@ -692,23 +706,32 @@ class SharedLightStub {
         this.originalFileName = hostFileName;
         this.scriptKind = ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
         this.isDeclarationFile = ts.isDeclarationFileName(hostFileName);
-        this.__tnbOwner = owner;
+        this.__tnbProgram = program;
+        this.__tnbMadeMs = program.madeMs;
     }
 
-    // Overlay text first: extra-extension virtual files (Volar .vue TS) and
-    // unsaved buffers live in the synced-overlay mirror, not on disk — a disk
-    // read would serve the raw SFC as if it were the file's TS content. The
-    // mirror also covers the zero-statements edge (empty virtual TS parses to
-    // nothing; "" is a real value here, not a miss).
     __tnbTextOf(): string {
-        const hostFileName = this.fileName;
-        return this.__tnbText ??= _syncedOverlayContentByFile.get(hostFileName) ?? ownerOf(this).program.host?.readFile?.(hostFileName) ?? readDiskText(hostFileName) ?? "";
+        if (this.__tnbText === undefined) {
+            if (this.__tnbReplaced) this.__tnbText = unwrittenDiskText(this);
+            else {
+                const own = this.__tnbProgram.ownText(this.fileName);
+                if (own !== undefined) this.__tnbTakeOwnText(own);
+                else this.__tnbText = textInGo(this.__tnbProgram.configFilePath, this.fileName, this.__tnbProgram);
+            }
+            if (this.__tnbText === undefined) throw new Error(`tsgoChecker: the text that ${this.fileName} had in this program of ${this.__tnbProgram.configFilePath} is gone. Read the file before another program is made.`);
+        }
+        return this.__tnbText;
+    }
+    /** Go does not have this text yet. */
+    __tnbTakeOwnText(text: string): void {
+        this.__tnbText = text;
+        this.__tnbReplaced = true;
     }
     __tnbLineStartsOf(): readonly number[] {
         return this.__tnbLineStarts ??= ts.computeLineStarts(this.text);
     }
     __tnbFull(): any {
-        return ownerOf(this).program.read(this);
+        return this.__tnbProgram.read(this);
     }
     get text(): string { return this.__tnbWrittenText ?? this.__tnbTextOf(); }
     // A search of a whole file scans its text from pos to end
@@ -722,18 +745,6 @@ class SharedLightStub {
         this.__tnbWrittenText = value;
         this.__tnbLineStarts = undefined;
     }
-    // Content-derived version (Go hash) — BuilderState serializes this
-    // into buildinfo; a constant here would freeze cross-session change
-    // detection (see builder-meta block in createTsgoProgram).
-    get version(): string {
-        return tnbSharedStubVersion(this);
-    }
-    __tnbModuleFormat(): Partial<ts.CreateSourceFileOptions> {
-        return ownerOf(this).program.moduleFormat(this.fileName);
-    }
-    get impliedNodeFormat(): any { return this.__tnbModuleFormat().impliedNodeFormat; }
-    get packageJsonLocations(): any { return this.__tnbModuleFormat().packageJsonLocations; }
-    get packageJsonScope(): any { return this.__tnbModuleFormat().packageJsonScope; }
     get lineMap(): readonly number[] { return this.__tnbLineStartsOf(); }
     getLineStarts(): readonly number[] { return this.__tnbLineStartsOf(); }
     getLineAndCharacterOfPosition(position: number): any {
@@ -756,7 +767,10 @@ class SharedLightStub {
         file.scriptKind = parsed.scriptKind;
         file.__tnbParsedFormat = parsed.impliedNodeFormat;
         for (const field of Object.keys(parsed)) {
-            if (!hasOwnField(file, field) && !hasOwnField(parsedFilePrototype, field)) file[field] = parsed[field];
+            if (!ts.hasProperty(file, field) && !ts.hasProperty(moduleFormatFields, field)) file[field] = parsed[field];
+        }
+        for (const field in moduleFormatFields) {
+            if (!ts.hasProperty(file, field)) Object.defineProperty(file, field, moduleFormatFields[field]);
         }
         for (const statement of file.statements) statement.parent = file;
         file.endOfFileToken.parent = file;
@@ -764,20 +778,27 @@ class SharedLightStub {
         file.__tnbText = text;
         file.__tnbParsed = true;
         if (written !== undefined) file.text = written;
-        giveUpTreesLater();
+        noteTree(file);
     }
+}
+function noteTree(file: SharedLightStub): void {
+    _filesWithTrees.push(new WeakRef(file));
+    giveUpTreesLater();
 }
 /** The trees that files gave up, by their top-level nodes. Every node holds its parents, so a tree is there while anybody
  * has a node of it, and the file gets that very tree back. */
 const _givenUpTrees = new WeakMap<object, any>();
 /** What others wrote on the file stays: its text (Volar), and any field that is not one of the tree. */
 function giveUpTree(file: any): void {
-    const tree: any = {}, written = isWritten(file) ? file.text : undefined;
+    const tree: any = { end: file.end }, written = isWritten(file) ? file.text : undefined;
     for (const field of treeFields) {
-        if (!hasOwnField(file, field)) continue;
+        if (!ts.hasProperty(file, field)) continue;
         tree[field] = file[field];
         delete file[field];
     }
+    delete file.text;
+    delete file.end;
+    delete file.lineMap;
     for (const node of [...tree.statements, tree.endOfFileToken]) _givenUpTrees.set(node, tree);
     Object.setPrototypeOf(file, SharedLightStub.prototype);
     file.__tnbParsed = false;
@@ -790,27 +811,32 @@ function takeTreeBack(file: any): void {
     Object.setPrototypeOf(file, parsedFilePrototype);
     Object.assign(file, tree);
     file.__tnbParsed = true;
-    if (file.__tnbWrittenText !== undefined) file.text = file.__tnbWrittenText;
+    file.text = file.__tnbWrittenText ?? file.__tnbText;
     file.__tnbTree = undefined;
-    giveUpTreesLater();
+    noteTree(file);
 }
-/** What a file with its tree still asks for: its version and its module format. The rest are fields and the methods of a SourceFile. */
-const parsedFilePrototype = Object.create(null, Object.fromEntries(["version", "__tnbModuleFormat", "impliedNodeFormat", "packageJsonLocations", "packageJsonScope"]
-    .map(name => [name, Object.getOwnPropertyDescriptor(SharedLightStub.prototype, name)!])));
+/** What a file asks its program for, also with its tree: these move while the text stays. Somebody can write another value. */
+const askedOfProgram = (name: string, get: (file: SharedLightStub) => any): [string, PropertyDescriptor] => [name, {
+    configurable: true,
+    enumerable: true,
+    get(this: SharedLightStub) {
+        return get(this);
+    },
+    set(value) {
+        Object.defineProperty(this, name, { configurable: true, enumerable: true, writable: true, value });
+    },
+}];
+/** Own fields of a file with its tree, as in stock: a copy (ts.transform) has them. */
+const moduleFormatFields: PropertyDescriptorMap = Object.fromEntries((["impliedNodeFormat", "packageJsonLocations", "packageJsonScope"] as const)
+    .map(name => askedOfProgram(name, file => file.__tnbProgram.moduleFormat(file.fileName)[name])));
+// The version is content-derived (Go hash): BuilderState serializes it into buildinfo; a constant here would freeze
+// cross-session change detection (see builder-meta block in createTsgoProgram).
+Object.defineProperties(SharedLightStub.prototype, { ...moduleFormatFields, ...Object.fromEntries([askedOfProgram("version", tnbSharedStubVersion)]) });
+/** A file with its tree is an ordinary SourceFile, but for the version. */
+const parsedFilePrototype = Object.create(null, { version: Object.getOwnPropertyDescriptor(SharedLightStub.prototype, "version")! });
 /** Whether somebody (Volar) wrote another text over the file's own. */
 function isWritten(file: any): boolean {
     return file.__tnbParsed ? file.text !== file.__tnbText : file.__tnbWrittenText !== undefined;
-}
-/** Not the client's object of a library (getTsgoBackedSourceFile). */
-function isFileObject(file: any): boolean {
-    return "__tnbReplaced" in file;
-}
-/** The text the file was read with; `text` can be written (Volar). */
-function readTextOf(file: any): string | undefined {
-    return file && (file.__tnbText !== undefined ? file.__tnbText : file.text);
-}
-function hasOwnField(file: any, field: string): boolean {
-    return Object.prototype.hasOwnProperty.call(file, field);
 }
 /** What the parser, the bind and the program make of a file's text: all of a SourceFile but what the file says without its tree
  * (SharedLightStub), its number, and what a transformer or a redirect writes on it. */
@@ -824,7 +850,7 @@ const treeFields = Object.keys({
     moduleAugmentations: 0, patternAmbientModules: 0, ambientModuleNames: 0, checkJsDirective: 0, pragmas: 0,
     localJsxNamespace: 0, localJsxFragmentNamespace: 0, localJsxFactory: 0, localJsxFragmentFactory: 0, endFlowNode: 0,
     jsDocParsingMode: 0,
-} satisfies Record<Exclude<keyof ts.SourceFile, keyof SharedLightStub | `${string}Brand` | "id" | "emitNode" | "original" | "redirectInfo" | "renamedDependencies">, 0>);
+} satisfies Record<Exclude<keyof ts.SourceFile, keyof SharedLightStub | `${string}Brand` | "version" | "impliedNodeFormat" | "packageJsonLocations" | "packageJsonScope" | "id" | "emitNode" | "original" | "redirectInfo" | "renamedDependencies">, 0>);
 for (const field of treeFields) {
     Object.defineProperty(SharedLightStub.prototype, field, {
         get(this: SharedLightStub) {
@@ -1262,10 +1288,6 @@ function diskFileChanges(files: Iterable<string>, created: readonly string[] = [
     const signalled = [...files].filter(f => !_syncedOverlayContentByFile.has(f));
     const changed: string[] = [];
     const deleted: string[] = [];
-    // A constant-version host (getScriptVersion "1") matches the version of
-    // the process-global bound AST forever: the next materialization must
-    // re-read the file like Go does.
-    for (const f of signalled) if (isStableHostSfPath(f)) forgetReadVersion(f);
     for (const f of filesChangedOnDisk(signalled)) {
         (nodeFs().existsSync(f) ? changed : deleted).push(f);
     }
@@ -1292,7 +1314,12 @@ const _diskStampByFile: Map<string, DiskStamp> = tnbBridgeProcessState().diskSta
  * text tells whether the file changed. The clock of a file system ticks every
  * few milliseconds, and some keep whole seconds or every second one only: a
  * write shortly before the read has the stamp of one shortly after it. */
-const stampShowsWrites = ({ mtimeMs, readMs }: DiskStamp): boolean => mtimeMs < readMs - (mtimeMs % 1000 ? 50 : 2000);
+const stampShowsWrites = ({ mtimeMs, readMs }: Pick<DiskStamp, "mtimeMs" | "readMs">): boolean => mtimeMs < readMs - (mtimeMs % 1000 ? 50 : 2000);
+/** The text on disk, while nobody has written it since a program was made with it. (A file that was moved here keeps its modification time.) */
+function unwrittenDiskText({ fileName, __tnbMadeMs: readMs }: SharedLightStub): string | undefined {
+    const st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
+    return st && stampShowsWrites({ mtimeMs: Math.max(st.mtimeMs, st.ctimeMs), readMs }) ? readDiskText(fileName) : undefined;
+}
 /** The stamp of a file that is not there: a program looks for the config of every reference. */
 const MISSING_DISK_STAMP = "";
 
@@ -1308,28 +1335,37 @@ function diskStamp(st: import("fs").Stats): string {
 }
 
 /**
- * Whether Go's program for `configFilePath` holds `text` for a file. A watch
- * program asks this for a file its host signalled changed: stock compares the
- * host text's hash with the program's version, which for the thin program is
- * Go's content hash, so a signal carrying the program's own text would
- * otherwise rebuild the program — typescript-estree fires one for every file
- * it first lints, an editor's no-op save or a `touch` fires one with only the
- * mtime moved. Answered without Go while the bridge knows Go's text: the
- * synced overlay when one rides the file, otherwise disk while the file's
- * stamp shows that nobody wrote it since Go read it. Past that — a moved stamp,
- * a file written shortly before the read — Go's own copy of this one file
- * decides.
+ * The text that Go's program for `configFilePath` holds for a file; undefined for a file that it does not have. A read of the
+ * host or the disk would not do: it gives an extra-extension file's raw source (the .vue SFC, not its virtual TS), the empty
+ * file that an in-progress save leaves (issue #88), or what somebody wrote since. Answered without Go while the bridge knows
+ * that text: the synced overlay when one rides the file, otherwise disk while the file's stamp shows that nobody wrote it
+ * since Go read it. Past that — a moved stamp, a file written shortly before the read, a file of a language service, which
+ * has no stamp — Go compares, and its own copy of this one file decides.
+ */
+function textInGo(configFilePath: string, fileName: string, reader?: FileProgram): string | undefined {
+    const sent = _syncedOverlayContentByFile.get(fileName);
+    if (sent !== undefined) return sent;
+    const onDisk = readDiskText(fileName);
+    if (onDisk !== undefined) {
+        if (isBundledLibPath(fileName)) return onDisk;
+        const stamp = _diskStampByFile.get(fileName);
+        if (stamp && stampShowsWrites(stamp)) {
+            const st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
+            if (st && diskStamp(st) === stamp.stamp) return onDisk;
+        }
+        if (!filesChangedOnDisk([fileName]).length) return onDisk;
+        reader?.noteWritten(fileName);
+    }
+    return _projectCache.get(configFilePath)?.program.getSourceFile(toTsgoFileName(fileName))?.text;
+}
+/**
+ * Whether Go's program for `configFilePath` holds `text` for a file. A watch program asks this for a file its host signalled
+ * changed: stock compares the host text's hash with the program's version, which for the thin program is Go's content hash,
+ * so a signal carrying the program's own text would otherwise rebuild the program — typescript-estree fires one for every
+ * file it first lints, an editor's no-op save or a `touch` fires one with only the mtime moved.
  */
 export function tnbSessionHoldsText(configFilePath: string, fileName: string, text: string): boolean {
-    const f = resolveHostFileName(fileName);
-    const overlay = _syncedOverlayContentByFile.get(f);
-    if (overlay !== undefined) return overlay === text;
-    const stamp = _diskStampByFile.get(f);
-    if (stamp && stampShowsWrites(stamp)) {
-        const st = nodeFs().statSync(f, { throwIfNoEntry: false });
-        if (st && diskStamp(st) === stamp.stamp) return readDiskText(f) === text;
-    }
-    return _projectCache.get(configFilePath)?.program.getSourceFile(toTsgoFileName(f))?.text === text;
+    return textInGo(configFilePath, resolveHostFileName(fileName)) === text;
 }
 
 /** What a host gives the lookup watch of its thin programs (createTnbLookupWatch). @internal */
@@ -1876,7 +1912,11 @@ function beginBuildProject(configFilePath: string): { closeParams: any; staleSna
     if (!prev) return { closeParams: undefined, staleSnapshots: undefined };
     _projectCache.delete(prev.configFilePath);
     _lastSyncByConfig.delete(prev.configFilePath);
-    closeFileOwner(prev.configFilePath);
+    for (const program of presentPrograms()) {
+        if (program.configFilePath !== prev.configFilePath) continue;
+        leavePresentPrograms(program, /*isBuilt*/ true);
+        program.closed = true;
+    }
     // The overlays are being closed in tsgo — forget the synced-content memo
     // so a later re-push of identical content is not skipped.
     for (const f of prev.openedFiles) forgetSyncedOverlay(f);
@@ -4234,7 +4274,7 @@ export function createTsgoProgram(
     configFileParsingDiagnostics?: readonly any[],
     oldProgram?: Program,
 ): any {
-    const _tp0 = rpcTraceEnabled ? Date.now() : 0;
+    const madeMs = Date.now(), _tp0 = rpcTraceEnabled ? madeMs : 0;
     let configFilePath = options.configFilePath as string;
     if (!configFilePath) {
         throw new Error("createTsgoProgram: options.configFilePath is required");
@@ -4246,16 +4286,6 @@ export function createTsgoProgram(
     // Bridge initialize() sets _tsgoUseCaseSensitive before any path below is canonicalized.
     ensureBridgeSession();
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterEnsureBridge ms=${Date.now()-_tp0}`);
-
-    // An overlay an earlier generation pushed and this creation found unchanged
-    // is not among the texts this one sent (hostContentByFile below), yet it is
-    // still the file's text in Go — and the text stock's program holds, since
-    // stock keeps the SourceFile its host produced at creation. A later host or
-    // disk read instead serves an extra-extension file's raw source (the .vue
-    // SFC, not its virtual TS), or the empty file an in-progress save leaves,
-    // which drops the file to the RemoteSourceFile fallback that Volar's
-    // fillSourceFileText cannot write to (issue #88).
-    const syncedOverlayTextOf = (hostFileName: string): string | undefined => _syncedOverlayContentByFile.get(hostFileName);
 
     const names = new Set<string>();
     const lsHost = host?.languageServiceHost ?? host;
@@ -4273,7 +4303,7 @@ export function createTsgoProgram(
         ownTextFiles: new Set(),
         heldByService: lsHost !== host,
         overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.(), roots: [] },
-        diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
+        diskStampPass: lsHost === host ? { goReadStartMs: madeMs, stamped: new Set() } : undefined,
     };
     const references = resolveProjectReferences(projectReferences, options, host);
     releaseReferences(oldProgram, host, references);
@@ -4285,7 +4315,7 @@ export function createTsgoProgram(
     // tsgo reads the config, what it extends and the referenced ones from disk, whatever the host
     // is. Its own probe (detectStaleDiskFiles) does not see them once its cache was cleaned.
     const configFileNames = [configFilePath, ...options.configFile?.extendedSourceFiles ?? [], ...references.configFileNames];
-    for (const f of restampDiskFiles(configFileNames.map(f => resolveHostFileName(f, host)), programCtx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() })) {
+    for (const f of restampDiskFiles(configFileNames.map(f => resolveHostFileName(f, host)), programCtx.diskStampPass ?? { goReadStartMs: madeMs, stamped: new Set() })) {
         tnbNoteExternalFileChange(f);
     }
     // The previous generation's files are stamped before the drain so a moved
@@ -4326,13 +4356,7 @@ export function createTsgoProgram(
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterCreateChecker ms=${Date.now()-_tp0}`);
 
     // The tsgo project is now created (ensureProject ran inside createTsgoChecker).
-    // The host's own texts it sent for this program. Only those: with every read
-    // of the host in here, fileHasHostSourceContent is true for the whole corpus,
-    // and a builder's getSourceFiles walk materializes every file on every watch
-    // generation instead of serving light stubs (issue #11).
-    const hostContentByFile: ReadonlyMap<string, HostText> = programCtx.sentTexts!;
-    const preferHostSourceFiles = programCtx.hostServesOpenFiles = hostContentByFile.size > 0
-        || !!(lsHost as any)?.projectService;
+    programCtx.hostServesOpenFiles = programCtx.sentTexts!.size > 0 || !!(lsHost as any)?.projectService;
     const liveProject = () => liveProjectOf(configFilePath);
     /** For a query of this program's content, which an out-of-date program must not answer (followSnapshot).
      * What stock reads of a program it has replaced (files, resolutions) takes liveProject. */
@@ -4565,27 +4589,12 @@ export function createTsgoProgram(
         shapeMap.set(configFilePath, { fileNames: shapeFileNames, options });
     }
 
-    // Helper: create a proper TS SourceFile shell (with path/resolvedPath/etc.)
-    // from host content, then wrap it with the tsgo RemoteSourceFile AST via
-    // getTsgoBackedSourceFile. BuilderProgram and other TS infrastructure
-    // need path/resolvedPath/version on source files.
-    /** What this program has read, by path: the file's own object, or the client's of a library, the version that the host gave it,
-     * and whether somebody asked for it by its name. */
-    const read = new Map<string, { file: any; version: string; byName?: boolean }>();
+    /** The client's object of each library file that was read, by path. */
+    const libraries = new Map<string, any>();
+    /** The files that somebody asked this program for by name, by path. */
+    const askedByName = new Set<string>();
     /** getSourceFiles()'s array; undefined until asked, and again when one of its files is another object now. */
-    let sourceFilesView: { names: readonly string[]; table: TnbFiles; files: any[] } | undefined;
-    const noteRead = (hostFileName: string, file: any, version: string): any => {
-        if (!isFileObject(file)) {
-            // The array takes the object of a library in place: one taken before getSourceFile(f) holds what that returns.
-            const slot = sourceFilesView?.files.indexOf(fileOf(hostFileName)) ?? -1;
-            if (slot >= 0) sourceFilesView!.files[slot] = file;
-            Object.assign(file, moduleFormatOf(hostFileName));
-        }
-        read.set(canonicalSourceFilePath(hostFileName), { file, version });
-        return file;
-    };
-
-    const hostForLs = () => programCtx.lsHost;
+    let sourceFilesView: { names: readonly string[]; files: any[] } | undefined;
 
     let packageJsons: ts.PackageJsonInfoCache | undefined;
     /** What stock puts on a file when it creates one (getCreateSourceFileOptions): the module format, and the package.json that
@@ -4602,136 +4611,82 @@ export function createTsgoProgram(
     const setExternalModuleIndicator = ts.getSetExternalModuleIndicator(options);
     /** The options that a parse depends on: the target, and those of setExternalModuleIndicator. */
     const parsedFor = [ts.getEmitScriptTarget(options), ts.getEmitModuleDetectionKind(options), ts.getEmitModuleKind(options), options.jsx].join();
-    /** Parses a file into its object. */
-    const parseInto = (file: any, text: string, scriptKind: ScriptKind): void => {
-        file.__tnbTakeTree(createSourceFile(file.fileName, text, { ...hostSourceFileOptions(ts.getEmitScriptTarget(options)), ...moduleFormatOf(file.fileName), setExternalModuleIndicator }, /*setParentNodes*/ true, scriptKind), text);
-        attachHostSourceFileMetadata(file, file.fileName);
-        ensureHostSourceFileBound(file, options);
+    /** The host may virtualize the file. */
+    const scriptKindOf = (file: SharedLightStub): ScriptKind => program.closed ? file.scriptKind : getHostScriptKind(lsHost, file.fileName);
+
+    /**
+     * A CompilerHost may have a text of its own, which nobody compared at the creation (hostTextMayDiffer): who reads the file
+     * gets it, and the signal brings it to Go at the next creation's drain; a host that announces its change (a watch program's
+     * onSourceFileChange, #87) reaches this one's.
+     */
+    const ownTextOfHost = (hostFileName: string): string | undefined => {
+        if (!programCtx.diskStampPass || program.closed || _syncedOverlayContentByFile.has(hostFileName)) return undefined;
+        const text = host?.readFile?.(hostFileName);
+        if (typeof text !== "string" || text === readDiskText(hostFileName)) return undefined;
+        tnbNoteExternalFileChange(hostFileName);
+        return text;
     };
-    /** Every host parse of a program file. The object that the program has for the file takes the tree, unless it was read with another text. */
-    const parseHostSourceFile = (hostFileName: string, text: string, scriptKind: ScriptKind): any => {
-        let file = lightStubForHostFile(hostFileName);
-        takeTreeBack(file);
-        if (file.__tnbText !== undefined && file.__tnbText !== text || file.__tnbParsed && (file.scriptKind !== scriptKind || !hasModuleFormatOf(hostFileName, file))) {
-            replaceFile(file);
-            takePresentFiles();
-            file = lightStubForHostFile(hostFileName);
-        }
-        if (!file.__tnbParsed) parseInto(file, text, scriptKind);
+
+    installSourceFileMethods();
+    const program: FileProgram = {
+        id: ++_programCount,
+        madeMs,
+        configFilePath,
+        parsedFor,
+        files: new Map(),
+        closed: false,
+        moduleFormat: moduleFormatOf,
+        scriptKind: scriptKindOf,
+        ownText: ownTextOfHost,
+        noteWritten: name => program.closed || lsHost?.getScriptSnapshot?.(name),
+        host: lsHost,
+        ofService: programCtx.heldByService,
+        hasVersions: !isBuiltOnce(options),
+        read(file) {
+            takeTreeBack(file);
+            if (!file.__tnbParsed && isClientsFile(file.fileName)) return libraryFile(file.fileName);
+            if (!file.__tnbParsed) {
+                const text = file.__tnbTextOf();
+                file.__tnbTakeTree(createSourceFile(file.fileName, text, { ...hostSourceFileOptions(ts.getEmitScriptTarget(options)), ...moduleFormatOf(file.fileName), setExternalModuleIndicator }, /*setParentNodes*/ true, scriptKindOf(file)), text);
+                ensureHostSourceFileBound(file, options);
+            }
+            return file;
+        },
+    };
+    /** Whether a program that is made now can have the file: Go has its text, nobody wrote another one over it, and its tree is the one for the present module format. */
+    const isPresent = (file: any): boolean =>
+        !isWritten(file) && (!file.__tnbParsed || hasModuleFormatOf(file.fileName, file))
+        && (!file.__tnbReplaced || file.__tnbText !== undefined && file.__tnbText === textInGo(configFilePath, file.fileName));
+    const takeFile = (hostFileName: string, present: readonly FileProgram[]): SharedLightStub => {
+        const path = canonicalSourceFilePath(hostFileName);
+        const file = ts.firstDefined(present, other => {
+            const file = other.parsedFor === parsedFor ? other.files.get(path) : undefined;
+            return file && isPresent(file) ? file : undefined;
+        }) ?? new SharedLightStub(hostFileName, program);
+        file.__tnbReplaced = false;
+        file.__tnbProgram = program;
+        program.files.set(path, file);
         return file;
     };
-
-    /** Host-parsed AST for Language Service — never tsgo RemoteSourceFile. */
-    const getLanguageServiceSourceFile = (hostFileName: string, requestFileName: string): any | undefined => {
-        const ls = hostForLs();
-        const snap = ls?.getScriptSnapshot?.(requestFileName) ?? ls?.getScriptSnapshot?.(hostFileName);
-        if (snap) {
-            const text = snap.getText(0, snap.getLength());
-            if (text.length) return parseHostSourceFile(hostFileName, text, getHostScriptKind(ls, requestFileName, hostFileName));
+    {
+        const present = presentPrograms();
+        for (const name of ownNames().names) takeFile(name, present);
+        _presentPrograms.unshift(new WeakRef(program));
+        for (const other of present) {
+            if (other.configFilePath === configFilePath && other.ofService === program.ofService && (!program.ofService || other.host === lsHost)) leavePresentPrograms(other);
         }
-
-        const hasSnapshot = !!snap;
-        const content = hostContentByFile.get(hostFileName);
-        if (content?.text && (!hasSnapshot || content.fromHost)) {
-            return parseHostSourceFile(hostFileName, content.text, getHostScriptKind(ls, requestFileName, hostFileName));
-        }
-
-        if (!hasSnapshot) {
-            const text = syncedOverlayTextOf(hostFileName) ?? ls?.readFile?.(hostFileName);
-            if (typeof text === "string" && text.length) return parseHostSourceFile(hostFileName, text, ensureScriptKind(hostFileName, /*scriptKind*/ undefined));
-        }
-
-        return undefined;
+    }
+    /** The object that the program has for a file: the client's one of a library that was read, and the file's own otherwise. */
+    const fileOf = (hostFileName: string): any => {
+        const path = canonicalSourceFilePath(hostFileName);
+        return libraries.get(path) ?? program.files.get(path) ?? takeFile(hostFileName, presentPrograms());
     };
 
-    const versionedName = (fileName: string): { hostFileName: string; version: string } => {
-        // hostNameForQuery: a folded-Path query (tsserver rootFilesMap,
-        // builder byPath) must land on the SAME SourceFile as the host-cased
-        // one — never a second materialization keyed by the variant spelling.
-        const hostFileName = hostNameForQuery(resolveHostFileName(fileName, host));
-        return { hostFileName, version: String(host?.getScriptVersion?.(fileName) ?? host?.getScriptVersion?.(hostFileName) ?? "1") };
-    };
-
-    const getOrCreateSourceFileWorker = (fileName: string): any => {
-        const { hostFileName, version } = versionedName(fileName);
-        const held = read.get(canonicalSourceFilePath(hostFileName));
-        if (held?.version === version && (held.file.__tnbParsed || !isFileObject(held.file))) return held.file;
-        // The text of a package's declaration file is not asked for again while the host's version is the one that was read.
-        if (isStableHostSfPath(hostFileName)) {
-            const file = lightStubForHostFile(hostFileName);
-            if (file.__tnbParsed && file.__tnbReadVersion === version && hasModuleFormatOf(hostFileName, file)) return noteRead(hostFileName, file, version);
-        }
-        const served = (file: any): any => {
-            file.__tnbReadVersion = version;
-            return noteRead(hostFileName, file, version);
-        };
-        // Language Service token walks need real TS AST (getChildren + parent).
-        // tsgo RemoteSourceFile is for checker RPC only — never expose it here.
-        // Pure disk lint (no overlay, no tsserver) uses tsgo-backed skeletons below.
-        if (preferHostSourceFiles && !isHostLibFile(hostFileName)) {
-            const ls = hostForLs();
-            const hostSf = getLanguageServiceSourceFile(hostFileName, fileName);
-            if (hostSf) return served(hostSf);
-            if (hostHasScriptSnapshot(ls, fileName, hostFileName)) {
-                const snap = ls?.getScriptSnapshot?.(fileName) ?? ls?.getScriptSnapshot?.(hostFileName);
-                const text = snap
-                    ? snap.getText(0, snap.getLength())
-                    : (hostContentByFile.get(hostFileName)?.text ?? "");
-                return served(parseHostSourceFile(hostFileName, text, getHostScriptKind(ls, fileName, hostFileName)));
-            }
-        }
-
-        // Pure-disk source files get a real host parse, not a tsgo-backed
-        // shell: typescript-estree converts program.getSourceFile results to
-        // ESTree, walking parseDiagnostics and token-level children
-        // (findNextToken for `>`) that the RemoteSourceFile blob does not
-        // encode (issue #11). Stock parity is a real parse; type queries on
-        // the result still route to tsgo by position (the soft host bind
-        // keeps RPC symbol identity). Only singular getSourceFile calls land
-        // here — whole-program walks (getSourceFiles / getSourceFileByPath)
-        // are served light stubs, so this parses ~the one file a watch
-        // generation lints. Lib files keep the shell below (LS token walks
-        // only, never ESTree conversion), while tsgo has the program.
-        if (!isHostLibFile(hostFileName) || owner!.closed) {
-            // #49: registering a per-file watcher restores stock's trigger
-            // for hosts that top-fire FileWatcherEventKind.Changed on files
-            // with a registered watcher (typescript-estree's
-            // getWatchProgramsForProjects) — without it an external rewrite
-            // of this file never reaches any callback. Non-watch hosts don't
-            // implement tnbWatchSourceFile — zero cost there (tsslint).
-            host?.tnbWatchSourceFile?.(hostFileName);
-            const ls = hostForLs();
-            const snap = ls?.getScriptSnapshot?.(fileName) ?? ls?.getScriptSnapshot?.(hostFileName);
-            let hostText: string | undefined;
-            let hostTextFromHostRead = false;
-            if (snap) {
-                hostText = snap.getText(0, snap.getLength());
-            }
-            else {
-                const cachedText = hostContentByFile.get(hostFileName)?.text ?? syncedOverlayTextOf(hostFileName);
-                if (cachedText !== undefined) {
-                    hostText = cachedText;
-                }
-                else {
-                    hostText = host?.readFile?.(hostFileName);
-                    hostTextFromHostRead = typeof hostText === "string";
-                    if (!hostTextFromHostRead) hostText = readDiskText(hostFileName);
-                }
-            }
-            // #49: only a host readFile result can diverge from disk (host
-            // override serving unsaved/transformed content); snapshot-sourced
-            // and self-read text are same-as-disk by construction, so pure
-            // disk hosts pay nothing here. Divergence must re-run the walk's
-            // overlay compare even when hostTextMayDiffer skips this file.
-            // This program already synced, so the signal reaches Go at the
-            // NEXT creation's drain; a host that announces its change (a
-            // watch program's onSourceFileChange, #87) reaches this one's.
-            if (hostTextFromHostRead && hostText !== readDiskText(hostFileName)) {
-                tnbNoteExternalFileChange(hostFileName);
-            }
-            if (typeof hostText === "string") return served(parseHostSourceFile(hostFileName, hostText, getHostScriptKind(ls, fileName, hostFileName)));
-        }
-
+    /** A library is the client's object, unless a program without tsgo has read it (closed). */
+    const isClientsFile = (hostFileName: string): boolean => isHostLibFile(hostFileName) && !program.closed;
+    const libraryFile = (hostFileName: string): any => {
+        const held = libraries.get(canonicalSourceFilePath(hostFileName));
+        if (held) return held;
         // Default libs (lib.*.d.ts): stock LS token walks (FAR/highlights/rename)
         // traverse program.getSourceFiles() and surface declaration entries in
         // lib files; the bridge's never-host-parse rule dropped them from the
@@ -4741,10 +4696,8 @@ export function createTsgoProgram(
         // of the host-AST memory, with getNamedDeclarations / getStart /
         // operator-keyword / jsDoc children patched to stock shape in
         // installRemoteNodeTraversalHooks.
-        const hostContent = hostContentByFile.get(hostFileName);
-        const text = hostContent?.text ?? host?.readFile?.(hostFileName) ?? "";
-        const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
-        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind);
+        const text = textInGo(configFilePath, hostFileName) ?? host?.readFile?.(hostFileName) ?? "";
+        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), ensureScriptKind(hostFileName, /*scriptKind*/ undefined));
         const canon = canonicalSourceFilePath(hostFileName);
         const anySf = sf as any;
         anySf.path = canon;
@@ -4767,31 +4720,55 @@ export function createTsgoProgram(
                 Object.defineProperty(result, "originalFileName", { value: hostFileName, writable: true, configurable: true });
             }
         }
-        return noteRead(hostFileName, result, version);
+        // The array takes the object in place: one taken before getSourceFile(f) holds what that returns.
+        const slot = sourceFilesView?.files.indexOf(fileOf(hostFileName)) ?? -1;
+        if (slot >= 0) sourceFilesView!.files[slot] = result;
+        libraries.set(canon, result);
+        return Object.assign(result, moduleFormatOf(hostFileName));
     };
 
     /** Host name -> names a peek asked for while this program held no host
      * AST for the file (__tnbPeekHostSourceFile). */
     const peekMissesByName = new Map<string, Set<string>>();
 
-    const getOrCreateSourceFile = (fileName: string, walked = false): any => {
-        const sf = getOrCreateSourceFileWorker(fileName);
-        if (sf && !walked) {
-            if (isFileObject(sf)) sf.__tnbAskedBy = id;
-            const name = hostNameForQuery(resolveHostFileName(fileName, host));
-            const entry = read.get(canonicalSourceFilePath(name));
-            if (entry) entry.byName = true;
-            const missed = peekMissesByName.get(name);
-            if (missed) {
-                peekMissesByName.delete(name);
-                programCtx.onHostSourceFileServed?.(missed);
+    const getOrCreateSourceFile = (fileName: string): any => {
+        // hostNameForQuery: a folded-Path query (tsserver rootFilesMap,
+        // builder byPath) must land on the SAME SourceFile as the host-cased
+        // one — never a second materialization keyed by the variant spelling.
+        const hostFileName = hostNameForQuery(resolveHostFileName(fileName, host)), path = canonicalSourceFilePath(hostFileName);
+        if (libraries.has(path) || isClientsFile(hostFileName) && !fileOf(hostFileName).__tnbParsed) return libraryFile(hostFileName);
+        let file = fileOf(hostFileName);
+        const replaceWith = (text: string): void => {
+            program.files.set(path, file = new SharedLightStub(hostFileName, program));
+            file.__tnbText = text;
+            sourceFilesView = undefined;
+        };
+        if (!askedByName.has(path) && !program.closed) {
+            // #49: registering a per-file watcher restores stock's trigger for hosts that top-fire FileWatcherEventKind.Changed on
+            // files with a registered watcher (typescript-estree's getWatchProgramsForProjects) — without it an external rewrite of
+            // this file never reaches any callback.
+            host?.tnbWatchSourceFile?.(hostFileName);
+            // The file may have been read for the program before.
+            const own = file.__tnbText === undefined ? undefined : ownTextOfHost(hostFileName);
+            if (own !== undefined && own !== file.__tnbText) {
+                replaceWith(own);
+                file.__tnbTakeOwnText(own);
             }
         }
-        return sf;
+        askedByName.add(path);
+        // The host has another kind for the same text now.
+        if (file.__tnbParsed && file.scriptKind !== scriptKindOf(file)) replaceWith(file.__tnbText);
+        file.__tnbAskedBy = program.id;
+        program.read(file);
+        const missed = peekMissesByName.get(hostFileName);
+        if (missed) {
+            peekMissesByName.delete(hostFileName);
+            programCtx.onHostSourceFileServed?.(missed);
+        }
+        return file;
     };
 
-    // Writable skeleton SourceFiles for diagnostics — Volar vue-tsc mutates
-    // diagnostic.file.text during span remapping; tsgo RemoteSourceFile.text is read-only.
+    // Files that are not in the program: a config, for one.
     const diagnosticSfCache = new Map<string, any>();
     const getDiagnosticSourceFile = (fileName: string): any => {
         // Normalize identity to the same key as host/full/light so a diagnostic
@@ -4801,10 +4778,8 @@ export function createTsgoProgram(
         const hostFileName = resolveHostFileName(fileName, host);
         if (programContainsFile(hostFileName)) return fileOf(hostNameForQuery(hostFileName));
         if (diagnosticSfCache.has(hostFileName)) return diagnosticSfCache.get(hostFileName);
-        const hostContent = hostContentByFile.get(fileName) ?? hostContentByFile.get(hostFileName);
-        const text = hostContent?.text ?? syncedOverlayTextOf(hostFileName) ?? host?.readFile?.(fileName) ?? "";
-        const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
-        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind);
+        const text = _syncedOverlayContentByFile.get(hostFileName) ?? host?.readFile?.(fileName) ?? "";
+        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), ensureScriptKind(hostFileName, /*scriptKind*/ undefined));
         const canon = canonicalSourceFilePath(hostFileName);
         const anyDiagSf = sf as any;
         anyDiagSf.path = canon;
@@ -4832,43 +4807,6 @@ export function createTsgoProgram(
         ? new Map<string, string>(getSourceFileNames().map(f => [f, hostVersionOf(f)]))
         : undefined;
     programCtx.hostMovedOn = () => !isTsserver && (!lsHostVersionSnapshot || !!ts.forEachEntry(lsHostVersionSnapshot, (version, f) => hostVersionOf(f) !== version));
-    installSourceFileMethods();
-    /** Whether a program that is made now takes the file: not one that was replaced, nor one with a text that somebody wrote. */
-    const isPresent = (file: any): boolean => !file.__tnbReplaced && !isWritten(file) && (!file.__tnbParsed || hasModuleFormatOf(file.fileName, file));
-    const id = ++_programCount;
-    let owner = _fileOwners.get(configFilePath);
-    let files: TnbFiles = owner?.program.parsedFor === parsedFor ? owner.program.files : new Map();
-    const takePresentFiles = (): void => {
-        for (const file of files.values()) {
-            if (isPresent(file)) continue;
-            files = new Map([...files].filter(([, file]) => isPresent(file)));
-            return;
-        }
-    };
-    takePresentFiles();
-    /** The object that the program has for a file: the client's one of a library that was read, and the file's own otherwise. */
-    const fileOf = (hostFileName: string): any => read.get(canonicalSourceFilePath(hostFileName))?.file ?? lightStubForHostFile(hostFileName);
-    function lightStubForHostFile(hostFileName: string): any {
-        const key = canonicalSourceFilePath(hostFileName);
-        let sf = files.get(key);
-        if (!sf) {
-            // Metadata-only SourceFile stub: no host.readFile, no computeLineStarts,
-            // no AST. BuilderProgram state creation only needs these fields to key
-            // fileInfos and to ask for referenced/imported files (empty here).
-            // tsserver getScriptInfos() requires ScriptInfo for every returned file;
-            // default libs are not opened as ScriptInfo — exclude them here.
-            let objects = _fileObjects.get(key);
-            if (!objects) _fileObjects.set(key, objects = new Map());
-            sf = objects.get(parsedFor)?.deref();
-            if (!sf || !isPresent(sf)) {
-                replaceFile(sf);
-                objects.set(parsedFor, new WeakRef(sf = new SharedLightStub(hostFileName, owner!)));
-            }
-            sf.__tnbOwner = owner!;
-            files.set(key, sf);
-        }
-        return sf;
-    }
     // Raw-path → host-name memo: skips repeated resolveHostFileName
     // normalization (path.normalize/resolve) on the builder's hot path. Only
     // absolute paths are memoized — resolveHostFileName is host-dependent for
@@ -4882,20 +4820,6 @@ export function createTsgoProgram(
         }
         return fileOf(hostFileName);
     };
-
-    /** For a file that somebody reads without having asked the program for it by name. */
-    const readFile = (file: SharedLightStub): any => {
-        const present = owner!.closed ? undefined : getOrCreateSourceFile(file.fileName, /*walked*/ true);
-        takeTreeBack(file);
-        if (file.__tnbParsed) return file;
-        if (present && !isFileObject(present)) return present;
-        // The file of an earlier program, which has its own text, or of a closed one.
-        parseInto(file, file.__tnbText ?? readTextOf(present) ?? file.__tnbTextOf(), file.scriptKind);
-        return file;
-    };
-    const present: TnbFileOwner["program"] = { id, parsedFor, get files() { return files; }, read: readFile, moduleFormat: moduleFormatOf, host: lsHost, hasVersions: !isBuiltOnce(options) };
-    if (owner) owner.program = present;
-    else _fileOwners.set(configFilePath, owner = { configFilePath, closed: false, program: present });
 
     const tsgoFileArg = (fileName: string | undefined) => fileName ? toTsgoFileName(fileName) : fileName;
 
@@ -5056,7 +4980,7 @@ export function createTsgoProgram(
     const versionForFile = (hostFileName: string): string => {
         const meta = getBuilderMetaState()?.byHostFile.get(hostFileName);
         if (meta) return meta.version;
-        const hv = hostForLs()?.getScriptVersion?.(hostFileName) ?? host?.getScriptVersion?.(hostFileName);
+        const hv = lsHost?.getScriptVersion?.(hostFileName) ?? host?.getScriptVersion?.(hostFileName);
         return typeof hv === "string" && hv.length ? hv : "1";
     };
     _tnbVersionForFile = versionForFile;
@@ -5078,9 +5002,9 @@ export function createTsgoProgram(
     // watch.getProgram() walks it on every call (isProgramUptoDate), which
     // typescript-estree makes once per linted file. This array is that one
     // array while the names entry is the same (Go reported no change) and no
-    // file of it was replaced (another table, see TnbFiles).
+    // file of it was replaced.
     const collectSourceFiles = (names: readonly string[]): NonNullable<typeof sourceFilesView> => {
-        return { names, table: files, files: names.map(fileOf) };
+        return { names, files: names.map(fileOf) };
     };
 
     const forEachResolution = (resolutions: Map<string, any>, callback: any, file: any): void => {
@@ -5148,8 +5072,8 @@ export function createTsgoProgram(
         /** The language service that made this program has another one now, or none. */
         __tnbServiceReleased: (): void => {
             programCtx.heldByService = false;
-            // The project was closed: its files that another project has go on there (ownerOf).
-            if (owner!.program === present) closeFileOwner(configFilePath);
+            program.closed = true;
+            giveUpTreesLater();
         },
         __tnbSyncOverlay: (requestedFileName?: string): void => {
             programCtx.syncHostFiles!(requestedFileName);
@@ -5159,10 +5083,10 @@ export function createTsgoProgram(
          * A miss is remembered until a request's getSourceFile serves the
          * file (onHostSourceFileServed). */
         __tnbPeekHostSourceFile: (fileName: string): any => {
-            const { hostFileName, version } = versionedName(fileName);
-            const held = read.get(canonicalSourceFilePath(hostFileName));
+            const hostFileName = hostNameForQuery(resolveHostFileName(fileName, host)), path = canonicalSourceFilePath(hostFileName);
+            const file = askedByName.has(path) ? program.files.get(path) : undefined;
             // Not when only its object was read: the answers of one request would be the symbols of the host after it, and those of TypeScript 7 before.
-            const sf = held?.version === version && held.byName && isHostParsedSourceFile(held.file) ? held.file : undefined;
+            const sf = file?.__tnbParsed ? file : undefined;
             if (!sf) {
                 let names = peekMissesByName.get(hostFileName);
                 if (!names) peekMissesByName.set(hostFileName, names = new Set());
@@ -5175,29 +5099,19 @@ export function createTsgoProgram(
             for (const [fileName, text] of sent) {
                 const rawHostName = resolveHostFileName(fileName, host);
                 const hostFileName = hostNameForQuery(rawHostName);
-                const path = canonicalSourceFilePath(hostFileName);
-                const file = read.get(path)?.file ?? files.get(path);
-                if (file && !isFileObject(file)) {
-                    if (file.text !== text) read.delete(path), sourceFilesView = undefined;
-                }
-                else if (file && text !== undefined && file.__tnbText !== undefined) {
-                    if (file.__tnbText !== text) replaceFile(file);
-                    else if (file.__tnbReplaced) {
-                        // An earlier program that takes over again (followSnapshot) has the text of its file back.
-                        let objects = _fileObjects.get(path);
-                        if (!objects) _fileObjects.set(path, objects = new Map());
-                        replaceFile(objects.get(parsedFor)?.deref());
-                        objects.set(parsedFor, new WeakRef(file));
-                        file.__tnbReplaced = false;
-                    }
-                }
+                libraries.delete(canonicalSourceFilePath(hostFileName));
                 for (const name of [rawHostName, hostFileName]) {
                     if (diagnosticSfCache.get(name)?.text !== text) diagnosticSfCache.delete(name);
                 }
             }
-            takePresentFiles();
-            // The host's version does not say it: tsserver reports a constant.
-            read.forEach(({ file }, path) => file.__tnbReplaced && read.delete(path));
+            const present = presentPrograms(), { nameSet } = ownNames();
+            for (const [path, file] of program.files) {
+                if (isPresent(file)) continue;
+                askedByName.delete(path);
+                if (nameSet.has(file.fileName)) takeFile(file.fileName, present);
+                else program.files.delete(path);
+            }
+            sourceFilesView = undefined;
         },
         // As given, for the program's life: isProgramUptoDate compares them with
         // the host's present list, and another list is another program.
@@ -5234,7 +5148,7 @@ export function createTsgoProgram(
         },
         getSourceFiles: () => {
             const { names } = ownNames();
-            if (sourceFilesView?.names !== names || sourceFilesView.table !== files) sourceFilesView = collectSourceFiles(names);
+            if (sourceFilesView?.names !== names) sourceFilesView = collectSourceFiles(names);
             return sourceFilesView.files;
         },
         getTypeChecker: () => checker,
@@ -6719,8 +6633,7 @@ export function createTsgoChecker(program: any): any {
             if (memo === null && refineMisses && gen.peekMissSyms.has(fileName)) refineMisses.add(fileName);
             return memo === null ? undefined : memo;
         }
-        // Lib files never take the host-parse path (getOrCreateSourceFile
-        // gates preferHostSourceFiles on !isHostLibFile), so probing them
+        // Lib files never take the host-parse path (libraryFile), so probing them
         // here only materializes a tsgo-backed skeleton (readFile +
         // computeLineStarts on lib.dom.d.ts, per generation) to then reject
         // it. Skip the program lookup entirely.
