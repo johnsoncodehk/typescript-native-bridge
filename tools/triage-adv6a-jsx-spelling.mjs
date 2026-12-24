@@ -87,10 +87,12 @@ const tnb = await runOne('tnb', tnbPath, tnbHarnessEnv());
 
 const norm = r => JSON.stringify({ codes: [...r.codes].sort(), fixes: r.fixes });
 const parity = norm(stock) === norm(tnb);
-const stockWitness = stock.messages.some(m => m.includes('className')) || stock.fixes.some(f => /spelling/i.test(String(f.fixName)));
+const stockWitness = stock.fixes.some(f => f.fixName === 'spelling' && f.newTexts.includes('className'));
 
 console.log('=== adv6a JSX attribute spelling ===');
 console.log('STOCK:', JSON.stringify(stock, null, 2));
 console.log('TNB:  ', JSON.stringify(tnb, null, 2));
 console.log(`stockWitness=${stockWitness}`);
 console.log(`verdict=${parity ? 'PARITY' : 'DIFF'}`);
+// Without the fix in stock's answer the comparison is of two nothings.
+process.exit(parity && stockWitness ? 0 : 1);
