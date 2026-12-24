@@ -99,7 +99,7 @@ if (process.argv[2] === '--child') {
 		getRelationCacheSizes: p => p.getRelationCacheSizes().assignable > 0,
 		getResolvedModule: p => [...specifiers.map(specifier => specifier.text), 'nothing'].map(name => p.getResolvedModule(main, name, p.getModeForUsageLocation(main, specifiers[0]))),
 		getResolvedModuleFromModuleSpecifier: p => specifiers.map(specifier => p.getResolvedModuleFromModuleSpecifier(specifier, main)),
-		getResolvedProjectReferenceByPath: p => ['tsconfig.json', 'packages/linked/tsconfig.json'].map(name => p.getResolvedProjectReferenceByPath(ts.toPath(at(name), '', p.getCanonicalFileName))?.sourceFile),
+		getResolvedProjectReferenceByPath: p => ['tsconfig.json', 'packages/linked/tsconfig.json', 'packages/gone/tsconfig.json'].map(name => p.getResolvedProjectReferenceByPath(ts.toPath(at(name), '', p.getCanonicalFileName))?.sourceFile),
 		getResolvedProjectReferences: p => p.getResolvedProjectReferences()?.map(ref => ref && [ref.sourceFile, ref.commandLine.fileNames]),
 		getResolvedTypeReferenceDirective: p => ['directive', 'nothing'].map(name => p.getResolvedTypeReferenceDirective(main, name, p.getDefaultResolutionModeForFile(main))),
 		getResolvedTypeReferenceDirectiveFromTypeReferenceDirective: p => main.typeReferenceDirectives.map(ref => p.getResolvedTypeReferenceDirectiveFromTypeReferenceDirective(ref, main)),
@@ -174,7 +174,7 @@ const files = {
 	'tsconfig.json': {
 		compilerOptions: { target: 'es2022', lib: ['es5'], module: 'esnext', moduleResolution: 'bundler', rootDir: '.', outDir: 'out', declaration: true, sourceMap: true, strict: true, allowJs: true, resolveJsonModule: true, noUnusedLocals: true, types: ['auto'] },
 		include: ['src'],
-		references: [{ path: 'packages/linked' }],
+		references: [{ path: 'packages/linked' }, { path: 'packages/gone' }],
 	},
 	'src/main.ts': [
 		'/// <reference path="./globals.d.ts" />',

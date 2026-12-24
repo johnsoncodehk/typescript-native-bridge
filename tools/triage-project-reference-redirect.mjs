@@ -164,8 +164,7 @@ if (process.argv[2] === '--references') {
 	const print = (name, answer) => console.log(JSON.stringify([name, answer]));
 	const cfg = parse(appConfig);
 
-	const program = ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences: cfg.projectReferences });
-	print('createProgram', { ...describe(program), missing: [...program.getMissingFilePaths().values()].map(rel).sort() });
+	print('createProgram', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences: cfg.projectReferences })));
 	print('createProgram without references', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options })));
 
 	const versions = new Map();
