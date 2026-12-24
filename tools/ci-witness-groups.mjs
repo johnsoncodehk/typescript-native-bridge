@@ -49,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 115;
+const TOTAL = 116;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -134,6 +134,7 @@ const groups = [
 			'triage-orphan-leak',
 			'triage-background-process', // ~8s
 			'triage-exit-codes',
+			'triage-global-diagnostics', // ~25s (five projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
 			'triage-diag-message-chain',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',

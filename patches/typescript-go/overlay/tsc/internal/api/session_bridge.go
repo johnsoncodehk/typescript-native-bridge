@@ -1418,7 +1418,7 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 		incrementalProgram = incremental.NewProgramWithOptions(program, oldProgram, incremental.CreateHost(host), config.CompilerOptions())
 
 		// Reuse the whole-program semantic pass already computed on this live
-		// program during this run (getGlobalDiagnostics memoizes it): seed the
+		// program during this run (getDiagnosticsBatch waits for it): seed the
 		// snapshot's per-file diagnostics cache from it instead of re-checking.
 		// GetSemanticDiagnostics below then only performs the incremental
 		// affected-files bookkeeping and fills any files the pass didn't cover.
@@ -1628,7 +1628,7 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 // prefetchDiagnostics starts, for a build-mode client (prefetchDiagnostics),
 // the whole-program semantic pass of the affected projects in the
 // background, so it overlaps with the client's work between this response
-// and its getGlobalDiagnostics RPC (which then joins the in-flight pass via
+// and its getDiagnosticsBatch RPC (which then joins the in-flight pass via
 // fullSemanticPass's singleflight). Non-incremental projects only:
 // incremental ones are served through the buildinfo-backed wrapper, which is
 // not safe to run concurrently.
@@ -1639,7 +1639,7 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 // node_modules .vue files via getSourceFileNames) pushes a follow-up edit
 // snapshot before the first diagnostics producer arrives — prefetching only
 // on project-open would leave that pass to run synchronously inside
-// getGlobalDiagnostics.
+// getDiagnosticsBatch.
 //
 // The previous language-server snapshot's program is dead once this one
 // supersedes it: its in-flight prefetches are cancelled so they stop holding
