@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
@@ -21,6 +22,33 @@ func (s *Session) OverlayContent(path tspath.PathKey) (string, bool) {
 		return o.Content(), true
 	}
 	return "", false
+}
+
+// MatchDisk tells for each file whether the disk has the text the session holds
+// for it. A file the session holds no text for never matches: a lookup may
+// have missed it.
+func (s *Session) MatchDisk(fileNames []tspath.RootedFilePath) []bool {
+	held := s.Snapshot().fs
+	overlays := held.fs.Overlays()
+	matches := make([]bool, len(fileNames))
+	wg := core.NewWorkGroup(0)
+	for i, fileName := range fileNames {
+		path := held.caseSensitivity.PathKey(fileName.AsPath())
+		var file FileHandle
+		if overlay := overlays[path]; overlay != nil {
+			file = overlay
+		} else if cached := held.cacheFiles[path]; cached != nil && !cached.needsReload {
+			file = cached
+		} else {
+			continue
+		}
+		wg.Queue(func() {
+			content, ok := s.fs.host.ReadFile(fileName)
+			matches[i] = ok && content == file.Content()
+		})
+	}
+	wg.RunAndWait()
+	return matches
 }
 
 func (s *Session) SetAPIExtraFileExtensions(extras []tsoptions.FileExtensionInfo) {

@@ -955,7 +955,7 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..99cad4cab8 100644
+index 8635d543cd..89e9ce2b6b 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
 @@ -34,6 +34,8 @@ import {
@@ -1003,17 +1003,19 @@ index 8635d543cd..99cad4cab8 100644
      /**
       * Reads the contents from tempFile(if supplied) or own file and sets it as contents
       * returns true if text changed
-@@ -179,6 +210,9 @@ export class TextStorage {
+@@ -179,6 +210,11 @@ export class TextStorage {
              this.getFileTextAndSize(tempFileName) :
              { text: "", fileSize: undefined };
          const reloaded = this.reload(newText);
 +        // #74: tsserver `reload` of an open file (the client re-read it from
 +        // disk after an external rewrite) — same signal as reloadForOpen.
++        // The first read of a file signals too: Go read it earlier, when it
++        // built the program, and the file may have been written since.
 +        if (reloaded) tnbNoteExternalFileChange(this.info.fileName);
          this.fileSize = fileSize; // NB: after reload since reload clears it
          this.ownFileText = !tempFileName || tempFileName === this.info.fileName;
          // In case we update this text before mTime gets updated to present file modified time
-@@ -440,7 +474,7 @@ export class ScriptInfo {
+@@ -440,7 +476,7 @@ export class ScriptInfo {
          this.textStorage.isOpen = true;
          if (
              newText !== undefined &&
@@ -1022,7 +1024,7 @@ index 8635d543cd..99cad4cab8 100644
          ) {
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
-@@ -675,6 +709,13 @@ export class ScriptInfo {
+@@ -675,6 +711,13 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);

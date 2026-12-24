@@ -90,6 +90,11 @@ type GetProgramInfoParams struct {
 	Project  project.Handle `json:"project"`
 }
 
+// GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
+type GetFilesChangedOnDiskParams struct {
+	Files []DocumentIdentifier `json:"files"`
+}
+
 // GetLookupLocationsParams are parameters for the getLookupLocations method.
 // Known is the Key of the caller's last answer: when the locations still hash
 // to it, the response carries the key alone.
@@ -605,6 +610,7 @@ type TnbCompletionDataResponse struct {
 // implements under the same name, live in proto.go.
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
+	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
@@ -710,6 +716,7 @@ const (
 func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
+		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],

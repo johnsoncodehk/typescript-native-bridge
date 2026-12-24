@@ -1810,6 +1810,23 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 	return result, nil
 }
 
+// handleGetFilesChangedOnDisk lists those of the files that the disk does not
+// have as the language server read them.
+func (s *Session) handleGetFilesChangedOnDisk(ctx context.Context, params *GetFilesChangedOnDiskParams) ([]string, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: getFilesChangedOnDisk requires an LSP-connected API session", ErrClientError)
+	}
+	cwd := s.GetCurrentDirectory()
+	fileNames := core.Map(params.Files, func(file DocumentIdentifier) tspath.RootedFilePath { return file.ToFileName(cwd) })
+	var changed []string
+	for i, matches := range s.projectSession.MatchDisk(fileNames) {
+		if !matches {
+			changed = append(changed, params.Files[i].String())
+		}
+	}
+	return changed, nil
+}
+
 // handleGetMissingFilePaths returns the paths referenced during program
 // creation but not found on disk; the JS watch layer installs watchers on
 // them (stock updateMissingFilePathsWatch).
@@ -2846,6 +2863,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 	switch method {
 	case string(MethodGetBuilderFileGraph):
 		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
+	case string(MethodGetFilesChangedOnDisk):
+		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
