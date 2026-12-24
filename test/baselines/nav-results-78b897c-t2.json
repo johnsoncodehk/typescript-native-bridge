@@ -11832,7 +11832,7 @@
         "",
         "CreateComponentPublicInstanceWithMixins"
       ],
-      "answer": "2db0ac44362c"
+      "answer": "82d56797f6a1"
     },
     {
       "key": "nav:component-meta/reference-type-exposed/component-options-api-methods.vue:21:10:quickinfo",
@@ -17701,7 +17701,7 @@
         "",
         "CreateComponentPublicInstanceWithMixins"
       ],
-      "answer": "fe4872425a2d"
+      "answer": "afa0e5787d2d"
     },
     {
       "key": "nav:component-meta/reference-type-exposed/component-options-api.vue:17:8:quickinfo",
@@ -17715,7 +17715,7 @@
         "",
         "CreateComponentPublicInstanceWithMixins"
       ],
-      "answer": "fe4872425a2d"
+      "answer": "afa0e5787d2d"
     },
     {
       "key": "nav:component-meta/reference-type-exposed/component-options-api.vue:20:3:quickinfo",

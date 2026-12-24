@@ -77,6 +77,7 @@ fn(1); aliasFn(1); gen({ a: 1 }); opt(""); ov(""); ov(1, 2, 3); new Cls(1); new 
 anyv.foo; import.meta; NsF.f(1); isBox(1); getSym(); tup(""); getE(); des();
 autoOnl;
 gen<{ a: 1 }>({ a: 1 });
+type Picked = Pick<Box, "value">;
 `
 
 type sigItem struct {
@@ -130,6 +131,7 @@ func TestSignatureHelpAndTypeQuickInfoStockDisplay(t *testing.T) {
 		{call: "getSym(", items: []sigItem{{pre: "aliasName:getSym | punctuation:(", suf: "punctuation:) | punctuation:: | space:  | keyword:unique | space:  | keyword:symbol", params: []string{}}}},
 		{call: "tup(", items: []sigItem{{pre: "aliasName:tup | punctuation:(", suf: "punctuation:) | punctuation:: | space:  | keyword:void", params: []string{"parameterName:a | punctuation:: | space:  | keyword:string", "parameterName:b | punctuation:? | punctuation:: | space:  | keyword:number | space:  | punctuation:| | space:  | keyword:undefined"}}}},
 		{call: "gen<", items: []sigItem{{pre: "aliasName:gen | punctuation:<", suf: "punctuation:> | punctuation:( | parameterName:x | punctuation:: | space:  | punctuation:{ | space:  | propertyName:a | punctuation:: | space:  | stringLiteral:1 | punctuation:; | space:  | punctuation:} | punctuation:, | space:  | punctuation:... | parameterName:rest | punctuation:: | space:  | keyword:string | punctuation:[ | punctuation:] | punctuation:) | punctuation:: | space:  | punctuation:{ | space:  | propertyName:a | punctuation:: | space:  | stringLiteral:1 | punctuation:; | space:  | punctuation:} | punctuation:[ | punctuation:]", params: []string{"typeParameterName:T | space:  | keyword:extends | space:  | keyword:object"}}}},
+		{call: "Pick<", items: []sigItem{{pre: "aliasName:Pick | punctuation:<", suf: "punctuation:>", params: []string{"typeParameterName:T", "typeParameterName:K | space:  | keyword:extends | space:  | keyword:keyof | space:  | typeParameterName:T"}}}},
 		{call: "getE(", items: []sigItem{{pre: "aliasName:getE | punctuation:(", suf: "punctuation:) | punctuation:: | space:  | enumName:E", params: []string{}}}},
 	}
 	for _, cell := range sigCells {
