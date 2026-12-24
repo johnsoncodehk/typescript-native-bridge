@@ -5905,9 +5905,9 @@ export function createTsgoProgram(
         getCachedSemanticDiagnostics: () => undefined,
         // Go-computed names (rides the resolution batch): @types packages the
         // program auto-included (options.types or typeRoots sweep).
+        getAutomaticTypeDirectiveNames: () => getProgramResolutions().automaticTypeDirectiveNames,
         /** For the typings installer of tsserver, which looks for packages. */
         getUnresolvedImports: () => liveProject().program.getUnresolvedImports(),
-        getAutomaticTypeDirectiveNames: () => getProgramResolutions().automaticTypeDirectiveNames,
         // Vestigial: the JS-side preprocessing diagnostic container is empty by
         // construction — Go surfaces resolution/processing diagnostics through
         // its own diagnostics RPCs (getProgramDiagnostics). No fork consumer.
