@@ -1,16 +1,24 @@
 #!/usr/bin/env node
 /**
- * Witness: a `.vue` file that is only imported is in the program, as in stock,
- * where the host's own module resolution takes the import to it. tsgo resolves
- * only extensions it is given, and those came from the root files or from
- * `getSupportedExtensions` (vue-tsc): a tool that calls Volar's
- * `proxyCreateProgram` itself with `.ts` root files got TS2307 for every
- * component, and unplugin-dts (`vite-plugin-dts`) failed the build.
+ * Witness: whether a `.vue` file is in the program, and with which errors, has
+ * the same answer as in stock.
+ *
+ * - One that is only imported is in it where the host's own module resolution
+ *   takes the import to it. tsgo resolves only extensions it is given, and those
+ *   came from the root files or from `getSupportedExtensions` (vue-tsc): a tool
+ *   that calls Volar's `proxyCreateProgram` itself with `.ts` root files got
+ *   TS2307 for every component, and unplugin-dts (`vite-plugin-dts`) failed the
+ *   build.
+ * - As a root file or in a `/// <reference path>` it is TS6054 without
+ *   `allowNonTsExtensions`, and in the program only if an import reaches it too.
+ *   TNB took it, and `tsc` read a component as TypeScript.
  *
  * The hosts do what Volar's do: they serve the script of a `.vue` file and
  * resolve its imports through the `.d.vue.ts` that they say is there. Each
  * project is compared with stock: errors and files. The `.vue` files that
- * nothing imports stay out, though the config includes their folder.
+ * nothing imports stay out, though the config includes their folder. The
+ * programs with `.vue` root files are made first: tsgo reads every later config
+ * of the process with the extensions of the ones before.
  *
  * What it costs is counted in requests to tsgo: nothing for a program without
  * such an import or with a host that has no resolution of its own. A program
@@ -28,6 +36,10 @@ import * as path from 'node:path';
 
 /** `` ` `` opens a string that hides the script from whoever reads the file as TypeScript. */
 const component = script => `<template><p>\`</p></template>\n<script lang="ts">\n${script}const n: number = "1";\nexport default n;\n</script>\n`;
+const config = input => JSON.stringify({
+	compilerOptions: { target: 'es2022', module: 'esnext', moduleResolution: 'bundler', strict: true, noEmit: true, types: [], lib: ['es2022'], paths: { '@/*': ['./*'] } },
+	...input,
+});
 const IMPORT = "import App from './App.vue';\nexport { App };\n";
 const PROJECTS = {
 	'imported': { 'main.ts': IMPORT },
@@ -41,8 +53,10 @@ const PROJECTS = {
 	'imported through `paths`': { 'main.ts': "import App from '@/App.vue';\nexport { App };\n" },
 	'imported, with a shim': { 'main.ts': IMPORT, 'shim.d.ts': 'declare module "*.vue" {\n\tconst component: string;\n\texport default component;\n}\n' },
 	'of a kind that the host does not resolve': { 'main.ts': "import text from './notes.txt';\nexport { text };\n", 'notes.txt': 'text\n' },
+	'referenced': { 'main.ts': '/// <reference path="./App.vue" />\nexport {};\n' },
 	'a root file, imported': { 'main.ts': IMPORT, roots: true },
 	'a root file, not imported': { 'main.ts': 'export {};\n', roots: true },
+	'a root file, named in `files`': { 'main.ts': 'export {};\n', 'tsconfig.json': config({ files: ['main.ts', 'App.vue'] }), roots: true },
 };
 
 const libDir = process.argv[2];
@@ -58,10 +72,7 @@ if (libDir) {
 		const all = {
 			'App.vue': component(''),
 			'Unused.vue': component(''),
-			'tsconfig.json': JSON.stringify({
-				compilerOptions: { target: 'es2022', module: 'esnext', moduleResolution: 'bundler', strict: true, noEmit: true, types: [], lib: ['es2022'], paths: { '@/*': ['./*'] } },
-				include: ['.'],
-			}),
+			'tsconfig.json': config({ include: ['.'] }),
 			...files,
 		};
 		for (const [name, text] of Object.entries(all)) {
@@ -74,14 +85,18 @@ if (libDir) {
 	const compare = roots => {
 		for (const [name, project] of Object.entries(PROJECTS).filter(([, project]) => !!project.roots === roots)) {
 			for (const kind of ['watch', 'createProgram', 'language service']) {
-				for (const allowNonTsExtensions of roots ? [true] : [true, undefined]) {
+				for (const allowNonTsExtensions of [true, undefined]) {
 					const dir = createProject(project);
 					answers[`${name} / ${kind}${allowNonTsExtensions ? ' with allowNonTsExtensions' : ''}`] = answer(() => hosts(ts, dir, roots)[kind]({ allowNonTsExtensions }), dir);
 				}
 			}
 		}
 	};
+	compare(true);
 	compare(false);
+	const named = createProject(PROJECTS['a root file, named in `files`']);
+	answers['a root file, named in `files` / tsc'] = spawnSync(process.execPath, [path.join(libDir, 'tsc.js'), '-p', named, '--listFiles', '--pretty', 'false'], { cwd: named, encoding: 'utf8' }).stdout
+		.split('\n').filter(line => !/[\\/]lib\.[\w.]+\.d\.ts$|TNB ACTIVE/.test(line)).join('\n').replaceAll(named, '');
 
 	// An edit of the component in a language service.
 	const dir = createProject({ ...PROJECTS['imported by a .vue file'], 'App.vue': component('') });
@@ -111,8 +126,6 @@ if (libDir) {
 		'a file that the host does not resolve': cost("import './style.css';\n"),
 		'a component': cost("import './App.vue';\n"),
 	};
-	// Last: tsgo then takes `.vue` files for every config of the process.
-	compare(true);
 	fs.writeFileSync(1, JSON.stringify({ answers, costs }));
 	process.exit();
 }
@@ -172,12 +185,18 @@ function hosts(ts, dir, roots, edited = {}, plain = false) {
 	};
 }
 
+function flatten(message) {
+	return typeof message === 'string' ? message : [message.messageText, ...(message.next ?? []).map(flatten)].join(' ');
+}
+
 /** The files, and the errors. */
 function answer(create, dir) {
 	try {
 		const program = create();
 		const own = program.getSourceFiles().filter(file => file.fileName.startsWith(dir));
-		const text = d => `${path.basename(d.file?.fileName ?? '')} TS${d.code} ${typeof d.messageText === 'string' ? d.messageText : d.messageText.messageText}`;
+		const text = d => `${path.basename(d.file?.fileName ?? '')} TS${d.code} ${flatten(d.messageText)}`
+			// TypeScript 7 names a reference as it is written.
+			.replace("File './", "File '/");
 		return JSON.stringify([
 			own.map(file => file.fileName).sort(),
 			[...program.getOptionsDiagnostics(), ...own.flatMap(file => [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)])].map(text).sort(),
@@ -203,7 +222,7 @@ const stock = run(path.dirname(process.env.STOCK_TSSERVER_PATH));
 const tnb = run(path.resolve(import.meta.dirname, '..', 'lib'));
 let failed = 0;
 for (const name of Object.keys(stock.answers)) {
-	if (stock.answers[name] === tnb.answers[name]) continue;
+	if (stock.answers[name] === tnb.answers[name] && !stock.answers[name].includes('throws ')) continue;
 	failed++;
 	console.log(`FAIL ${name}\n  stock ${stock.answers[name]}\n  tnb   ${tnb.answers[name]}`);
 }
