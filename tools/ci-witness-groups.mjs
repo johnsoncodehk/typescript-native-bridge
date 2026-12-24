@@ -209,7 +209,7 @@ const groups = [
 				'triage-type-of-symbol-hostonly', // ~1s
 					'triage-host-module-refs', // ~1s
 					'triage-symbol-to-param-guard', // ~1s
-					'triage-symbol-to-param-import-mode', // ~1s
+					'triage-type-node-without-place', // ~2s
 					'triage-intersection-members', // ~1s
 					'triage-program-reuse', // ~18s CPU (every service method on its own project)
 					'triage-jsdoc-writable', // ~1s

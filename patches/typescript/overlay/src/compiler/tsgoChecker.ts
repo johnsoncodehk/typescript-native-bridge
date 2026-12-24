@@ -3564,34 +3564,19 @@ function declarationNeedsHostRemap(decl: any): boolean {
     // Soft-P′ soft-bound disk files are already host AST — no remap needed.
     return !!(sf && !isHostParsedSourceFile(sf));
 }
-/** Deepest host-parsed AST node containing `pos` (Language Service snapshot coords). */
-function findHostNodeAtPosition(sf: any, pos: number): any | undefined {
-    if (!isHostParsedSourceFile(sf) || typeof pos !== "number") return undefined;
-    let best: any;
-    function visit(node: any): void {
-        // Full-span containment (pos..end), NOT getStart: declarations inside a
-        // JSDoc comment (e.g. @import's ImportSpecifier) sit in leading trivia and
-        // a trivia-skipping lower bound prunes them. jsDoc arrays are not visited
-        // by forEachChild — walk them explicitly (mirrors getNodeAtPosition), and
-        // walk them AFTER forEachChild so a deeper JSDoc hit wins over a shallow
-        // trivia-spanning code child.
-        if (pos < node.pos || pos >= node.end) return;
-        best = node;
-        ts.forEachChild(node, visit);
-        if (Array.isArray(node.jsDoc)) for (const doc of node.jsDoc) visit(doc);
-    }
+/** The node of a file the host has parsed that has this kind and this text. */
+function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind): any | undefined {
+    let found: any;
+    const visit = (node: any): boolean => {
+        if (node.pos > start || node.end < end) return false;
+        if (node.kind === kind && node.end === end && node.getStart(sf) === start) {
+            found = node;
+            return true;
+        }
+        return !!ts.forEachChild(node, visit) || !!node.jsDoc?.some(visit);
+    };
     visit(sf);
-    return best;
-}
-function findHostNodeAtLineCharacter(hostSf: any, remoteSf: any, pos: number): any | undefined {
-    if (!isHostParsedSourceFile(hostSf) || !remoteSf || typeof pos !== "number") return undefined;
-    try {
-        const { line, character } = remoteSf.getLineAndCharacterOfPosition(pos);
-        const hostPos = hostSf.getPositionOfLineAndCharacter(line, character);
-        return findHostNodeAtPosition(hostSf, hostPos);
-    } catch {
-        return undefined;
-    }
+    return found;
 }
 function findHostModuleScopedDeclaration(hostSf: any, escapedName: string): any | undefined {
     if (!isHostParsedSourceFile(hostSf) || !escapedName) return undefined;
@@ -3789,56 +3774,15 @@ function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | un
     }
     return undefined;
 }
+/**
+ * The host's node for a node of Go's tree. The two parsers make the same nodes from the
+ * same text; a node that only Go's parser makes (from a JSDoc comment) stays as it is.
+ */
 function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any | undefined): any {
     if (!decl || !declarationNeedsHostRemap(decl)) return decl;
-    if (decl.kind === SyntaxKind.SourceFile) {
-        return getHostSf(decl.fileName) ?? decl;
-    }
-    const remoteSf = decl.getSourceFile?.();
-    const fileName = remoteSf?.fileName;
-    if (!fileName) return decl;
-    const hostSf = getHostSf(fileName);
-    if (!hostSf) return decl;
-    const pos = decl.getStart?.(remoteSf);
-    let hostNode = typeof pos === "number" ? findHostNodeAtPosition(hostSf, pos) : undefined;
-    if (!hostNode && typeof pos === "number") {
-        hostNode = findHostNodeAtLineCharacter(hostSf, remoteSf, pos);
-    }
-    if (!hostNode) {
-        const name = decl.symbol?.escapedName ?? decl.symbol?.name
-            ?? decl.name?.escapedName ?? decl.name?.text;
-        if (name) hostNode = findHostModuleScopedDeclaration(hostSf, String(name));
-    }
-    if (!hostNode) return decl;
-    // findHostNodeAtPosition returns the deepest node at pos. A declaration
-    // whose getStart lands on a leading modifier resolves to that keyword
-    // token (`export class C` → ExportKeyword), not the declaration. Climb to
-    // the enclosing ancestor of the same kind as the remote declaration.
-    // decl.kind is normalized to fork SyntaxKind by the RemoteNode hooks, but
-    // accept the raw tsgo kind remap too in case a handle escaped them.
-    const wantKind = decl.kind;
-    const wantKindAlt = remapKind(decl.kind);
-    if (hostNode.kind !== wantKind && hostNode.kind !== wantKindAlt) {
-        for (let anc = hostNode.parent; anc && anc.kind !== SyntaxKind.SourceFile; anc = anc.parent) {
-            if (anc.kind === wantKind || anc.kind === wantKindAlt) {
-                hostNode = anc;
-                break;
-            }
-        }
-    }
-    if (hostNode.kind === SyntaxKind.Identifier && hostNode.parent?.symbol?.declarations) {
-        const parent = hostNode.parent;
-        if (parent.name === hostNode || parent.propertyName === hostNode) {
-            return parent;
-        }
-    }
-    if (hostNode.kind !== wantKind && hostNode.kind !== wantKindAlt) {
-        // Full-span matching (trivia-aware) can surface a wrong-kind node when the
-        // declaration position lies in a comment/string with no real AST child. A
-        // mismatched "declaration" corrupts scope walks — prefer no remap.
-        return decl;
-    }
-    return hostNode;
+    const hostSf = getHostSf(decl.getSourceFile().fileName);
+    if (!hostSf || decl.kind === SyntaxKind.SourceFile) return hostSf ?? decl;
+    return hostNodeWithSpan(hostSf, decl.getStart(), decl.getEnd(), decl.kind) ?? decl;
 }
 /** tsgo RemoteSourceFile declarations → host bindSourceFile nodes for LS navigation. */
 /** Install a getter returning a fixed value, in isolation. The getter's V8
@@ -3926,27 +3870,6 @@ function isFilePathModuleName(escaped: string): boolean {
         : escaped;
     return bare.includes("/") || bare.includes("\\")
         || /\.(ts|tsx|js|jsx|mts|cts|d\.ts|vue)$/i.test(bare);
-}
-
-/**
- * Stock's binder always fills ExportSpecifier.symbol. RemoteNode-backed disk
- * declaration files do not have binder fields, but stock FAR reads that field
- * directly while following a re-export. Materialize the specifier's own symbol
- * so the stock services walk sees the same contract: the checker answers it at
- * `name`; at `propertyName` it answers the aliased target, so a lookup that
- * arrives there resolves `name` instead.
- */
-function attachResolvedExportSpecifierSymbol(node: any, symbol: any, resolveName: (name: any) => any): any {
-    const parent = node?.parent;
-    if (
-        symbol && node?.kind === SyntaxKind.Identifier
-        && parent?.kind === SyntaxKind.ExportSpecifier
-        && (parent.name === node || parent.propertyName === node)
-        && parent.symbol === undefined
-    ) {
-        parent.symbol = parent.name === node ? symbol : resolveName(parent.name);
-    }
-    return symbol;
 }
 
 function isCrossFileImportExportName(node: any): boolean {
@@ -4095,11 +4018,9 @@ function rollUpUnusedBindingPatternDiagnostic(d: any, program: any): void {
         sf = program.getSourceFile(d.file.fileName);
         if (!isHostParsedSourceFile(sf)) return;
     }
-    let el: any = findHostNodeAtPosition(sf, d.start);
-    while (el && el.kind !== SyntaxKind.BindingElement) el = el.parent;
-    if (!el) return;
-    const name = el.name;
-    if (!name || name.getStart(sf) !== d.start || name.getEnd() !== d.start + d.length) return;
+    const name = hostNodeWithSpan(sf, d.start, d.start + d.length, SyntaxKind.Identifier);
+    const el = name?.parent;
+    if (el?.kind !== SyntaxKind.BindingElement || el.name !== name) return;
     const pattern = el.parent;
     if (!pattern || pattern.kind !== SyntaxKind.ObjectBindingPattern) return;
     if ((pattern.elements?.length ?? 0) !== 1 || pattern.elements[0] !== el) return;
@@ -4569,13 +4490,15 @@ function tnbJsDocOf(node: any): any[] | undefined {
     anyNode.__tnbJsDocMemo = jd;
     return jd;
 }
-function installRemoteNodeTraversalHooks(): void {
+function installRemoteNodeTraversalHooks(s: any): void {
     const proc = tnbBridgeProcessState();
     if (proc.remoteNodeTraversalPatched) return;
     const pathMod = require("path") as typeof import("path");
     const nodeModule = require(pathMod.join(getNativePreviewDir(), "dist", "api", "node", "node.js"));
     const RemoteNode = nodeModule.RemoteNode;
     if (!RemoteNode?.prototype || typeof RemoteNode.prototype.forEachChild !== "function") return;
+    // Stock's binder puts the symbol of a declaration on its node; Go's binder has it.
+    definePublicSymbol(RemoteNode.prototype, "symbol", function () { return s.getSymbol(this); });
     // Stock nodes are plain objects: jsDoc is a writable field that stock
     // code lazy-initializes with `node.jsDoc ??= []` (services/jsDoc, e.g.
     // tsdown's d.ts emit). The vendored RemoteNode getter recomputes per read
@@ -4763,9 +4686,7 @@ function installRemoteNodeTraversalHooks(): void {
     // of a host AST. Mirror of services.ts computeNamedDeclarations, but
     // traversal uses the RemoteNode-native forEachChild (the stock
     // ts.forEachChild per-kind property reader works too, native is one
-    // hop). `.symbol` is undefined on RemoteNodes — the overload-group
-    // merge then treats same-parent same-name functions as one group,
-    // which declaration merging in .d.ts guarantees anyway.
+    // hop).
     if (RemoteSourceFile?.prototype && typeof RemoteSourceFile.prototype.getNamedDeclarations !== "function") {
         RemoteSourceFile.prototype.getNamedDeclarations = function (this: any) {
             if (!this.namedDeclarations) {
@@ -4871,7 +4792,8 @@ function tnbComputeNamedDeclarations(sourceFile: any): Map<string, any[]> {
                     const declarations = getDeclarations(declarationName);
                     const lastDeclaration = declarations[declarations.length - 1];
                     // Check whether this declaration belongs to an "overload group".
-                    if (lastDeclaration && node.parent === lastDeclaration.parent && node.symbol === lastDeclaration.symbol) {
+                    // Stock compares the symbols; here each is a request, and the default library has thousands.
+                    if (lastDeclaration && node.parent === lastDeclaration.parent && ts.isStatic(node) === ts.isStatic(lastDeclaration)) {
                         // Overwrite the last declaration if it was an overload
                         // and this one is an implementation.
                         if (node.body && !lastDeclaration.body) {
@@ -7254,283 +7176,7 @@ export function createTsgoProgram(
     return thinProgram;
 }
 
-/**
- * Stock binder attaches .symbol on nameless signature decls (Constructor →
- * InternalSymbolName.Constructor, CallSignature → __call, etc.). RemoteNode
- * AST omits binder symbols, and getSymbolAtLocation(decl) does not recover
- * them (stock also requires getSymbolOfDeclaration / the binder slot).
- * Recover via the containing class/interface members table, then fall back
- * to a constructor/signature shim whose `.parent` is the container so
- * createDefinitionFromSignatureDeclaration / symbolMatchesSignature match
- * stock (class + constructor defs for `new GenericClass`).
- */
-function memberSymbolDisplayName(m: any): string {
-    return unescapeTsgoSymbolName(String(m?.escapedName ?? m?.name ?? ""));
-}
-
-function collectContainerMemberSymbols(parentSym: any): any[] {
-    const out: any[] = [];
-    const seen = new Set<any>();
-    const push = (m: any) => {
-        if (!m || seen.has(m)) return;
-        seen.add(m);
-        out.push(m);
-    };
-    try {
-        if (typeof parentSym.getMembers === "function") {
-            for (const m of parentSym.getMembers().values()) push(m);
-        }
-    } catch { /* best-effort */ }
-    // Host SymbolObject (post refineNavSymbol) exposes `.members` as a Map /
-    // SymbolTable, not getMembers(). Falling back to only getMembers() missed
-    // `__constructor` and forced the class-symbol fallback (crash-safe but
-    // dropped the class-name definition for `new GenericClass`).
-    try {
-        const table = parentSym.members;
-        if (table && typeof table.values === "function") {
-            for (const m of table.values()) push(m);
-        }
-        else if (table && typeof table === "object") {
-            for (const key of Object.keys(table)) push(table[key]);
-        }
-    } catch { /* best-effort */ }
-    try {
-        if (typeof parentSym.getExports === "function") {
-            for (const m of parentSym.getExports().values()) push(m);
-        }
-    } catch { /* best-effort */ }
-    try {
-        const table = parentSym.exports;
-        if (table && typeof table.values === "function") {
-            for (const m of table.values()) push(m);
-        }
-        else if (table && typeof table === "object") {
-            for (const key of Object.keys(table)) push(table[key]);
-        }
-    } catch { /* best-effort */ }
-    return out;
-}
-
-function ensureMemberSymbolParent(member: any, parentSym: any): any {
-    if (!member || !parentSym) return member;
-    try {
-        const existing = symbolParentOf(member);
-        if (existing === parentSym) return member;
-        // Force parent to the container we resolved. A pre-existing parent with
-        // a different object identity breaks symbolMatchesSignature's
-        // `s === decl.symbol.parent` check against getRootSymbols(class).
-        Object.defineProperty(member, "parent", { value: parentSym, configurable: true });
-    } catch { /* best-effort */ }
-    return member;
-}
-
-/**
- * goToDefinition for `new Foo` matches symbolMatchesSignature then filters
- * definitions with `isClassDeclaration` / `isClassExpression`. Bridge class
- * symbols often expose declaration handles whose `.kind` is still a raw tsgo
- * value (or omit the ClassDeclaration entirely), so the filter drops the
- * class-name span and only the constructor sigInfo remains. Re-anchor the
- * container symbol onto the live ClassDeclaration/ClassExpression node
- * (already kind-remapped via RemoteNode) so the stock filter keeps it.
- */
-function ensureContainerDeclarationOnSymbol(parentSym: any, parent: any): void {
-    if (!parentSym || !parent) return;
-    // Declaration handles may still carry raw tsgo kinds; remap before the
-    // fork-kind classLike test so we don't bail on a real ClassDeclaration.
-    if (typeof parent.kind === "number") {
-        const remappedParentKind = remapKind(parent.kind);
-        if (remappedParentKind !== parent.kind) {
-            try {
-                Object.defineProperty(parent, "kind", {
-                    configurable: true,
-                    enumerable: true,
-                    writable: true,
-                    value: remappedParentKind,
-                });
-            }
-            catch {
-                try { parent.kind = remappedParentKind; } catch { /* read-only kind */ }
-            }
-        }
-    }
-    const classLike =
-        parent.kind === SyntaxKind.ClassDeclaration
-        || parent.kind === SyntaxKind.ClassExpression
-        || parent.kind === SyntaxKind.InterfaceDeclaration;
-    if (!classLike) return;
-    try {
-        // Remap raw tsgo kinds on any existing declaration handles so
-        // isClassDeclaration / isClassExpression type-guards fire.
-        const declsRaw: any[] = Array.isArray(parentSym.declarations) ? [...parentSym.declarations] : [];
-        for (const d of declsRaw) {
-            if (!d || typeof d.kind !== "number") continue;
-            const remapped = remapKind(d.kind);
-            if (remapped === d.kind) continue;
-            try {
-                Object.defineProperty(d, "kind", {
-                    configurable: true,
-                    enumerable: true,
-                    writable: true,
-                    value: remapped,
-                });
-            }
-            catch {
-                try { d.kind = remapped; } catch { /* read-only kind */ }
-            }
-        }
-        const decls = declsRaw;
-        const already = decls.some((d: any) =>
-            d === parent
-            || (d
-                && d.kind === parent.kind
-                && typeof d.pos === "number"
-                && d.pos === parent.pos
-                && d.end === parent.end),
-        );
-        if (!already) decls.unshift(parent);
-        // Prefer the remapped live node even when a stale handle was present.
-        const preferred = decls.filter((d: any) => d && d.kind === parent.kind);
-        const rest = decls.filter((d: any) => !d || d.kind !== parent.kind);
-        const next = preferred.length ? [...preferred, ...rest] : decls;
-        const hasForkClassKind = next.some((d: any) =>
-            d
-            && (d.kind === SyntaxKind.ClassDeclaration
-                || d.kind === SyntaxKind.ClassExpression
-                || d.kind === SyntaxKind.InterfaceDeclaration),
-        );
-        if (!hasForkClassKind) next.unshift(parent);
-        try {
-            parentSym.declarations = next;
-        }
-        catch {
-            Object.defineProperty(parentSym, "declarations", {
-                configurable: true,
-                enumerable: true,
-                get: () => next,
-            });
-        }
-        if (!parentSym.valueDeclaration) {
-            try { parentSym.valueDeclaration = parent; }
-            catch {
-                try {
-                    Object.defineProperty(parentSym, "valueDeclaration", {
-                        configurable: true,
-                        enumerable: true,
-                        get: () => parent,
-                    });
-                } catch { /* read-only */ }
-            }
-        }
-    } catch { /* best-effort */ }
-}
-
-function namelessSignatureSymbolShim(n: any, parentSym: any, flags: number, name: string): any {
-    // Minimal Symbol-shaped object so getCombinedLocalAndExportSymbolFlags and
-    // symbolMatchesSignature (s === decl.symbol.parent) behave like stock.
-    return {
-        flags,
-        name,
-        escapedName: name,
-        parent: parentSym,
-        valueDeclaration: n,
-        declarations: [n],
-        exportSymbol: undefined,
-        getFlags() { return this.flags; },
-        getName() { return this.name; },
-        getEscapedName() { return this.escapedName; },
-        getDeclarations() { return this.declarations; },
-    };
-}
-
-/**
- * Climb paren / as / satisfies / non-null wrappers to the binding parent.
- * Vue `generic` SFCs emit `const __VLS_export = (<T,>(…) => …);` so the
- * signature declaration's immediate parent is ParenthesizedExpression.
- */
-function peelExpressionWrappersForBindingParent(node: any): any {
-    let cur = node?.parent;
-    while (
-        cur
-        && (
-            cur.kind === SyntaxKind.ParenthesizedExpression
-            || cur.kind === SyntaxKind.AsExpression
-            || cur.kind === SyntaxKind.SatisfiesExpression
-            || cur.kind === SyntaxKind.NonNullExpression
-            || cur.kind === SyntaxKind.TypeAssertionExpression
-        )
-    ) {
-        cur = cur.parent;
-    }
-    return cur;
-}
-
-function resolveNamelessDeclarationSymbol(n: any, project: any): any {
-    if (!n || !project?.checker) return undefined;
-    const parent = peelExpressionWrappersForBindingParent(n) ?? n.parent;
-    if (!parent) return undefined;
-    let parentSym = parent.symbol;
-    if (!parentSym && parent.name) {
-        try { parentSym = project.checker.getSymbolAtLocation(parent.name); } catch { /* best-effort */ }
-    }
-    if (!parentSym && !parent.name) {
-        // Anonymous container (TypeLiteral in a .d.ts — e.g. Vue component
-        // construct signatures inside `defineComponent`'s return type). Stock
-        // binder gives decl.symbol.parent = the type-literal symbol ("__type");
-        // recover it through the container's type.
-        try { parentSym = project.checker.getTypeAtLocation(parent)?.symbol; } catch { /* best-effort */ }
-    }
-    if (parentSym) {
-        // Keep class-name definitions when symbolMatchesSignature takes the
-        // constructor branch (strict isClassDeclaration filter).
-        ensureContainerDeclarationOnSymbol(parentSym, parent);
-    }
-
-    const isAnonFunction =
-        n.kind === SyntaxKind.ArrowFunction || n.kind === SyntaxKind.FunctionExpression;
-    const wantFlags =
-        n.kind === SyntaxKind.Constructor ? SymbolFlags.Constructor :
-        n.kind === SyntaxKind.ConstructSignature || n.kind === SyntaxKind.ConstructorType ? SymbolFlags.Signature :
-        n.kind === SyntaxKind.CallSignature || n.kind === SyntaxKind.FunctionType ? SymbolFlags.Signature :
-        n.kind === SyntaxKind.IndexSignature ? SymbolFlags.Signature :
-        isAnonFunction ? SymbolFlags.Function :
-        0;
-    const wantNames = new Set<string>([
-        "__constructor", "constructor",
-        "__call", "call",
-        "__new", "new",
-        "__index", "index",
-        "__function",
-    ]);
-    const members = collectContainerMemberSymbols(parentSym);
-    if (members.length) {
-        for (const m of members) {
-            const nm = memberSymbolDisplayName(m);
-            if (wantNames.has(nm)) return ensureMemberSymbolParent(m, parentSym);
-        }
-        if (wantFlags) {
-            for (const m of members) {
-                if (m?.flags & wantFlags) return ensureMemberSymbolParent(m, parentSym);
-            }
-        }
-    }
-    // No members table entry (rare): synthesize a constructor/signature symbol
-    // with `.parent = class` so symbolMatchesSignature still pulls the class
-    // declaration into getDefinitionAtPosition's result list.
-    // Anonymous ArrowFunction / FunctionExpression (Vue generic functional
-    // components): stock binder uses InternalSymbolName.Function ("__function").
-    if (wantFlags) {
-        const shimName =
-            n.kind === SyntaxKind.Constructor ? "__constructor" :
-            n.kind === SyntaxKind.CallSignature || n.kind === SyntaxKind.FunctionType ? "__call" :
-            n.kind === SyntaxKind.ConstructSignature || n.kind === SyntaxKind.ConstructorType ? "__new" :
-            isAnonFunction ? "__function" :
-            "__index";
-        return namelessSignatureSymbolShim(n, parentSym, wantFlags, shimName);
-    }
-    return parentSym;
-}
-
-/** JS-side backing store for NodeHandle lazy cache slots (jsDoc, symbol,
+/** JS-side backing store for NodeHandle lazy cache slots (jsDoc,
  * type, …). Stock NodeObject is a plain mutable object; these slots are
  * written during lazy computation (e.g. services/jsDoc does
  * `node.jsDoc ??= []`). The handle's structural getters are getter-only, so a
@@ -7541,7 +7187,7 @@ function resolveNamelessDeclarationSymbol(n: any, project: any): any {
 const nodeHandleLazySlots = new WeakMap<object, Record<string, unknown>>();
 
 function installNodeHandleHooks(s: any): void {
-    installRemoteNodeTraversalHooks();
+    installRemoteNodeTraversalHooks(s);
     const proc = tnbBridgeProcessState();
     if (proc.nodeHandlePatched) return;
     // Patch kind remapping using a sample RemoteSourceFile from the project.
@@ -7713,52 +7359,6 @@ function installNodeHandleHooks(s: any): void {
             });
         }
     }
-    // RemoteNode AST encoding omits binder symbols. Signature.declaration /
-    // named declarations still need .symbol for createDefinitionFromSignatureDeclaration.
-    // Fall back to checker.getSymbolAtLocation(node.name) when the resolved
-    // node has no own symbol (FunctionDeclaration / MethodDeclaration / etc.).
-    // Constructors / call·construct·index signatures have no .name — stock
-    // binder still attaches decl.symbol (__constructor / __call / …). Without
-    // that, createDefinitionFromSignatureDeclaration passes undefined into
-    // getCombinedLocalAndExportSymbolFlags and crashes on .exportSymbol.
-    {
-        const desc = Object.getOwnPropertyDescriptor(proto, "symbol");
-        if (desc?.get) {
-            const prevGet = desc.get;
-            Object.defineProperty(proto, "symbol", {
-                configurable: true,
-                get() {
-                    const own = prevGet.call(this);
-                    if (own) return own;
-                    const n = resolveSelf(this);
-                    const project = _currentProjectRef.project;
-                    if (!n || !project?.checker) {
-                        return undefined;
-                    }
-                    try {
-                        const nameNode = n.name;
-                        if (nameNode) {
-                            const sym = project.checker.getSymbolAtLocation(nameNode);
-                            // Class/interface containers: keep a kind-remapped
-                            // declaration on the symbol so goToDefinition's
-                            // isClassDeclaration filter keeps the class-name span.
-                            if (sym) {
-                                ensureContainerDeclarationOnSymbol(sym, n);
-                                return publicSymbols(sym);
-                            }
-                            // Named binding miss (e.g. generated __VLS_export behind
-                            // wrappers): still recover nameless function shims.
-                        }
-                        const shim = resolveNamelessDeclarationSymbol(n, project);
-                        return publicSymbols(shim);
-                    } catch {
-                        // Best-effort: a failed symbol resolution must not crash the getter.
-                    }
-                    return undefined;
-                },
-            });
-        }
-    }
     // Lazy cache slots — stock NodeObject is a plain mutable object and stock
     // code writes these during lazy computation. The structural getters above
     // (jsDoc/symbol/type) are getter-only, so `node.jsDoc ??= []` throws
@@ -7770,7 +7370,6 @@ function installNodeHandleHooks(s: any): void {
     const LAZY_CACHE_SLOTS = [
         "jsDoc",              // JSDocContainer.jsDoc (types.ts:959) — services getJSDocTagsWorker writes node.jsDoc ??= []
         "jsDocCache",         // JSDocArray.jsDocCache (types.ts:964) — array-level in stock; kept for parity
-        "symbol",             // Declaration.symbol (types.ts:1758)
         "localSymbol",        // Declaration.localSymbol (types.ts:1759)
         "locals",             // LocalsContainer.locals (types.ts:969)
         "nextContainer",      // LocalsContainer.nextContainer (types.ts:970)
@@ -8181,19 +7780,12 @@ export function createTsgoChecker(program: any): any {
         nodeAtPosCache.clear();
     };
 
-    /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration
-     * resolved to a node carrying its binder symbol, which
-     * createDefinitionFromSignatureDeclaration reads (the decoded AST has none). */
+    /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration is a node. */
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
         fixupType(info.valueType);
         fixupType(info.keyType);
-        const resolved: any = info.declaration?.resolve(project);
-        if (!resolved) return { ...info, type: info.valueType };
-        if (info.declarationSymbol && !resolved.symbol) {
-            Object.defineProperty(resolved, "symbol", { value: info.declarationSymbol, configurable: true });
-        }
-        const stockInfo = { ...info, type: info.valueType, declaration: resolved };
-        stockIndexInfoDeclarationHandles.set(stockInfo, info.declaration!);
+        const stockInfo = { ...info, type: info.valueType, declaration: remapDeclarationToHost(info.declaration, getHostBoundSf) };
+        if (info.declaration) stockIndexInfoDeclarationHandles.set(stockInfo, info.declaration);
         return stockInfo;
     }
 
@@ -8554,35 +8146,6 @@ export function createTsgoChecker(program: any): any {
             cur = next;
         }
         return deepest;
-    }
-
-    /**
-     * Map an enclosingDeclaration to its tsgo mirror, falling back to the
-     * symbol's own tsgo declaration's source file when the caller supplied no
-     * enclosing context (or a host-bound one with no tsgo mirror). Stock's
-     * NodeBuilder accepts a nil enclosingDeclaration and only computes the
-     * `import("…")` resolution-mode context lazily; tsgo's `symbolToTypeNode`
-     * dereferences the enclosing declaration's source file unconditionally
-     * (nodebuilderimpl.go:678) and nil-derefs when it is absent. A symbol whose
-     * declared type references an external module — the type-tree plugin's
-     * `symbolToParameterDeclaration(prop, undefined)` probe — therefore needs a
-     * non-nil enclosing context: the symbol's own declaration's file is the
-     * natural scope for serializing its type and carries a tsgo SourceFile the
-     * RPC can send.
-     */
-    function mapEnclosingToTsgoWithSymbolFallback(enclosingDeclaration: any, symbol?: any): any {
-        const mapped = mapHostEnclosingToTsgo(enclosingDeclaration);
-        if (mapped) return mapped;
-        if (!symbol || !isTsgoBridgeSymbol(symbol)) return undefined;
-        let decl: any;
-        try { decl = symbol.valueDeclaration ?? symbol.declarations?.[0]; } catch { return undefined; }
-        // Resolve to the *tsgo* SourceFile, never the host-bound SourceFile:
-        // a host-bound declaration's getSourceFile() is a host SF, which
-        // getNodeId rejects ("getNodeId requires a RemoteNode"). The tsgo
-        // SourceFile for a host-only virtual file is simply absent → undefined
-        // → the original nil-enclosing path (harmless without a module type).
-        const fileName = decl?.getSourceFile?.()?.fileName;
-        return typeof fileName === "string" ? getTsgoSourceFile(fileName) : undefined;
     }
 
     // ── Host↔tsgo symbol RPC boundary ────────────────────────────────
@@ -9236,11 +8799,7 @@ export function createTsgoChecker(program: any): any {
                 node = node.name;
             }
             const lookupNode = node;
-            const finish = (sym: any) => attachResolvedExportSpecifierSymbol(
-                lookupNode,
-                gateExternalModuleSymbolLookup(lookupNode, sym),
-                (name: any) => adapter.getSymbolAtLocation(name),
-            );
+            const finish = (sym: any) => gateExternalModuleSymbolLookup(lookupNode, sym);
             // Stock checker.getSymbolAtLocation (switch on node.kind): most
             // keywords return undefined; a few resolve via the parent
             // declaration. Never "symbol at this text position" — positional
@@ -9724,7 +9283,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapEnclosingToTsgoWithSymbolFallback(enclosingDeclaration, rpcSym);
+            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             const nodes = (project.checker.symbolToTypeParameterDeclarations(rpcSym, tsgoLocation, flags) ?? []).map(toFactoryNode);
             if (nodes.length) {
                 // Stock builds each declaration from the symbol's local type
@@ -9750,7 +9309,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapEnclosingToTsgoWithSymbolFallback(enclosingDeclaration, rpcSym);
+            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             const decoded = project.checker.symbolToParameterDeclaration(rpcSym, tsgoLocation, flags);
             if (!decoded) return undefined;
             const node = toFactoryNode(decoded);
