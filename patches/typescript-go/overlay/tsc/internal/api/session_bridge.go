@@ -3020,6 +3020,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetEditsForRename(ctx, parsed.(*EditsForRenameParams))
 	case string(MethodGetDiagnosticsBatch):
 		return s.handleGetDiagnosticsBatch(ctx, parsed.(*GetProjectDiagnosticsParams))
+	case string(MethodGetFileProgramDiagnostics):
+		return s.handleGetFileProgramDiagnostics(ctx, parsed.(*GetProjectDiagnosticsParams))
 	case string(MethodEmitBuildInfo):
 		return s.handleEmitBuildInfo(ctx, parsed.(*EmitBuildInfoParams))
 	case string(MethodGetErrorType):

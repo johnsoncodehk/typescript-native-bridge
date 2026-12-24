@@ -692,6 +692,7 @@ const (
 	MethodGetRenameInfo                                       Method = "getRenameInfo"
 	MethodGetEditsForRename                                   Method = "getEditsForRename"
 	MethodGetDiagnosticsBatch                                 Method = "getDiagnosticsBatch"
+	MethodGetFileProgramDiagnostics                           Method = "getFileProgramDiagnostics"
 	MethodEmitBuildInfo                                       Method = "emitBuildInfo"
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
@@ -796,6 +797,7 @@ func init() {
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
 		MethodGetEditsForRename:                                   unmarshallerFor[EditsForRenameParams],
 		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetProjectDiagnosticsParams],
+		MethodGetFileProgramDiagnostics:                           unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodEmitBuildInfo:                                       unmarshallerFor[EmitBuildInfoParams],
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],

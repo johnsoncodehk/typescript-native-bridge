@@ -6841,12 +6841,9 @@ export function createTsgoProgram(
     // the project object). A tsgo snapshot is immutable, so these results are
     // deterministic per project object — this mirrors stock Program semantics,
     // where diagnostics are stable for the lifetime of a Program instance.
-    //
-    // getProgramDiagnostics is called once per source file by the builder's
-    // ensureHasErrorsForState walk (the overlay intentionally surfaces the
-    // whole-program result regardless of the file argument), so one RPC per
-    // project replaces thousands of identical ones.
-    let programDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
+    let optionsDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
+    // The builder asks getProgramDiagnostics once per source file.
+    let fileProgramDiagnosticsCache: { proj: TsgoSync.Project; byPath: Map<string, any[]> } | undefined;
     // A builder asks twice per project (emitFilesAndReportErrors + buildInfo
     // hasSyntaxOrGlobalErrors).
     let globalDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
@@ -7360,7 +7357,13 @@ export function createTsgoProgram(
             };
         },
         getConfigFileParsingDiagnostics: () => configDiags,
-        getOptionsDiagnostics: () => thinProgram.getProgramDiagnostics(),
+        getOptionsDiagnostics: () => {
+            const proj = liveProject();
+            if (!optionsDiagnosticsCache || optionsDiagnosticsCache.proj !== proj) {
+                optionsDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
+            }
+            return optionsDiagnosticsCache.result;
+        },
         getSemanticDiagnostics: (sourceFile?: any) => {
             const proj = liveProject();
             if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
@@ -7399,32 +7402,25 @@ export function createTsgoProgram(
                 return mapTsgoDiagnostics(proj.program.getDeclarationDiagnostics?.(tsgoFileArg(sourceFile.fileName)), getDiagnosticSourceFile);
             }
             // Whole-program requests are memoized per tsgo project object
-            // (same invalidation rule as programDiagnosticsCache).
+            // (same invalidation rule as optionsDiagnosticsCache).
             if (!declarationDiagnosticsCache || declarationDiagnosticsCache.proj !== proj) {
                 declarationDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getDeclarationDiagnostics?.(), getDiagnosticSourceFile) };
             }
             return declarationDiagnosticsCache.result;
         },
         getDiagnostics: () => [],
-        getBindAndCheckDiagnostics: (sourceFile?: any) => {
-            const proj = liveProject();
-            if (sourceFile?.fileName) {
-                return [
-                    ...getSyntacticDiagnosticsForFile(proj, sourceFile.fileName),
-                    ...getSemanticDiagnosticsForFile(proj, sourceFile.fileName),
-                ];
-            }
-            return [
-                ...mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile),
-                ...mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile),
-            ];
+        // tsgo's semantic diagnostics of a file contain the program's own in it.
+        getBindAndCheckDiagnostics: (sourceFile: any) => {
+            const semantic = getSemanticDiagnosticsForFile(liveProject(), sourceFile.fileName);
+            const own = thinProgram.getProgramDiagnostics(sourceFile);
+            return own.length ? semantic.filter(d => !own.some((o: any) => ts.compareDiagnostics(d, o) === ts.Comparison.EqualTo)) : semantic;
         },
-        getProgramDiagnostics: () => {
+        getProgramDiagnostics: (sourceFile: any) => {
             const proj = liveProject();
-            if (!programDiagnosticsCache || programDiagnosticsCache.proj !== proj) {
-                programDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
+            if (fileProgramDiagnosticsCache?.proj !== proj) {
+                fileProgramDiagnosticsCache = { proj, byPath: ts.arrayToMultiMap(mapTsgoDiagnostics(proj.program.getFileProgramDiagnostics(), getDiagnosticSourceFile), (d: any) => canonicalSourceFilePath(d.file.fileName)) };
             }
-            return programDiagnosticsCache.result;
+            return fileProgramDiagnosticsCache.byPath.get(sourceFile.path) ?? ts.emptyArray;
         },
         // Go-reported missing paths (batch RPC, epoch-memoized): tsc --watch
         // and tsserver install file watchers from this list

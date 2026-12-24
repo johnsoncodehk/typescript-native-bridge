@@ -7,6 +7,10 @@
  * file's semantic diagnostics, each time they are asked for. `tsc -p` and
  * `tsc -b` used to print nothing for either and exit 0.
  *
+ * And each error is in one place only: the semantic diagnostics that a builder
+ * program (watch mode, `--incremental`) answers for a file used to repeat the
+ * errors of the options and of the file's syntax.
+ *
  * Each project runs through stock's tsc and the fork's, with the same flags:
  * same output lines, same exit code. Then the API in one process each.
  *
@@ -27,7 +31,8 @@ if (process.argv[2] === '--api') {
 	const { createRequire } = await import('node:module');
 	const ts = createRequire(self)(tsPath);
 	const parsed = ts.getParsedCommandLineOfConfigFile(configFile, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: d => { throw new Error(String(d.messageText)); } });
-	const texts = diags => ts.sortAndDeduplicateDiagnostics(diags).map(d => `${d.file ? path.basename(d.file.fileName) : '-'} ${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`);
+	const text = d => `${d.file ? path.basename(d.file.fileName) : '-'} ${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`.replaceAll(path.dirname(configFile), '.');
+	const texts = diags => ts.sortAndDeduplicateDiagnostics(diags).map(text);
 	const create = () => ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, configFileParsingDiagnostics: parsed.errors });
 	const own = program => program.getSourceFiles().filter(f => !f.isDeclarationFile);
 	const out = {};
@@ -39,6 +44,14 @@ if (process.argv[2] === '--api') {
 	out.wholeAfterPerFile = texts(program.getSemanticDiagnostics());
 	program = create();
 	out.perFileInNextProgram = texts(own(program).flatMap(f => program.getSemanticDiagnostics(f)));
+	const everyText = diags => diags.map(text).sort();
+	const builder = ts.createSemanticDiagnosticsBuilderProgram(parsed.fileNames, parsed.options, ts.createIncrementalCompilerHost(parsed.options), undefined, parsed.errors);
+	out.builderOptions = everyText(builder.getOptionsDiagnostics());
+	out.builderPerFile = everyText(own(builder).flatMap(f => builder.getSemanticDiagnostics(f)));
+	out.builderWhole = everyText(builder.getSemanticDiagnostics());
+	program = create();
+	out.programInFile = own(program).flatMap(f => everyText(program.getProgramDiagnostics(f)));
+	out.checkerInFile = own(program).flatMap(f => everyText(program.getBindAndCheckDiagnostics(f)));
 	const service = ts.createLanguageService({
 		getScriptFileNames: () => parsed.fileNames,
 		getScriptVersion: () => '1',
@@ -74,6 +87,7 @@ const projects = {
 	noLibNoEmitOnError: { compilerOptions: { ...base, noEmit: false, noEmitOnError: true, outDir: 'out', noLib: true }, files: { 'a.ts': 'export const x: string[] = [];\n' }, codes: 'TS2318 ×10' },
 	olderLib: { compilerOptions: { ...base, target: 'es2017', lib: ['es2017'] }, files: lateFiles, codes: 'TS2318 ×2, TS2322 ×1' },
 	option: { compilerOptions: { ...base, isolatedDeclarations: true }, files: { 'a.ts': 'export const x = 1;\n' }, codes: 'TS5069 ×1' },
+	places: { compilerOptions: { ...base, isolatedDeclarations: true }, files: { 'a.ts': '/// <reference path="./gone.d.ts" />\nexport const a: string = 1;\n', 'b.ts': 'export const b = ;\nexport const c: string = 1;\n', 'c.ts': 'export const d = 1;\n' }, codes: 'TS1109 ×1' },
 	clean: { compilerOptions: { ...base, target: 'esnext', lib: ['esnext'] }, files: { 'a.ts': lateFiles['a.ts'] }, codes: '' },
 };
 const modes = [
