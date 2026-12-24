@@ -1724,6 +1724,7 @@ const COVERAGE = new Map([
 	['getDuplicatePackageFiles', 'exempt: program-info API — triage-editor-requests'],
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
 	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],
+	['getUnresolvedImports', 'exempt: program-info API — triage-automatic-typings'],
 	['getModeForUsageLocation', 'exempt: program-info API — triage-program-members'],
 	['getResolvedModule', 'exempt: program-info API — triage-program-members'],
 	['getUsesUriStyleNodeCoreModules', 'exempt: program-info API (auto-import module specifiers)'],
