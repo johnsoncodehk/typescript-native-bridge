@@ -187,8 +187,21 @@ function getNativePreviewDir(): string {
  * every other copy must adopt ALL of them — a partial copy leaves _bridgeAddon/
  * _sync/_bridgeFns undefined in the second bundle, breaking patchSymbolProto
  * and instanceof checks.
+ *
+ * The first copy may be of another release (two packages of a repository that
+ * lock different versions, loaded by one ESLint or one editor). A second bridge
+ * beside it is no way out: Go does not support two of its runtimes in one
+ * process (golang/go#65050; on macOS the second one can end the process).
  */
 function hydrateBridgeModuleLocals(proc: TnbBridgeProcessState): void {
+    const version = bundleVersion();
+    if (proc.bridgeAddon.version !== version) {
+        throw new Error(
+            `tsgoChecker: this process already runs typescript-native-bridge ${proc.bridgeAddon.version || "(unstamped)"}, ` +
+                `and ${getTnbPackageRoot()} is ${version}\n` +
+                `  One process can run one version. Install the same version in every package that it loads \`typescript\` from.`,
+        );
+    }
     _bridgeAddon = proc.bridgeAddon;
     _sync = proc.sync!;
     _bridgeFns = proc.bridgeFns;
@@ -198,6 +211,12 @@ function hydrateBridgeModuleLocals(proc: TnbBridgeProcessState): void {
     _tsgoUseCaseSensitive = proc.useCaseSensitive!;
     _tsgoVersion = proc.version;
     if (proc.debugAnnounced) _tnbDebugAnnounced = true;
+}
+
+/** The release this bundle is of. */
+function bundleVersion(): string {
+    const path = require("path") as typeof import("path");
+    return require(path.join(getTnbPackageRoot(), "package.json")).version;
 }
 
 /** True when this process is a tsserver entry (IDE / harness), not tsc/vue-tsc. */
@@ -300,7 +319,7 @@ function loadBridgeDeps(): void {
     // A bridge from another release speaks another wire format and fails far
     // from the cause (a stale platform package in a pnpm store paired with a
     // newer bundle surfaced as an ArenaClient.readHandle error).
-    const expectedVersion: string = require(path.join(packageRoot, "package.json")).version;
+    const expectedVersion = bundleVersion();
     if (addon.version !== expectedVersion) {
         throw new Error(
             `tsgoChecker: ${resolvedBridge} was built for typescript-native-bridge ${addon.version || "(unstamped)"}, ` +
