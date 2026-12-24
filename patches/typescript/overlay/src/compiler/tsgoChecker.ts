@@ -3181,29 +3181,6 @@ function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string
     return symbol;
 }
 /**
- * True for external-module symbols: stock `isExternalModuleSymbol` requires
- * Module flags and an escapedName that starts with `"`.
- */
-function isExternalModuleLikeSymbol(sym: any): boolean {
-    if (!sym || !((sym.flags ?? 0) & SymbolFlags.Module)) return false;
-    const name = String(sym.escapedName ?? sym.name ?? "");
-    return name.length > 0 && name.charCodeAt(0) === 0x22; /* " */
-}
-
-function externalModuleEscapedName(sym: any): string {
-    return String(sym?.escapedName ?? sym?.name ?? "");
-}
-
-function isFilePathModuleName(escaped: string): boolean {
-    if (!escaped) return false;
-    const bare = escaped.charCodeAt(0) === 0x22 && escaped.charCodeAt(escaped.length - 1) === 0x22
-        ? escaped.slice(1, -1)
-        : escaped;
-    return bare.includes("/") || bare.includes("\\")
-        || /\.(ts|tsx|js|jsx|mts|cts|d\.ts|vue)$/i.test(bare);
-}
-
-/**
  * Stock's getScriptKind (services/utilities.ts): the host says, else the file
  * name. A name the compiler does not know, an extra extension that the host may
  * report as Deferred, holds embedded TypeScript.
