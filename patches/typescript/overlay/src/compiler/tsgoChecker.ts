@@ -1862,6 +1862,12 @@ export function tnbGetTsgoBuildInfoVersion(): string | undefined {
     ensureBridgeSession();
     return _tsgoVersion;
 }
+
+/** The version that a build info has for a file with this text. It is tsgo's hash, not one of `host.createHash`. */
+export function tnbGetTextVersion(text: string): string {
+    ensureBridgeSession();
+    return _client!.apiRequest("getTextVersion", { text });
+}
 // Refs set by ensureProject so NodeHandle prototype hooks can route to the
 // currently-active project (scope manager reads `declaration.getSourceFile()`
 // on tsgo NodeHandles, which need the project to resolve). Process-global:

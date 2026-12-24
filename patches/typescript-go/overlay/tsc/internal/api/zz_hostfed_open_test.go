@@ -110,6 +110,48 @@ func TestHostFedContentOfProjectWithAnotherConfigName(t *testing.T) {
 	}
 }
 
+// `vue-tsc -b`: one request closes a project of the solution and opens the next,
+// which has the same .vue file. The file is placed in the project that is opened,
+// so the closed one is gone, with its program and its checkers.
+func TestHostFedContentOfFileInClosedProject(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const vueFileName = "/home/projects/w/src/main.vue"
+	configFileNames := []string{"/home/projects/w/tsconfig.web.json", "/home/projects/w/tsconfig.play.json", "/home/projects/w/tsconfig.vitest.json"}
+	files := map[string]any{
+		"/home/projects/w/tsconfig.json": `{ "files": [], "references": [{ "path": "./tsconfig.web.json" }, { "path": "./tsconfig.play.json" }, { "path": "./tsconfig.vitest.json" }] }`,
+		vueFileName:                      "<template></template>\n",
+	}
+	for _, configFileName := range configFileNames {
+		files[configFileName] = `{ "compilerOptions": { "composite": true }, "include": ["src"] }`
+	}
+	projectSession, _ := projecttestutil.Setup(files)
+	defer projectSession.Close()
+	session := NewLSPSession(projectSession, nil)
+	defer session.Close()
+
+	closing := ""
+	for _, configFileName := range configFileNames {
+		payload := `{"changes":{"openProjects":["` + configFileName + `"],` + closing +
+			`"projectOptions":[{"file":"` + configFileName + `","compilerOptions":{"composite":true},` +
+			`"extraFileExtensions":[{"extension":".vue","scriptKind":7}],"rootExtensions":[".vue"]}]},` +
+			`"openFilesWithContent":[{"fileName":"` + vueFileName + `","content":"export {};\n","scriptKind":3}],` +
+			`"extraFileExtensions":[{"extension":".vue","scriptKind":7}]}`
+		parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(payload))
+		assert.NilError(t, err)
+		_, err = session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
+		assert.NilError(t, err)
+
+		projects := projectSession.Snapshot().ProjectCollection.ConfiguredProjects()
+		assert.Equal(t, len(projects), 1, "the projects after opening %s", configFileName)
+		assert.Equal(t, string(projects[0].ConfigFileName()), configFileName)
+		assert.Assert(t, projects[0].GetProgram().GetSourceFile(vueFileName) != nil, "the program of %s does not contain the .vue file", configFileName)
+		closing = `"closeProjects":["` + configFileName + `"],"closeFiles":["` + vueFileName + `"],`
+	}
+}
+
 // A host-fed file under no tsconfig (Volar's win32 drive-letter overlay) goes
 // to the inferred project like a didOpen'ed file; that it is "supported in an
 // inferred project" does not mean it is in one.
