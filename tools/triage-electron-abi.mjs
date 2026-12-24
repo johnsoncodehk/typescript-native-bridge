@@ -8,11 +8,11 @@
  * VS Code tsserver host, all LS nav degraded/crashing).
  *
  * Electron binary resolution: TNB_ELECTRON_BIN → require('electron')
- * (npm-installed) → VS Code macOS default. None found: SKIP (exit 0) —
- * local machines without Electron simply don't gate this class; CI wires
+ * (npm-installed) → VS Code macOS default. None found: FAIL, or a failed
+ * download of Electron would pass as a green check; CI wires
  * `npm i --no-save electron` explicitly.
  *
- * Exit: 0 = PASS (or SKIP), 1 = FAIL.
+ * Exit: 0 = PASS, 1 = FAIL.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -32,8 +32,8 @@ if (!process.env.ELECTRON_RUN_AS_NODE) {
 		if (fs.existsSync(vscodeBin)) bin = vscodeBin;
 	}
 	if (!bin || !fs.existsSync(bin)) {
-		console.log('SKIP: no Electron binary (set TNB_ELECTRON_BIN or npm i --no-save electron)');
-		process.exit(0);
+		console.log('FAIL: no Electron binary (set TNB_ELECTRON_BIN or npm i --no-save electron)');
+		process.exit(1);
 	}
 	const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
 	const r = spawnSync(bin, [fileURLToPath(import.meta.url)], { env, stdio: 'inherit' });

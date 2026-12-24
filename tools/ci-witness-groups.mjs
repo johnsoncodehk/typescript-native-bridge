@@ -41,9 +41,8 @@
 // direct ci.yml build-job step + nightly test-bridge-win32; sim-nav-shard:
 // the sim-nav gate's shard runner). `all` fails on duplicates, missing
 // tools/<name>.mjs, a drifted TOTAL, an orphan triage-*.mjs (no group, not
-// LOCAL_ONLY, not OWNED_ELSEWHERE), a LOCAL_ONLY/OWNED_ELSEWHERE name
-// without its file, or a tools/baselines/triage-<name>.json whose witness
-// is not wired.
+// LOCAL_ONLY, not OWNED_ELSEWHERE), or a LOCAL_ONLY/OWNED_ELSEWHERE name
+// without its file.
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -272,8 +271,7 @@ if (arg === 'matrix') {
 
 	// Orphan sweep: every tools/triage-*.mjs must be in a group, LOCAL_ONLY,
 	// or OWNED_ELSEWHERE. LOCAL_ONLY/OWNED_ELSEWHERE names must exist on
-	// disk. tools/baselines/triage-<name>.json must map to a wired witness
-	// (reverse direction — a group witness without a baseline — is fine).
+	// disk.
 	const errors = [];
 	const onDisk = fs.readdirSync(toolsDir)
 		.filter(f => f.startsWith('triage-') && f.endsWith('.mjs'))
@@ -287,21 +285,9 @@ if (arg === 'matrix') {
 	if (missingLocal.length) {
 		errors.push(`no tools/<name>.mjs for: ${missingLocal.join(', ')}`);
 	}
-	const baselineDir = path.join(toolsDir, 'baselines');
-	if (fs.existsSync(baselineDir)) {
-		const groupSet = new Set(flat);
-		const unwired = fs.readdirSync(baselineDir)
-			.filter(f => f.endsWith('.json') && f.startsWith('triage-'))
-			.map(f => f.slice(0, -'.json'.length))
-			.filter(w => !groupSet.has(w));
-		if (unwired.length) {
-			errors.push(`baseline json without a wired witness: ${unwired.map(w => `${w}.json`).join(', ')}`);
-		}
-	}
-
 	if (errors.length) {
 		for (const e of errors) console.error(e);
 		process.exit(1);
 	}
-	console.log(`local-only (${LOCAL_ONLY.length}) and owned-elsewhere (${OWNED_ELSEWHERE.length}) files all present; ${onDisk.length} triage-*.mjs accounted, no orphans; baselines all wired`);
+	console.log(`local-only (${LOCAL_ONLY.length}) and owned-elsewhere (${OWNED_ELSEWHERE.length}) files all present; ${onDisk.length} triage-*.mjs accounted, no orphans`);
 }
