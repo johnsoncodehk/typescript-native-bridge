@@ -19,7 +19,7 @@
 import * as ts from "./_namespaces/ts.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { CheckFlags, ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { CheckFlags, ObjectFlags, SignatureFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
@@ -3365,62 +3365,13 @@ function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any 
     if (!hostSf || decl.kind === SyntaxKind.SourceFile) return hostSf ?? decl;
     return hostNodeWithSpan(hostSf, decl.getStart(), decl.getEnd(), decl.kind) ?? decl;
 }
-/** tsgo RemoteSourceFile declarations → host bindSourceFile nodes for LS navigation. */
-/** Install a getter returning a fixed value, in isolation. The getter's V8
- * context holds only `value` and chains to the module frame — a getter
- * created inside a helper whose frame also references generation-scoped
- * callbacks (e.g. remapSymbolDeclarationsToHost's getHostSf) would pin that
- * whole generation island through the context chain for as long as `obj`
- * lives, and registry-memoized symbols outlive their birth generation
- * (projects are cached across program generations). */
-function defineValueGetter(obj: any, prop: string, value: any): boolean {
-    try {
-        Object.defineProperty(obj, prop, {
-            configurable: true,
-            enumerable: true,
-            get() { return value; },
-        });
-        return true;
-    } catch { return false; }
-}
-
+/** The client's Symbol reads its declarations through getters: the host's nodes become the symbol's own values. */
 function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string) => any | undefined): any {
-    if (!symbol) return symbol;
-    // Hydrate bridge symbols; findAllReferences/rename read valueDeclaration on the
-    // shorthand-property fallback path even when declarations[] is empty.
-    let valDecl: any;
-    try { valDecl = symbol.valueDeclaration; } catch { valDecl = undefined; }
-    if (valDecl) {
-        const mappedVal = remapDeclarationToHost(valDecl, getHostSf);
-        if (mappedVal !== valDecl) {
-            try { symbol.valueDeclaration = mappedVal; }
-            catch {
-                defineValueGetter(symbol, "valueDeclaration", mappedVal);
-            }
-        }
-    }
-    let decls: readonly any[];
-    try { decls = symbol.declarations; } catch { return symbol; }
-    if (!decls?.length) return symbol;
-    let changed = false;
-    const mapped = symbol.declarations.map((decl: any) => {
-        const next = remapDeclarationToHost(decl, getHostSf);
-        if (next !== decl) changed = true;
-        return next;
-    });
-    if (!changed) return symbol;
-    try {
-        symbol.declarations = mapped;
-    } catch {
-        // tsgo symbol objects may be read-only; best-effort only.
-    }
-    try {
-        if (symbol.declarations !== mapped) {
-            defineValueGetter(symbol, "declarations", mapped);
-        }
-    } catch {
-        // read-only symbol object; best-effort only.
-    }
+    const { valueDeclaration, declarations } = symbol;
+    const hostValue = remapDeclarationToHost(valueDeclaration, getHostSf);
+    const hosts = ts.sameMap(declarations, (decl: any) => remapDeclarationToHost(decl, getHostSf));
+    if (hostValue !== valueDeclaration) memoizedOwnValue(symbol, "valueDeclaration", hostValue);
+    if (hosts !== declarations) memoizedOwnValue(symbol, "declarations", hosts);
     return symbol;
 }
 /**
@@ -3618,12 +3569,13 @@ function canonicalSourceFilePath(filePath: string): string {
 //     complete (divergent + exposed enums must be remapped here or exempt).
 //
 // Sources at runtime:
-//   • fork enums — the runtime enum objects on the `ts` namespace. The fork
+//   • fork enums — the runtime enum objects. The fork
 //     compiles with preserveConstEnums, so SyntaxKind/NodeFlags/ObjectFlags
 //     exist as name→value objects (the same objects Debug.format* reads);
 //   • tsgo enums — the client package's generated enum modules (enums/*).
 
-type RemappedEnum = "SyntaxKind" | "NodeFlags" | "ObjectFlags" | "SignatureFlags" | "CheckFlags";
+const forkEnums = { SyntaxKind, NodeFlags, ObjectFlags, SignatureFlags, CheckFlags };
+type RemappedEnum = keyof typeof forkEnums;
 
 function loadTsgoEnum(name: RemappedEnum): Record<string, number> {
     const path = require("path") as typeof import("path");
@@ -3664,7 +3616,7 @@ function enumPairs(name: RemappedEnum, single: (value: number) => boolean): Map<
     for (const [member, value] of Object.entries(loadTsgoEnum(name))) {
         if (typeof value !== "number" || pairs.has(value) || !single(value)) continue;
         const forkMember = member in tsgoOnlyMembers[name] ? tsgoOnlyMembers[name][member] : member;
-        const forkValue = forkMember === undefined ? 0 : (ts as any)[name][forkMember];
+        const forkValue = forkMember === undefined ? 0 : (forkEnums[name] as any)[forkMember];
         if (forkValue === undefined) throw new Error(`TypeScript 7's ${name}.${member} has no counterpart: add it to tsgoOnlyMembers`);
         pairs.set(value, forkValue);
     }
