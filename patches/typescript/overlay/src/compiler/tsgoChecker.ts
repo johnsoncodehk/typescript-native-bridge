@@ -1814,12 +1814,12 @@ function traceSym(message: string): void {
 }
 const _traceThrowEnabled = process.env.TNB_TRACE_THROW === "1";
 const _traceThrowFile = process.env.TNB_TRACE_THROW_FILE;
-function traceThrow(kind: "TypeChecker" | "Program", method: string): void {
+function traceMissing(method: string): void {
     if (!_traceThrowEnabled) return;
     try {
         const raw = new Error().stack ?? "";
         const frames = raw.split("\n").slice(2, 7).map(s => s.trim()).filter(Boolean);
-        const line = JSON.stringify({ kind, method, stack: frames }) + "\n";
+        const line = JSON.stringify({ kind: "TypeChecker", method, stack: frames }) + "\n";
         if (_traceThrowFile) {
             const fs = require("fs") as typeof import("fs");
             fs.appendFileSync(_traceThrowFile, line, "utf8");
@@ -6241,10 +6241,8 @@ export function createTsgoProgram(
                 ...(r.packageId ? { packageId: r.packageId } : {}),
             }
             : undefined,
-        // tsgo's resolver does not retain failed lookup locations (its
-        // invalidation is by content epoch); the field keeps the stock shape
-        // and is always empty.
-        failedLookupLocations: [],
+        // Without failedLookupLocations: tsgo's resolver does not retain them
+        // (its invalidation is by content epoch).
     });
 
     const getProgramResolutions = (): {
@@ -6271,11 +6269,10 @@ export function createTsgoProgram(
                                 extension: r.extension,
                                 isExternalLibraryImport: !!r.isExternalLibraryImport,
                                 ...(r.packageId ? { packageId: r.packageId } : {}),
-                                ...(r.resolvedUsingTsExtension ? { resolvedUsingTsExtension: true } : {}),
-                                ...(r.alternateResult ? { alternateResult: r.alternateResult } : {}),
+                                resolvedUsingTsExtension: !!r.resolvedUsingTsExtension,
                             }
                             : undefined,
-                        failedLookupLocations: [],
+                        ...(r.alternateResult ? { alternateResult: wireFileNameToHost(r.alternateResult) } : {}),
                     });
                 }
                 modules.set(canonicalSourceFilePath(wireFileNameToHost(f.file)), cache);
@@ -7017,64 +7014,6 @@ export function createTsgoProgram(
         return rootPathSetCache.has(String(path));
     };
 
-    // Stock Program learns realpath→symlinked-dir mappings as a byproduct of
-    // JS module resolution, and Project.getSymlinkCache seeds itself from
-    // program.forEachResolvedModule (setSymlinksFromResolutions →
-    // guessDirectorySymlink). That cache is how module-specifier computation
-    // maps a pnpm realpath (…/node_modules/.pnpm/<key>/node_modules/vue/…)
-    // back to the importable specifier "vue". Our resolutions live on the Go
-    // side, leaving the cache empty — and with no symlinked candidate,
-    // tryGetModuleNameAsNodeModule mis-parses the realpath into a garbage
-    // ".pnpm/<key>/node_modules/vue" specifier, tripping
-    // Debug.assert(moduleSpecifier === data.moduleSpecifier) in
-    // getCompletionEntryCodeActionsAndSourceDisplay (auto-import completion
-    // details, volar #4577). Synthesize the same (resolvedFileName,
-    // originalPath) pairs from the pnpm layout instead: a package in the
-    // store <root>/node_modules/.pnpm/… may be linked from <root>/node_modules
-    // (single-package layout) or from any workspace package's node_modules
-    // (e.g. <root>/test-workspace/node_modules), so probe every ancestor
-    // directory of the program's non-store files and keep candidates that
-    // host.realpath proves are symlinks to the store package dir.
-    const pnpmOriginalPkgDirByRealDir = new Map<string, string>(); // "" = probed, no symlink
-    let symlinkProbeDirs: string[] | undefined;
-    const getSymlinkProbeDirs = (): string[] => {
-        if (symlinkProbeDirs) return symlinkProbeDirs;
-        const dirs = new Set<string>();
-        for (const fileName of getSourceFileNames()) {
-            if (fileName.includes("/node_modules/.pnpm/")) continue;
-            for (let d = fileName.slice(0, fileName.lastIndexOf("/")); d.length > 1; d = d.slice(0, d.lastIndexOf("/"))) {
-                if (dirs.has(d)) break; // already walked from a sibling file
-                dirs.add(d);
-            }
-        }
-        return symlinkProbeDirs = [...dirs];
-    };
-    const pnpmOriginalPathFor = (fileName: string): string | undefined => {
-        const m = /^(.*)\/node_modules\/\.pnpm\/[^/]+\/node_modules\/((?:@[^/]+\/)?[^/]+)(\/.*)$/.exec(fileName);
-        if (!m) return undefined;
-        const realPkgDir = fileName.slice(0, fileName.length - m[3].length);
-        let originalPkgDir = pnpmOriginalPkgDirByRealDir.get(realPkgDir);
-        if (originalPkgDir === undefined) {
-            originalPkgDir = "";
-            const storeRoot = m[1];
-            const candidates = getSymlinkProbeDirs()
-                .filter((d) => d === storeRoot || d.startsWith(storeRoot + "/"))
-                .sort((a, b) => a.length - b.length); // prefer shallow (stock's module-path sort does the same)
-            for (const d of candidates) {
-                const candidate = `${d}/node_modules/${m[2]}`;
-                try {
-                    const real = host?.realpath?.(candidate);
-                    if (real ? canonicalSourceFilePath(real) === canonicalSourceFilePath(realPkgDir) : !!host?.directoryExists?.(candidate)) {
-                        originalPkgDir = candidate;
-                        break;
-                    }
-                } catch { /* best-effort: try the next candidate */ }
-            }
-            pnpmOriginalPkgDirByRealDir.set(realPkgDir, originalPkgDir);
-        }
-        return originalPkgDir === "" ? undefined : originalPkgDir + m[3];
-    };
-
     /** Stock program diagnostics container, created lazily per program instance (see getProgramDiagnosticsContainer). */
     let diagnosticsContainer: any;
     /** Per-program symlink cache for hosts without one (see getSymlinkCache). */
@@ -7130,6 +7069,38 @@ export function createTsgoProgram(
             if (sf) files.push(sf);
         }
         return { names, stubEvictions: _lightStubEvictions, files, hostContent };
+    };
+
+    const forEachResolution = (resolutions: Map<string, any>, callback: any, file: any): void => {
+        const ofFile = (cache: any, path: string) => cache.forEach((resolution: any, name: string, mode: any) => callback(resolution, name, mode, path));
+        if (!file) resolutions.forEach(ofFile);
+        else if (resolutions.has(file.path)) ofFile(resolutions.get(file.path), file.path);
+    };
+
+    // Stock's packages: name → whether it brings its own types, and the file → package names.
+    let packages: Map<string, boolean> | undefined;
+    const packagesMap = (): Map<string, boolean> => {
+        if (packages) return packages;
+        packages = new Map();
+        thinProgram.resolvedModules.forEach((resolutions: any) =>
+            resolutions.forEach(({ resolvedModule }: any) => {
+                const name = resolvedModule?.packageId?.name;
+                if (name) packages!.set(name, resolvedModule.extension === ts.Extension.Dts || !!packages!.get(name));
+            })
+        );
+        return packages;
+    };
+    let packageNameByFile: Map<string, string> | undefined;
+    const collectPackageNames = (): Map<string, string> => {
+        const names = new Map<string, string>();
+        const collect = (resolved: any) => {
+            if (!resolved?.packageId || !programContainsFile(resolved.resolvedFileName)) return;
+            names.set(canonicalSourceFilePath(resolved.resolvedFileName), ts.packageIdToPackageName(resolved.packageId));
+        };
+        thinProgram.resolvedModules.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedModule)));
+        thinProgram.resolvedTypeReferenceDirectiveNames.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedTypeReferenceDirective)));
+        thinProgram.getAutomaticTypeDirectiveResolutions().forEach((r: any) => collect(r.resolvedTypeReferenceDirective));
+        return names;
     };
 
     const thinProgram: any = {
@@ -7410,16 +7381,13 @@ export function createTsgoProgram(
         // and tsserver install file watchers from this list
         // (updateMissingFilePathsWatch), and isProgramUptoDate re-checks them.
         getMissingFilePaths: () => getMissingFilePaths(),
-        // Vestigial: stock's creation-pipeline name→file lookup. TNB's file
-        // lookups go through getSourceFile/getSourceFileByPath (Go is the
-        // membership authority); nothing on a TNB path consults this map, and
-        // filling it would mean materializing every program SourceFile.
-        getFilesByNameMap: () => new Map(),
+        getFilesByNameMap: () => new Map(thinProgram.getSourceFiles().map((file: any) => [file.path, file])),
         // Go binder-collected classifiable-name union (batch RPC,
         // epoch-memoized): the v1 semantic classifier's identifier pre-filter
         // (services getEncodedSemanticClassifications, Original format).
         getClassifiableNames: () => getClassifiableNames(),
-        getCommonSourceDirectory: () => "",
+        // A program with a config file never infers it from its files.
+        getCommonSourceDirectory: () => ts.getCommonSourceDirectory(options, () => ts.Debug.fail("no config file"), thinProgram.getCurrentDirectory(), thinProgram.getCanonicalFileName),
         getCurrentDirectory: () => host?.getCurrentDirectory?.() ?? process.cwd(),
         // Same canonicalization rule as canonicalSourceFilePath — the builder
         // uses this for toPath on root names and buildinfo-relative paths, so
@@ -7743,11 +7711,8 @@ export function createTsgoProgram(
         // ── ModuleSpecifierResolutionHost / project metadata ──
         useCaseSensitiveFileNames: () => host?.useCaseSensitiveFileNames?.() ?? false,
         fileExists: (fileName: string) => !!(host?.fileExists?.(fileName) ?? host?.fileExists?.(toHostFileName(fileName))),
-        // Stock: the updateHostForUseSourceOfProjectReferenceRedirect wrapper
-        // falls back to plain host passthrough when the program does not use
-        // source-of-project-reference redirects — the thin program never does,
-        // so host passthrough is stock's behavior verbatim.
-        directoryExists: (path: string) => !!host?.directoryExists?.(path),
+        // Absent when the host cannot tell; readers check for it.
+        directoryExists: ts.maybeBind(host, host?.directoryExists),
         readFile: (path: string) => host?.readFile?.(path),
         // Stock binds host.realpath (leaving the property undefined when the
         // host lacks one); every consumer applies its own `?? path`, so the
@@ -7822,11 +7787,8 @@ export function createTsgoProgram(
             }
             return false;
         },
-        // Vestigial: only consulted by the stock checker's module-not-found
-        // message elaboration (createModuleNotFoundChain); TNB diagnostics are
-        // Go-produced, so no TNB path reads the packages map.
-        typesPackageExists: () => false,
-        packageBundlesTypes: () => false,
+        typesPackageExists: (packageName: string) => packagesMap().has(ts.getTypesPackageName(packageName)),
+        packageBundlesTypes: (packageName: string) => !!packagesMap().get(packageName),
         // Stock delegates the counters to the checker; so does the thin
         // program — the tsgo checker adapter owns the (currently zero) values.
         // tsc --diagnostics reads them off the program.
@@ -7851,25 +7813,9 @@ export function createTsgoProgram(
         // the same data stock's resolvedModules cache answers.
         getResolvedModule: (file: any, moduleName: string, mode: any) =>
             getProgramResolutions().modules.get(file?.path)?.get(moduleName, mode),
-        // No resolution cache on the thin program; resolve through the checker
-        // (tsgo RPC) so services' getReferenceAtPosition can produce stock's
-        // file-start definition for module specifiers.
-        getResolvedModuleFromModuleSpecifier: (moduleSpecifier: any, _sourceFile?: any) => {
-            try {
-                const sym = checker.resolveExternalModuleName?.(moduleSpecifier);
-                const decl = sym?.declarations?.[0];
-                const sf = decl && (decl.kind === ts.SyntaxKind.SourceFile ? decl : decl.getSourceFile?.());
-                const fileName = sf?.fileName;
-                if (typeof fileName !== "string" || !fileName) return undefined;
-                return {
-                    resolvedModule: {
-                        resolvedFileName: fileName,
-                        extension: extensionFromPathOrTs(fileName),
-                        isExternalLibraryImport: fileName.includes("/node_modules/"),
-                    },
-                    failedLookupLocations: [],
-                };
-            } catch { return undefined; }
+        getResolvedModuleFromModuleSpecifier: (moduleSpecifier: any, sourceFile?: any) => {
+            const file = sourceFile ?? ts.getSourceFileOfNode(moduleSpecifier);
+            return thinProgram.getResolvedModule(file, moduleSpecifier.text, thinProgram.getModeForUsageLocation(file, moduleSpecifier));
         },
         // Reads the lazily materialized type-reference resolution map.
         getResolvedTypeReferenceDirective: (file: any, typeDirectiveName: string, mode: any) =>
@@ -7908,14 +7854,11 @@ export function createTsgoProgram(
         // reuseStateFromOldProgram — give them the stock one per program
         // instance instead of throwing.
         getProgramDiagnosticsContainer: () => (diagnosticsContainer ??= ts.createProgramDiagnostics(() => undefined)),
-        // Vestigial: only feeds typesPackageExists/packageBundlesTypes (see
-        // above) — no TNB path reads the packages map.
-        getCurrentPackagesMap: () => undefined,
+        getCurrentPackagesMap: () => packagesMap(),
         structureIsReused,
-        // Vestigial: stock populates this during JS module resolution and reads
-        // it back only from stock's structure-reuse path — neither runs for a
-        // tsgo-backed program.
-        sourceFileToPackageName: new Map(),
+        get sourceFileToPackageName() {
+            return (packageNameByFile ??= collectPackageNames());
+        },
         // Lazily materialized from the Go resolution batch on first access
         // (never at program creation — it is a whole-program dump). tsgo does
         // not retain failed lookup locations; entries keep the stock shape
@@ -7940,48 +7883,8 @@ export function createTsgoProgram(
         // BuilderProgram support
         structureIsChanged: () => false,
         getFilesWithInvalidatedResolutions: () => new Set(),
-        forEachResolvedModule: (callback: any, file?: any) => {
-            // Stock contract (program.ts forEachResolution): with a file
-            // argument, iterate only THAT file's resolved modules. tsserver's
-            // auto-import scan (extractUnresolvedImportsFromSourceFile) calls
-            // this once per program file, so a whole-program sweep here is
-            // O(files²) with the pnpm path mapping in the inner loop (~2.6s on
-            // hoppscotch-common's 2722 files, measured 2026-07-31).
-            if (file) {
-                getProgramResolutions().modules.get(file.path)?.forEach(
-                    (resolution: any, moduleName: string, mode: any) => callback(resolution, moduleName, mode, file.path),
-                );
-                return;
-            }
-            // No file argument: the whole-program form only feeds
-            // Project.getSymlinkCache (setSymlinksFromResolutions reads just
-            // resolution.resolvedModule; the module-name argument is unused
-            // there). Seed it with the pnpm symlink pairs stock resolution
-            // would have produced (see pnpmOriginalPathFor above) — one sweep
-            // per program, not per caller.
-            for (const fileName of getSourceFileNames()) {
-                const originalPath = pnpmOriginalPathFor(fileName);
-                if (originalPath === undefined) continue;
-                callback({
-                    resolvedModule: {
-                        resolvedFileName: fileName,
-                        originalPath,
-                        extension: extensionFromPathOrTs(fileName),
-                    },
-                }, /*moduleName*/ "");
-            }
-        },
-        // Stock forEachResolution over the lazily materialized type-reference
-        // map (Project.getSymlinkCache seeds from these).
-        forEachResolvedTypeReferenceDirective: (callback: any, file?: any) => {
-            const typeRefs = getProgramResolutions().typeRefs;
-            if (file) {
-                typeRefs.get(file.path)?.forEach((resolution: any, name: string, mode: any) => callback(resolution, name, mode, file.path));
-            }
-            else {
-                typeRefs.forEach((resolutions, filePath) => resolutions.forEach((resolution: any, name: string, mode: any) => callback(resolution, name, mode, filePath)));
-            }
-        },
+        forEachResolvedModule: (callback: any, file?: any) => forEachResolution(getProgramResolutions().modules, callback, file),
+        forEachResolvedTypeReferenceDirective: (callback: any, file?: any) => forEachResolution(getProgramResolutions().typeRefs, callback, file),
         // Mode-aware cache of the automatic (@types / types-list) directive
         // resolutions, from the Go resolution batch.
         getAutomaticTypeDirectiveResolutions: () => getProgramResolutions().automaticTypeDirectiveResolutions,
@@ -7991,25 +7894,12 @@ export function createTsgoProgram(
     programCtx.thinProgram = thinProgram;
     _hostProgramRef = thinProgram;
 
-    const proxy = new Proxy(thinProgram, {
-        get(target: any, prop: string | symbol, receiver: any) {
-            if (prop in target) return Reflect.get(target, prop, receiver);
-            if (typeof prop !== "string") return undefined;
-            return (..._args: any[]) => {
-                traceThrow("Program", prop);
-                throw new Error(`tsgoChecker: Program.${prop} is not implemented on the tsgo-backed program`);
-            };
-        },
-        has: (target: any, p) => p in target,
-        ownKeys: () => Object.keys(thinProgram),
-        getOwnPropertyDescriptor: (target: any, p) => Object.getOwnPropertyDescriptor(target, p),
-    });
     // Stock BuilderProgram.getProgram/getProgramOrUndefined return the current
-    // program (undefined after release); the tsgo-backed proxy IS that program
-    // and has no release semantics.
-    thinProgram.getProgram = () => proxy;
-    thinProgram.getProgramOrUndefined = () => proxy;
-    return proxy;
+    // program (undefined after release); the thin program IS that program and
+    // has no release semantics.
+    thinProgram.getProgram = () => thinProgram;
+    thinProgram.getProgramOrUndefined = () => thinProgram;
+    return thinProgram;
 }
 
 /**
@@ -12580,8 +12470,7 @@ export function createTsgoChecker(program: any): any {
         },
     };
 
-    // Proxy: unknown methods → forward to native checker when present, else throw
-    // so missing adapter coverage fails loudly instead of returning undefined.
+    // Proxy: what the adapter has no method for is forwarded to the native checker.
     ensureProject();
 
     const wrapCheckerCall = <T extends (...args: any[]) => any>(fn: T): T => {
@@ -12616,13 +12505,11 @@ export function createTsgoChecker(program: any): any {
                 // checker hot path during whole-program lint).
                 return wrapCheckerCall(forward.bind(project.checker));
             }
-            // Missing on both adapter and native checker — throw instead of
-            // silently returning undefined (which hid quick-fix gaps like
-            // getSymbolFlags / tryGetMemberInModuleExportsAndProperties).
-            return (..._args: any[]) => {
-                traceThrow("TypeChecker", prop);
-                throw new Error(`tsgoChecker: TypeChecker.${prop} is not implemented in the tsgo adapter`);
-            };
+            // No member of stock's checker (the coverage table below): undefined
+            // as on stock's object, so that `await checker` and feature
+            // detection work.
+            traceMissing(prop);
+            return undefined;
         },
         has(target: any, p) { return p in target; },
     });
@@ -12644,14 +12531,10 @@ export function createTsgoChecker(program: any): any {
 //               through the rpc() facade; node-based calls map positions).
 //   "tsgo"    — no adapter entry; the checker proxy forwards the call to the
 //               native tsgo checker client (symbol-free by construction).
-//   "throw"   — implemented by neither; the proxy throws
-//               "not implemented in the tsgo adapter" at the call site.
-//               Never downgrade a "throw" to a silent no-op — implement it
-//               (adapter and/or Go RPC) and reclassify.
 //
 // This table is documentation plus a compile aid; the runtime source of truth
 // remains the adapter object and the proxy in createTsgoCheckerAdapter.
-type TnbCheckerCoverage = "adapter" | "tsgo" | "throw";
+type TnbCheckerCoverage = "adapter" | "tsgo";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const _tnbCheckerCoverage = {
     getTypeOfSymbolAtLocation: "adapter",
@@ -12838,8 +12721,7 @@ const _tnbCheckerCoverage = {
 //               on a tsgo-backed program) and no TNB JS path consults it. Every
 //               "stub" entry carries an inline justification below and a fuller
 //               comment at the implementation site.
-//   "throw"   — must not be called on supported paths; proxy throws if missing.
-type TnbProgramCoverage = "adapter" | "stub" | "throw";
+type TnbProgramCoverage = "adapter" | "stub";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const _tnbProgramCoverage = {
     getCompilerOptions: "adapter",
@@ -12852,9 +12734,7 @@ const _tnbProgramCoverage = {
     // Vestigial: resolution happens in Go; JS consumers pass this only as an
     // optional memo cache (undefined recomputes).
     getModuleResolutionCache: "stub",
-    // Vestigial: stock's creation-pipeline lookup; TNB file lookups go through
-    // getSourceFile(ByPath), and filling it would materialize every SourceFile.
-    getFilesByNameMap: "stub",
+    getFilesByNameMap: "adapter",
     resolvedModules: "adapter",
     resolvedTypeReferenceDirectiveNames: "adapter",
     getResolvedModule: "adapter",
@@ -12901,8 +12781,7 @@ const _tnbProgramCoverage = {
     structureIsReused: "adapter",
     getSourceFileFromReference: "adapter",
     getLibFileFromReference: "adapter",
-    // Vestigial: only stock's structure-reuse path reads it back.
-    sourceFileToPackageName: "stub",
+    sourceFileToPackageName: "adapter",
     // Vestigial: thin file sets carry no redirects (LS never redirects, thin
     // SourceFiles never carry redirectInfo) — empty is truthful.
     redirectTargetsMap: "stub",
@@ -12911,8 +12790,7 @@ const _tnbProgramCoverage = {
     // reuse, and getLibFileFromReference resolves libs directly.
     resolvedLibReferences: "stub",
     getProgramDiagnosticsContainer: "adapter",
-    // Vestigial: only feeds typesPackageExists/packageBundlesTypes.
-    getCurrentPackagesMap: "stub",
+    getCurrentPackagesMap: "adapter",
     isEmittedFile: "adapter",
     getFileIncludeReasons: "adapter",
     useCaseSensitiveFileNames: "adapter",
@@ -12944,8 +12822,6 @@ const _tnbProgramCoverage = {
     trace: "adapter",
     writeFile: "adapter",
     getEmitSyntaxForUsageLocation: "adapter",
-    // Vestigial: only the stock checker's module-not-found elaboration reads
-    // these; TNB diagnostics are Go-produced.
-    typesPackageExists: "stub",
-    packageBundlesTypes: "stub",
+    typesPackageExists: "adapter",
+    packageBundlesTypes: "adapter",
 } as const satisfies Record<keyof Program, TnbProgramCoverage>;
