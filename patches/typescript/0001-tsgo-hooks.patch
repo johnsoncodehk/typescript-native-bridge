@@ -12,7 +12,7 @@ index bd9684e481..74b178d66f 100644
  export * from "../sourcemap.js";
  export * from "../transformers/utilities.js";
 diff --git a/src/compiler/builder.ts b/src/compiler/builder.ts
-index 34adf6e49b..4048af803d 100644
+index 34adf6e49b..c01c46a060 100644
 --- a/src/compiler/builder.ts
 +++ b/src/compiler/builder.ts
 @@ -260,6 +260,17 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
@@ -72,6 +72,14 @@ index 34adf6e49b..4048af803d 100644
          // First fileId as is
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
+@@ -2194,6 +2219,7 @@ export function createBuilderProgram(
+             return getSemanticDiagnosticsOfFile(state, sourceFile, cancellationToken);
+         }
+ 
++        if (!state.compilerOptions.noCheck) (state.program as Program & { tnbCheckAllFiles?: () => void; }).tnbCheckAllFiles?.();
+         // When semantic builder asks for diagnostics of the whole program,
+         // ensure that all the affected files are handled
+         while (true) {
 diff --git a/src/compiler/builderState.ts b/src/compiler/builderState.ts
 index 625a64e266..14339c0733 100644
 --- a/src/compiler/builderState.ts

@@ -5098,59 +5098,37 @@ export function createTsgoProgram(
     // Stock Program caches bind-and-check diagnostics per file for its
     // lifetime; the builder re-asks several times per file (buildinfo walk +
     // emitFilesAndReportErrors), so this converts repeat RPCs into hits.
-    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]>; withoutFile: Set<string> } | undefined;
+    interface FileDiagnostics { syntactic?: readonly any[]; semantic?: readonly any[]; }
+    let perFileDiagCache: { proj: TsgoSync.Project; byPath: Map<string, FileDiagnostics>; withoutFile: Set<string>; batch?: Map<string, FileDiagnostics> } | undefined;
+    // `tsc -b`, and an incremental builder that is asked for the errors of the whole
+    // program. Without `incremental` Go does not know which files changed, and a
+    // `--watch` would check all of them after every edit.
+    let checksAllFiles = !!(options as any).tscBuild;
     // Each of tsgo's checkers finds a missing global type for itself. A program
     // has that error (it is without a file) once, with the file asked first.
     const mapSemanticDiagnosticsOfFile = (diagnostics: any, withoutFile: Set<string>) =>
         mapTsgoDiagnostics(thinProgram, diagnostics, getDiagnosticSourceFile)
             .filter((d: any) => d.file || ts.tryAddToSet(withoutFile, `${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`));
-    const getPerFileDiagCache = (proj: TsgoSync.Project) => {
-        if (!perFileDiagCache || perFileDiagCache.proj !== proj) {
-            perFileDiagCache = { proj, syntactic: new Map(), semantic: new Map(), withoutFile: new Set() };
-            // Build mode: the builder asks for both kinds for every program
-            // file (buildinfo walk + emitFilesAndReportErrors) — ~2 RPCs per
-            // file whose Go-side results are already memoized after the
-            // prefetched whole-program pass, so the cost was almost entirely
-            // per-call bridge overhead. One batch RPC fills the memo up
-            // front; files the batch does not cover (host-virtual name
-            // mismatches) still fall through to the per-file RPC below.
-            // Never batch for interactive hosts: an editor asks for one open
-            // file, not the whole program.
-            if ((options as any).tscBuild) {
-                const entries = proj.program.getDiagnosticsBatch() ?? [];
-                for (const entry of entries) {
-                    const hostFileName = wireFileNameToHost(entry.fileName);
-                    const syntactic = mapTsgoDiagnostics(thinProgram, entry.syntactic, getDiagnosticSourceFile);
-                    const semantic = mapSemanticDiagnosticsOfFile(entry.semantic, perFileDiagCache.withoutFile);
-                    // Builder callers pass sourceFile.fileName, which may be
-                    // the canonical (lowercased) path rather than tsgo's
-                    // original-casing name — index under both.
-                    for (const key of new Set([hostFileName, canonicalSourceFilePath(hostFileName)])) {
-                        perFileDiagCache.syntactic.set(key, syntactic);
-                        perFileDiagCache.semantic.set(key, semantic);
-                    }
-                }
-            }
-        }
-        return perFileDiagCache;
-    };
-    const getSyntacticDiagnosticsForFile = (proj: TsgoSync.Project, fileName: string): readonly any[] => {
-        const cache = getPerFileDiagCache(proj);
-        let result = cache.syntactic.get(fileName);
-        if (!result) {
-            result = mapTsgoDiagnostics(thinProgram, proj.program.getSyntacticDiagnostics?.(tsgoFileArg(fileName)), getDiagnosticSourceFile);
-            cache.syntactic.set(fileName, result);
-        }
-        return result;
-    };
-    const getSemanticDiagnosticsForFile = (proj: TsgoSync.Project, fileName: string): readonly any[] => {
-        const cache = getPerFileDiagCache(proj);
-        let result = cache.semantic.get(fileName);
-        if (!result) {
-            result = mapSemanticDiagnosticsOfFile(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), cache.withoutFile);
-            cache.semantic.set(fileName, result);
-        }
-        return result;
+    const getFileDiagnostics = (proj: TsgoSync.Project, fileName: string, kind: keyof FileDiagnostics): readonly any[] => {
+        if (perFileDiagCache?.proj !== proj) perFileDiagCache = { proj, byPath: new Map(), withoutFile: new Set() };
+        const { byPath, withoutFile } = perFileDiagCache;
+        const path = canonicalSourceFilePath(fileName);
+        const answers = ts.getOrUpdate(byPath, path, (): FileDiagnostics => ({}));
+        if (answers[kind]) return answers[kind];
+        // The builder asks for both kinds for every program file (buildinfo
+        // walk + emitFilesAndReportErrors): ~2 RPCs per file, and with one file
+        // per RPC only one checker works. One batch RPC checks all files on
+        // several checkers. An answer becomes diagnostics when its file is asked
+        // for: after an edit the builder has those of the other files. Files the
+        // batch does not cover (host-virtual name mismatches) get their own RPC.
+        // Never batch for interactive hosts: an editor asks for one open file,
+        // not the whole program.
+        if (checksAllFiles) perFileDiagCache.batch ??= new Map((proj.program.getDiagnosticsBatch() ?? []).map((entry: any) => [canonicalSourceFilePath(wireFileNameToHost(entry.fileName)), entry]));
+        const entry = perFileDiagCache.batch?.get(path);
+        let raw: any = entry?.[kind];
+        if (entry) entry[kind] = undefined;
+        else raw = kind === "syntactic" ? proj.program.getSyntacticDiagnostics?.(tsgoFileArg(fileName)) : proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName));
+        return answers[kind] = kind === "syntactic" ? mapTsgoDiagnostics(thinProgram, raw, getDiagnosticSourceFile) : mapSemanticDiagnosticsOfFile(raw, withoutFile);
     };
 
     // ── Builder-state metadata (BuilderState.create / tsslint layer-2) ──
@@ -5483,12 +5461,12 @@ export function createTsgoProgram(
         getSemanticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
             const proj = ownProject();
-            if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
+            if (sourceFile?.fileName) return getFileDiagnostics(proj, sourceFile.fileName, "semantic");
             return mapTsgoDiagnostics(thinProgram, proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile);
         },
         getSyntacticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             const proj = ownProject();
-            if (sourceFile?.fileName) return getSyntacticDiagnosticsForFile(proj, sourceFile.fileName);
+            if (sourceFile?.fileName) return getFileDiagnostics(proj, sourceFile.fileName, "syntactic");
             cancellationToken?.throwIfCancellationRequested();
             return mapTsgoDiagnostics(thinProgram, proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile);
         },
@@ -5531,7 +5509,7 @@ export function createTsgoProgram(
         // tsgo's semantic diagnostics of a file contain the program's own in it.
         getBindAndCheckDiagnostics: (sourceFile: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
-            const semantic = getSemanticDiagnosticsForFile(ownProject(), sourceFile.fileName);
+            const semantic = getFileDiagnostics(ownProject(), sourceFile.fileName, "semantic");
             const own = thinProgram.getProgramDiagnostics(sourceFile);
             return own.length ? semantic.filter(d => !own.some((o: any) => ts.compareDiagnostics(d, o) === ts.Comparison.EqualTo)) : semantic;
         },
@@ -5629,6 +5607,9 @@ export function createTsgoProgram(
         // builder.ts getBuildInfo root serialization hook (no per-file
         // SourceFile materialization / fileIncludeReasons bookkeeping needed).
         tnbIsRootFile: (path: any) => isRootFilePath(path),
+        tnbCheckAllFiles: () => {
+            if (ts.isIncrementalCompilation(options)) checksAllFiles = true;
+        },
         // Emit via tsgo: the Go emitter produces the output text, which we write
         // through the caller's writeFile (or the host's) so --noEmit, Volar output
         // redirection, and build-mode writeFile wrapping stay in the host's control.
