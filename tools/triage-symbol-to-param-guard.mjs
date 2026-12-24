@@ -7,8 +7,7 @@
  * on every symbol. For a transient property symbol (e.g. `bar.value` where
  * `bar` is a string, so `value` has no real declaration), the symbol's
  * valueDeclaration is a synthetic PropertySignature whose parent is a
- * TypeLiteral. findTsgoNodeAtPosition falls back to the innermost node on a
- * kind miss, so the adapter used to pass that TypeLiteral into
+ * TypeLiteral. The adapter used to pass that TypeLiteral into
  * getSignatureFromDeclaration, whose Go side unconditionally reads
  * .Parameters() → nil deref → SIGABRT.
  *
