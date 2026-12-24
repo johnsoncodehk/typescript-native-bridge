@@ -566,7 +566,7 @@ index 490d760c73..847e39d3a7 100644
  			}
  		}
 diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
-index b038caf99a..bd8008282e 100644
+index b038caf99a..d4380960a3 100644
 --- a/tsc/internal/ls/completions.go
 +++ b/tsc/internal/ls/completions.go
 @@ -29,6 +29,7 @@ import (
@@ -769,7 +769,15 @@ index b038caf99a..bd8008282e 100644
  	}
  	return entries
  }
-@@ -4963,6 +5004,8 @@ func (l *LanguageService) specificKeywordCompletionInfo(
+@@ -4080,6 +4121,7 @@ func (l *LanguageService) getJSCompletionEntries(
+ 					SortText:         new(string(SortTextJavascriptIdentifiers)),
+ 					CommitCharacters: new([]string{}),
+ 				},
++				ElementKind: lsutil.ScriptElementKindWarning,
+ 			})
+ 		}
+ 	}
+@@ -4963,6 +5005,8 @@ func (l *LanguageService) specificKeywordCompletionInfo(
  		IsIncomplete: false,
  		ItemDefaults: itemDefaults,
  		Items:        items,
@@ -778,7 +786,7 @@ index b038caf99a..bd8008282e 100644
  	}
  }
  
-@@ -5010,7 +5053,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -5010,7 +5054,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  	}
  	defaultCommitCharacters := getDefaultCommitCharacters(false /*isNewIdentifierLocation*/)
  
@@ -787,7 +795,7 @@ index b038caf99a..bd8008282e 100644
  		ctx,
  		fullClosingTag, /*name*/
  		"",             /*insertText*/
-@@ -5032,9 +5075,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -5032,9 +5076,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  		nil,   /*additionalTextEdits*/
  		nil,   /*detail*/
  	)
@@ -797,7 +805,7 @@ index b038caf99a..bd8008282e 100644
  	items := []*CompletionItem{item}
  	itemDefaults := l.setItemDefaults(
  		ctx,
-@@ -5073,7 +5113,7 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5073,7 +5114,7 @@ func (l *LanguageService) createLSPCompletionItem(
  	autoImportFix *lsproto.AutoImportFix,
  	additionalTextEdits *[]*lsproto.TextEdit,
  	detail *string,
@@ -806,7 +814,7 @@ index b038caf99a..bd8008282e 100644
  	kind := getCompletionsSymbolKind(elementKind)
  	data := &lsproto.CompletionItemData{
  		FileName:              file.OriginalFileName().AsString(),
-@@ -5130,21 +5170,25 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5130,21 +5171,25 @@ func (l *LanguageService) createLSPCompletionItem(
  		insertTextFormat = new(lsproto.InsertTextFormatSnippet)
  	}
  
@@ -847,7 +855,7 @@ index b038caf99a..bd8008282e 100644
  	}
  }
  
-@@ -5214,9 +5258,7 @@ func (l *LanguageService) getLabelStatementCompletions(
+@@ -5214,9 +5259,7 @@ func (l *LanguageService) getLabelStatementCompletions(
  					nil,   /*additionalTextEdits*/
  					nil,   /*detail*/
  				)

@@ -609,7 +609,7 @@ type SignatureHelpItemResponse struct {
 	Separator     []DisplayPartResponse             `json:"separatorDisplayParts"`
 	Parameters    []*SignatureHelpParameterResponse `json:"parameters"`
 	Documentation []DisplayPartResponse             `json:"documentation"`
-	Tags          []JSDocTagResponse                `json:"tags,omitempty"`
+	Tags          []JSDocTagResponse                `json:"tags"`
 }
 
 // SignatureHelpParameterResponse mirrors Strada's SignatureHelpParameter.
