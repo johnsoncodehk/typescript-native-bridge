@@ -594,6 +594,12 @@ type EmitToHostResponse struct {
 	OutputFiles  []*EmitToHostOutputFile `json:"outputFiles,omitempty"`
 }
 
+// GetTextVersionParams are parameters for the getTextVersion method: the text of
+// a file as the host reads it.
+type GetTextVersionParams struct {
+	Text string `json:"text"`
+}
+
 // EmitBuildInfoParams are parameters for the emitBuildInfo method. The response
 // is an EmitToHostResponse whose outputFiles carry the serialized .tsbuildinfo for
 // the JS host to write.
@@ -735,6 +741,7 @@ const (
 	MethodGetDiagnosticsBatch                                 Method = "getDiagnosticsBatch"
 	MethodGetFileProgramDiagnostics                           Method = "getFileProgramDiagnostics"
 	MethodEmitBuildInfo                                       Method = "emitBuildInfo"
+	MethodGetTextVersion                                      Method = "getTextVersion"
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
 	MethodEmitToHost                                          Method = "emitToHost"
@@ -843,6 +850,7 @@ func init() {
 		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodGetFileProgramDiagnostics:                           unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodEmitBuildInfo:                                       unmarshallerFor[EmitBuildInfoParams],
+		MethodGetTextVersion:                                      unmarshallerFor[GetTextVersionParams],
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],
 		MethodEmitToHost:                                          unmarshallerFor[EmitToHostParams],

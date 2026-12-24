@@ -1405,6 +1405,13 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 	}, nil
 }
 
+// handleGetTextVersion answers the version that a .tsbuildinfo has for a file with
+// this text, so that the JS solution builder can see that a file with a newer time
+// has not changed.
+func (s *Session) handleGetTextVersion(params *GetTextVersionParams) (string, error) {
+	return incremental.ComputeHash(params.Text, false), nil
+}
+
 // handleEmitBuildInfo serializes the project's incremental build state to
 // .tsbuildinfo content and returns it for the JS host to write — mirroring
 // handleEmit's contract (host owns file I/O). It reuses the execute/incremental
@@ -3051,6 +3058,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetFileProgramDiagnostics(ctx, parsed.(*GetProjectDiagnosticsParams))
 	case string(MethodEmitBuildInfo):
 		return s.handleEmitBuildInfo(ctx, parsed.(*EmitBuildInfoParams))
+	case string(MethodGetTextVersion):
+		return s.handleGetTextVersion(parsed.(*GetTextVersionParams))
 	case string(MethodGetErrorType):
 		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetErrorType)
 	case string(MethodGetOptionalType):
