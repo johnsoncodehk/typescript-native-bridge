@@ -6,7 +6,8 @@
  * message of the error found there prints a type that leads to a third error, TypeScript 7 drops the
  * third one, and does not find it again: the type is cached. Which errors that are depends on the files
  * that the same checker saw before: `tsc --singleThreaded` of 7.1.2 misses the error of line 7 here, and
- * so did `tsc --incremental` and every program that asks for one file after the other.
+ * so did `tsc --incremental` and every program that asks for one file after the other. c.ts is the same
+ * in one file: there 7.1.2 always misses the error of line 9, and TypeScript 6 reports it.
  *
  * Usage: node tools/triage-errors-while-printing.mjs
  */
@@ -33,10 +34,21 @@ export const t2 = { f: () => new C().p };
 export const t1 = { g: () => num(t2) };
 export const t0 = { h: () => num(t1) };
 `,
-	'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', lib: ['es2022'], types: [] }, files: ['b.ts'] }),
+	'c.ts': `declare function num(x: number): number;
+export class Early {
+	run() { return num(t0); }
+}
+export class C {
+	p = this.missing(1);
+}
+export const t2 = { f: () => new C().p };
+export const t1 = { g: () => num(t2) };
+export const t0 = { h: () => num(t1) };
+`,
+	'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', lib: ['es2022'], types: [] }, files: ['b.ts', 'c.ts'] }),
 };
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(root, name), text);
-const want = ['a.ts:2 TS2322', 'b.ts:4 TS2339', 'b.ts:7 TS2345', 'b.ts:8 TS2345'];
+const want = ['a.ts:2 TS2322', 'b.ts:4 TS2339', 'b.ts:7 TS2345', 'b.ts:8 TS2345', 'c.ts:3 TS2345', 'c.ts:6 TS2339', 'c.ts:9 TS2345', 'c.ts:10 TS2345'].sort();
 
 let failures = 0;
 function check(name, got) {
@@ -52,7 +64,7 @@ for (const args of [['-p', '.'], ['-p', '.', '--incremental', '--tsBuildInfoFile
 
 const config = ts.getParsedCommandLineOfConfigFile(path.join(root, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
 const line = d => `${path.basename(d.file.fileName)}:${ts.getLineAndCharacterOfPosition(d.file, d.start).line + 1} TS${d.code}`;
-for (const order of [['a.ts', 'b.ts'], ['b.ts', 'a.ts']]) {
+for (const order of [['a.ts', 'b.ts', 'c.ts'], ['c.ts', 'b.ts', 'a.ts']]) {
 	const program = ts.createProgram(config.fileNames, config.options);
 	check(`program.getSemanticDiagnostics, ${order.join(' then ')}`, order.flatMap(name => program.getSemanticDiagnostics(program.getSourceFile(path.join(root, name)))).map(line));
 }
@@ -67,7 +79,7 @@ for (const order of [['a.ts', 'b.ts'], ['b.ts', 'a.ts']]) {
 		fileExists: ts.sys.fileExists,
 		readFile: ts.sys.readFile,
 	});
-	check('languageService.getSemanticDiagnostics, a.ts then b.ts', ['a.ts', 'b.ts'].flatMap(name => service.getSemanticDiagnostics(path.join(root, name))).map(line));
+	check('languageService.getSemanticDiagnostics, one file after the other', ['a.ts', 'b.ts', 'c.ts'].flatMap(name => service.getSemanticDiagnostics(path.join(root, name))).map(line));
 }
 
 fs.rmSync(root, { recursive: true, force: true });

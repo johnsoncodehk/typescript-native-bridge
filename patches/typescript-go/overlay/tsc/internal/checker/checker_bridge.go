@@ -70,7 +70,9 @@ func (c *Checker) recordDiscarded(diagnostic *ast.Diagnostic) {
 // recoverDiscarded reports the discarded errors of a checked file that its check
 // did not find again. It does not when the type they were found for is cached by
 // then, so without this the errors of a file depend on the files that the checker
-// saw before. A new checker has nothing cached.
+// saw before, and on the order of its own statements. A new checker has nothing
+// cached. It begins with the statements and class members of the lost errors, so
+// it does not come to them while it prints a type.
 //
 // Ledger(tsgo-errors-while-printing) — README behavior table row.
 func (c *Checker) recoverDiscarded(ctx context.Context, file *ast.SourceFile) {
@@ -85,13 +87,25 @@ func (c *Checker) recoverDiscarded(ctx context.Context, file *ast.SourceFile) {
 		}
 	}
 	lost := slices.DeleteFunc(discarded, isIn(c.diagnostics.GetDiagnosticsForFile(file)))
-	if len(lost) == 0 {
-		return
-	}
-	other, _ := NewChecker(c.program, nil)
-	other.checkSourceFile(ctx, file, false /*checkUnused*/)
-	c.wasCanceled = other.wasCanceled
-	for _, diagnostic := range core.Filter(other.diagnostics.GetDiagnosticsForFile(file), isIn(lost)) {
-		c.diagnostics.Add(diagnostic)
+	for len(lost) > 0 {
+		other, _ := NewChecker(c.program, nil)
+		other.ctx = ctx
+		for _, diagnostic := range lost {
+			other.checkSourceElement(ast.FindAncestor(ast.GetNodeAtPosition(file, diagnostic.Pos(), false /*includeJSDoc*/), func(node *ast.Node) bool {
+				return ast.IsStatement(node) || ast.IsClassElement(node)
+			}))
+			other.checkDeferredNodes(file)
+		}
+		if other.isCanceled() {
+			c.wasCanceled = true
+			return
+		}
+		found := other.diagnostics.GetDiagnosticsForFile(file)
+		for _, diagnostic := range core.Filter(found, isIn(lost)) {
+			c.diagnostics.Add(diagnostic)
+		}
+		// One of the others can be lost again while the ones before it are checked.
+		// The first cannot.
+		lost = slices.DeleteFunc(lost[1:], isIn(found))
 	}
 }
