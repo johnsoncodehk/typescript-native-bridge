@@ -596,9 +596,18 @@ index 341fdbf953..ba2c019f81 100644
  
  func (f FileChangeSummary) HasExcessiveWatchEvents() bool {
 diff --git a/tsc/internal/project/overlayfs.go b/tsc/internal/project/overlayfs.go
-index e11d058fc5..e7ab6b1b86 100644
+index e11d058fc5..ee87247e70 100644
 --- a/tsc/internal/project/overlayfs.go
 +++ b/tsc/internal/project/overlayfs.go
+@@ -344,7 +344,7 @@ func (fs *overlayFS) GetAccessibleEntries(directoryName tspath.RootedDirectoryPa
+ 			entries.Directories = append(entries.Directories, childName)
+ 		}
+ 	}
+-	return entries
++	return sortEntries(entries) // Ledger(tsgo-directory-order)
+ }
+ 
+ func (fs *overlayFS) Stat(path tspath.RootedPath) vfs.FileInfo {
 @@ -511,15 +511,20 @@ func (fs *overlayFS) processChanges(changes []FileChange) (FileChangeSummary, ma
  		}
  
@@ -1195,10 +1204,26 @@ index e51e9c79c8..e777eb0e08 100644
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..7cc4e5de38 100644
+index 6553749c90..e4a818b663 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
-@@ -789,17 +789,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
+@@ -183,6 +183,15 @@ func mergeCachedDirectoryEntries(directoryEntries vfs.Entries, cachedEntries dir
+ 			entries.Directories = append(entries.Directories, directoryName)
+ 		}
+ 	}
++	return sortEntries(entries)
++}
++
++// sortEntries puts a listing that was merged from a map in the order the disk is
++// listed in (os.ReadDir): it is the order of the files of a config.
++// Ledger(tsgo-directory-order) — README behavior table row.
++func sortEntries(entries vfs.Entries) vfs.Entries {
++	slices.Sort(entries.Files)
++	slices.Sort(entries.Directories)
+ 	return entries
+ }
+ 
+@@ -789,17 +798,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
  }
  
  func (s *snapshotFSBuilder) convertOpenAndCloseToChanges(change FileChangeSummary, previousOpenFiles map[tspath.PathKey]FileHandle, openFiles map[tspath.PathKey]FileHandle) FileChangeSummary {
@@ -1224,7 +1249,7 @@ index 6553749c90..7cc4e5de38 100644
  			}
  			s.deleteCacheEntry(entry)
  		}
-@@ -827,8 +831,11 @@ type sourceFS struct {
+@@ -827,8 +840,11 @@ type sourceFS struct {
  	tracking           bool
  	missingDirectories *collections.SyncSet[tspath.PathKey]
  	seenFiles          *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]
@@ -1238,7 +1263,7 @@ index 6553749c90..7cc4e5de38 100644
  }
  
  func newSourceFS(tracking bool, source FileSource) *sourceFS {
-@@ -840,6 +847,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
+@@ -840,6 +856,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
  		fs.missingDirectories = &collections.SyncSet[tspath.PathKey]{}
@@ -1246,7 +1271,7 @@ index 6553749c90..7cc4e5de38 100644
  	}
  	return fs
  }
-@@ -910,7 +918,9 @@ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.Pa
+@@ -910,7 +927,9 @@ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.Pa
  func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  	exists := fs.source.FS().DirectoryExists(path)
  	if !exists && fs.tracking {
