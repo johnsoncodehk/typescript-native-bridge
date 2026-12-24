@@ -91,7 +91,7 @@ func (c *programInputClient) semanticErrors(response *CreateSnapshotResponse) []
 // Ledger(tsgo-extra-file-extensions) — README behavior table row.
 func TestCreatedProgramTakesExtraFileExtensions(t *testing.T) {
 	t.Parallel()
-	const program = `"createPrograms":[{"rootFiles":["/p/index.ts","/p/root.vue"],"compilerOptions":{"noLib":true,"allowArbitraryExtensions":true}}]`
+	const program = `"createPrograms":[{"rootFiles":["/p/index.ts","/p/root.vue"],"compilerOptions":{"noLib":true,"allowArbitraryExtensions":true},"options":{"rootExtensions":[".vue"]}}]`
 	client := newProgramInputClient(t, map[string]any{
 		"/p/index.ts": `import { imported } from "./imported.vue"; export const text: string = imported;`,
 		"/p/root.vue": `export const root = 1;`,
@@ -141,6 +141,55 @@ func TestExtraFileExtensionsApplyToProjectReferences(t *testing.T) {
 	with, err := client.update(without, `{"extraFileExtensions":[{"extension":".vue","isMixedContent":true,"scriptKind":7}]}`)
 	assert.NilError(t, err)
 	assert.DeepEqual(t, fileNames(with), []tspath.RootedFilePath{"/lib/a.vue"})
+}
+
+// What a host's own module resolution and its solution builder decide: the
+// extension of a file that is only imported, the types that were installed for
+// a JavaScript package, the options of a referenced project.
+// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+func TestCreatedProgramTakesWhatItsHostResolves(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts": `import { a } from "./a.vue"; import { b } from "installed"; export const texts: string[] = [a, b];`,
+		"/p/a.vue":    `export const a: number = 1;`,
+		"/cache/node_modules/@types/installed/index.d.ts": `export declare const b: string;`,
+		"/lib/tsconfig.json":                              `{"compilerOptions":{"composite":true,"noLib":true}}`,
+		"/lib/index.ts":                                   `export {};`,
+	})
+	const program = `"rootFiles":["/p/index.ts"],"compilerOptions":{"noLib":true,"module":99,"moduleResolution":100,"allowArbitraryExtensions":true},"options":{"projectReferences":[{"path":"/lib/tsconfig.json"}]`
+	const host = `,"importedExtensions":[".vue"],"typingsLocation":"/cache","referencedProjects":[{"file":"/lib/tsconfig.json","compilerOptions":{"composite":true,"noLib":true,"noEmit":true}}]`
+	check := func(response *CreateSnapshotResponse, hasHost bool) {
+		t.Helper()
+		made := client.program(response)
+		assert.Equal(t, made.GetSourceFile("/p/a.vue") != nil, hasHost)
+		assert.Equal(t, made.GetSourceFile("/cache/node_modules/@types/installed/index.d.ts") != nil, hasHost)
+		assert.Equal(t, made.GetResolvedProjectReferences()[0].CompilerOptions().NoEmit.IsTrue(), hasHost)
+	}
+	reconfigure := func(response *CreateSnapshotResponse, options string) *CreateSnapshotResponse {
+		t.Helper()
+		updated, err := client.update(response, `{"reconfigurePrograms":[{"id":"`+string(client.project(response).ID())+`",`+program+options+`}}]}`)
+		assert.NilError(t, err)
+		return updated
+	}
+
+	without, err := client.create(`{"createPrograms":[{` + program + `}}]}`)
+	assert.NilError(t, err)
+	check(without, false)
+
+	with, err := client.create(`{"createPrograms":[{` + program + host + `}}]}`)
+	assert.NilError(t, err)
+	check(with, true)
+	assert.DeepEqual(t, client.semanticErrors(with), []string{"Type 'number' is not assignable to type 'string'."})
+
+	// A new text of the imported file counts as one of a TypeScript file does.
+	edited, err := client.update(with, `{"fileSystem":{"kind":"layer","files":{"/p/a.vue":"export const a: string = '';"}},"fileNotifications":{"changed":["/p/a.vue"]}}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(edited), []string{})
+
+	// A host that changes its mind is a new program; one that does not keeps it.
+	check(reconfigure(with, ``), false)
+	check(reconfigure(without, host), true)
+	assert.Assert(t, client.program(reconfigure(with, host)) == client.program(with))
 }
 
 // Before, the kind of a file came from its name only.

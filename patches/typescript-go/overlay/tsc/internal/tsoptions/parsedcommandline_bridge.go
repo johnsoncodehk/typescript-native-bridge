@@ -176,6 +176,17 @@ func (p *ParsedCommandLine) WithExtraFileExtensions(extraFileExtensions []FileEx
 	return result
 }
 
+// WithHostExtensions returns a copy of this command line for a host whose
+// module resolution knows hostExtensions and whose compiler has rootExtensions
+// for its own (see HostExtensions and SupportedRootExtensions).
+// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+func (p *ParsedCommandLine) WithHostExtensions(hostExtensions []string, rootExtensions []string) *ParsedCommandLine {
+	result := p.WithFileNames(p.FileNames())
+	result.hostExtensions = hostExtensions
+	result.rootExtensions = rootExtensions
+	return result
+}
+
 // WithConfigFile returns a copy of this command line that knows the config file
 // its options and root files came from. The file decides neither: it is where
 // errors about an option point to, what the reason of a root file names, and
@@ -189,17 +200,7 @@ func (p *ParsedCommandLine) WithConfigFile(fileName tspath.RootedFilePath, text 
 	result.Raw = p.Raw
 	result.CompileOnSave = p.CompileOnSave
 	result.literalFileNamesLen = 0
-	result.extraFileExtensions = p.extraFileExtensions
 	return result
-}
-
-// SameConfigFile reports whether two command lines came from the same text of
-// the same config file, or both from none.
-func SameConfigFile(a, b *ParsedCommandLine) bool {
-	if a.ConfigFile == nil || b.ConfigFile == nil {
-		return a.ConfigFile == b.ConfigFile
-	}
-	return a.ConfigName() == b.ConfigName() && a.ConfigFile.SourceFile.Text() == b.ConfigFile.SourceFile.Text()
 }
 
 // noListingFS reads files and lists no directory: the specs of a config are

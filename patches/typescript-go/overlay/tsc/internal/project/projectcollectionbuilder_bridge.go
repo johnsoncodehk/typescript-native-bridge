@@ -6,6 +6,7 @@ package project
 import (
 	"slices"
 
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/project/dirty"
 	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
@@ -114,17 +115,54 @@ type APIConfigFile struct {
 	Text     string
 }
 
+// APIProgramHost is what a program that a client describes takes from the
+// client's host, beside root files, options and texts.
+type APIProgramHost struct {
+	// ConfigFile is the config file the client took the options from, if any.
+	ConfigFile *APIConfigFile
+	// ImportedExtensions and RootExtensions: see APIProjectOptions'
+	// HostExtensions and RootExtensions.
+	ImportedExtensions []string
+	RootExtensions     []string
+	TypingsLocation    tspath.RootedDirectoryPath
+	References         map[tspath.PathKey]*core.CompilerOptions
+}
+
+// setAPIHost takes what of the client's host is not in the command line. Must
+// be called on a new project or within a dirty entry Change().
+func (p *Project) setAPIHost(host *APIProgramHost) {
+	p.apiHost = host
+	p.apiReferences = nil
+	if host != nil {
+		p.apiReferences = newAPIReferences(host.References)
+	}
+}
+
 // withHostInput completes the command line of a program the client describes
-// with what stock takes from the host: the config file the options came from,
-// and the extensions the host registered. The second applies to the configs of
-// its project references too (configFileRegistryBuilder), so it belongs to the
-// snapshot, not to the program.
+// with what stock takes from the host. The extensions the host registered apply
+// to the configs of its project references too (configFileRegistryBuilder), so
+// they belong to the snapshot, not to the program.
 // Ledger(tsgo-extra-file-extensions) — README behavior table row.
-func (b *ProjectCollectionBuilder) withHostInput(commandLine *tsoptions.ParsedCommandLine, configFile *APIConfigFile) *tsoptions.ParsedCommandLine {
-	if configFile != nil {
-		commandLine = commandLine.WithConfigFile(configFile.FileName, configFile.Text, b.fs.fs)
+func (b *ProjectCollectionBuilder) withHostInput(commandLine *tsoptions.ParsedCommandLine, host *APIProgramHost) *tsoptions.ParsedCommandLine {
+	if host != nil {
+		if host.ConfigFile != nil {
+			commandLine = commandLine.WithConfigFile(host.ConfigFile.FileName, host.ConfigFile.Text, b.fs.fs)
+		}
+		commandLine = commandLine.WithHostExtensions(host.ImportedExtensions, host.RootExtensions)
 	}
 	return commandLine.WithExtraFileExtensions(b.configFileRegistryBuilder.extraFileExtensions)
+}
+
+// requestedExtensions are the extensions that API requests gave: those that the
+// host registered and those that the imports of the described programs reach.
+func (s *Snapshot) requestedExtensions(extraFileExtensions []tsoptions.FileExtensionInfo) []string {
+	extensions := core.Map(extraFileExtensions, func(x tsoptions.FileExtensionInfo) string { return x.Extension })
+	for _, p := range s.ProjectCollection.SyntheticProjects() {
+		if p.apiHost != nil {
+			extensions = append(extensions, p.apiHost.ImportedExtensions...)
+		}
+	}
+	return extensions
 }
 
 // didChangeExtraFileExtensions applies a new extension registration to what the

@@ -1576,15 +1576,6 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
-		var references map[tspath.PathKey]*core.CompilerOptions
-		if len(p.ReferencedProjects) > 0 {
-			references = make(map[tspath.PathKey]*core.CompilerOptions, len(p.ReferencedProjects))
-			for _, reference := range p.ReferencedProjects {
-				fileName := reference.File.ToFileName(s.currentDirectory())
-				reference.CompilerOptions.ConfigFilePath = fileName
-				references[s.pathKey(fileName)] = reference.CompilerOptions
-			}
-		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
 			CompilerOptions:     p.CompilerOptions,
 			ProjectReferences:   p.ProjectReferences,
@@ -1592,7 +1583,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			HostExtensions:      p.ImportedExtensions,
 			RootExtensions:      p.RootExtensions,
 			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
-			References:          references,
+			References:          s.toAPIReferences(p.ReferencedProjects),
 		}
 	}
 	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
@@ -3156,12 +3147,34 @@ func (s *Session) handleCreateArrayType(ctx context.Context, params *CheckerType
 	return setup.newTypeResponse(setup.checker.CreateArrayType(t)), nil
 }
 
-// toAPIConfigFile decodes the config file of a program the client describes.
-func (s *Session) toAPIConfigFile(configFile *ProgramConfigFile) *project.APIConfigFile {
-	if configFile == nil {
+// toAPIProgramHost decodes what a program the client describes takes from the
+// client's host.
+func (s *Session) toAPIProgramHost(options *CreateProgramOptions) *project.APIProgramHost {
+	host := &project.APIProgramHost{
+		ImportedExtensions: options.ImportedExtensions,
+		RootExtensions:     options.RootExtensions,
+		TypingsLocation:    tspath.RootedDirectoryPath(options.TypingsLocation),
+		References:         s.toAPIReferences(options.ReferencedProjects),
+	}
+	if options.ConfigFile != nil {
+		host.ConfigFile = &project.APIConfigFile{FileName: s.toFileName(options.ConfigFile.FileName), Text: options.ConfigFile.Text}
+	}
+	return host
+}
+
+// toAPIReferences keys the options that a client gives for referenced projects
+// by their config files.
+func (s *Session) toAPIReferences(references []ReferencedProjectParams) map[tspath.PathKey]*core.CompilerOptions {
+	if len(references) == 0 {
 		return nil
 	}
-	return &project.APIConfigFile{FileName: s.toFileName(configFile.FileName), Text: configFile.Text}
+	options := make(map[tspath.PathKey]*core.CompilerOptions, len(references))
+	for _, reference := range references {
+		fileName := reference.File.ToFileName(s.currentDirectory())
+		reference.CompilerOptions.ConfigFilePath = fileName
+		options[s.pathKey(fileName)] = reference.CompilerOptions
+	}
+	return options
 }
 
 // preparedAutoImports is what a snapshot keeps of the auto-import registry its
@@ -3225,19 +3238,19 @@ func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspat
 }
 
 // prepareAutoImports derives from base (retainPrepared) a snapshot with
-// sourceFile's auto-imports ready in the project, and keeps it for the next
+// the file's auto-imports ready in the project, and keeps it for the next
 // request. The caller releases the result.
 // Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, base *project.Snapshot, sourceFile *ast.SourceFile, projectID project.ID, preferences *lsutil.UserPreferences) *project.Snapshot {
+func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, base *project.Snapshot, fileName tspath.RootedFilePath, projectID project.ID, preferences *lsutil.UserPreferences) *project.Snapshot {
 	sd.autoImports.mu.Lock()
 	importingFiles := maps.Clone(sd.autoImports.importingFiles)
 	sd.autoImports.mu.Unlock()
 	if importingFiles == nil {
 		importingFiles = make(map[tspath.PathKey]tspath.RootedFilePath)
 	}
-	importingFiles[sourceFile.PathKey()] = sourceFile.FileName()
+	importingFiles[s.pathKey(fileName)] = fileName
 
-	prepared := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, base, lsconv.FileNameToDocumentURI(sourceFile.FileName()), projectID, preferences, importingFiles, nil)
+	prepared := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, base, lsconv.FileNameToDocumentURI(fileName), projectID, preferences, importingFiles, nil)
 	if s.projectSession != nil {
 		s.projectSession.TryAdoptSnapshotInBackground(base, prepared)
 	}
