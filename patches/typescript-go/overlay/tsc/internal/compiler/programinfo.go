@@ -55,10 +55,17 @@ func packageIdWire(p module.PackageId) *PackageIdWire {
 
 // FileIncludeReasonWire is one stock-shaped FileIncludeReason. Index is a
 // pointer so a legitimate 0 survives encoding (omitempty would drop it).
+//
+// An import has the end of its module name (in UTF-16 code units) instead of
+// an index: file.Imports is not stock's list. A JSDoc @import is in the order of
+// the text here and after the statements there, and a dynamic import or import
+// type is here once more for each "import" or "require" in its path or in a
+// comment before it.
 type FileIncludeReasonWire struct {
 	Kind          int            `json:"kind"`
 	File          string         `json:"file,omitempty"` // referencing file (referenced kinds)
 	Index         *int           `json:"index,omitempty"`
+	SpecifierEnd  *int           `json:"specifierEnd,omitempty"`
 	TypeReference string         `json:"typeReference,omitempty"`
 	PackageId     *PackageIdWire `json:"packageId,omitempty"`
 }
@@ -88,9 +95,15 @@ func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
 				if d.synthetic != syntheticImportNone {
 					continue
 				}
+				file := p.GetSourceFileByPath(d.file)
+				specifier := file.Imports()[d.index]
+				if slices.Index(file.Imports(), specifier) != d.index {
+					continue
+				}
 				w.Kind = wireFileIncludeKindImport
 				w.File = string(d.file)
-				w.Index = &d.index
+				end := int(file.GetPositionMap().UTF8ToUTF16(specifier.End()))
+				w.SpecifierEnd = &end
 			case fileIncludeKindReferenceFile:
 				d := r.asReferencedFileData()
 				w.Kind = wireFileIncludeKindReferenceFile
