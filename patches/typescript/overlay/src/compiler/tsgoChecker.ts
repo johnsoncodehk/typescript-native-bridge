@@ -4119,10 +4119,10 @@ export function tsgoGetImportFixes(program: any, fileName: string, position: num
 function lsNavDocumentSpanToStock(s: any): any {
     return {
         // THE normalization point for every LS-nav wire payload: arena
-        // records (readDefinitionInfo/readReferenceEntry stay mechanical) and
-        // the oversize JSON escape doc both funnel through here, so their
-        // fileName fields cross wireFileNameToHost exactly once. New LS-nav
-        // methods must reuse this converter rather than re-decoding spans.
+        // records (readDefinitionInfo/readReferenceEntry stay mechanical)
+        // funnel through here, so their fileName fields cross
+        // wireFileNameToHost exactly once. New LS-nav methods must reuse this
+        // converter rather than re-decoding spans.
         fileName: wireFileNameToHost(s.fileName),
         textSpan: { start: s.start, length: s.length },
         ...(s.contextStart !== undefined ? { contextSpan: { start: s.contextStart, length: s.contextLength } } : {}),
