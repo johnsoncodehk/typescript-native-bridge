@@ -4955,7 +4955,7 @@ export function createTsgoProgram(
                 const sourceFiles = [thinProgram.getSourceFileByPath(canonicalSourceFilePath(wireFileNameToHost(o.sourceFile)))];
                 const data: WriteFileCallbackData = {
                     sourceMapUrlPos: o.sourceMapUrlPos,
-                    diagnostics: o.diagnostics && mapTsgoDiagnostics(thinProgram, o.diagnostics, getDiagnosticSourceFile) as DiagnosticWithLocation[],
+                    diagnostics: o.diagnostics && mapTsgoDiagnostics(o.diagnostics, getDiagnosticSourceFile) as DiagnosticWithLocation[],
                 };
                 if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, data)) {
                     filesNotWritten.add(o.sourceFile);
