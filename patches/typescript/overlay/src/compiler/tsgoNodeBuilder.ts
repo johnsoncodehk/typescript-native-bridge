@@ -34,7 +34,8 @@ export function toFactoryNode(decoded: any): any {
         case SyntaxKind.TemplateHead:
         case SyntaxKind.TemplateMiddle:
         case SyntaxKind.TemplateTail:
-            return factory.createTemplateLiteralLikeNode(decoded.kind, decoded.text, decoded.rawText, decoded.templateFlags);
+            // TypeScript 7 leaves the raw text of a part that it makes empty.
+            return factory.createTemplateLiteralLikeNode(decoded.kind, decoded.text, decoded.rawText || undefined, decoded.templateFlags);
         case SyntaxKind.ThisType:
             return factory.createThisTypeNode();
     }

@@ -30,19 +30,31 @@ func (p *ParsedCommandLine) ExtraFileExtensions() []FileExtensionInfo {
 }
 
 // SupportedExtraExtensions is every extension beyond the built-in script ones
-// that a program over this command line takes as a root or import: its content
-// mappers' and its host extensions.
+// that a program over this command line can have a file of: its content
+// mappers' and its host's, whether from a root file or from an import.
 func (p *ParsedCommandLine) SupportedExtraExtensions() []string {
-	return withHostExtensions(p.ContentMapperExtensions(), p.CompilerOptions(), p.ExtraFileExtensions())
+	return core.Deduplicate(slices.Concat(withHostExtensions(p.ContentMapperExtensions(), p.CompilerOptions(), p.ExtraFileExtensions()), p.hostExtensions))
 }
 
-// HostExtensions are the host's extraFileExtensions a program takes as input:
-// every registered extension, except one served as JavaScript without allowJs
-// (stock's getSupportedExtensions rule, keyed on the kind the host serves).
+// SupportedRootExtensions are those of SupportedExtraExtensions that a root file
+// or a reference may have without allowNonTsExtensions: its content mappers' and
+// the ones that the client's compiler has for its own (vue-tsc's has `.vue`).
+// Another one is an unsupported extension there (TS6054), as for stock, and an
+// import may still reach the file.
+func (p *ParsedCommandLine) SupportedRootExtensions() []string {
+	return core.Deduplicate(slices.Concat(p.ContentMapperExtensions(), p.rootExtensions))
+}
+
+// HostExtensions are the extensions that an import resolves to: those that the
+// host's own module resolution knows. One of them is in ExtraFileExtensions
+// only where a root file has it, so that the config includes no file for an import.
 func (p *ParsedCommandLine) HostExtensions() []string {
-	return withHostExtensions(nil, p.CompilerOptions(), p.ExtraFileExtensions())
+	return p.hostExtensions
 }
 
+// withHostExtensions adds every registered extension, except one served as
+// JavaScript without allowJs (stock's getSupportedExtensions rule, keyed on the
+// kind the host serves).
 func withHostExtensions(contentMapperExtensions []string, options *core.CompilerOptions, extraFileExtensions []FileExtensionInfo) []string {
 	if len(extraFileExtensions) == 0 {
 		return contentMapperExtensions
@@ -103,6 +115,34 @@ func GetScriptKindForFileName(fileName tspath.RootedFilePath, extraFileExtension
 func (p *ParsedCommandLine) WithCompilerOptions(options *core.CompilerOptions) *ParsedCommandLine {
 	result := p.WithFileNames(p.FileNames())
 	result.ParsedConfig.CompilerOptions = options
+	return result
+}
+
+// WithClientOptions returns a copy of this command line with the compiler
+// options, the project references and the extensions that an API client gives.
+// The config was read with the extensions of every client program so far: a
+// file with one that this program does not have is not its input.
+func (p *ParsedCommandLine) WithClientOptions(
+	options *core.CompilerOptions,
+	projectReferences []*core.ProjectReference,
+	extraFileExtensions []FileExtensionInfo,
+	hostExtensions []string,
+	rootExtensions []string,
+) *ParsedCommandLine {
+	var foreign []string
+	for _, x := range p.extraFileExtensions {
+		if !slices.ContainsFunc(extraFileExtensions, func(own FileExtensionInfo) bool { return own.Extension == x.Extension }) {
+			foreign = append(foreign, x.Extension)
+		}
+	}
+	result := p.WithFileNames(core.Filter(p.FileNames(), func(fileName tspath.RootedFilePath) bool {
+		return !fileName.ExtensionIsOneOf(foreign)
+	}))
+	result.ParsedConfig.CompilerOptions = options
+	result.ParsedConfig.ProjectReferences = projectReferences
+	result.extraFileExtensions = extraFileExtensions
+	result.hostExtensions = hostExtensions
+	result.rootExtensions = rootExtensions
 	return result
 }
 

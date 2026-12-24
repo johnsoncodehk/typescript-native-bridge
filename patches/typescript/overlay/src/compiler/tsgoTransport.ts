@@ -874,16 +874,14 @@ class ArenaClient {
         d.parameters = params;
         d.documentation = this.readDisplayParts(off + 32) ?? [];
         const tc = v.getUint32(off + 44, true);
-        if (tc) {
-            let t = v.getUint32(off + 40, true);
-            d.tags = new Array(tc);
-            for (let i = 0; i < tc; i++) {
-                const tag: any = { name: strz(v.getUint32(t, true)) };
-                const text = this.readDisplayParts(t + 4);
-                if (text) tag.text = text;
-                d.tags[i] = tag;
-                t += 12;
-            }
+        let t = v.getUint32(off + 40, true);
+        d.tags = new Array(tc);
+        for (let i = 0; i < tc; i++) {
+            const tag: any = { name: strz(v.getUint32(t, true)) };
+            const text = this.readDisplayParts(t + 4);
+            if (text) tag.text = text;
+            d.tags[i] = tag;
+            t += 12;
         }
         return d;
     }

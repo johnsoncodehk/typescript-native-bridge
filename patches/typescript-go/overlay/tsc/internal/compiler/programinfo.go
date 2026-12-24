@@ -7,6 +7,7 @@ package compiler
 // free of compiler-package internals.
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 // Stock FileIncludeKind numbering (typescript/src/compiler/types.ts). The wire
@@ -53,10 +55,17 @@ func packageIdWire(p module.PackageId) *PackageIdWire {
 
 // FileIncludeReasonWire is one stock-shaped FileIncludeReason. Index is a
 // pointer so a legitimate 0 survives encoding (omitempty would drop it).
+//
+// An import has the end of its module name (in UTF-16 code units) instead of
+// an index: file.Imports is not stock's list. A JSDoc @import is in the order of
+// the text here and after the statements there, and a dynamic import or import
+// type is here once more for each "import" or "require" in its path or in a
+// comment before it.
 type FileIncludeReasonWire struct {
 	Kind          int            `json:"kind"`
 	File          string         `json:"file,omitempty"` // referencing file (referenced kinds)
 	Index         *int           `json:"index,omitempty"`
+	SpecifierEnd  *int           `json:"specifierEnd,omitempty"`
 	TypeReference string         `json:"typeReference,omitempty"`
 	PackageId     *PackageIdWire `json:"packageId,omitempty"`
 }
@@ -86,9 +95,15 @@ func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
 				if d.synthetic != syntheticImportNone {
 					continue
 				}
+				file := p.GetSourceFileByPath(d.file)
+				specifier := file.Imports()[d.index]
+				if slices.Index(file.Imports(), specifier) != d.index {
+					continue
+				}
 				w.Kind = wireFileIncludeKindImport
 				w.File = string(d.file)
-				w.Index = &d.index
+				end := int(file.GetPositionMap().UTF8ToUTF16(specifier.End()))
+				w.SpecifierEnd = &end
 			case fileIncludeKindReferenceFile:
 				d := r.asReferencedFileData()
 				w.Kind = wireFileIncludeKindReferenceFile
@@ -142,6 +157,34 @@ func (p *Program) MissingFilePaths() []string {
 		out = append(out, string(path))
 	}
 	slices.Sort(out)
+	return out
+}
+
+// UnknownExtensionFiles returns the files that an import names, that exist, and that this program does not
+// have because it does not know their extension: one for each extension, in the order of the program. A host
+// may resolve such an import (Volar's, one of a .vue file); it then gives the extension as one of its own
+// (tsoptions.ParsedCommandLine.HostExtensions).
+func (p *Program) UnknownExtensionFiles() []tspath.RootedFilePath {
+	return p.unknownExtensionFiles
+}
+
+// DuplicatePackageFileWire is a file of a package that is installed twice with
+// the same version. The program has the file of the first copy for it.
+type DuplicatePackageFileWire struct {
+	FileName string `json:"fileName"`
+	Target   string `json:"target"`
+}
+
+// DuplicatePackageFiles returns the files that the program found but has under
+// the name of another copy, in the order in which it found them.
+func (p *Program) DuplicatePackageFiles() []DuplicatePackageFileWire {
+	files := slices.SortedFunc(maps.Values(p.redirectFilesByPath), func(a, b *redirectsFile) int {
+		return a.index - b.index
+	})
+	out := make([]DuplicatePackageFileWire, len(files))
+	for i, file := range files {
+		out[i] = DuplicatePackageFileWire{FileName: string(file.fileName), Target: string(p.filesByPath[file.path].FileName())}
+	}
 	return out
 }
 

@@ -14,10 +14,10 @@ import (
 // Host-computed root files (additionalFiles: a LanguageService host's
 // getScriptFileNames() beyond the tsconfig, e.g. svelte-check's svelte2tsx
 // shim d.ts under node_modules) are roots of the configured project from the
-// first snapshot request that opens it. The roots were computed before the
-// request's open files loaded the project, so a new project got none and its
-// files could not see the shim's globals (svelte-check: "Cannot find name
-// 'svelteHTML'").
+// first snapshot request that opens it, whether or not that request opens files
+// too. The roots were computed before the project had a program, so a new
+// project got none and its files could not see the shim's globals
+// (svelte-check: "Cannot find name 'svelteHTML'").
 func TestAdditionalFilesAreRootsOfANewlyOpenedProject(t *testing.T) {
 	t.Parallel()
 	if !bundled.Embedded {
@@ -31,21 +31,35 @@ func TestAdditionalFilesAreRootsOfANewlyOpenedProject(t *testing.T) {
 		srcFileName:    "export const n: number = shimGlobal;\n",
 		shimFileName:   "declare const shimGlobal: number;\n",
 	}
-	projectSession, _ := projecttestutil.Setup(files)
-	defer projectSession.Close()
-	session := NewLSPSession(projectSession, nil)
-	defer session.Close()
+	for name, openFiles := range map[string]string{
+		"with open files":    `"openFiles":["` + srcFileName + `","` + shimFileName + `"],`,
+		"without open files": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			projectSession, _ := projecttestutil.Setup(files)
+			defer projectSession.Close()
+			session := NewLSPSession(projectSession, nil)
+			defer session.Close()
 
-	payload := `{"changes":{"openProjects":["` + configFileName + `"],` +
-		`"projectOptions":[{"file":"` + configFileName + `","compilerOptions":{"noEmit":true,"types":[],"configFilePath":"` + configFileName + `"}}],` +
-		`"openFiles":["` + srcFileName + `","` + shimFileName + `"],"additionalFiles":["` + srcFileName + `","` + shimFileName + `"]}}`
-	parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(payload))
-	assert.NilError(t, err)
-	_, err = session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
-	assert.NilError(t, err)
-
-	project := projectSession.Snapshot().GetDefaultProject(lsconv.FileNameToDocumentURI(srcFileName))
-	assert.Assert(t, project != nil)
-	assert.Equal(t, string(project.ConfigFileName()), configFileName)
-	assert.Assert(t, project.GetProgram().GetSourceFile(shimFileName) != nil, "the configured program does not contain the shim")
+			// Reports whether the shim is in the program after the request.
+			request := func(additionalFiles string) bool {
+				payload := `{"changes":{"openProjects":["` + configFileName + `"],` +
+					`"projectOptions":[{"file":"` + configFileName + `","compilerOptions":{"noEmit":true,"types":[],"configFilePath":"` + configFileName + `"}}],` +
+					openFiles + `"additionalFiles":[` + additionalFiles + `]}}`
+				parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(payload))
+				assert.NilError(t, err)
+				_, err = session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
+				assert.NilError(t, err)
+				project := projectSession.Snapshot().GetDefaultProject(lsconv.FileNameToDocumentURI(srcFileName))
+				assert.Assert(t, project != nil)
+				assert.Equal(t, string(project.ConfigFileName()), configFileName)
+				return project.GetProgram().GetSourceFile(shimFileName) != nil
+			}
+			assert.Assert(t, request(`"`+srcFileName+`","`+shimFileName+`"`), "the configured program does not contain the shim")
+			if openFiles == "" {
+				assert.Assert(t, !request(`"`+srcFileName+`"`), "the shim is no root of the host any more, and still in the program")
+			}
+		})
+	}
 }

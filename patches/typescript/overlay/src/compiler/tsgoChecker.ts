@@ -17,89 +17,53 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 
 import * as ts from "./_namespaces/ts.js";
+import * as performance from "./_namespaces/ts.performance.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, EmitOnly, type CancellationToken, type Diagnostic, type DiagnosticWithLocation, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
-import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
-import { getParseTreeNode, isFunctionLike, isFunctionLikeKind, isExternalModuleNameRelative } from "./utilitiesPublic.js";
+import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, ensureScriptKind } from "./utilities.js";
+import { getParseTreeNode, isFunctionLike, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
-import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
-import { getDefaultResolutionModeForFileWorker, getModeForResolutionAtIndex } from "./program.js";
+import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
-import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
+import { type DiskStamp, tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
-import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
+import type { APIMethodInfo as TsgoApiMethodInfo, ProjectReference as TsgoProjectReference } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
-
-// ── JSDoc provider injection ──
-// getDocumentationComment / getJsDocTags need the stock JSDoc parsers in
-// services/jsDoc.ts. tsgoChecker is compiled into BOTH the compiler bundle
-// (_tsc.js) and the services bundle (typescript.js). If this file imported or
-// require()'d services/jsDoc, esbuild would pull the entire services layer into
-// _tsc.js, forming a cross-layer import cycle that flips the bundle from a flat
-// eager form to lazy __esm wrappers — which makes `sys` lazy and breaks
-// consumers (e.g. vue-tsc) that read `sys` at module load. Instead, the services
-// bundle injects the parsers at init via tnbSetJsDocProvider; the compiler
-// bundle simply never sets one (getDocumentationComment is a Language Service
-// feature and is unused on the plain `tsc` path).
-//
-// No `checker` is threaded into these parsers by design. In stock jsDoc the
-// checker is used solely by buildLinkParts to turn a resolvable `{@link X}`
-// into a *navigable* link; JSDoc *text* extraction never touches it. Feeding
-// the tsgo shim checker into that path buys nothing for our consumers (they
-// stringify the parts) while being the one place a partial checker could throw
-// and, via a catch, blank an otherwise-valid comment. Omitting it makes
-// `{@link X}` render as plain text (fully preserved) and removes the failure
-// mode structurally — JSDoc text fidelity no longer depends on the checker.
-interface TnbJsDocProvider {
-    getComments(decls: readonly any[]): any[];
-    getTags(decls: readonly any[] | undefined): any[];
-}
-let _jsDocProvider: TnbJsDocProvider | undefined;
-
-/** @internal Registered from services.ts so the compiler bundle stays services-free. */
-export function tnbSetJsDocProvider(provider: TnbJsDocProvider): void {
-    _jsDocProvider = provider;
-}
-
-function jsDocCommentsFromDeclarations(decls: readonly any[]): any[] {
-    return _jsDocProvider?.getComments(decls) ?? [];
-}
-function jsDocTagsFromDeclarations(decls: readonly any[] | undefined): any[] {
-    return _jsDocProvider?.getTags(decls) ?? [];
-}
 
 /** Per-Program host/overlay state — avoids module-level last-writer-wins when tsserver holds multiple projects. */
 interface TnbProgramContext {
     /** What createProgram's host says it serves: the language service host it was made for, else itself. */
     lsHost: any;
     /** useSourceOfProjectReferenceRedirect: the createProgram host's opt-in, read like stock's program.ts. */
-    overlayHostCtx: { host: any; options: any; configFilePath: string; useSourceOfProjectReferenceRedirect: boolean };
-    pendingOverlays?: any[];
-    /** Synced overlays the collect found the host no longer serves
-     * (planOverlayPush) — forwarded as updateSnapshot closeFiles. */
-    pendingOverlayCloses?: string[];
-    pendingExtraFileExtensions?: any[];
-    /** Root files the host computed but the tsconfig expansion may miss (LS getScriptFileNames shims, glint readDirectory extras) — forwarded as updateSnapshot additionalFiles. */
-    pendingAdditionalFiles?: string[];
-    /** Externally-changed disk files drained from _pendingExternalChangePaths by
-     * the overlay collect — forwarded as updateSnapshot fileChanges so Go drops
-     * its frozen first-read disk view and re-reads, or forgets a deleted file
-     * (issue #49). */
-    pendingExternalChanges?: DiskFileChanges;
+    overlayHostCtx: { host: any; options: any; projectReferences: readonly ts.ProjectReference[] | undefined; configFilePath: string; useSourceOfProjectReferenceRedirect: boolean;
+        /** Extensions beyond TypeScript's own that this program reads (collectExtraFileExtensions). */
+        extraFileExtensions?: any[];
+        /** The host's root files. The tsconfig expansion may miss some: a language service's getScriptFileNames
+         * shims (svelte2tsx globals, glint readDirectory extras). Go drops from the program what a send leaves
+         * out, so each one names them all (#5847). */
+        roots: string[];
+        /** The projects that this one references, directly or through another one, with options that are not what
+         * their configs say (see optionsOfConfigAlone). */
+        referencedProjects?: ReferencedProjectParam[];
+    };
+    /** Files the host names at the creation: its roots and open files, resolved. */
+    hostFiles: ReadonlySet<string>;
+    /** Files where the host's text was its own when last looked at. A request
+     * looks at them again: another host of this process, back at the text on
+     * disk, may have closed the text in Go. */
+    ownTextFiles: Set<string>;
+    /** The host's own texts the creation sent to Go. */
+    sentTexts?: ReadonlyMap<string, HostText>;
     /** Set for a direct createProgram (no language service): stock re-reads
      * disk for every such program, so its files are disk-stamped
      * (_diskStampByFile). A language service's program instead follows its
      * host's versions. */
     diskStampPass?: DiskStampPass;
-    /** Files the overlay collect compared against the host (rootNames + open
-     * files). Every other program file first shows up in Go's listing, so
-     * ensureProject's late pass owns its overlay-vs-disk decision. */
-    overlayCollected?: Set<string>;
     /** This project's thin program, for the checker's host-SF lookups. */
     thinProgram?: any;
     /** Set by the program's checker: called with the names a peek missed
@@ -114,6 +78,16 @@ interface TnbProgramContext {
     /** Brings Go to this program's host before a request (pushHostOverlayToTsgo): another program of
      * the config may have brought it to its own. */
     syncHostFiles?: (requestedFileName?: string) => void;
+    /** Whether a language service holds this program as its current one: its host has the program's
+     * texts (followSnapshot), unless hostMovedOn. */
+    heldByService: boolean;
+    /** The service's host has other versions of the files now than this program was made from. Not in
+     * tsserver, whose program takes the edits in. */
+    hostMovedOn?: () => boolean;
+    /** Makes sure that Go holds this program's files, before a query of the program itself. */
+    ensureOwnProject?: () => void;
+    /** This program's files, whatever the config's live project has. */
+    ownNames?: () => TnbProgramNames;
     /** What this program and its checker drop once scanning goes idle (scheduleScanSfEviction). */
     scanEvictions?: Set<() => void>;
 }
@@ -154,16 +128,14 @@ let _tnbVersionForFile: ((hostFileName: string) => string) | undefined;
  * module-level slot above. */
 function ensureTnbVersion(sf: any, hostFileName: string): void {
     if (!sf) return;
-    try {
-        const own = Object.getOwnPropertyDescriptor(sf, "version");
-        if (own && !own.configurable) return;
-        if (own && own.value !== undefined && own.value !== "1") return;
-        Object.defineProperty(sf, "version", {
-            configurable: true,
-            enumerable: false,
-            get: () => _tnbVersionForFile?.(hostFileName) ?? "1",
-        });
-    } catch { /* best-effort */ }
+    const own = Object.getOwnPropertyDescriptor(sf, "version");
+    if (own && !own.configurable) return;
+    if (own && own.value !== undefined && own.value !== "1") return;
+    Object.defineProperty(sf, "version", {
+        configurable: true,
+        enumerable: false,
+        get: () => _tnbVersionForFile?.(hostFileName) ?? "1",
+    });
 }
 
 /** Vendored @typescript/native-preview at vendor/native-preview/. */
@@ -407,12 +379,12 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  * diagnostics prefetch — rides beside the changes.
  */
 function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): TsgoSync.Snapshot {
-    const { openProject, openFiles, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const { fileName: file, ...projectOptions } = openProject;
     const changes = {
-        openProjects: [openProject.fileName],
-        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions }],
-        ...(openFiles?.length ? { openFiles } : {}),
-        ...(additionalFiles?.length ? { additionalFiles } : {}),
+        openProjects: [file],
+        projectOptions: [{ file, ...projectOptions }],
+        additionalFiles,
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
     };
@@ -424,8 +396,10 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
         ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
     });
     _lastLanguageServerSnapshot = snapshot;
-    evictChangedLightStubs(snapshot.changes);
-    noteProjectEpochs(snapshot);
+    // With a base, Go leaves out a report that would be empty.
+    const report = base ? snapshot.changes ?? {} : undefined;
+    evictChangedLightStubs(report);
+    noteProjectEpochs(snapshot, report);
     // LS generations flip per program rebuild: dispose the previous
     // generation of the same project so its decoded RemoteSourceFiles and
     // Go-side snapshot state are released instead of accumulating forever
@@ -494,30 +468,6 @@ function isStableHostSfPath(p: string): boolean {
     return p.endsWith(".d.ts") && (p.includes("/node_modules/") || isHostLibFile(p));
 }
 
-// Cross-generation node index reuse, keyed by the tsgo RemoteSourceFile
-// object. The checker adapter (and its per-generation nodeIndexCache) is
-// recreated per program, but the client's SourceFileCache hands back the same decoded
-// RemoteSourceFile object for disk-stable declaration files across snapshots,
-// so a full-file position index keyed by that object stays valid until the
-// file's content changes (which yields a new object). Auto-import codefix
-// resolves module symbols through findTsgoNodeAtPosition on dozens of
-// node_modules .d.ts per keystroke; rebuilding those indexes per generation
-// dominated the getCodeFixes wall.
-// Promotion is demand-gated: an index enters the WeakMap only when the file
-// is indexed again in a LATER generation (the auto-import case). One-shot
-// whole-program walks (navto/FAR candidate resolution) index hundreds of
-// files once; without the gate their indexes pinned process-globally for
-// every stable shell the walk touched (+312MB post-navto idle, issue #11
-// residue). Scan losers stay per-generation and drain at idle
-// (scheduleScanSfEviction, same contract as B-3 scan SFs).
-const _nodeIndexBySf = new WeakMap<object, Map<number, any[]>>();
-const _nodeIndexGenStampByPath = new Map<string, number>();
-let _nodeIndexGenCounter = 0;
-/** Hot files that proved cross-generation index demand (see _nodeIndexBySf).
- * Keyed by the tsgo file's own name (the name the client's source-file cache
- * holds) — hot stays hot across content changes, and no shell object is
- * pinned. The idle shell drain (dropDecodedAstExcept) spares exactly these. */
-const _nodeIndexPromotedPaths = new Set<string>();
 
 // ── Cross-generation program-file metadata (issue #11) ─────────────────
 // Watch-mode lint (typescript-estree) rebuilds the thin program per linted
@@ -541,8 +491,8 @@ const _builderMetaByConfig = new Map<string, TnbBuilderMetaState>();
 /** Per-config program file-name list + membership set, replaced when the content epoch advances. */
 type TnbProgramNames = { epoch: number | undefined; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] };
 const _namesByConfig = new Map<string, TnbProgramNames>();
-/** Latest per-file version/format, merged on every fetch — read by shared stub version getters. */
-const _latestMetaByPath = new Map<string, { version: string; impliedFormat: number | undefined }>();
+/** Latest per-file version, merged on every fetch — read by shared stub version getters. */
+const _latestVersionByPath = new Map<string, string>();
 /** Advances on every write to what a shared stub's version is computed from:
  * a config's content epoch (noteProjectEpochs) and the builder meta
  * (ensureBuilderMetaCurrent). Within one value a stub's version cannot move
@@ -581,7 +531,7 @@ const _lightSfHostNameByRawPath = new Map<string, string>();
  */
 function evictChangedLightStubs(changes: TsgoSync.Snapshot["changes"]): void {
     if (!changes) {
-        // A snapshot requested without a live base carries no change report:
+        // A snapshot requested without a live base has no change report:
         // nothing proves any stub's content current.
         for (const stubs of _lightSfByConfig.values()) {
             _lightStubEvictions += stubs.size;
@@ -597,8 +547,17 @@ function evictChangedLightStubs(changes: TsgoSync.Snapshot["changes"]): void {
     }
 }
 
+/**
+ * A project of `tsc -b` that is not watched and keeps no files in its build info
+ * (no `incremental` or `composite`): no later program is compared with this one,
+ * so nothing reads which file references which.
+ */
+export function isBuiltOnce(options: ts.CompilerOptions): boolean {
+    return !!options.tscBuild && !options.watch && !options.incremental && !options.composite;
+}
+
 /** Fetch (or return the cached) builder file graph for a config's current tsgo project. */
-function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): TnbBuilderMetaState | undefined {
+function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): TnbBuilderMetaState {
     // The answer is a pure function of the Go program: reuse it until the
     // content epoch advances (Go-reported changes), not until the vendored
     // Project wrapper flips. Falls back to proj-keying when the epoch is
@@ -610,17 +569,8 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
     if (cached && (cached.proj.deref() === proj || (epoch !== undefined && cached.epoch === epoch))) return cached;
     const byPath = new Map<string, TnbBuilderMeta>();
     const byHostFile = new Map<string, TnbBuilderMeta>();
-    let entries: readonly any[];
-    try {
-        entries = proj.program.getBuilderFileGraph() ?? [];
-    } catch {
-        return undefined;
-    }
-    for (const e of entries) {
+    for (const e of proj.program.getBuilderFileGraph() ?? []) {
         const hostFileName = wireFileNameToHost(e.fileName);
-        // Parity with getSourceFiles(): default libs are excluded from the
-        // JS-side program view, so keep them out of fileInfos too.
-        if (isHostLibFile(hostFileName)) continue;
         const meta: TnbBuilderMeta = {
             version: e.version,
             affectsGlobalScope: e.affectsGlobalScope ? true : undefined,
@@ -629,7 +579,7 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
         };
         byPath.set(canonicalSourceFilePath(hostFileName), meta);
         byHostFile.set(hostFileName, meta);
-        _latestMetaByPath.set(canonicalSourceFilePath(hostFileName), { version: meta.version, impliedFormat: meta.impliedFormat });
+        _latestVersionByPath.set(canonicalSourceFilePath(hostFileName), meta.version);
     }
     const state: TnbBuilderMetaState = { epoch, proj: new WeakRef(proj), byPath, byHostFile };
     _builderMetaByConfig.set(configFilePath, state);
@@ -648,7 +598,7 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
  * ensureBuilderMetaCurrent serves that graph to every project object of the
  * epoch without a fetch, so the version can only move through a write that
  * advances _stubVersionInputsSeq — a new epoch (the next read fetches), or a
- * fetch of any config, which rewrites _latestMetaByPath. An unknown epoch
+ * fetch of any config, which rewrites _latestVersionByPath. An unknown epoch
  * (meta keyed on the project object) and the host-version fallback are
  * recomputed per read.
  */
@@ -658,14 +608,14 @@ function tnbSharedStubVersion(stub: SharedLightStub): string {
     const hostFileName = stub.fileName;
     const proj = _projectCache.get(configFilePath);
     const state = proj?.program ? ensureBuilderMetaCurrent(configFilePath, proj) : undefined;
-    const meta = _latestMetaByPath.get(canonicalSourceFilePath(hostFileName));
-    if (meta) {
+    const version = _latestVersionByPath.get(canonicalSourceFilePath(hostFileName));
+    if (version !== undefined) {
         const epoch = projectEpoch(configFilePath);
         if (epoch !== undefined && state?.epoch === epoch) {
             stub.__tnbVersionSeq = _stubVersionInputsSeq;
-            stub.__tnbVersion = meta.version;
+            stub.__tnbVersion = version;
         }
-        return meta.version;
+        return version;
     }
     const hv = _lightStubSourceByConfig.get(configFilePath)?.host?.getScriptVersion?.(hostFileName);
     return typeof hv === "string" && hv.length ? hv : "1";
@@ -677,7 +627,7 @@ function tnbSharedStubVersion(stub: SharedLightStub): string {
  * generation, so a delegated read always sees the current generation's
  * content — never a pinned old one.
  */
-const _lightStubSourceByConfig = new Map<string, { materialize: (hostFileName: string) => any; host: any }>();
+const _lightStubSourceByConfig = new Map<string, { materialize: (hostFileName: string) => any; moduleFormat: (hostFileName: string) => Partial<ts.CreateSourceFileOptions>; host: any }>();
 
 /**
  * Idle-triggered eviction of scan-materialized full SFs. A whole-program scan
@@ -699,9 +649,6 @@ const _lightStubSourceByConfig = new Map<string, { materialize: (hostFileName: s
  * strongly, every program an edit replaced stayed until the user paused.
  */
 const _scanEvictionPrograms = new Set<WeakRef<TnbProgramContext>>();
-/** An index build decoded files the client's cache shares between programs
- * (issue #11 residue); the promoted ones stay decoded. */
-let _sharedDecodedAstToDrop = false;
 let _scanSfEvictTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleScanSfEviction(programCtx: TnbProgramContext, evict: () => void): void {
     if (!programCtx.scanEvictions) {
@@ -721,8 +668,6 @@ function scheduleScanSfEviction(programCtx: TnbProgramContext, evict: () => void
             if (ctx) ctx.scanEvictions = undefined;
         }
         _scanEvictionPrograms.clear();
-        if (_sharedDecodedAstToDrop) _api.sourceFileCache.dropDecodedAstExcept(_nodeIndexPromotedPaths);
-        _sharedDecodedAstToDrop = false;
     }, 5000);
     // Never hold a host process open for eviction alone.
     _scanSfEvictTimer.unref?.();
@@ -761,14 +706,8 @@ class SharedLightStub {
     readonly path: string;
     readonly resolvedPath: string;
     readonly originalFileName: string;
-    readonly languageVersion: number;
-    readonly languageVariant = 0;
     readonly scriptKind: number;
     readonly isDeclarationFile: boolean;
-    readonly hasNoDefaultLib = false;
-    readonly amdDependencies: readonly any[] = [];
-    readonly moduleAugmentations: readonly any[] = [];
-    readonly commentDirectives: readonly any[] = [];
     readonly pos = 0;
     readonly __tnbConfigFilePath: string;
     /** Builder meta consumed: version is the Go content hash (tnbSharedStubVersion). */
@@ -780,13 +719,12 @@ class SharedLightStub {
     __tnbVersionSeq = -1;
     __tnbVersion = "";
 
-    constructor(hostFileName: string, configFilePath: string, metaEnabled: boolean, languageVersion: number) {
+    constructor(hostFileName: string, configFilePath: string, metaEnabled: boolean) {
         const tsgoPath = canonicalSourceFilePath(hostFileName);
         this.fileName = hostFileName;
         this.path = tsgoPath;
         this.resolvedPath = tsgoPath;
         this.originalFileName = hostFileName;
-        this.languageVersion = languageVersion;
         this.scriptKind = ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
         this.isDeclarationFile = ts.isDeclarationFileName(hostFileName);
         this.__tnbConfigFilePath = configFilePath;
@@ -806,13 +744,6 @@ class SharedLightStub {
         return this.__tnbLineStarts ??= ts.computeLineStarts(this.__tnbTextOf());
     }
     __tnbFull(): any {
-        // Without builder meta (a solution build that is neither incremental
-        // nor composite) BuilderState's stock walk reads imports /
-        // referencedFiles / externalModuleIndicator of every program file;
-        // delegating there would host-parse the whole program for it
-        // (vue-tsc --build of a 270-project workspace: +150 MB peak RSS). That
-        // mode keeps the inert stub it always had.
-        if (!this.__tnbMetaEnabled) return undefined;
         // A stale-generation read can race project replacement ("snapshot N
         // not found") — degrade to inert (next read sees the new project).
         // Anything else is a real bug: rethrow, never mask it (the c9fdf6c
@@ -825,10 +756,6 @@ class SharedLightStub {
             return undefined;
         }
     }
-    __tnbDelegateOr(field: string, fallback: any): any {
-        return this.__tnbFull()?.[field] ?? fallback;
-    }
-
     get text(): string { return this.__tnbTextOf(); }
     // A search of a whole file scans its text from pos to end
     // (find-all-references' getPossibleSymbolReferencePositions), so an end
@@ -849,20 +776,12 @@ class SharedLightStub {
         const hv = _lightStubSourceByConfig.get(this.__tnbConfigFilePath)?.host?.getScriptVersion?.(this.fileName);
         return typeof hv === "string" && hv.length ? hv : "1";
     }
-    get referencedFiles(): any { return this.__tnbDelegateOr("referencedFiles", []); }
-    get typeReferenceDirectives(): any { return this.__tnbDelegateOr("typeReferenceDirectives", []); }
-    get libReferenceDirectives(): any { return this.__tnbDelegateOr("libReferenceDirectives", []); }
-    // imports/ambientModuleNames/statements are always arrays in stock —
-    // an inert stale-generation read must still satisfy array consumers,
-    // so they fall back to [] like statements does. externalModuleIndicator
-    // is optional in stock (Node | true | undefined — undefined means the
-    // file is not an external module), so the delegate's undefined matches it.
-    get imports(): any { return this.__tnbDelegateOr("imports", []); }
-    get ambientModuleNames(): any { return this.__tnbDelegateOr("ambientModuleNames", []); }
-    get externalModuleIndicator(): any { return this.__tnbFull()?.externalModuleIndicator; }
-    get parseDiagnostics(): any { return this.__tnbDelegateOr("parseDiagnostics", []); }
-    get bindDiagnostics(): any { return this.__tnbDelegateOr("bindDiagnostics", []); }
-    get statements(): any { return this.__tnbDelegateOr("statements", []); }
+    __tnbModuleFormat(): Partial<ts.CreateSourceFileOptions> | undefined {
+        return _lightStubSourceByConfig.get(this.__tnbConfigFilePath)?.moduleFormat(this.fileName);
+    }
+    get impliedNodeFormat(): any { return this.__tnbModuleFormat()?.impliedNodeFormat; }
+    get packageJsonLocations(): any { return this.__tnbModuleFormat()?.packageJsonLocations; }
+    get packageJsonScope(): any { return this.__tnbModuleFormat()?.packageJsonScope; }
     get endOfFileToken(): any {
         return this.__tnbFull()?.endOfFileToken ?? (this.__tnbEndOfFileToken ??= {
             kind: SyntaxKind.EndOfFileToken,
@@ -909,6 +828,26 @@ class SharedLightStub {
         if (sf) sf.nameTable = value;
         else this.__tnbNameTable = value;
     }
+    update(...args: any[]): any { return this.__tnbFull().update(...args); }
+}
+// What the parse and the bind put on a file. The lists are always there in stock, so a file that cannot be read
+// any more (see __tnbFull) has empty ones.
+for (const field of ["ambientModuleNames", "amdDependencies", "bindDiagnostics", "imports", "libReferenceDirectives", "moduleAugmentations", "parseDiagnostics", "referencedFiles", "statements", "typeReferenceDirectives"]) {
+    delegateToFullFile(field, []);
+}
+for (const field of ["bindSuggestionDiagnostics", "checkJsDirective", "classifiableNames", "commentDirectives", "commonJsModuleIndicator", "emitNode", "endFlowNode", "externalModuleIndicator", "flags", "hasNoDefaultLib", "id", "identifierCount", "identifiers", "jsDocParsingMode", "languageVariant", "languageVersion", "locals", "modifierFlagsCache", "nextContainer", "nodeCount", "pragmas", "setExternalModuleIndicator", "symbol", "symbolCount", "transformFlags"]) {
+    delegateToFullFile(field, /*missing*/ undefined);
+}
+function delegateToFullFile(field: string, missing: readonly any[] | undefined): void {
+    Object.defineProperty(SharedLightStub.prototype, field, {
+        get(this: SharedLightStub) {
+            return this.__tnbFull()?.[field] ?? missing;
+        },
+        set(this: SharedLightStub, value: any) {
+            const file = this.__tnbFull();
+            if (file) file[field] = value;
+        },
+    });
 }
 
 // Canonical string dedup for per-generation RPC name lists: every generation
@@ -934,11 +873,11 @@ function internNameString(s: string): string {
 // first open. Same epoch ⇒ same program ⇒ same answer.
 const _projectEpochByConfig = new Map<string, { epoch: number; optionsJson: string | undefined }>();
 let _projectEpochSeq = 0;
-function noteProjectEpochs(snapshot: TsgoSync.Snapshot): void {
+function noteProjectEpochs(snapshot: TsgoSync.Snapshot, changes: TsgoSync.Snapshot["changes"]): void {
     // No change report (no live base): every project may have changed. A
     // dirty project (a change reached it, its program is not rebuilt until a
     // request opens it) is not in the report either, and has changed.
-    const changedProjects = snapshot.changes ? snapshot.changes.changedProjects ?? {} : undefined;
+    const changedProjects = changes ? changes.changedProjects ?? {} : undefined;
     for (const project of snapshot.getProjects()) {
         const cfg = project.configFileName;
         if (typeof cfg !== "string") continue;
@@ -955,7 +894,7 @@ function noteProjectEpochs(snapshot: TsgoSync.Snapshot): void {
             _stubVersionInputsSeq++;
         }
     }
-    for (const removed of snapshot.changes?.removedProjects ?? []) {
+    for (const removed of changes?.removedProjects ?? []) {
         if (_projectEpochByConfig.delete(canonicalSourceFilePath(removed))) _stubVersionInputsSeq++;
     }
 }
@@ -987,15 +926,19 @@ const _wireOptionEnumRemap: Record<string, Record<number, number>> = {
 
 /** Effective options → Go core.CompilerOptions JSON. Only explicitly-set
  * fields cross (undefined dropped): tsgo applies strict-family implications
- * and defaults at use time exactly like its own tsconfig parse. Path options
- * (outDir/rootDir/pathsBasePath/…) are already absolute in stock's parse —
- * the same form Go's own config parse produces. */
-function toWireCompilerOptions(options: any): Record<string, any> {
+ * and defaults at use time exactly like its own tsconfig parse. Every path is
+ * absolute there. A tool that writes options itself may give a relative one,
+ * which is relative to the host's current directory, as in stock, whatever
+ * directory the config is in; so is `paths` without a base. */
+function toWireCompilerOptions(options: any, host: any): Record<string, any> {
+    const toAbsolutePath = (path: string) => resolveHostFileName(path, host);
+    const absolute = ts.convertToOptionsWithAbsolutePaths(options, toAbsolutePath) as any;
+    if (options.paths) absolute.pathsBasePath = toAbsolutePath(options.pathsBasePath || ".");
     const out: Record<string, any> = {};
-    for (const key of Object.keys(options)) {
+    for (const key of Object.keys(absolute)) {
         // configFile is a SourceFile (circular); tscBuild is the fork's marker.
         if (key === "configFile" || key === "tscBuild") continue;
-        const value = options[key];
+        const value = absolute[key];
         if (value === undefined) continue;
         const remap = _wireOptionEnumRemap[key];
         out[key] = remap !== undefined ? (remap[value] ?? value) : value;
@@ -1003,28 +946,43 @@ function toWireCompilerOptions(options: any): Record<string, any> {
     return out;
 }
 
-/** openProject wire entry: file name + effective options (see above).
+/** openProject wire entry: file name + effective options (see above) + the
+ * project references the program was given. Both replace what tsgo reads in the
+ * config on disk: a program without references reads the sources it imports.
  * tsgo's project service always asks for project-reference source redirects;
  * stock grants them only to a host that opts in (tsserver's Project), so tsc,
  * createProgram and a plain language-service host read the referenced
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
-function openProjectParam(configFilePath: string, options: any, useSourceOfProjectReferenceRedirect: boolean): { fileName: string; compilerOptions: Record<string, any> } {
-    const compilerOptions = toWireCompilerOptions(options);
+function openProjectParam({ host, configFilePath, options, projectReferences, referencedProjects, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
+    const compilerOptions = toWireCompilerOptions(options, host);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
-    return { fileName: configFilePath, compilerOptions };
+    return {
+        fileName: configFilePath,
+        compilerOptions,
+        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path, host) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+        extraFileExtensions: _extraExtensions.get(options)?.files,
+        importedExtensions: _extraExtensions.get(options)?.imported,
+        rootExtensions: _extraExtensions.get(options)?.root,
+        referencedProjects,
+        // Only a project of tsserver that acquires types has one.
+        typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
+    };
 }
-
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; extraFileExtensions?: any[]; importedExtensions?: string[]; rootExtensions?: string[]; typingsLocation?: string; referencedProjects?: ReferencedProjectParam[] };
+type ReferencedProjectParam = { file: string; compilerOptions: Record<string, any> };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
- * replace, open refs are a set, extras/additional roots are sticky), so
- * re-sending an identical steady half changes nothing. */
+ * replace, extras/additional roots are sticky), so re-sending an identical
+ * steady half changes nothing. The host's files are the roots here; only a file
+ * whose host text is not the disk's is open in Go, with that text
+ * (openFilesWithContent): Go searches the project of every open file on every
+ * update, and loads the projects it finds. */
 type SteadySyncParams = {
-    openProject: { fileName: string; compilerOptions: Record<string, any> };
-    openFiles?: string[];
+    openProject: OpenProjectParam;
     extraFileExtensions?: any[];
-    additionalFiles?: string[];
+    additionalFiles: string[];
 };
 /** The one-shot half: consumed by the send that carries it. */
 /** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
@@ -1037,13 +995,12 @@ type SyncDelta = {
     prefetchDiagnostics?: boolean;
 };
 
-function steadySyncParams(configFilePath: string, options: any, useSourceOfProjectReferenceRedirect: boolean, openFiles: string[]): SteadySyncParams {
-    const additionalFiles = _lastAdditionalFilesByConfig.get(configFilePath);
+function steadySyncParams(ctx: TnbProgramContext["overlayHostCtx"]): SteadySyncParams {
+    const { extraFileExtensions, roots } = ctx;
     return {
-        openProject: openProjectParam(configFilePath, options, useSourceOfProjectReferenceRedirect),
-        ...(openFiles.length > 0 ? { openFiles } : {}),
-        ...(_lastExtraFileExtensions?.length ? { extraFileExtensions: _lastExtraFileExtensions } : {}),
-        ...(additionalFiles?.length ? { additionalFiles } : {}),
+        openProject: openProjectParam(ctx),
+        ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
+        additionalFiles: roots,
     };
 }
 
@@ -1054,22 +1011,20 @@ const _lastSyncByConfig = new Map<string, { steady: SteadySyncParams; project: T
 function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean {
     const names = (x: readonly string[] | undefined, y: readonly string[] | undefined): boolean =>
         x === y || (!!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]));
-    return a.openProject.fileName === b.openProject.fileName
-        && JSON.stringify(a.openProject.compilerOptions) === JSON.stringify(b.openProject.compilerOptions)
-        && names(a.openFiles, b.openFiles)
+    return JSON.stringify(a.openProject) === JSON.stringify(b.openProject)
         && names(a.additionalFiles, b.additionalFiles)
         && JSON.stringify(a.extraFileExtensions) === JSON.stringify(b.extraFileExtensions);
 }
 
-/** Open client tabs mirrored to the per-process tsgo session. tsgo OpenFiles
- * is additive-only (ref-counted, session.go): a tab closed in the editor
- * stays API-open — an extra program root with its overlay content — until
- * released via closeFiles, so its exports keep surfacing in auto-import
- * completions (volar ghost "Foo" after the tab closed). */
+/** The client's open tabs at the last sync. tsgo's open files are additive-only
+ * (ref-counted, session.go): a tab closed in the editor whose text tsgo holds
+ * stays open there — with that text, and an extra program root — until released
+ * via closeFiles, so its exports keep surfacing in auto-import completions
+ * (volar ghost "Foo" after the tab closed). */
 const _sessionSentOpenTabs = new Set<string>();
 
 /**
- * The tabs the client closed since the last sync, for that sync's closeFiles;
+ * The tabs the client closed since the last sync whose text tsgo holds, for that sync's closeFiles;
  * from here on Go reads them from disk. Every sync asks: an edit can reach Go
  * with a request that keeps the program, so a program rebuild alone does not
  * see each tab that was sent. The tracker is session-wide (the bridge session
@@ -1084,7 +1039,7 @@ function releaseClosedTabs(syncHost: any): string[] {
         const info = tabRegistry.getScriptInfoForPath(p);
         if (info?.isScriptOpen?.() && info.fileName) openTabs.add(resolveHostFileName(info.fileName, syncHost));
     });
-    const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f));
+    const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f) && _syncedOverlayContentByFile.has(f));
     _sessionSentOpenTabs.clear();
     for (const f of openTabs) _sessionSentOpenTabs.add(f);
     // Go drops these overlays with the close — the synced-content memo
@@ -1143,6 +1098,7 @@ function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): Tn
 // these are cold APIs (watch bookkeeping, --explainFiles, v1 classification,
 // eslint-style resolution probes), so nothing is fetched at program creation
 // and one field's RPC never pays for another's.
+type DuplicatePackageFile = { fileName: string; target: string; file?: any };
 type TnbProgramInfo = {
     epoch: number | undefined;
     /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
@@ -1157,6 +1113,8 @@ type TnbProgramInfo = {
         automaticTypeDirectiveResolutions: any;
     };
     classifiableNames?: Set<string>;
+    /** Files of packages that are installed twice with the same version, by path. */
+    duplicatePackageFiles?: Map<string, DuplicatePackageFile>;
 };
 const _programInfoByConfig = new Map<string, TnbProgramInfo>();
 const _programInfoByProj = new WeakMap<object, TnbProgramInfo>();
@@ -1221,23 +1179,11 @@ function ensureBridgeSession(): void {
 // can always tell their tooling is running on the fork. No banner means stock
 // `typescript` is in use (the override didn't take effect).
 let _tnbDebugAnnounced = false;
-// Overlay content collected by createTsgoProgram from the host (before
-// ensureProject runs). In thin-createProgram mode, program.getSourceFiles()
-// is empty, so ensureProject reads from this instead.
-let _pendingOverlays: any[] | undefined;
-let _pendingExtraFileExtensions: any[] | undefined;
-/** Last extraFileExtensions sent to tsgo — reused when syncing late host overlays. */
-let _lastExtraFileExtensions: any[] | undefined;
-/**
- * Host-computed extra roots (LS getScriptFileNames shims — svelte2tsx globals,
- * glint readDirectory extras) the tsconfig expansion may miss, persisted per
- * config for the project's open lifetime. ensureProject consumes
- * programCtx.pendingAdditionalFiles on first build; every later updateSnapshot
- * (dedupe-miss re-ensure, overlay-sync hook) rebuilds the program's root set
- * from its payload alone, so without persistence those roots are dropped from
- * the rebuilt program — the svelteHTML-unresolved false positive (#5847).
- */
-const _lastAdditionalFilesByConfig = new Map<string, string[]>();
+type ExtraExtensions = { files: any[] | undefined; imported: string[]; root: string[] };
+/** By the options of the program (see collectExtraFileExtensions). */
+const _extraExtensions = new WeakMap<object, ExtraExtensions>();
+/** Per config, and per extension that only imports have: a file that the host's resolution took an import to (learnImportedExtensions). */
+const _importedExtraFiles = new Map<string, Map<string, string>>();
 /** Active checker query depth — skip updateSnapshot while > 0 (avoids LS reentrancy). */
 let _checkerQueryDepth = 0;
 /**
@@ -1256,7 +1202,7 @@ const _syncedOverlayVersionByFile: Map<string, number> = tnbBridgeProcessState()
 const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: number; insertText: string }[]> = tnbBridgeProcessState().pendingOverlayEditsByFile ??= new Map();
 
 /**
- * Files with an external-change signal since the last overlay collect (issue
+ * Files with an external-change signal since Go was last asked (issue
  * #49). Every signal source — a moved disk stamp (direct createProgram, see
  * _diskStampByFile), a host read diverging from disk at materialization,
  * tsserver ScriptInfo reloadForOpen/reloadWithFileText/editContent,
@@ -1268,14 +1214,15 @@ const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: num
  * equal to CURRENT disk becomes updateSnapshot fileChanges.changed (Go's
  * SnapshotFS froze the FIRST disk read, so "same as disk" is not "same as Go
  * saw" — the changed entry drops the frozen entry and Go re-reads), and a
- * file gone from disk becomes fileChanges.deleted.
+ * file gone from disk becomes fileChanges.deleted. A file that Go finds on
+ * disk as it read it is no change (diskFileChanges).
  * Process-global: it mirrors the shared tsgo session's disk view.
  */
 const _pendingExternalChangePaths: Set<string> = tnbBridgeProcessState().pendingExternalChangePaths ??= new Set();
 
 /**
- * Record one external-change signal for the next overlay collect. Normalized
- * at capture so the key matches the collect's resolvedFn (signal sources all
+ * Record one external-change signal for the next planHostFiles. Normalized
+ * at capture so the key matches the names planHostFiles compares (signal sources all
  * fire with absolute paths — host cwd is irrelevant).
  */
 export function tnbNoteExternalFileChange(fileName: string): void {
@@ -1293,33 +1240,16 @@ export function tnbNoteExternalFileChange(fileName: string): void {
  */
 const _pendingCreatedPaths: Set<string> = tnbBridgeProcessState().pendingCreatedPaths ??= new Set();
 
-/**
- * Drain the external-change signals. Both updateSnapshot sites call it: the
- * createTsgoProgram collect, and pushHostOverlayToTsgo for a reused thin
- * program — tsserver's steady state (issue #74: __tnbIsProgramUptoDate keeps
- * the program across updateOpen/reload, so the collect never reruns and a
- * host==disk rewrite would otherwise never reach Go). The disk half of the
- * rule is diskFileChanges.
- */
-function drainExternalFileChanges(): { drained: Set<string> | undefined; fileChanges: DiskFileChanges | undefined; } | undefined {
-    if (_pendingExternalChangePaths.size === 0 && _pendingCreatedPaths.size === 0) return undefined;
-    const created = _pendingCreatedPaths.size > 0 ? [..._pendingCreatedPaths] : undefined;
-    _pendingCreatedPaths.clear();
-    const drained = new Set(_pendingExternalChangePaths);
+/** Drain the external-change signals: files that changed on disk, or may have, and created paths. */
+function drainExternalFileChanges(): ExternalFileSignals {
+    const signals: ExternalFileSignals = { changed: new Set(_pendingExternalChangePaths), created: [..._pendingCreatedPaths] };
     _pendingExternalChangePaths.clear();
-    for (const f of drained) {
-        // An externally-rewritten stable-path file (node_modules/lib .d.ts)
-        // must not keep serving the process-global bound AST: a
-        // constant-version host (typescript-estree getScriptVersion "1")
-        // matches the stable version check forever, so evict the entry and
-        // the next materialization re-reads host/disk like Go does.
-        if (isStableHostSfPath(f)) _hostSfStableGlobal.delete(f);
-    }
-    const fileChanges = diskFileChanges(drained);
-    return {
-        drained: drained.size > 0 ? drained : undefined,
-        fileChanges: created ? { ...fileChanges, created } : fileChanges,
-    };
+    _pendingCreatedPaths.clear();
+    return signals;
+}
+interface ExternalFileSignals {
+    changed: ReadonlySet<string>;
+    created: readonly string[];
 }
 
 /**
@@ -1327,19 +1257,25 @@ function drainExternalFileChanges(): { drained: Set<string> | undefined; fileCha
  * still on disk, `deleted` for one gone — Go's SnapshotFS keeps serving its
  * frozen read of a deleted file until told, so the importer resolves it and
  * the deletion stays invisible (stock re-reads and reports TS2307). Files with
- * a synced overlay are excluded: the overlay supersedes disk in Go's reads,
- * and whether the host still serves the file is planOverlayPush's call.
+ * a synced overlay are excluded: the overlay supersedes disk in Go's reads.
+ * A signal says that a file may differ from what Go read, and Go compares: a
+ * host's first read of a file is one too (it cannot tell whether the file
+ * changed since Go's read), and tsserver reads every file of a project for the
+ * first time after Go built it.
  */
-function diskFileChanges(files: Iterable<string>): DiskFileChanges | undefined {
-    let changed: string[] | undefined;
-    let deleted: string[] | undefined;
-    for (const f of files) {
-        if (_syncedOverlayContentByFile.has(f)) continue;
-        if (nodeFs().existsSync(f)) (changed ??= []).push(f);
-        else (deleted ??= []).push(f);
+function diskFileChanges(files: Iterable<string>, created: readonly string[] = []): DiskFileChanges | undefined {
+    const signalled = [...files].filter(f => !_syncedOverlayContentByFile.has(f));
+    const changed: string[] = [];
+    const deleted: string[] = [];
+    // A constant-version host (getScriptVersion "1") matches the version of
+    // the process-global bound AST forever: the next materialization must
+    // re-read the file like Go does.
+    for (const f of signalled) if (isStableHostSfPath(f)) _hostSfStableGlobal.delete(f);
+    for (const f of filesChangedOnDisk(signalled)) {
+        (nodeFs().existsSync(f) ? changed : deleted).push(f);
     }
-    if (!changed && !deleted) return undefined;
-    return { ...(changed ? { changed } : {}), ...(deleted ? { deleted } : {}) };
+    if (!changed.length && !deleted.length && !created.length) return undefined;
+    return { ...(changed.length ? { changed } : {}), ...(deleted.length ? { deleted } : {}), ...(created.length ? { created: [...created] } : {}) };
 }
 
 /**
@@ -1356,11 +1292,14 @@ function diskFileChanges(files: Iterable<string>): DiskFileChanges | undefined {
  * events (tnbNoteExternalFileChange), not with disk.
  * Process-global: it mirrors the shared session's SnapshotFS.
  */
-const _diskStampByFile: Map<string, string> = tnbBridgeProcessState().diskStampByFile ??= new Map();
-/** A first stamp this close to Go's read can't be ordered against it (coarse
- * mtime clocks), so it is recorded as unordered and re-sent next creation. */
-const DISK_STAMP_UNORDERED_MS = 2000;
-const UNORDERED_DISK_STAMP = "?";
+const _diskStampByFile: Map<string, DiskStamp> = tnbBridgeProcessState().diskStampByFile ??= new Map();
+/** Whether every write after Go's read shows in the stamp; otherwise only the
+ * text tells whether the file changed. The clock of a file system ticks every
+ * few milliseconds, and some keep whole seconds or every second one only: a
+ * write shortly before the read has the stamp of one shortly after it. */
+const stampShowsWrites = ({ mtimeMs, readMs }: DiskStamp): boolean => mtimeMs < readMs - (mtimeMs % 1000 ? 50 : 2000);
+/** The stamp of a file that is not there: a program looks for the config of every reference. */
+const MISSING_DISK_STAMP = "";
 
 /** One program creation's stamping: files are stamped at most once, against
  * the time Go's reads for this creation can start. */
@@ -1382,8 +1321,8 @@ function diskStamp(st: import("fs").Stats): string {
  * it first lints, an editor's no-op save or a `touch` fires one with only the
  * mtime moved. Answered without Go while the bridge knows Go's text: the
  * synced overlay when one rides the file, otherwise disk while the file's
- * ordered stamp has not moved since Go read it (the disk-stamp tradeoff).
- * Past that — a moved or unordered stamp — Go's own copy of this one file
+ * stamp shows that nobody wrote it since Go read it. Past that — a moved stamp,
+ * a file written shortly before the read — Go's own copy of this one file
  * decides.
  */
 export function tnbSessionHoldsText(configFilePath: string, fileName: string, text: string): boolean {
@@ -1391,9 +1330,9 @@ export function tnbSessionHoldsText(configFilePath: string, fileName: string, te
     const overlay = _syncedOverlayContentByFile.get(f);
     if (overlay !== undefined) return overlay === text;
     const stamp = _diskStampByFile.get(f);
-    if (stamp !== undefined && stamp !== UNORDERED_DISK_STAMP) {
+    if (stamp && stampShowsWrites(stamp)) {
         const st = nodeFs().statSync(f, { throwIfNoEntry: false });
-        if (st && diskStamp(st) === stamp) return readDiskText(f) === text;
+        if (st && diskStamp(st) === stamp.stamp) return readDiskText(f) === text;
     }
     return _projectCache.get(configFilePath)?.program.getSourceFile(toTsgoFileName(f))?.text === text;
 }
@@ -1461,7 +1400,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let programFiles = new Map<Path, string>();
     let packageJsons = new Map<Path, string>();
     let files = new Set<Path>();
-    let missingDirectories = new Set<Path>();
+    let missingDirectories = new Map<Path, string>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
     // (Go clones the program and keeps what the build looked up): Go answers
@@ -1481,7 +1420,12 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         const path = host.toPath(fileOrDirectory);
         if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
-        else return;
+        else {
+            // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
+            const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(path + ts.directorySeparator) && nodeFs().existsSync(name));
+            if (!created.length) return;
+            for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
+        }
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
         readKey = undefined;
@@ -1527,7 +1471,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
             const paths = names.map(n => host.toPath(n));
             files = new Set(paths.slice(0, locations.files.length));
-            missingDirectories = new Set(paths.slice(locations.files.length));
+            missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
             const symlinked = new Map<Path, boolean>();
@@ -1572,31 +1516,69 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     };
 }
 
-function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): string[] {
-    const fs = require("fs") as typeof import("fs");
-    const changed: string[] = [];
-    for (const f of fileNames) {
-        if (pass.stamped.has(f)) continue;
-        pass.stamped.add(f);
-        if (isBundledLibPath(f) || _syncedOverlayContentByFile.has(f)) continue;
-        const st = fs.statSync(f, { throwIfNoEntry: false });
-        if (!st) {
-            // A stamped file gone from disk moved too: Go still serves the
-            // read it froze.
-            if (_diskStampByFile.delete(f)) changed.push(f);
-            continue;
+/**
+ * Take a file's stamp again, and what it says of the text that Go has: still the
+ * one on disk, or not, or that only the text can tell. `readAgain`: Go reads the
+ * file now, and may get another text although the stamp is the same.
+ */
+function restampDiskFile(f: string, readMs: number, readAgain = false): "same" | "changed" | "unknown" {
+    const st = nodeFs().statSync(f, { throwIfNoEntry: false });
+    const prev = _diskStampByFile.get(f);
+    // A stamped file gone from disk moved too: Go still serves the read it froze.
+    const stamp = st ? diskStamp(st) : MISSING_DISK_STAMP;
+    if (prev?.stamp === stamp) {
+        if (!readAgain && stampShowsWrites(prev)) return "same";
+        if (prev.text !== undefined && prev.text === readDiskText(f)) {
+            noteSameDiskText(prev, readMs, prev.text);
+            return "same";
         }
-        const stamp = diskStamp(st);
-        const prev = _diskStampByFile.get(f);
-        if (prev === undefined) {
-            _diskStampByFile.set(f, st.mtimeMs < pass.goReadStartMs - DISK_STAMP_UNORDERED_MS ? stamp : UNORDERED_DISK_STAMP);
-            continue;
-        }
-        if (prev === stamp) continue;
-        _diskStampByFile.set(f, stamp);
-        changed.push(f);
+        if (!readAgain) return "unknown";
     }
+    const state = tnbBridgeProcessState();
+    _diskStampByFile.set(f, { stamp, mtimeMs: st?.mtimeMs ?? -Infinity, readMs, since: state.diskStampMoves = (state.diskStampMoves ?? 0) + 1 });
+    return prev ? "changed" : "same";
+}
+/** The text on disk was the one that Go has, at `readMs`. It is kept only while a later write may leave the stamp as it is. */
+function noteSameDiskText(stamp: DiskStamp, readMs: number, text: string | undefined): void {
+    stamp.readMs = readMs;
+    stamp.text = stampShowsWrites(stamp) ? undefined : text;
+}
+/** Those of the files whose text on disk is not the one Go has; Go compares. */
+function filesChangedOnDisk(files: readonly string[]): readonly string[] {
+    if (!files.length) return [];
+    const now = Date.now();
+    // Read before Go compares: after a write in between, the texts differ.
+    const same = new Map(files.map(f => {
+        const stamp = _diskStampByFile.get(f);
+        return [f, stamp && { stamp, text: stampShowsWrites({ ...stamp, readMs: now }) ? undefined : readDiskText(f) }];
+    }));
+    const changed = _api.getFilesChangedOnDisk(files);
+    for (const f of changed) same.delete(f);
+    same.forEach(known => known && noteSameDiskText(known.stamp, now, known.text));
     return changed;
+}
+/**
+ * Before a send with which Go may drop texts that it read from disk, of the
+ * config's program and of the files that get a host's text: an earlier program
+ * may come back to them (followSnapshot). Where the stamp does not tell whether
+ * such a file is still the same, the text has to, as long as Go has it.
+ */
+function keepDoubtfulTexts(configFilePath: string, content: readonly { fileName: string }[]): void {
+    filesChangedOnDisk([...new Set([..._namesByConfig.get(configFilePath)?.names ?? [], ...content.map(f => f.fileName)])].filter(f => {
+        const stamp = _diskStampByFile.get(f);
+        return stamp && stamp.text === undefined && !stampShowsWrites(stamp) && !_syncedOverlayContentByFile.has(f);
+    }));
+}
+
+function restampDiskFiles(fileNames: Iterable<string>, pass: DiskStampPass): string[] {
+    const changed: string[] = [], unknown: string[] = [];
+    for (const f of fileNames) {
+        if (pass.stamped.has(f) || isBundledLibPath(f) || _syncedOverlayContentByFile.has(f)) continue;
+        pass.stamped.add(f);
+        const state = restampDiskFile(f, pass.goReadStartMs);
+        if (state !== "same") (state === "changed" ? changed : unknown).push(f);
+    }
+    return [...changed, ...filesChangedOnDisk(unknown)];
 }
 
 /**
@@ -1659,33 +1641,132 @@ function forgetSyncedOverlay(fileName: string): void {
  *   `{edits, baseVersion}` delta when splicing the recorded host edits into
  *   the synced base reproduces it (plain TS only — .vue-class virtual TS is
  *   regenerated per host change, never edit-shaped); full content otherwise.
- * - Back at disk after a prior overlay: re-push the text once so Go stops
- *   checking the stale overlay, and the mirror forgets the file. Host text
- *   equal to CURRENT disk is not necessarily what Go saw — SnapshotFS froze
- *   the first disk read; that case rides fileChanges.changed via the #49
- *   pending set, not this rule.
+ * - Go holds this very text: nothing, whatever is on disk (a saved file).
+ * - Back at disk: another text Go holds is closed, and Go reads the disk again
+ *   (planHostFiles).
+ * The mirror is what Go holds, always: a text it forgot while Go kept it open
+ * hid every later change of the file on disk.
  * Consumes the file's pending edits either way. */
-function planOverlayPush(fileName: string, host: { text: string; scriptKind: number } | undefined): { entry: any | undefined; diverges: boolean; close: boolean } {
+function planOverlayPush(fileName: string, host: HostText | undefined): { entry: any | undefined; own: boolean; close: boolean } {
 	const synced = _syncedOverlayContentByFile.get(fileName);
-	if (!host) {
-		if (synced === undefined) return { entry: undefined, diverges: false, close: false };
-		forgetSyncedOverlay(fileName);
-		return { entry: undefined, diverges: false, close: true };
-	}
-	const { text: hostText, scriptKind } = host;
-	if (!shouldSendHostOverlay(fileName, hostText)) {
-		if (synced === undefined) return { entry: undefined, diverges: false, close: false };
-		forgetSyncedOverlay(fileName);
-		return { entry: synced === hostText ? undefined : { fileName, content: hostText, scriptKind }, diverges: false, close: false };
-	}
 	const pendingEdits = _pendingOverlayEditsByFile.get(fileName);
 	_pendingOverlayEditsByFile.delete(fileName);
-	if (synced === hostText) return { entry: undefined, diverges: true, close: false };
+	if (synced !== undefined && synced === host?.text) return { entry: undefined, own: true, close: false };
+	if (!host || host.text === readDiskText(fileName)) {
+		if (synced !== undefined) forgetSyncedOverlay(fileName);
+		return { entry: undefined, own: false, close: synced !== undefined };
+	}
+	const { text: hostText, scriptKind } = host;
 	if (synced !== undefined && pendingEdits?.length && !isExtraExtensionFileName(fileName)
 		&& applyOverlayEdits(synced, pendingEdits) === hostText) {
-		return { entry: { fileName, content: "", scriptKind, edits: pendingEdits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, diverges: true, close: false };
+		return { entry: { fileName, content: "", scriptKind, edits: pendingEdits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, own: true, close: false };
 	}
-	return { entry: { fileName, content: hostText, scriptKind }, diverges: true, close: false };
+	return { entry: { fileName, content: hostText, scriptKind }, own: true, close: false };
+}
+
+/**
+ * Per host, the files whose text was the text on disk when last looked at, with
+ * what the host said of them then (diskTextState).
+ */
+const _diskTextStatesByHost = new WeakMap<object, Map<string, string>>();
+/**
+ * While this stays, a file whose text was the disk's needs no second look. A
+ * language service host says a change with the version only. tsserver's tab
+ * keeps its text when the file changes on disk, so the stamp is part of it.
+ * Undefined for a CompilerHost, which has no versions.
+ */
+function diskTextState(host: any, fileName: string): string | undefined {
+	if (typeof host?.getScriptVersion !== "function") return undefined;
+	const version = String(host.getScriptVersion(fileName));
+	if (!host.projectService) return version;
+	const st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
+	return st ? `${version} ${diskStamp(st)}` : undefined;
+}
+
+/**
+ * Whether the host's text of a file has to be compared with what Go holds or
+ * reads from disk:
+ * - of tsserver's files with a TypeScript extension only an open tab: the
+ *   others are disk reads;
+ * - a file of an extra extension (Volar virtualizes them), one Go holds a text
+ *   for, and one with a change signal;
+ * - of a language service host, a file that is not as it was when its text was
+ *   the disk's (diskTextState);
+ * - of a CompilerHost, a file not on disk (glint serves App.ts for App.gts).
+ *   Its answers for the others are disk reads. One with its own text for such a
+ *   file and no signal is outside of the contract: the accepted boundary in
+ *   AGENTS.md ("A CompilerHost's own text …"), pinned by
+ *   triage-external-edits' hosttext phase.
+ */
+function hostTextMayDiffer(host: any, fileName: string, info: any, signalled: boolean): boolean {
+	if (isBundledLibPath(fileName)) return false;
+	const extra = isExtraExtensionFileName(fileName);
+	if (!extra && host?.projectService && !info?.isScriptOpen()) return false;
+	if (extra || signalled || _syncedOverlayContentByFile.has(fileName)) return true;
+	const state = diskTextState(host, fileName);
+	if (state !== undefined) return _diskTextStatesByHost.get(host)?.get(fileName) !== state;
+	if (host?.getScriptSnapshot?.(fileName)) return true;
+	const stamp = _diskStampByFile.get(fileName);
+	return (!stamp || stamp.stamp === MISSING_DISK_STAMP) && !nodeFs().existsSync(fileName);
+}
+
+/** What an updateSnapshot tells Go about the host's files. */
+interface HostFilePlan {
+	openFilesWithContent: any[];
+	closeFiles: string[];
+	fileChanges: DiskFileChanges | undefined;
+	/** The texts of openFilesWithContent. */
+	sentTexts: ReadonlyMap<string, HostText>;
+}
+
+/**
+ * The one rule for the host's files, wherever Go is about to be asked: at a
+ * program's creation, for the files Go then lists, and at each request. Go
+ * holds the host's text where it is not the disk's, and reads every other file
+ * itself: again after a change signal, after it held a text of the host, and
+ * when the host has another text that is on disk too.
+ */
+function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals: ExternalFileSignals): HostFilePlan {
+	const host = ctx.lsHost;
+	const openFilesWithContent: any[] = [];
+	const closeFiles = releaseClosedTabs(host);
+	const sentTexts = new Map<string, HostText>();
+	const readAgain = new Set([...signals.changed, ...closeFiles]);
+	const stampPass = ctx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() };
+	const heldAndChanged = [...signals.changed].filter(f => _syncedOverlayContentByFile.has(f));
+	for (const f of heldAndChanged.length ? new Set([...files, ...heldAndChanged]) : files) {
+		const info = host?.projectService?.getScriptInfoForPath(canonicalSourceFilePath(f));
+		if (!hostTextMayDiffer(host, f, info, signals.changed.has(f))) continue;
+		// Go keeps a file that it holds a text for. One that the host neither names nor finds is
+		// deleted, whatever text the host still has of it. (A tsserver project "finds" every file it
+		// has a ScriptInfo for; its directoryStructureHost does not.)
+		const deleted = _syncedOverlayContentByFile.has(f) && !ctx.hostFiles.has(f)
+			&& (host?.directoryStructureHost ?? host)?.fileExists?.(f) === false;
+		const content = deleted ? undefined : getHostScriptContent(ctx, f);
+		const { entry, own, close } = planOverlayPush(f, content);
+		if (own) {
+			ctx.ownTextFiles.add(f);
+			readAgain.delete(f);
+			if (entry) {
+				openFilesWithContent.push(entry);
+				sentTexts.set(f, content!);
+			}
+			continue;
+		}
+		ctx.ownTextFiles.delete(f);
+		if (close) closeFiles.push(f);
+		if (!stampPass.stamped.has(f)) {
+			stampPass.stamped.add(f);
+			if (restampDiskFile(f, stampPass.goReadStartMs) !== "same") readAgain.add(f);
+		}
+		if (close) readAgain.add(f);
+		const state = content && diskTextState(host, f);
+		if (state === undefined) continue;
+		let states = _diskTextStatesByHost.get(host);
+		if (!states) _diskTextStatesByHost.set(host, states = new Map());
+		states.set(f, state);
+	}
+	return { openFilesWithContent, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
 }
 
 /** overlay.sync trace line for a send batch (witness + perf A/B read this). */
@@ -1719,6 +1800,14 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 		return { project: prev.project, snapshot: undefined };
 	}
 	traceOverlaySync(content);
+	keepDoubtfulTexts(configFilePath, content);
+	// Go reads these now.
+	const now = Date.now();
+	const changed = new Set([...delta.fileChanges?.changed ?? [], ...delta.fileChanges?.deleted ?? []]);
+	for (const f of [...changed, ...delta.closeFiles ?? []]) {
+		const stamp = _diskStampByFile.get(f);
+		restampDiskFile(f, now, changed.has(f) || !!stamp && !stampShowsWrites(stamp));
+	}
 	const snapshot = requestLanguageServerSnapshot({
 		...steady,
 		...(content.length > 0 ? { openFilesWithContent: content } : {}),
@@ -1728,7 +1817,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 		...(delta.prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
 	});
 	for (const f of content) commitSyncedOverlay(f);
-	trackBuildProjectSnapshot(configFilePath, snapshot, [...(steady.openFiles ?? []), ...content.map(f => f.fileName)]);
+	trackBuildProjectSnapshot(configFilePath, snapshot, content.map(f => f.fileName));
 	// Every send opens this config, so a missing project is a broken
 	// invariant, not a state to carry on from.
 	const project = snapshot.getConfiguredProject(configFilePath);
@@ -1737,9 +1826,6 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	return { project, snapshot };
 }
 
-// Overlay-path cache: only files missing on disk are fed to tsgo as overlays
-// (typically Volar virtual documents).
-const _overlayDiskExistsCache = new Map<string, boolean>();
 // Set once by ensureBridgeSession() from bridge initialize() — the rule tsgo
 // keys fileInfos with, which is the host's sys.useCaseSensitiveFileNames handed
 // to the session at creation. ensureBridgeSession() runs at createTsgoProgram
@@ -1760,12 +1846,14 @@ let _tsgoVersion: string | undefined;
  * @internal
  */
 export function tnbGetTsgoBuildInfoVersion(): string | undefined {
-    try {
-        ensureBridgeSession();
-    } catch {
-        return undefined;
-    }
+    ensureBridgeSession();
     return _tsgoVersion;
+}
+
+/** The version that a build info has for a file with this text. It is tsgo's hash, not one of `host.createHash`. */
+export function tnbGetTextVersion(text: string): string {
+    ensureBridgeSession();
+    return _client!.apiRequest("getTextVersion", { text });
 }
 // Refs set by ensureProject so NodeHandle prototype hooks can route to the
 // currently-active project (scope manager reads `declaration.getSourceFile()`
@@ -1852,29 +1940,9 @@ const _stats = {
     getTypeMs: 0,
     getSymCount: 0,
     getSymMs: 0,
-    getSymHitCount: 0,
-    getSymRpcCount: 0,
-    indexBuildMs: 0,
-    indexBuildCount: 0,
     printed: false,
 };
 let _tsgoLoadStart = 0;
-const _traceSymEnabled = process.env.TSGO_TRACE_SYM === "1";
-const _traceSymFile = process.env.TSGO_TRACE_SYM_FILE;
-function traceSym(message: string): void {
-    if (!_traceSymEnabled) return;
-    const line = `[TSGO_TRACE_SYM] ${message}\n`;
-    try {
-        if (_traceSymFile) {
-            const fs = require("fs") as typeof import("fs");
-            fs.appendFileSync(_traceSymFile, line, "utf8");
-            return;
-        }
-        process.stderr.write(line);
-    } catch {
-        // ignore tracing IO errors
-    }
-}
 const _traceThrowEnabled = process.env.TNB_TRACE_THROW === "1";
 const _traceThrowFile = process.env.TNB_TRACE_THROW_FILE;
 function traceMissing(method: string): void {
@@ -1893,94 +1961,12 @@ function traceMissing(method: string): void {
         // ignore tracing IO errors
     }
 }
-function traceSymKind(kind: number | undefined): string {
-    if (typeof kind !== "number") return "n/a";
-    const kindTable = (ts as any)?.["SyntaxKind"];
-    const name = kindTable?.[kind];
-    return typeof name === "string" ? name : String(kind);
-}
-function traceSymNodeText(node: any, sf?: any): string {
-    try {
-        const raw = typeof node?.getText === "function"
-            ? node.getText(sf)
-            : node?.escapedText ?? node?.text ?? "";
-        const text = String(raw).replace(/\s+/g, " ").trim();
-        return text.length > 120 ? `${text.slice(0, 120)}...` : text;
-    } catch {
-        return "";
-    }
-}
-function traceSymSymbol(sym: any): string {
-    if (!sym) return "undefined";
-    const name = symbolDisplayNameOf(sym) || String(sym?.escapedName ?? sym?.name ?? "");
-    const flags = typeof sym?.flags === "number" ? String(sym.flags) : "n/a";
-    const id = typeof sym?.id === "number" ? String(sym.id) : "n/a";
-    return `${name || "(anonymous)"} flags=${flags} id=${id}`;
-}
-function ensureSymbolContextualDocCompat(sym: any): any {
-    if (!sym || typeof sym !== "object") return sym;
-    const hasContextualDoc = typeof sym.getContextualDocumentationComment === "function";
-    const hasContextualTags = typeof sym.getContextualJsDocTags === "function";
-    if (hasContextualDoc && hasContextualTags) return sym;
-    try {
-        if (!hasContextualDoc) {
-            Object.defineProperty(sym, "getContextualDocumentationComment", {
-                configurable: true,
-                writable: true,
-                value(this: any, context: any) {
-                    try {
-                        if (typeof this.getDocumentationComment === "function") {
-                            const parts = this.getDocumentationComment(context);
-                            if (Array.isArray(parts)) return parts;
-                        }
-                    } catch {
-                        // fall through
-                    }
-                    return [];
-                },
-            });
-        }
-        if (!hasContextualTags) {
-            Object.defineProperty(sym, "getContextualJsDocTags", {
-                configurable: true,
-                writable: true,
-                value(this: any, context: any) {
-                    try {
-                        if (typeof this.getJsDocTags === "function") {
-                            const tags = this.getJsDocTags(context);
-                            if (Array.isArray(tags)) return tags;
-                        }
-                    } catch {
-                        // fall through
-                    }
-                    return [];
-                },
-            });
-        }
-    } catch {
-        // non-extensible symbol object; best-effort only
-    }
-    return sym;
-}
-function fileExistsOnDisk(fileName: string): boolean {
-    let exists = _overlayDiskExistsCache.get(fileName);
-    if (exists === undefined) {
-        const fs = require("fs") as typeof import("fs");
-        exists = fs.existsSync(fileName);
-        _overlayDiskExistsCache.set(fileName, exists);
-    }
-    return exists;
-}
-/** Collect absolute paths for all open LS files — incl. client-only roots not in getScriptFileNames. */
+/** The host's root files as absolute paths: its script files, and the client's open tabs that no project has yet. */
 function collectTsgoOpenFileNames(syncHost: any, extra?: Iterable<string>): string[] {
     const names = new Set<string>();
     const add = (fn: string) => {
         if (typeof fn === "string" && fn.length) names.add(resolveHostFileNameMemoized(fn, syncHost));
     };
-    // Extra (query-requested) names go LAST: hoisting them first makes the
-    // collected order depend on the query target, which alternates the
-    // steady openFiles between sibling queries and re-fires an empty
-    // updateSnapshot on every other request (see syncSnapshot).
     const scriptNames = syncHost?.getScriptFileNames?.();
     if (scriptNames) {
         for (const fn of scriptNames) add(fn);
@@ -2053,29 +2039,6 @@ function resolveHostFileNameMemoized(fn: string, host: any): string {
     }
     return r;
 }
-// Disk text for overlay same-as-disk compares, cached by (mtime, size): the
-// watch-lint overlay-collect loop otherwise re-reads every tracked file on
-// every generation (~1M reads on the 1000-file corpus — the bulk of sys
-// time). The compare only decides whether to push a host overlay, and Go
-// reads disk independently of this decision — a stale conclusion here can
-// only come from disk content changing at a preserved mtime, in which case
-// Go still parses the new disk text itself (the host's stale snapshot is
-// the host's own concern, unchanged by this cache). Never use for content
-// that is served (host parses, diagnostics).
-const _diskTextByPath = new Map<string, { mtimeMs: number; size: number; text: string }>();
-function readDiskTextForOverlayCompare(fileName: string): string | undefined {
-    let stat;
-    try {
-        stat = nodeFs().statSync(fileName);
-    } catch {
-        return readDiskText(fileName);
-    }
-    const cached = _diskTextByPath.get(fileName);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.text;
-    const text = readDiskText(fileName);
-    if (text !== undefined) _diskTextByPath.set(fileName, { mtimeMs: stat.mtimeMs, size: stat.size, text });
-    return text;
-}
 let _nodeFsCache: typeof import("fs") | undefined;
 function nodeFs(): typeof import("fs") {
     return _nodeFsCache ??= require("fs");
@@ -2084,7 +2047,7 @@ function nodeFs(): typeof import("fs") {
  * Whether a file's symbols are the ones the binder made for its host AST. Not
  * for the default libraries and the files of installed packages, which keep
  * the RPC symbols also where the host's AST of them is in use. It says nothing
- * about the text: that is the host's for every file (shouldSendHostOverlay).
+ * about the text: that is the host's for every file (planHostFiles).
  *
  * @internal
  */
@@ -2102,11 +2065,19 @@ function resolveTsconfigPath(configFilePath: string, host?: { getCurrentDirector
     // Go's forward-slash project ids on Windows.
     return resolveHostFileName(configFilePath, host);
 }
-/** Host script text — prefers getScriptSnapshot (host SSOT) over readFile. */
-function getHostScriptContent(host: any, fileName: string, options: any): { text: string; scriptKind: number; fromHost: boolean } | undefined {
+interface HostText {
+    text: string;
+    scriptKind: number;
+    fromHost: boolean;
+}
+/** The text that the program's host has for a file; undefined where it has no such file. */
+function getHostScriptContent({ lsHost: host, diskStampPass, overlayHostCtx: { options } }: TnbProgramContext, fileName: string): HostText | undefined {
     const snap = host?.getScriptSnapshot?.(fileName);
     if (snap) return { text: snap.getText(0, snap.getLength()), scriptKind: getHostScriptKind(host, fileName), fromHost: true };
-    const sf = host?.getSourceFile?.(fileName, options.target ?? 99);
+    // Only a CompilerHost has other ways to give a text. To a language service, a file without a
+    // snapshot is not there (tsserver's Project.getSourceFile answers from the program before).
+    if (!diskStampPass) return undefined;
+    const sf = host?.getSourceFile?.(fileName, ts.getEmitScriptTarget(options));
     if (sf && typeof sf.text === "string") return { text: sf.text, scriptKind: sf.scriptKind ?? getHostScriptKind(host, fileName), fromHost: true };
     const text = host?.readFile?.(fileName);
     if (typeof text === "string") return { text, scriptKind: ensureScriptKind(fileName, /*scriptKind*/ undefined), fromHost: false };
@@ -2219,14 +2190,14 @@ function attachHostSourceFileMetadata(sf: any, hostFileName: string): any {
     sf.resolvedPath = canon as Path;
     ensureHostSourceFileModuleRefs(sf);
     if (!("version" in sf)) {
-        try { Object.defineProperty(sf, "version", { value: "1", writable: true, configurable: true, enumerable: false }); } catch {}
+        Object.defineProperty(sf, "version", { value: "1", writable: true, configurable: true, enumerable: false });
     }
     return sf;
 }
 function hostHasScriptSnapshot(host: any, requestFileName: string, hostFileName: string): boolean {
     return !!(host?.getScriptSnapshot?.(requestFileName) ?? host?.getScriptSnapshot?.(hostFileName));
 }
-/** Bind host-parsed SourceFiles for LS (export map, scope) — tsgo skips the TS binder. */
+/** Bind host-parsed SourceFiles for LS (scope) — tsgo skips the TS binder. */
 function ensureHostSourceFileBound(sf: any, options: any): void {
     if (!sf || sf.__tnbHostBound) return;
     // Soft-P′ materializes full host ASTs for closed/import-tracker files
@@ -2240,7 +2211,7 @@ function ensureHostSourceFileBound(sf: any, options: any): void {
         if (sf.__tnbSoftBound) return;
         sf.__tnbSoftBound = true;
         if (sf.symbol === undefined) {
-            try { bindSourceFile(sf, options); } catch { /* best-effort */ }
+            bindSourceFile(sf, options);
         }
         ensureHostSourceFileModuleRefs(sf);
         return;
@@ -2250,68 +2221,32 @@ function ensureHostSourceFileBound(sf: any, options: any): void {
         ensureHostSourceFileModuleRefs(sf);
         return;
     }
-    try { bindSourceFile(sf, options); } catch { /* best-effort */ }
+    bindSourceFile(sf, options);
     sf.__tnbHostBound = true;
     ensureHostSourceFileModuleRefs(sf);
 }
-// A genuine host AST node (stock-parsed + bound) vs a tsgo NodeHandle. Both
-// carry a numeric `kind` and a `getSourceFile()` (installNodeHandleHooks patches
-// the latter onto NodeHandle.prototype), so presence of those is NOT a reliable
-// discriminator. The distinguishing fact is that only host SourceFiles carry the
-// `__tnbHostBound` brand (set in ensureHostSourceFileBound); a NodeHandle's
-// getSourceFile() returns the tsgo RemoteSourceFile, which is never host-bound.
-function isHostSyntaxNode(node: any): boolean {
-    if (!node || typeof node.kind !== "number" || typeof node.getSourceFile !== "function") return false;
-    try {
-        return !!node.getSourceFile()?.__tnbHostBound;
-    }
-    catch {
-        return false;
-    }
-}
-/** Resolve a signature/symbol declaration (host node or tsgo NodeHandle) for JSDoc reads. */
-function resolveDocDeclaration(decl: any): any | undefined {
-    if (!decl) return undefined;
-    if (isHostSyntaxNode(decl)) return decl;
-    // tsgo NodeHandle: resolve to a full RemoteNode which exposes .jsDoc/.parent/.kind.
-    if (typeof decl.resolve === "function") {
-        const project = _currentProjectRef.project;
-        try {
-            const resolved = project ? decl.resolve(project) : undefined;
-            if (resolved) return resolved;
+/**
+ * The comments and tags of a symbol or a signature are what stock's own class reads from its declarations, inherited ones
+ * included. That class is in the services: the compiler alone has none, as in stock. It gets the nodes of the
+ * declarations: a handle is not the child that its own parent has, and stock compares the two.
+ */
+function defineDocumentation(proto: object, stock: any): void {
+    for (const name of ["getDocumentationComment", "getContextualDocumentationComment", "getJsDocTags", "getContextualJsDocTags"]) {
+        if (stock[name]) {
+            defineProtoMethod(proto, name, function (...args) {
+                return stock[name].apply(this.__tnbDocumented ??= documentedObject(this), args);
+            });
         }
-        catch { /* best-effort */ }
     }
-    return undefined;
 }
-// stock getDocumentationComment returns SymbolDisplayPart[]; component-meta only
-// concatenates .text via displayPartsToString, so a single "text" part is loss-
-// less there. Use the canonical "text" kind (not "") so other consumers that
-// switch on part.kind still classify it correctly.
-// tsgo's JSDoc extraction keeps the comment's trailing newline; stock's parser
-// strips it. Trim at the boundary so doc/tag texts match stock byte-for-byte.
-function trimDocTrailingNewlines(text: string): string {
-    return text.replace(/\n+$/, "");
-}
-function trimDocPartsTrailingNewlines(parts: any[] | undefined): any[] {
-    if (!parts?.length) return parts ?? [];
-    const last = parts[parts.length - 1];
-    if (typeof last?.text === "string" && /\n$/.test(last.text)) {
-        parts[parts.length - 1] = { ...last, text: trimDocTrailingNewlines(last.text) };
-    }
-    return parts;
-}
-function trimJsDocTagsTrailingNewlines(tags: any[] | undefined): any[] {
-    if (!tags?.length) return tags ?? [];
-    for (const tag of tags) {
-        if (Array.isArray(tag?.text)) trimDocPartsTrailingNewlines(tag.text);
-        else if (typeof tag?.text === "string") tag.text = trimDocTrailingNewlines(tag.text);
-    }
-    return tags;
-}
-function displayPartsFromDocText(text: string): any[] {
-    const trimmed = trimDocTrailingNewlines(text);
-    return trimmed ? [{ kind: "text", text: trimmed }] : [];
+function documentedObject(obj: any): any {
+    const project = projectForBridgeObject(obj) ?? _currentProjectRef.project;
+    const nodeOf = (decl: any) => typeof decl?.resolve === "function" ? decl.resolve(project) ?? decl : decl;
+    return Object.create(obj, {
+        declarations: { value: obj.declarations?.map(nodeOf) },
+        declaration: { value: nodeOf(obj.declaration) },
+        checker: { value: checkerForBridgeObject(obj) },
+    });
 }
 
 // ── Bundle-prototype hooks (installed exactly once per process) ─────
@@ -2363,7 +2298,7 @@ function installTypePredicates(target: any, s: any): void {
     if (!target.isBooleanLiteral) target.isBooleanLiteral = has(TF.BooleanLiteral);
     if (!target.isBigIntLiteral) target.isBigIntLiteral = has(TF.BigIntLiteral);
     if (!target.isEnumLiteral) target.isEnumLiteral = has(TF.EnumLiteral);
-    if (!target.isLiteral) target.isLiteral = has(TF.StringLiteral | TF.NumberLiteral | TF.BigIntLiteral | TF.BooleanLiteral);
+    if (!target.isLiteral) target.isLiteral = has(TF.StringLiteral | TF.NumberLiteral | TF.BigIntLiteral);
     if (!target.isUnion) target.isUnion = has(TF.Union);
     if (!target.isIntersection) target.isIntersection = has(TF.Intersection);
     if (!target.isUnionOrIntersection) target.isUnionOrIntersection = has(TF.UnionOrIntersection);
@@ -2409,22 +2344,12 @@ function checkerForBridgeObject(obj: any): any {
 // already stock-shaped here no matter which RPC delivered it — including
 // the getBaseTypes()/getTarget() results that never pass an adapter method
 // (issue #35). What remains per adapter pass is the prototype hook.
-/** A property that is fetched when it is read. Stock property reads never throw. */
-function defineFetched(proto: object, name: string, read: (this: any) => any): void {
-    Object.defineProperty(proto, name, {
-        configurable: true,
-        get(this: any) {
-            try { return read.call(this); }
-            catch (e) {
-                if (_traceThrowEnabled) throw e;
-                return undefined;
-            }
-        },
-    });
-}
-/** A property that answers symbols, as the checker's methods answer them. */
+/**
+ * A property that answers symbols, as the checker's methods answer them. Fetched
+ * when it is read: it throws on an object of a replaced snapshot.
+ */
 function definePublicSymbol(proto: object, name: string, read: (this: any) => any): void {
-    defineFetched(proto, name, function () { return publicSymbols(read.call(this), this); });
+    Object.defineProperty(proto, name, { configurable: true, get(this: any) { return publicSymbols(read.call(this), this); } });
 }
 /** The live checker's answer for the symbols that an object of the bridge holds. */
 function publicSymbols(symbols: any, owner = symbols): any {
@@ -2493,8 +2418,9 @@ function patchTypeProto(sample: any, s: any): void {
         return checkerForBridgeObject(this)?.getAugmentedPropertiesOfType(this) ?? [];
     });
     defineProtoMethod(proto, "getBaseTypes", function () {
-        return checkerForBridgeObject(this)?.getBaseTypes(this) ?? [];
+        return this.isClassOrInterface() ? checkerForBridgeObject(this)?.getBaseTypes(this) : undefined;
     });
+    defineNestedTypes(proto);
     defineProtoMethod(proto, "getNonNullableType", function () {
         const checker = checkerForBridgeObject(this);
         if (!checker) return this;
@@ -2584,36 +2510,7 @@ function patchSignatureProto(s: any): void {
     if (!proto.getDeclaration) {
         proto.getDeclaration = function () { return this.declaration; };
     }
-    // vue-component-meta reads signature docs via getDocumentationComment(checker)
-    // and getJsDocTags(checker). tsgo's Signature class omits both; stock TS
-    // resolves them from signature.declaration JSDoc.
-    // tsgo has no signature-level doc RPC, so the only source is the JSDoc on
-    // signature.declaration. Memoise only non-empty results: a transient empty
-    // read (e.g. declaration not yet resolvable) must not be cached permanently.
-    defineProtoMethod(proto, "getDocumentationComment", function (_checker: any) {
-        if (this.__tnbDocComment) return this.__tnbDocComment;
-        const decl = resolveDocDeclaration(this.declaration);
-        if (!decl) return [];
-        let parts: any[] = [];
-        try {
-            parts = trimDocPartsTrailingNewlines(jsDocCommentsFromDeclarations([decl]) ?? []);
-        }
-        catch { parts = []; }
-        if (parts.length) this.__tnbDocComment = parts;
-        return parts;
-    });
-    defineProtoMethod(proto, "getJsDocTags", function (_checker: any) {
-        if (this.__tnbJsDocTags) return this.__tnbJsDocTags;
-        const decl = resolveDocDeclaration(this.declaration);
-        if (!decl) return [];
-        let tags: any[] = [];
-        try {
-            tags = trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]) ?? []);
-        }
-        catch { tags = []; }
-        if (tags.length) this.__tnbJsDocTags = tags;
-        return tags;
-    });
+    defineDocumentation(proto, ts.objectAllocator.getSignatureConstructor().prototype);
 }
 
 // ── SignatureFlags boundary remap ─────────────────────────────────
@@ -2649,7 +2546,7 @@ function patchSignatureFlagsRemap(s: any, project: any): void {
     };
     // The native-preview Signature getters read `this.flags` against the
     // TSGO enum; keep them correct off the raw stored value.
-    const tsgoSF = loadTsgoEnums().SignatureFlags;
+    const tsgoSF = loadTsgoEnum("SignatureFlags");
     const rawFlagsOf = (self: any): number => _sigRawFlags.get(self) ?? self?.flags ?? 0;
     for (const [getterName, bit] of [
         ["hasRestParameter", tsgoSF.HasRestParameter],
@@ -2687,29 +2584,53 @@ const convertedWireObjects = new WeakSet<object>();
 // namespace`): the client's Symbol drops the field.
 const _symbolsWithGlobalExports = new WeakSet<object>();
 
-// [stock property, client wire-id field, registry fetch method] — the client
-// keeps a type's references as ids under `<name>Handle(s)` and answers the
-// stock name with a getter that fetches on every read; the loops below lay a
-// memoizing accessor over the stock name, reading only the id field (reading
-// the stock name here would fire the fetch at wrap time).
-const NESTED_TYPE_SINGLE: ReadonlyArray<readonly [string, string, string]> = [
-    ["target", "targetHandle", "getTargetOfType"],
-    ["thisType", "thisTypeHandle", "getThisTypeOfType"],
-    ["freshType", "freshTypeHandle", "getFreshTypeOfType"],
-    ["regularType", "regularTypeHandle", "getRegularTypeOfType"],
-    ["objectType", "objectTypeHandle", "getObjectTypeOfType"],
-    ["indexType", "indexTypeHandle", "getIndexTypeOfType"],
-    ["checkType", "checkTypeHandle", "getCheckTypeOfType"],
-    ["extendsType", "extendsTypeHandle", "getExtendsTypeOfType"],
-    ["baseType", "baseTypeHandle", "getBaseTypeOfType"],
-    ["substConstraint", "substConstraintHandle", "getConstraintOfType"],
+/**
+ * The types that a type names: stock's property, the client's field with their ids, the request that fetches them, and
+ * the types that have them. Stock's property is absent on every other type.
+ */
+const nestedTypes: readonly (readonly [property: string, ids: string, method: string, on: TypeFlags])[] = [
+    ["target", "targetHandle", "getTargetOfType", TypeFlags.Object],
+    // `keyof T` and `Uppercase<T>`.
+    ["type", "targetHandle", "getTargetOfType", TypeFlags.Index | TypeFlags.StringMapping],
+    ["thisType", "thisTypeHandle", "getThisTypeOfType", TypeFlags.Object],
+    ["typeParameters", "typeParameterHandles", "getTypeParametersOfType", TypeFlags.Object],
+    ["outerTypeParameters", "outerTypeParameterHandles", "getOuterTypeParametersOfType", TypeFlags.Object],
+    ["localTypeParameters", "localTypeParameterHandles", "getLocalTypeParametersOfType", TypeFlags.Object],
+    ["typeParameter", "typeParameterHandle", "getTypeParameterOfMappedType", TypeFlags.Object],
+    ["constraintType", "constraintTypeHandle", "getConstraintTypeOfMappedType", TypeFlags.Object],
+    ["nameType", "nameTypeHandle", "getNameTypeOfMappedType", TypeFlags.Object],
+    ["templateType", "templateTypeHandle", "getTemplateTypeOfMappedType", TypeFlags.Object],
+    ["freshType", "freshTypeHandle", "getFreshTypeOfType", TypeFlags.Freshable],
+    ["regularType", "regularTypeHandle", "getRegularTypeOfType", TypeFlags.Freshable],
+    ["origin", "originHandle", "getOriginOfType", TypeFlags.Union],
+    ["objectType", "objectTypeHandle", "getObjectTypeOfType", TypeFlags.IndexedAccess],
+    ["indexType", "indexTypeHandle", "getIndexTypeOfType", TypeFlags.IndexedAccess],
+    ["checkType", "checkTypeHandle", "getCheckTypeOfType", TypeFlags.Conditional],
+    ["extendsType", "extendsTypeHandle", "getExtendsTypeOfType", TypeFlags.Conditional],
+    ["baseType", "baseTypeHandle", "getBaseTypeOfType", TypeFlags.Substitution],
+    // A type parameter's is `getConstraint()`.
+    ["constraint", "substConstraintHandle", "getConstraintOfType", TypeFlags.Substitution],
+    ["aliasTypeArguments", "aliasTypeArgumentHandles", "getAliasTypeArgumentsOfType", -1 as TypeFlags],
 ];
-const NESTED_TYPE_ARRAY: ReadonlyArray<readonly [string, string, string]> = [
-    ["typeParameters", "typeParameterHandles", "getTypeParametersOfType"],
-    ["outerTypeParameters", "outerTypeParameterHandles", "getOuterTypeParametersOfType"],
-    ["localTypeParameters", "localTypeParameterHandles", "getLocalTypeParametersOfType"],
-    ["aliasTypeArguments", "aliasTypeArgumentHandles", "getAliasTypeArgumentsOfType"],
-];
+
+/** Fetched when it is read, and then the object's own. */
+function defineNestedTypes(proto: any): void {
+    const define = (property: string, read: (type: any) => any) =>
+        Object.defineProperty(proto, property, { configurable: true, get(this: any) { return memoizedOwnValue(this, property, read(this)); } });
+    for (const [property, ids, method, on] of nestedTypes) {
+        define(property, type => {
+            const id = type.flags & on ? type[ids] : undefined;
+            if (Array.isArray(id)) return id.length ? fixupType(type.objectRegistry.fetchTypes(type, method, id)) : undefined;
+            return id && fixupType(type.objectRegistry.fetchType(type, method, id));
+        });
+    }
+    define("typeArguments", type => getObjectFlags(type) & ObjectFlags.Reference ? checkerForBridgeObject(type).getTypeArguments(type) : undefined);
+    define("root", type => {
+        if (!(type.flags & TypeFlags.Conditional)) return undefined;
+        const { alias, inferTypeParameters, ...root } = type.getRoot();
+        return { ...root, inferTypeParameters: inferTypeParameters.length ? inferTypeParameters : undefined, aliasSymbol: publicSymbols(alias && [alias.symbol], type)?.[0], aliasTypeArguments: alias?.typeArguments };
+    });
+}
 
 function memoizedOwnValue(obj: any, prop: string, value: any): any {
     Object.defineProperty(obj, prop, { configurable: true, enumerable: true, writable: true, value });
@@ -2724,8 +2645,7 @@ function convertTypeWireShape(t: any): void {
     // pass, so types that never touch the adapter (getBaseTypes
     // elements) get the same treatment.
     if (typeof t.objectFlags === "number") t.objectFlags = remapObjectFlags(t.objectFlags);
-    const registry = t.objectRegistry;
-    if (!registry) return;
+    if (typeof t.value === "bigint") t.value = parseValidBigInt(String(t.value));
     // Stock derives minLength/combinedFlags/hasRestElement from elementFlags
     // at tuple creation (createTupleTargetType); tsgo carries elementFlags
     // only, so the public TupleType scalars read back undefined (issue #53).
@@ -2743,85 +2663,6 @@ function convertTypeWireShape(t: any): void {
         t.combinedFlags = combinedFlags;
         t.hasRestElement = (combinedFlags & Variable) !== 0;
     }
-    const descs: Record<string, PropertyDescriptor> = {};
-    for (const [prop, field, method] of NESTED_TYPE_SINGLE) {
-        const raw = t[field];
-        if (typeof raw !== "number") continue;
-        descs[prop] = {
-            configurable: true,
-            enumerable: true,
-            get() {
-                let resolved: any;
-                try { resolved = registry.fetchType(t, method, raw); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                if (resolved) fixupType(resolved);
-                return memoizedOwnValue(t, prop, resolved);
-            },
-        };
-    }
-    for (const [prop, field, method] of NESTED_TYPE_ARRAY) {
-        const raw = t[field];
-        // Empty: the client's getter answers (aliasTypeArguments undefined,
-        // like stock — an empty array would suppress rule helpers'
-        // `type.aliasTypeArguments ?? checker.getTypeArguments(type)`).
-        if (!Array.isArray(raw) || raw.length === 0) continue;
-        descs[prop] = {
-            configurable: true,
-            enumerable: true,
-            get() {
-                let resolved: any[];
-                try { resolved = registry.fetchTypes(t, method, raw); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                for (const c of resolved) fixupType(c);
-                return memoizedOwnValue(t, prop, resolved);
-            },
-        };
-    }
-    Object.defineProperties(t, descs);
-    // SubstitutionType.constraint (public d.ts): tsgo's wire field for the
-    // same slot crosses as substConstraint, so a direct `type.constraint`
-    // read got undefined. Expose the stock name as a resolving alias — same
-    // fetch the NESTED loop uses for substConstraint. TypeParameter.constraint
-    // stays on the getConstraint() contract (issue #23): this alias fires
-    // only on Substitution flags. No audit fixture triggers SubstitutionType
-    // (no reliable source-level trigger — see triage-type-field-audit notes),
-    // so this is code-path parity without gate coverage.
-    if ((t.flags & ts.TypeFlags.Substitution) !== 0 && typeof t.substConstraintHandle === "number") {
-        const method = "getConstraintOfType";
-        descs.constraint = {
-            configurable: true,
-            enumerable: true,
-            get() {
-                let resolved: any;
-                try { resolved = registry.fetchType(t, method, t.substConstraintHandle); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                if (resolved) fixupType(resolved);
-                return memoizedOwnValue(t, "constraint", resolved);
-            },
-        };
-    }
-    Object.defineProperties(t, descs);
 }
 
 // Wrap the client's creation points so every bridge object is converted
@@ -2885,13 +2726,16 @@ function patchSymbolProto(s: any): void {
     };
     for (const name in tables) {
         const memo = `__tnb_${name}`;
-        defineFetched(proto, name, function () {
-            if (this[memo]?.epoch !== _symbolTableEpoch) {
-                const symbols: any[] = publicSymbols([...tables[name](this)], this);
-                // Stock: a symbol without members has no table.
-                this[memo] = { epoch: _symbolTableEpoch, table: symbols.length ? new Map(symbols.map(s => [s.escapedName, s])) : undefined };
-            }
-            return this[memo].table;
+        Object.defineProperty(proto, name, {
+            configurable: true,
+            get(this: any) {
+                if (this[memo]?.epoch !== _symbolTableEpoch) {
+                    const symbols: any[] = publicSymbols([...tables[name](this)], this);
+                    // Stock: a symbol without members has no table.
+                    this[memo] = { epoch: _symbolTableEpoch, table: symbols.length ? new Map(symbols.map(s => [s.escapedName, s])) : undefined };
+                }
+                return this[memo].table;
+            },
         });
     }
 
@@ -2915,15 +2759,7 @@ function patchSymbolProto(s: any): void {
                     enumerable: true,
                     get() {
                         if (Object.prototype.hasOwnProperty.call(this, "_type")) return this._type;
-                        let t: any;
-                        try {
-                            t = checkerForBridgeObject(self)?.getTypeOfSymbol(self);
-                        }
-                        catch {
-                            return undefined;
-                        }
-                        this._type = t;
-                        return t;
+                        return this._type = checkerForBridgeObject(self)?.getTypeOfSymbol(self);
                     },
                     set(v: any) {
                         this._type = v;
@@ -2934,91 +2770,7 @@ function patchSymbolProto(s: any): void {
             },
         });
     }
-    // tsgo Symbol.getDocumentationComment returns plain text from RPC; stock TS
-    // and vue-component-meta expect SymbolDisplayPart[] via displayPartsToString.
-    // Resolution order: (1) genuine host AST declarations -> stock JSDoc parser
-    // (authoritative for host/.vue virtual symbols); (2) tsgo-backed symbol
-    // (id>0) -> native checker RPC (authoritative for tsgo symbols); (3) last
-    // resort, resolve a tsgo declaration handle and parse its JSDoc. Each step
-    // only "wins" on a non-empty result so a barren host node still falls
-    // through to the RPC for hybrid symbols carrying both.
-    defineProtoMethod(proto, "getDocumentationComment", function (checker: any) {
-        const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
-        if (decls?.length && isHostSyntaxNode(decls[0])) {
-            try {
-                const parts = jsDocCommentsFromDeclarations(decls) ?? [];
-                if (parts.length) return parts;
-            }
-            catch { /* fall through */ }
-        }
-        if (typeof this.id === "number" && this.id > 0 && checker?.getDocumentationCommentOfSymbol) {
-            try {
-                const text = checker.getDocumentationCommentOfSymbol(this);
-                const parts = displayPartsFromDocText(typeof text === "string" ? text : "");
-                if (parts.length) return parts;
-            }
-            catch { /* fall through */ }
-        }
-        if (decls?.length) {
-            const decl = resolveDocDeclaration(decls[0]);
-            if (decl) {
-                try {
-                    return jsDocCommentsFromDeclarations([decl]) ?? [];
-                }
-                catch { /* empty */ }
-            }
-        }
-        return [];
-    });
-    if (!proto.getContextualDocumentationComment) {
-        proto.getContextualDocumentationComment = function (context: any) {
-            try {
-                const parts = this.getDocumentationComment?.(context?.checker ?? context);
-                if (Array.isArray(parts)) return parts;
-            } catch {
-                // fall through
-            }
-            return [];
-        };
-    }
-    if (!proto.getContextualJsDocTags) {
-        proto.getContextualJsDocTags = function (context: any) {
-            try {
-                const tags = this.getJsDocTags?.(context?.checker ?? context);
-                if (Array.isArray(tags)) return tags;
-            } catch {
-                // fall through
-            }
-            return [];
-        };
-    }
-    defineProtoMethod(proto, "getJsDocTags", function (checker: any) {
-        const decls = this.declarations ?? (this.valueDeclaration ? [this.valueDeclaration] : undefined);
-        if (decls?.length && isHostSyntaxNode(decls[0])) {
-            try {
-                const tags = jsDocTagsFromDeclarations(decls) ?? [];
-                if (tags.length) return tags;
-            }
-            catch { /* fall through */ }
-        }
-        if (typeof this.id === "number" && this.id > 0 && checker?.getJsDocTagsOfSymbol) {
-            try {
-                const tags = trimJsDocTagsTrailingNewlines(checker.getJsDocTagsOfSymbol(this) ?? []);
-                if (tags.length) return tags;
-            }
-            catch { /* fall through */ }
-        }
-        if (decls?.length) {
-            const decl = resolveDocDeclaration(decls[0]);
-            if (decl) {
-                try {
-                    return trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]) ?? []);
-                }
-                catch { /* empty */ }
-            }
-        }
-        return [];
-    });
+    defineDocumentation(proto, ts.objectAllocator.getSymbolConstructor().prototype);
 }
 
 let _removeCommentsPrinter: any;
@@ -3030,14 +2782,12 @@ function attachTypeParameterNameSymbols(typeNode: any, typeParameters: readonly 
     const symByName = new Map<string, any>();
     for (const tp of typeParameters) {
         const sym = tp?.symbol ?? tp;
-        const name = symbolDisplayNameOf(sym);
-        if (name) symByName.set(name, sym);
+        if (sym) symByName.set(sym.escapedName, sym);
     }
     const visit = (node: any): void => {
         if (!node) return;
         if (node.kind === SyntaxKind.Identifier && !node.symbol) {
-            const name = node.escapedText ?? node.text;
-            const sym = symByName.get(String(name));
+            const sym = symByName.get(node.escapedText);
             if (sym) node.symbol = sym;
         }
         ts.forEachChild(node, visit);
@@ -3056,16 +2806,11 @@ function attachTypeReferenceSymbols(checker: any, type: any, typeNode: any): voi
     const ident = nameNode?.kind === SyntaxKind.QualifiedName ? nameNode.right : nameNode;
     if (ident?.kind === SyntaxKind.Identifier && !ident.symbol) {
         const sym = type.aliasSymbol ?? type.symbol;
-        const name = String(ident.escapedText ?? ident.text ?? "");
-        if (sym && symbolDisplayNameOf(sym) === name) ident.symbol = sym;
+        if (sym?.escapedName === ident.escapedText) ident.symbol = sym;
     }
     const argNodes = typeNode.typeArguments;
     if (!argNodes?.length) return;
-    let typeArgs: readonly any[] | undefined;
-    try {
-        typeArgs = type.aliasSymbol ? type.aliasTypeArguments : checker.getTypeArguments(type);
-    }
-    catch { return; }
+    const typeArgs: readonly any[] | undefined = type.aliasSymbol ? type.aliasTypeArguments : checker.getTypeArguments(type);
     if (!typeArgs || typeArgs.length !== argNodes.length) return;
     for (let i = 0; i < argNodes.length; i++) {
         attachTypeReferenceSymbols(checker, typeArgs[i], argNodes[i]);
@@ -3204,323 +2949,6 @@ function bridgeTypePredicateToHostNode(predicate: any, typeNode: any): any {
         : factory.createThisTypeNode();
     return factory.createTypePredicateNode(assertsModifier, parameterName, typeNode);
 }
-/** Map tsgo internal symbol markers to stock display names (ast.EscapeAllInternalSymbolNames). */
-function unescapeTsgoSymbolName(name: string): string {
-    if (name.length === 0) return name;
-    const lead = name.charCodeAt(0);
-    // tsgo prefixes internal symbols with lone 0xFE; bridge UTF-8 may surface it as U+FFFD.
-    if (lead === 0x00FE || lead === 0xFFFD) return "__" + name.slice(1);
-    return name;
-}
-/** Unescaped display name — uniform over host SymbolObject and bridge Symbol. */
-function symbolDisplayNameOf(symbol: any): string {
-    if (!symbol) return "";
-    const raw = symbol.name ?? symbol.escapedName;
-    if (raw == null) return "";
-    const name = unescapeTsgoSymbolName(String(raw));
-    return (ts as any).unescapeLeadingUnderscores?.(name) ?? name;
-}
-
-function stripQuotedModuleName(escaped: string): string {
-    if (
-        escaped.length >= 2
-        && escaped.charCodeAt(0) === 0x22 /* " */
-        && escaped.charCodeAt(escaped.length - 1) === 0x22
-    ) {
-        return escaped.slice(1, -1);
-    }
-    return escaped;
-}
-
-function normalizePackageJsonRelativePath(p: string): string {
-    let s = p.replace(/\\/g, "/");
-    if (s.startsWith("./")) s = s.slice(2);
-    // package.json targets may carry emit extensions; binder module names do not.
-    s = s.replace(/\.(d\.)?[cm]?tsx?$/i, "").replace(/\.(mjs|cjs|js)$/i, "");
-    if (s.endsWith("/index")) s = s.slice(0, -"/index".length);
-    return s;
-}
-
-function collectPackageExportTargets(value: unknown, out: string[]): void {
-    if (typeof value === "string") {
-        out.push(value);
-        return;
-    }
-    if (Array.isArray(value)) {
-        for (const v of value) collectPackageExportTargets(v, out);
-        return;
-    }
-    if (value && typeof value === "object") {
-        for (const v of Object.values(value as Record<string, unknown>)) {
-            collectPackageExportTargets(v, out);
-        }
-    }
-}
-
-/**
- * Stock `symbolToString` → node builder `getSpecifierForModuleSymbol` maps a
- * file-path external module (`"…/node_modules/vue/dist/vue"`) back to the
- * package / relative specifier (`"vue"`, `"vue/server-renderer"`, `"./b"`).
- * FQN keeps the absolute binder name — only display mapping lives here.
- */
-function tryPackageSpecifierFromNodeModulesPath(barePath: string): string | undefined {
-    const nm = "/node_modules/";
-    const idx = barePath.lastIndexOf(nm);
-    if (idx < 0) return undefined;
-    const after = barePath.slice(idx + nm.length);
-    // Last segment must be a real package dir, not pnpm's `.pnpm` virtual store.
-    if (!after || after.charCodeAt(0) === 0x2E /* . */) return undefined;
-    const parsed = (ts as any).parsePackageName(after) as { packageName: string; rest: string };
-    if (!parsed?.packageName) return undefined;
-    const packageName = (ts as any).getPackageNameFromTypesPackageName(parsed.packageName) as string;
-    const packageRoot = barePath.slice(0, idx + nm.length + parsed.packageName.length);
-    const fileRel = normalizePackageJsonRelativePath(parsed.rest ?? "");
-
-    let pj: any;
-    try {
-        const text = (ts as any).sys?.readFile?.(packageRoot + "/package.json");
-        if (text) pj = JSON.parse(text);
-    }
-    catch {
-        pj = undefined;
-    }
-
-    if (pj?.exports != null) {
-        if (typeof pj.exports === "string") {
-            if (!fileRel || normalizePackageJsonRelativePath(pj.exports) === fileRel) {
-                return packageName;
-            }
-        }
-        else if (typeof pj.exports === "object") {
-            for (const key of Object.keys(pj.exports)) {
-                if (key === "./package.json") continue;
-                const targets: string[] = [];
-                collectPackageExportTargets(pj.exports[key], targets);
-                for (const t of targets) {
-                    if (normalizePackageJsonRelativePath(t) !== fileRel) continue;
-                    if (key === ".") return packageName;
-                    if (key.startsWith("./")) return packageName + key.slice(1);
-                }
-            }
-        }
-    }
-    for (const field of [pj?.types, pj?.typings, pj?.main, pj?.module]) {
-        if (typeof field === "string" && normalizePackageJsonRelativePath(field) === fileRel) {
-            return packageName;
-        }
-    }
-    if (!fileRel || fileRel === "index") return packageName;
-    return `${packageName}/${fileRel}`;
-}
-
-function tryRelativeModuleSpecifier(barePath: string, enclosing: any): string | undefined {
-    const sf = enclosing?.kind === SyntaxKind.SourceFile
-        ? enclosing
-        : enclosing?.getSourceFile?.();
-    const fromFile = sf?.fileName as string | undefined;
-    if (!fromFile || typeof (ts as any).getRelativePathFromFile !== "function") return undefined;
-    // Binder module names drop the extension; try the bare path first, then
-    // common declaration suffixes so getRelativePathFromFile can resolve.
-    const candidates = [barePath, barePath + ".ts", barePath + ".tsx", barePath + ".d.ts", barePath + ".js"];
-    const getCanon = (f: string) => f;
-    for (const to of candidates) {
-        try {
-            let rel = (ts as any).getRelativePathFromFile(fromFile, to, getCanon) as string;
-            if (!rel) continue;
-            rel = (ts as any).removeFileExtension?.(rel) ?? rel;
-            if (typeof (ts as any).ensurePathIsNonModuleName === "function") {
-                rel = (ts as any).ensurePathIsNonModuleName(rel);
-            }
-            if (rel && (rel.startsWith("./") || rel.startsWith("../"))) return rel;
-        }
-        catch {
-            /* try next */
-        }
-    }
-    return undefined;
-}
-
-/** Stock getSpecifierForModuleSymbol display form, or undefined to keep binder name. */
-function moduleSymbolDisplaySpecifier(symbol: any, enclosing?: any): string | undefined {
-    if (!enclosing || !isExternalModuleLikeSymbol(symbol)) return undefined;
-    const escaped = externalModuleEscapedName(symbol);
-    if (!isFilePathModuleName(escaped)) return undefined;
-    const bare = stripQuotedModuleName(escaped).replace(/\\/g, "/");
-    if (!bare) return undefined;
-    const pkg = tryPackageSpecifierFromNodeModulesPath(bare);
-    if (pkg) return `"${pkg}"`;
-    const rel = tryRelativeModuleSpecifier(bare, enclosing);
-    if (rel) return `"${rel}"`;
-    return undefined;
-}
-
-/**
- * Stock checker.getSymbolAtLocation only resolves StringLiteral / template
- * literals to an external module in these contexts (JSDoc `@import` and
- * `require()` additionally require isInJSFile). Positional / host-bound
- * lookups that latch onto a file module at unrelated carets must stay empty
- * so quickinfo matches stock (`No content available.`).
- */
-function isStockExternalModuleLookupNode(node: any): boolean {
-    if (!node) return false;
-    if (node.kind === SyntaxKind.SourceFile) return true;
-    if (node.kind === SyntaxKind.ImportType) return true;
-    if (node.parent?.kind === SyntaxKind.ModuleDeclaration && node.parent.name === node) {
-        return true;
-    }
-    if (
-        node.kind !== SyntaxKind.StringLiteral
-        && node.kind !== SyntaxKind.NoSubstitutionTemplateLiteral
-    ) {
-        return false;
-    }
-    const p = node.parent;
-    if (!p) return false;
-    if (p.kind === SyntaxKind.ExternalModuleReference && p.expression === node) return true;
-    if (
-        (p.kind === SyntaxKind.ImportDeclaration || p.kind === SyntaxKind.ExportDeclaration)
-        && p.moduleSpecifier === node
-    ) {
-        return true;
-    }
-    if ((ts as any).isJSDocImportTag?.(p) && p.moduleSpecifier === node) {
-        return !!(ts as any).isInJSFile?.(node);
-    }
-    if (p.kind === SyntaxKind.CallExpression) {
-        const callee = p.expression;
-        if (callee?.kind === SyntaxKind.ImportKeyword) return true;
-        if (
-            callee?.kind === SyntaxKind.Identifier
-            && String(callee.escapedText ?? callee.text ?? "") === "require"
-        ) {
-            return !!(ts as any).isInJSFile?.(node);
-        }
-    }
-    if (
-        p.kind === SyntaxKind.LiteralType
-        && p.parent?.kind === SyntaxKind.ImportType
-        && p.parent.argument === p
-    ) {
-        return true;
-    }
-    return false;
-}
-
-function gateExternalModuleSymbolLookup(node: any, symbol: any): any {
-    if (!symbol || !isExternalModuleLikeSymbol(symbol)) return symbol;
-    return isStockExternalModuleLookupNode(node) ? symbol : undefined;
-}
-
-/** Parent symbol — host symbols hold the object; bridge symbols fetch by handle. */
-function symbolParentOf(symbol: any): any {
-    if (!symbol) return undefined;
-    const parent = symbol.parent;
-    if (parent && typeof parent === "object") return parent;
-    if (parent != null && typeof symbol.getParent === "function") {
-        try { return symbol.getParent(); } catch { return undefined; }
-    }
-    return undefined;
-}
-
-/**
- * Stock symbolToString/writeSymbol include the accessible parent chain only
- * when an enclosingDeclaration is provided (node builder: chain is built iff
- * `context.enclosingDeclaration || UseFullyQualifiedType`) and
- * DoNotIncludeSymbolChain is not set. Quickinfo passes the source file →
- * "Indexed.prop" / "Color.Red"; renameInfo and fixAddMissingMember pass
- * nothing (or DoNotIncludeSymbolChain) → bare "Foo" / "Red". Skip
- * SourceFile / module containers — stock's node builder omits those for
- * property display. Enum parents ARE included for EnumMember (quickinfo
- * `(enum member) Color.Red = 1`); bare calls stay bare so
- * `createPropertyAccessExpression(enumExpr, symbolToString(member))` in
- * fixAddMissingMember does not become an illegal Identifier.
- */
-
-// Stock getNameOfSymbolAsWritten (checker.ts:11293-11310): for a symbol whose
-// first named declaration has a ComputedPropertyName, the display name is the
-// declaration's name TEXT (`[key]`) when the symbol is late-bound
-// (CheckFlags.Late) or never received a usable literal name (escapedName
-// `__computed`); binder-literal names (`["kk"]` → symbol "kk") keep the symbol
-// name. The bridge otherwise reduces every name to the unescaped escapedName
-// (`kk`), diverging from stock quickinfo `(property) [key]: T`. The gate
-// (Late | __computed) keeps the host-declaration lookup off the hot path for
-// ordinary symbols.
-function symbolDisplayNameWithComputedDecl(symbol: any, getHostSf?: (fileName: string) => any | undefined): string {
-    const fallback = symbolDisplayNameOf(symbol);
-    if (!fallback || !getHostSf) return fallback;
-    const rawName = String(symbol?.escapedName ?? symbol?.name ?? "");
-    const lateLike = (remapCheckFlags(symbol?.checkFlags ?? 0) & CheckFlags.Late) !== 0 || rawName === "__computed";
-    let decls: readonly any[];
-    try {
-        decls = symbol?.declarations;
-    }
-    catch {
-        return fallback;
-    }
-    if (!decls?.length) return fallback;
-    for (const decl of decls) {
-        const hostDecl = remapDeclarationToHost(decl, getHostSf);
-        const name = hostDecl ? (ts as any).getNameOfDeclaration?.(hostDecl) : undefined;
-        if (!name) continue;
-        if (lateLike) {
-            return (ts as any).isComputedPropertyName?.(name)
-                ? ((ts as any).declarationNameToString?.(name) ?? fallback)
-                : fallback;
-        }
-        // Stock getNameOfSymbolAsWritten: a name written as a string/template
-        // literal prints as-written (quotes included) — 'data-test-id', 'foo',
-        // "onUpdate:modelValue". Bridge printed the bare unescaped name.
-        if ((ts as any).isStringLiteral?.(name) || (ts as any).isNoSubstitutionTemplateLiteral?.(name)) {
-            return (ts as any).declarationNameToString?.(name) ?? fallback;
-        }
-        return fallback;
-    }
-    return fallback;
-}
-
-function symbolToStringWithChain(symbol: any, enclosing?: any, flags?: number, getHostSf?: (fileName: string) => any | undefined): string {
-    // With enclosingDeclaration, stock's node builder remaps file-path module
-    // symbols to package/relative specifiers (QI: module "vue"); without it
-    // (and FQN) the absolute binder name is preserved.
-    if (enclosing) {
-        const moduleDisplay = moduleSymbolDisplaySpecifier(symbol, enclosing);
-        if (moduleDisplay) return moduleDisplay;
-    }
-    const name = symbolDisplayNameWithComputedDecl(symbol, getHostSf);
-    if (!name) return "";
-    if (!enclosing) {
-        return name;
-    }
-    if (flags != null && (flags & SymbolFormatFlags.DoNotIncludeSymbolChain)) {
-        return name;
-    }
-    // EnumMember is not Property-flagged; include it so enclosing quickinfo
-    // can form `Color.Red`. Module parents stay omitted below.
-    const propertyLike = SymbolFlags.Property | SymbolFlags.Method | SymbolFlags.Accessor
-        | SymbolFlags.GetAccessor | SymbolFlags.SetAccessor | SymbolFlags.EnumMember;
-    if (!((symbol.flags ?? 0) & propertyLike)) {
-        return name;
-    }
-    const parent = symbolParentOf(symbol);
-    if (!parent) return name;
-    // Module/source-file parents: stock omits them for property FQN display.
-    // Enum parents are kept for EnumMember (see above).
-    if (parent.flags & (SymbolFlags.Module | SymbolFlags.ValueModule | SymbolFlags.NamespaceModule)) {
-        return name;
-    }
-    const parentName = symbolDisplayNameOf(parent);
-    if (!parentName || parentName.startsWith('"') || parentName.startsWith("'")) {
-        return name;
-    }
-    // Internal container names (__object, __type, ...) are excluded from the
-    // stock symbol chain (rename displayName is bare "aaaBbb"); only
-    // getFullyQualifiedName includes them. Same "__"-not-"___" shape test as
-    // isReservedExportMemberName.
-    if (isReservedExportMemberName(parentName)) {
-        return name;
-    }
-    return `${parentName}.${name}`;
-}
 function isReservedExportMemberName(name: string): boolean {
     return name.length >= 2 && name.charCodeAt(0) === 95 /* _ */ && name.charCodeAt(1) === 95 && name.charCodeAt(2) !== 95;
 }
@@ -3538,15 +2966,6 @@ function resolveHostAliasedSymbol(symbol: any): any {
     }
     return current ?? symbol;
 }
-function resolveNameOnHostBoundAst(name: string, location: any): any | undefined {
-    if (!location || typeof location.getStart !== "function") return undefined;
-    const sf = location.getSourceFile?.();
-    if (!sf?.__tnbHostBound) return undefined;
-    if (location.kind === SyntaxKind.Identifier && location.text === name) {
-        return getHostBoundSymbolAtLocation(location);
-    }
-    return undefined;
-}
 /** True when SF was host-parsed + binder-run (overlay brand or Soft-P′ soft-bind). */
 function isHostParsedSourceFile(sf: any): boolean {
     return !!(sf && (sf.__tnbHostBound || sf.__tnbSoftBound));
@@ -3561,7 +2980,7 @@ function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind)
     let found: any;
     const visit = (node: any): boolean => {
         if (node.pos > start || node.end < end) return false;
-        if (node.kind === kind && node.end === end && node.getStart(sf) === start) {
+        if (sameDeclarationKind(node.kind, kind) && node.end === end && ts.getTokenPosOfNode(node, sf) === start) {
             found = node;
             return true;
         }
@@ -3569,73 +2988,6 @@ function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind)
     };
     visit(sf);
     return found;
-}
-function findHostModuleScopedDeclaration(hostSf: any, escapedName: string): any | undefined {
-    if (!isHostParsedSourceFile(hostSf) || !escapedName) return undefined;
-    for (const stmt of hostSf.statements ?? []) {
-        switch (stmt.kind) {
-            case SyntaxKind.VariableStatement:
-                for (const decl of stmt.declarationList?.declarations ?? []) {
-                    const name = decl.name?.escapedName ?? decl.name?.text;
-                    if (name === escapedName) return decl;
-                }
-                break;
-            case SyntaxKind.FunctionDeclaration:
-            case SyntaxKind.ClassDeclaration:
-            case SyntaxKind.InterfaceDeclaration:
-            case SyntaxKind.TypeAliasDeclaration:
-            case SyntaxKind.EnumDeclaration:
-                if ((stmt.name?.escapedName ?? stmt.name?.text) === escapedName) return stmt;
-                break;
-            case SyntaxKind.ExportDeclaration:
-                for (const el of stmt.exportClause?.elements ?? []) {
-                    const name = el.name?.escapedName ?? el.name?.text;
-                    if (name === escapedName) return el;
-                }
-                break;
-        }
-    }
-    return undefined;
-}
-function symbolMatchesMeaning(symbol: any, meaning: number): boolean {
-    if (!symbol || !meaning) return false;
-    const exportFlags = symbol.exportSymbol?.flags ?? 0;
-    return (((symbol.flags ?? 0) | exportFlags) & meaning) !== 0;
-}
-function copyScopeSymbolsFromTable(table: any, meaning: number, out: Map<string, any>): void {
-    if (!table) return;
-    const add = (sym: any) => {
-        if (!symbolMatchesMeaning(sym, meaning)) return;
-        const id = sym.escapedName ?? sym.name;
-        if (id && !out.has(String(id))) out.set(String(id), sym);
-    };
-    if (typeof table.forEach === "function") {
-        table.forEach((sym: any) => add(sym));
-        return;
-    }
-    if (typeof table.values === "function") {
-        for (const sym of table.values()) add(sym);
-    }
-}
-/**
- * Stock checker.copyLocallyVisibleExportSymbols: module exports are not all
- * in-scope identifiers. Exclude `default` and re-export aliases so the
- * `default` keyword completion (sortText 15) is not displaced by the module's
- * default-export symbol (property/export, sortText 11) — vue-script-global
- * completion parity witness.
- */
-function isLocallyInvisibleModuleExportSymbol(symbol: any): boolean {
-    // Used only while copying a module's exports table (stock
-    // copyLocallyVisibleExportSymbols). Name `default` is always excluded
-    // here — members of interfaces/classes go through copySymbols instead.
-    const name = symbol?.escapedName ?? symbol?.name;
-    if (name === "default") return true;
-    for (const d of symbol?.declarations ?? []) {
-        if (d?.kind === SyntaxKind.ExportSpecifier || d?.kind === SyntaxKind.NamespaceExport) {
-            return true;
-        }
-    }
-    return false;
 }
 /**
  * Post-filter for getSymbolsInScope results (tsgo+Soft-P′ may still surface
@@ -3670,78 +3022,6 @@ function isStolenDefaultKeywordScopeSymbol(symbol: any): boolean {
     // treat as module default export — exclude so the keyword wins.
     return true;
 }
-function copyLocallyVisibleExportSymbolsFromTable(table: any, meaning: number, out: Map<string, any>): void {
-    if (!table || !meaning) return;
-    const add = (sym: any) => {
-        if (isLocallyInvisibleModuleExportSymbol(sym)) return;
-        if (!symbolMatchesMeaning(sym, meaning)) return;
-        const id = sym.escapedName ?? sym.name;
-        if (id && !out.has(String(id))) out.set(String(id), sym);
-    };
-    if (typeof table.forEach === "function") {
-        table.forEach((sym: any) => add(sym));
-        return;
-    }
-    if (typeof table.values === "function") {
-        for (const sym of table.values()) add(sym);
-    }
-}
-/**
- * bindSourceFile locals/exports walk for genuine host-only virtual files
- * (__tnbHostBound with no tsgo mirror). Real project files that are host-bound
- * for LS token walks still use the getSymbolsInScope RPC (globals via tsgo).
- */
-function getHostSymbolsInScope(location: any, meaning: number): any[] {
-    if (!location?.getSourceFile?.()?.__tnbHostBound) return [];
-    if (location.flags & NodeFlags.InWithStatement) return [];
-    const symbols = new Map<string, any>();
-    let node = location;
-    while (node) {
-        if (node.locals) {
-            copyScopeSymbolsFromTable(node.locals, meaning, symbols);
-        }
-        switch (node.kind) {
-            case SyntaxKind.SourceFile: {
-                const sf = node;
-                if (sf.externalModuleIndicator || sf.commonJsModuleIndicator) {
-                    // Stock: meaning & ModuleMember + copyLocallyVisibleExportSymbols.
-                    copyLocallyVisibleExportSymbolsFromTable(
-                        sf.symbol?.exports,
-                        meaning & SymbolFlags.ModuleMember,
-                        symbols,
-                    );
-                }
-                break;
-            }
-            case SyntaxKind.ModuleDeclaration:
-                copyLocallyVisibleExportSymbolsFromTable(
-                    node.symbol?.exports,
-                    meaning & SymbolFlags.ModuleMember,
-                    symbols,
-                );
-                break;
-            case SyntaxKind.EnumDeclaration:
-                copyScopeSymbolsFromTable(node.symbol?.exports, meaning & SymbolFlags.EnumMember, symbols);
-                break;
-        }
-        node = node.parent;
-    }
-    symbols.delete("this");
-    return [...symbols.values()];
-}
-/** Lexical resolve on host-bound AST (mirrors checker.resolveEntityName for LS paths). */
-function resolveEntityNameOnHostBoundAst(name: string, location: any, meaning: number): any | undefined {
-    if (!location?.getSourceFile?.()?.__tnbHostBound || !name) return undefined;
-    const escaped = String(name);
-    let fallback: any;
-    for (const sym of getHostSymbolsInScope(location, meaning)) {
-        if (String(sym.escapedName ?? sym.name) !== escaped) continue;
-        const isValueLocal = !!(sym.flags & (SymbolFlags.FunctionScopedVariable | SymbolFlags.BlockScopedVariable));
-        if (isValueLocal) return sym;
-        if (!fallback) fallback = sym;
-    }
-    return fallback;
-}
 /** The kinds of symbol a declaration makes; the bits above them say how, not what. */
 const DECLARED_SYMBOL_KINDS = SymbolFlags.Optional - 1;
 /**
@@ -3766,6 +3046,11 @@ function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | un
     }
     return undefined;
 }
+/** `@typedef` and `@callback` declare a type: the host's parser has the tag for it, TypeScript 7's makes a type alias with the same text. */
+function sameDeclarationKind(hostKind: SyntaxKind, tsgoKind: SyntaxKind): boolean {
+    return hostKind === tsgoKind
+        || tsgoKind === SyntaxKind.TypeAliasDeclaration && (hostKind === SyntaxKind.JSDocTypedefTag || hostKind === SyntaxKind.JSDocCallbackTag);
+}
 /**
  * The host's node for a node of Go's tree. The two parsers make the same nodes from the
  * same text; a node that only Go's parser makes (from a JSDoc comment) stays as it is.
@@ -3776,189 +3061,14 @@ function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any 
     if (!hostSf || decl.kind === SyntaxKind.SourceFile) return hostSf ?? decl;
     return hostNodeWithSpan(hostSf, decl.getStart(), decl.getEnd(), decl.kind) ?? decl;
 }
-/** tsgo RemoteSourceFile declarations → host bindSourceFile nodes for LS navigation. */
-/** Install a getter returning a fixed value, in isolation. The getter's V8
- * context holds only `value` and chains to the module frame — a getter
- * created inside a helper whose frame also references generation-scoped
- * callbacks (e.g. remapSymbolDeclarationsToHost's getHostSf) would pin that
- * whole generation island through the context chain for as long as `obj`
- * lives, and registry-memoized symbols outlive their birth generation
- * (projects are cached across program generations). */
-function defineValueGetter(obj: any, prop: string, value: any): boolean {
-    try {
-        Object.defineProperty(obj, prop, {
-            configurable: true,
-            enumerable: true,
-            get() { return value; },
-        });
-        return true;
-    } catch { return false; }
-}
-
+/** The client's Symbol reads its declarations through getters: the host's nodes become the symbol's own values. */
 function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string) => any | undefined): any {
-    if (!symbol) return symbol;
-    // Hydrate bridge symbols; findAllReferences/rename read valueDeclaration on the
-    // shorthand-property fallback path even when declarations[] is empty.
-    let valDecl: any;
-    try { valDecl = symbol.valueDeclaration; } catch { valDecl = undefined; }
-    if (valDecl) {
-        const mappedVal = remapDeclarationToHost(valDecl, getHostSf);
-        if (mappedVal !== valDecl) {
-            try { symbol.valueDeclaration = mappedVal; }
-            catch {
-                defineValueGetter(symbol, "valueDeclaration", mappedVal);
-            }
-        }
-    }
-    let decls: readonly any[];
-    try { decls = symbol.declarations; } catch { return symbol; }
-    if (!decls?.length) return symbol;
-    let changed = false;
-    const mapped = symbol.declarations.map((decl: any) => {
-        const next = remapDeclarationToHost(decl, getHostSf);
-        if (_traceSymEnabled) {
-            traceSym(
-                `remapSymbolDeclarationsToHost sym=${traceSymSymbol(symbol)} declKind=${traceSymKind(decl?.kind)} `
-                + `declFile=${decl?.getSourceFile?.()?.fileName} mapped=${next !== decl} `
-                + `nextKind=${traceSymKind(next?.kind)} nextHostBound=${!!next?.getSourceFile?.()?.__tnbHostBound}`,
-            );
-        }
-        if (next !== decl) changed = true;
-        return next;
-    });
-    if (!changed) return symbol;
-    try {
-        symbol.declarations = mapped;
-    } catch {
-        // tsgo symbol objects may be read-only; best-effort only.
-    }
-    try {
-        if (symbol.declarations !== mapped) {
-            defineValueGetter(symbol, "declarations", mapped);
-        }
-    } catch {
-        // read-only symbol object; best-effort only.
-    }
+    const { valueDeclaration, declarations } = symbol;
+    const hostValue = remapDeclarationToHost(valueDeclaration, getHostSf);
+    const hosts = ts.sameMap(declarations, (decl: any) => remapDeclarationToHost(decl, getHostSf));
+    if (hostValue !== valueDeclaration) memoizedOwnValue(symbol, "valueDeclaration", hostValue);
+    if (hosts !== declarations) memoizedOwnValue(symbol, "declarations", hosts);
     return symbol;
-}
-/**
- * True for external-module symbols: stock `isExternalModuleSymbol` requires
- * Module flags and an escapedName that starts with `"`.
- */
-function isExternalModuleLikeSymbol(sym: any): boolean {
-    if (!sym || !((sym.flags ?? 0) & SymbolFlags.Module)) return false;
-    const name = String(sym.escapedName ?? sym.name ?? "");
-    return name.length > 0 && name.charCodeAt(0) === 0x22; /* " */
-}
-
-function externalModuleEscapedName(sym: any): string {
-    return String(sym?.escapedName ?? sym?.name ?? "");
-}
-
-function isFilePathModuleName(escaped: string): boolean {
-    if (!escaped) return false;
-    const bare = escaped.charCodeAt(0) === 0x22 && escaped.charCodeAt(escaped.length - 1) === 0x22
-        ? escaped.slice(1, -1)
-        : escaped;
-    return bare.includes("/") || bare.includes("\\")
-        || /\.(ts|tsx|js|jsx|mts|cts|d\.ts|vue)$/i.test(bare);
-}
-
-function isCrossFileImportExportName(node: any): boolean {
-    const parent = node?.parent;
-    if (!parent) return false;
-    return (
-        (parent.kind === SyntaxKind.ImportSpecifier && parent.name === node)
-        || (parent.kind === SyntaxKind.ExportSpecifier && parent.name === node)
-        || (parent.kind === SyntaxKind.ImportClause && parent.name === node)
-    );
-}
-/** Symbol from host-bound AST when tsgo position RPC misses (LS path). */
-function getHostBoundSymbolAtLocation(node: any): any | undefined {
-    const sf = node?.getSourceFile?.();
-    if (!sf?.__tnbHostBound) return undefined;
-    const parent = node.parent;
-    if (parent) {
-        switch (parent.kind) {
-            case SyntaxKind.ImportSpecifier:
-            case SyntaxKind.ExportSpecifier:
-            case SyntaxKind.ImportClause:
-            case SyntaxKind.BindingElement:
-            case SyntaxKind.VariableDeclaration:
-            case SyntaxKind.FunctionDeclaration:
-            case SyntaxKind.ClassDeclaration:
-            case SyntaxKind.InterfaceDeclaration:
-            case SyntaxKind.TypeAliasDeclaration:
-            case SyntaxKind.EnumDeclaration:
-            case SyntaxKind.ModuleDeclaration:
-            case SyntaxKind.TypeParameter:
-            case SyntaxKind.Parameter:
-            case SyntaxKind.PropertyDeclaration:
-            case SyntaxKind.MethodDeclaration:
-            case SyntaxKind.PropertyAssignment:
-            case SyntaxKind.ShorthandPropertyAssignment:
-                // BindingElement propertyName (`{ prop: local }`): stock
-                // getSymbolAtLocation resolves the *property* symbol of the
-                // destructured type, not the local binding. The host binder only
-                // has the local (`parent.symbol`); defer to the tsgo RPC path.
-                if (parent.kind === SyntaxKind.BindingElement && parent.propertyName === node) {
-                    if (_traceSymEnabled) {
-                        traceSym(
-                            `getHostBoundSymbolAtLocation binding-element-propertyName defer-to-rpc `
-                            + `nodeText=${JSON.stringify(traceSymNodeText(node, sf))}`,
-                        );
-                    }
-                    return undefined;
-                }
-                // Import/ExportSpecifier propertyName (`{ default as X }` /
-                // `{ x as y }`): stock resolves the *immediate aliased* export
-                // symbol in the source module (checker.getSymbolAtLocation →
-                // getImmediateAliasedSymbol), not the local alias — refs stay
-                // empty in-file (sim-nav #5067 highlights-extra). Defer to the
-                // tsgo RPC path, which mirrors that resolution.
-                if (
-                    (parent.kind === SyntaxKind.ImportSpecifier || parent.kind === SyntaxKind.ExportSpecifier)
-                    && parent.propertyName === node
-                ) {
-                    return undefined;
-                }
-                if (parent.name === node || parent.propertyName === node) {
-                    return ensureSymbolContextualDocCompat(parent.symbol ?? node.symbol);
-                }
-                break;
-            case SyntaxKind.PropertyAccessExpression:
-                if (parent.name === node) return ensureSymbolContextualDocCompat(parent.symbol);
-                break;
-            case SyntaxKind.ElementAccessExpression:
-                if (parent.argumentExpression === node) return ensureSymbolContextualDocCompat(parent.symbol);
-                break;
-            case SyntaxKind.EnumMember:
-                if (parent.name === node) return ensureSymbolContextualDocCompat(parent.symbol);
-                break;
-        }
-    }
-    // Stock checker.getSymbolAtLocation: after declaration-name handling
-    // (parent.name === node above ≈ isDeclarationNameOrImportPropertyName),
-    // the switch only resolves EntityName / this / super / meta / jsx-ns
-    // shapes; default → undefined. Unconditionally returning node.symbol
-    // here falsely surfaces binder symbols on TypeLiteral (__type) and
-    // VariableDeclaration (binding) when the caret sits past `]` — stock
-    // quickinfo stays empty, TNB reported success. Gate on the same shapes
-    // stock's switch enters; everything else lets cache/RPC decide.
-    switch (node.kind) {
-        case SyntaxKind.Identifier:
-        case SyntaxKind.PrivateIdentifier:
-        case SyntaxKind.PropertyAccessExpression:
-        case SyntaxKind.QualifiedName:
-        case SyntaxKind.ThisKeyword:
-        case SyntaxKind.SuperKeyword:
-        case SyntaxKind.ThisType:
-        case SyntaxKind.MetaProperty:
-        case SyntaxKind.JsxNamespacedName:
-            return ensureSymbolContextualDocCompat(node.symbol);
-        default:
-            return undefined;
-    }
 }
 /**
  * Stock's getScriptKind (services/utilities.ts): the host says, else the file
@@ -3968,12 +3078,6 @@ function getHostBoundSymbolAtLocation(node: any): any | undefined {
 function getHostScriptKind(host: any, requestFileName: string, hostFileName = requestFileName): ScriptKind {
     const kind = host?.getScriptKind?.(requestFileName) ?? host?.getScriptKind?.(hostFileName);
     return ensureScriptKind(hostFileName, kind === ScriptKind.Deferred || kind === ScriptKind.External ? undefined : kind);
-}
-/** Host text differs from disk (or disk lacks the file) — see planOverlayPush. */
-function shouldSendHostOverlay(fileName: string, hostText: string): boolean {
-    if (!fileExistsOnDisk(fileName)) return true;
-    const disk = readDiskTextForOverlayCompare(fileName);
-    return disk !== hostText;
 }
 // A relation error's elaboration crosses as `messageChain`: the head's
 // messageText becomes stock's DiagnosticMessageChain with the chain as `next`.
@@ -4020,14 +3124,15 @@ function rollUpUnusedBindingPatternDiagnostic(d: any, program: any): void {
     const list = varDecl?.parent;
     if (varDecl?.kind !== SyntaxKind.VariableDeclaration || list?.kind !== SyntaxKind.VariableDeclarationList) return;
     if (list.declarations?.length !== 1) return;
-    d.start = pattern.getStart(sf);
-    d.length = pattern.getEnd() - d.start;
+    // The compiler command's nodes have none of the methods that the services add.
+    d.start = ts.getTokenPosOfNode(pattern, sf);
+    d.length = pattern.end - d.start;
 }
 function mapTsgoDiagnostics(program: any, raw: readonly any[] | undefined, getSourceFile: (fileName: string) => any): readonly any[] {
     if (!raw?.length) return [];
     return raw.map(d => {
         const converted = convertTsgoDiagnostic(d, getSourceFile);
-        try { rollUpUnusedBindingPatternDiagnostic(converted, program); } catch { /* best-effort span parity */ }
+        rollUpUnusedBindingPatternDiagnostic(converted, program);
         return converted;
     });
 }
@@ -4038,22 +3143,50 @@ function isExtraExtensionFileName(fileName: string): boolean {
     if (dot < 0) return false;
     return !BUILTIN_SCRIPT_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
 }
+/** The module resolvers that TypeScript itself gives to a host: no import resolves to a file of an extra extension. */
+const _ownModuleResolvers = new WeakSet<Function>();
+/** @internal */
+export function tnbOwnModuleResolver<T extends Function>(resolver: T): T {
+    _ownModuleResolvers.add(resolver);
+    return resolver;
+}
+
+/** Whether the host's own module resolution takes an import of `fileName`, one of its root files, to that file. */
+function hostResolvesImportOf(host: any, fileName: string, options: any): boolean {
+    const resolver = host.resolveModuleNameLiterals ?? host.resolveModuleNames;
+    if (!resolver || _ownModuleResolvers.has(resolver)) return false;
+    const name = `./${ts.getBaseFileName(fileName)}`;
+    // Resolvers read the mode from the import itself.
+    const importer: any = createSourceFile(fileName, `import ${JSON.stringify(name)}`, options.target, /*setParentNodes*/ true, ScriptKind.TS);
+    importer.imports = [importer.statements[0].moduleSpecifier];
+    importer.moduleAugmentations = [];
+    const resolved: ts.ResolvedModule | undefined = host.resolveModuleNameLiterals
+        ? host.resolveModuleNameLiterals(importer.imports, fileName, /*redirectedReference*/ undefined, options, importer, /*reusedNames*/ undefined)[0].resolvedModule
+        : host.resolveModuleNames([name], fileName, /*reusedNames*/ undefined, /*redirectedReference*/ undefined, options, importer)[0];
+    return !!resolved && resolveHostFileName(resolved.resolvedFileName, host) === fileName;
+}
+
 /**
- * Builds the `extraFileExtensions` field sent with tsgo snapshots.
+ * The extensions beyond TypeScript's that a program has: `files`, the `extraFileExtensions` field sent with
+ * tsgo snapshots, `imported`, those that an import resolves to, and `root`, those that a root file or a
+ * reference may have without `allowNonTsExtensions`. A `.vue` root file can be TS6054 and in the program
+ * all the same, because an import reaches it.
  *
  * `runTsc` (@volar/typescript) registers language-plugin extensions where
  * stock computes its input extensions, `getSupportedExtensions` — by wrapping
  * the function (2.4.32+) or by editing the tables it returns (earlier) —
  * including extensions used only by imported files: stock lets the host's
  * module resolution reach those, tsgo resolves only extensions it is given.
- * Scanning `fileNames` registers nonstandard root extensions for hosts that
- * register none.
+ * The others are the extensions of the root files. As for stock, a root file
+ * is no reason for an import to find it: that is what the host resolves. An
+ * extension that only imports have comes from `_importedExtraFiles`; it is not
+ * in `files`, with which tsgo would also take the files that the config includes.
  */
-function collectExtraFileExtensions(fileNames: Iterable<string>, options: any): any[] | undefined {
-    // Explicit opt-out in tsconfig must be respected (tsgo mirrors this).
-    if (options?.allowArbitraryExtensions === false) return undefined;
+function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<string>, options: any, host: any): ExtraExtensions {
+    // Explicit opt-out in tsconfig must be respected.
+    if (options.allowArbitraryExtensions === false) return { files: undefined, imported: [], root: [] };
     const builtin = BUILTIN_SCRIPT_EXTENSIONS;
-    const exts = new Set<string>();
+    const root = new Set<string>();
     for (const extension of ts.flatten(ts.getSupportedExtensions(options))) {
         const ext = extension.toLowerCase();
         // Declaration extensions (.d.ts / .d.cts / .d.mts) are builtin script
@@ -4061,18 +3194,50 @@ function collectExtraFileExtensions(fileNames: Iterable<string>, options: any): 
         // to their base before the builtin check so a plain-.ts host does not
         // spuriously inject allowArbitraryExtensions.
         const base = ext.startsWith(".d.") ? ext.slice(2) : ext;
-        if (!builtin.has(base)) exts.add(ext);
+        if (!builtin.has(base)) root.add(ext);
     }
+    const imported = new Set(root);
+    const files = new Set(root);
     for (const fn of fileNames) {
-        if (typeof fn !== "string") continue;
         const dot = fn.lastIndexOf(".");
         if (dot < 0) continue;
         const ext = fn.slice(dot).toLowerCase();
-        if (!builtin.has(ext)) exts.add(ext);
+        if (builtin.has(ext) || imported.has(ext)) continue;
+        files.add(ext);
+        if (hostResolvesImportOf(host, resolveHostFileName(fn, host), options)) imported.add(ext);
     }
-    if (!exts.size) return undefined;
-    // ScriptKind.Deferred — include extension in all project contexts.
-    return [...exts].map(extension => ({ extension, scriptKind: 7 }));
+    for (const [ext, fn] of _importedExtraFiles.get(configFilePath) ?? []) {
+        if (!imported.has(ext) && hostResolvesImportOf(host, fn, options)) imported.add(ext);
+    }
+    return {
+        // ScriptKind.Deferred — include extension in all project contexts.
+        files: files.size ? [...files].map(extension => ({ extension, scriptKind: 7 })) : undefined,
+        imported: [...imported],
+        root: [...root],
+    };
+}
+
+/**
+ * Takes the extensions of files that an import names and tsgo does not know (Project.unknownExtensionFiles),
+ * where the host's own module resolution takes the import to the file: a .vue file that is no root file, for a
+ * host that calls Volar's proxyCreateProgram itself (unplugin-dts) and so does not register the extension as
+ * runTsc does. Whether there was one, so that the project has to be sent again.
+ */
+function learnImportedExtensions({ configFilePath, options, host }: TnbProgramContext["overlayHostCtx"], fileNames: readonly string[]): boolean {
+    if (options.allowArbitraryExtensions === false) return false;
+    const known = _extraExtensions.get(options)!;
+    const learned = new Map<string, string>();
+    for (const fn of fileNames) {
+        const fileName = wireFileNameToHost(fn);
+        const ext = ts.getAnyExtensionFromPath(fileName).toLowerCase();
+        if (!known.imported.includes(ext) && hostResolvesImportOf(host, fileName, options)) learned.set(ext, fileName);
+    }
+    if (!learned.size) return false;
+    _importedExtraFiles.set(configFilePath, new Map([..._importedExtraFiles.get(configFilePath) ?? [], ...learned]));
+    // A new object: the parameters of the last send hold the old one (sameSteadySyncParams).
+    _extraExtensions.set(options, { ...known, imported: [...known.imported, ...learned.keys()] });
+    options.allowArbitraryExtensions = true;
+    return true;
 }
 function _maybePrintStats(): void {
     if (_stats.printed) return;
@@ -4088,8 +3253,6 @@ function _maybePrintStats(): void {
         ` queries=${_stats.queryCount} queryMs=${_stats.queryMs.toFixed(0)}` +
         ` getType=${_stats.getTypeCount}/${_stats.getTypeMs.toFixed(0)}ms` +
         ` getSym=${_stats.getSymCount}/${_stats.getSymMs.toFixed(0)}ms` +
-        ` symHit=${_stats.getSymHitCount} symRpc=${_stats.getSymRpcCount}` +
-        ` indexBuild=${_stats.indexBuildCount}/${_stats.indexBuildMs.toFixed(0)}ms` +
         ` rpc=${rpcProfile.count}/${rpcProfile.ms.toFixed(0)}ms` +
         ` getSourceFileRpc=${rpcProfile.byMethod.get("getSourceFile")?.count ?? 0}` +
         (topRpc ? ` topRpc={${topRpc}}` : "") +
@@ -4134,203 +3297,90 @@ function canonicalSourceFilePath(filePath: string): string {
 //     complete (divergent + exposed enums must be remapped here or exempt).
 //
 // Sources at runtime:
-//   • fork enums — the runtime enum objects on the `ts` namespace. The fork
+//   • fork enums — the runtime enum objects. The fork
 //     compiles with preserveConstEnums, so SyntaxKind/NodeFlags/ObjectFlags
 //     exist as name→value objects (the same objects Debug.format* reads);
 //   • tsgo enums — the client package's generated enum modules (enums/*).
 
-// Lazily-required tsgo enum objects (the client package's enums/). Resolved from the
-// vendored copy under vendor/native-preview/.
-let _tsgoEnums: { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } | undefined;
-function loadTsgoEnums(): { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } {
-    if (_tsgoEnums) return _tsgoEnums;
+type RemappedEnum = "SyntaxKind" | "NodeFlags" | "ObjectFlags" | "SignatureFlags" | "CheckFlags";
+// Const enums: the type checker lets no expression take one whole, although preserveConstEnums keeps their objects.
+const forkEnums: Record<RemappedEnum, Record<string, number | undefined>> = {
+    SyntaxKind: (ts as any).SyntaxKind,
+    NodeFlags: (ts as any).NodeFlags,
+    ObjectFlags: (ts as any).ObjectFlags,
+    SignatureFlags: (ts as any).SignatureFlags,
+    CheckFlags: (ts as any).CheckFlags,
+};
+
+function loadTsgoEnum(name: RemappedEnum): Record<string, number> {
     const path = require("path") as typeof import("path");
-    const enumsDir = path.join(getNativePreviewDir(), "enums");
-    const load = (file: string, name: string) => require(path.join(enumsDir, file))[name];
-    _tsgoEnums = {
-        SyntaxKind: load("syntaxKind.js", "SyntaxKind"),
-        NodeFlags: load("nodeFlags.js", "NodeFlags"),
-        ObjectFlags: load("objectFlags.js", "ObjectFlags"),
-        SignatureFlags: load("signatureFlags.js", "SignatureFlags"),
-        CheckFlags: load("checkFlags.js", "CheckFlags"),
-    };
-    return _tsgoEnums;
+    return require(path.join(getNativePreviewDir(), "enums", `${name[0].toLowerCase()}${name.slice(1)}.js`))[name];
 }
 
-// Forward (name→value) numeric entries of a runtime enum object, in declaration
-// order. A transpiled numeric enum also carries reverse (value→name) entries;
-// the `typeof v === "number"` filter keeps only the forward ones, and
-// non-integer string keys preserve insertion (declaration) order, so the FIRST
-// name seen for a value is the canonical member.
-function enumForwardEntries(enumObj: any): Array<[string, number]> {
-    const out: Array<[string, number]> = [];
-    if (!enumObj) return out;
-    for (const name in enumObj) {
-        const v = enumObj[name];
-        if (typeof v === "number") out.push([name, v]);
-    }
-    return out;
-}
+/** The members that only TypeScript 7 has: what they are for the fork, or `undefined` for nothing. */
+const tsgoOnlyMembers: Record<RemappedEnum, Record<string, string | undefined>> = {
+    SyntaxKind: {
+        EndOfFile: "EndOfFileToken",
+        // `import source x from`
+        SourceKeyword: "Unknown",
+        JSDocUnknownTag: "JSDocTag",
+        // The statements that TypeScript 7 makes of `@typedef`, `@callback` and `@import`.
+        JSTypeAliasDeclaration: "TypeAliasDeclaration",
+        JSImportDeclaration: "ImportDeclaration",
+    },
+    NodeFlags: { Reparsed: undefined, HasJSDoc: undefined, PossiblyContainsDeprecatedTag: undefined, ReparserTransformedLiteral: undefined },
+    ObjectFlags: { MembersResolved: undefined, FromTypeNode: undefined },
+    // Stock has it in SignatureKind.
+    SignatureFlags: { Construct: undefined },
+    CheckFlags: {
+        ContainsWritePublic: undefined,
+        ContainsWriteProtected: undefined,
+        ContainsWritePrivate: undefined,
+        IsDiscriminantComputed: undefined,
+        IsDiscriminant: undefined,
+        IndexSymbol: undefined,
+    },
+};
 
-const _isPow2 = (v: number): boolean => v !== 0 && (v & (v - 1)) === 0;
-
-// Build a scalar tsgo→fork value map by member name. First name wins per tsgo
-// value, so a canonical kind (declared first) beats trailing marker aliases
-// (FirstX/LastX) that reuse the same value. Identity entries are omitted, so
-// the map is empty for an identical enum and remapKind becomes a pass-through.
-function buildScalarRemapByName(tsgoEnum: any, forkEnum: any): Map<number, number> {
-    const remap = new Map<number, number>();
-    const seen = new Set<number>();
-    for (const [name, tsgoVal] of enumForwardEntries(tsgoEnum)) {
-        if (seen.has(tsgoVal)) continue;
-        seen.add(tsgoVal);
-        const forkVal = forkEnum?.[name];
-        if (typeof forkVal === "number" && forkVal !== tsgoVal) remap.set(tsgoVal, forkVal);
-    }
-    return remap;
-}
-
-// Build [tsgoBit, forkBit] pairs for single-bit flags present (by name) in BOTH
-// enums. First name wins per tsgo bit, so the canonical flag beats later
-// aliases that repurpose the same bit (e.g. NodeFlags.OptionalChain over the
-// trailing NestedNamespace alias). tsgo-only bits (no fork member of that name)
-// are dropped so they don't light up an unrelated fork bit; identical enums
-// yield identity-only pairs, making remapFlagsByPairs a no-op.
-function buildFlagPairsByName(tsgoEnum: any, forkEnum: any): Array<[number, number]> {
-    const pairs: Array<[number, number]> = [];
-    const seen = new Set<number>();
-    for (const [name, tsgoVal] of enumForwardEntries(tsgoEnum)) {
-        if (!_isPow2(tsgoVal) || seen.has(tsgoVal)) continue;
-        seen.add(tsgoVal);
-        const forkVal = forkEnum?.[name];
-        if (typeof forkVal === "number" && _isPow2(forkVal)) pairs.push([tsgoVal, forkVal]);
+/**
+ * [TypeScript 7's value, the fork's] for each member, matched by name. The first name of a value is its member, the
+ * later ones are aliases (`FirstX`, `LastX`, a bit with a second meaning). Of flags, the single bits.
+ */
+function enumPairs(name: RemappedEnum, single: (value: number) => boolean): Map<number, number> {
+    const pairs = new Map<number, number>();
+    for (const [member, value] of Object.entries(loadTsgoEnum(name))) {
+        if (typeof value !== "number" || pairs.has(value) || !single(value)) continue;
+        const forkMember = member in tsgoOnlyMembers[name] ? tsgoOnlyMembers[name][member] : member;
+        const forkValue = forkMember === undefined ? 0 : forkEnums[name][forkMember];
+        if (forkValue === undefined) throw new Error(`TypeScript 7's ${name}.${member} has no counterpart: add it to tsgoOnlyMembers`);
+        pairs.set(value, forkValue);
     }
     return pairs;
 }
 
-function remapFlagsByPairs(tsgoFlags: number, pairs: ReadonlyArray<readonly [number, number]>): number {
-    let out = 0;
-    for (let i = 0; i < pairs.length; i++) {
-        const pair = pairs[i];
-        if (tsgoFlags & pair[0]) out |= pair[1];
-    }
-    return out;
+// Distinct flags values are few, so a memo keeps the cost of a read to one lookup.
+function flagsRemap(name: RemappedEnum): (tsgoFlags: number) => number {
+    const memo = new Map<number, number>();
+    let pairs: Map<number, number> | undefined;
+    return tsgoFlags => {
+        let flags = memo.get(tsgoFlags);
+        if (flags === undefined) {
+            flags = 0;
+            for (const [bit, forkBit] of pairs ??= enumPairs(name, value => value > 0 && (value & (value - 1)) === 0)) if (tsgoFlags & bit) flags |= forkBit;
+            memo.set(tsgoFlags, flags);
+        }
+        return flags;
+    };
 }
 
-// ── SyntaxKind remap (tsgo → fork), by member name ──
-// `node.kind` (and the scalar SyntaxKind token getters operator/token/…) are
-// read straight off the tsgo blob as RAW tsgo kinds; estree/`ts.isXxx`
-// type-guards compare against fork kind values. The fork has extra kinds that
-// shift later values, so the maps differ by ~200 members — all derived here.
+const remapNodeFlags = flagsRemap("NodeFlags");
+const remapObjectFlags = flagsRemap("ObjectFlags");
+const remapSignatureFlags = flagsRemap("SignatureFlags");
+const remapCheckFlags = flagsRemap("CheckFlags");
+
 let _kindRemap: Map<number, number> | undefined;
-
-function buildKindRemap(): Map<number, number> {
-    const tsgo = loadTsgoEnums();
-    return buildScalarRemapByName(tsgo.SyntaxKind, (ts as any).SyntaxKind);
-}
-
 function remapKind(tsgoKind: number): number {
-    if (!_kindRemap) return tsgoKind;
-    return _kindRemap.get(tsgoKind) ?? tsgoKind;
-}
-
-// ── NodeFlags remap (tsgo bit layout → fork bit layout), by member name ──
-// `node.flags` is read off the binary blob and consumed by estree
-// (OptionalChain) and rules (Ambient/AwaitContext/…), compared against fork
-// `ts.NodeFlags.*`. The bit layouts diverge (e.g. tsgo OptionalChain bit5 vs
-// fork bit6, tsgo Ambient bit23 vs fork bit25), so the per-bit map is derived
-// by name. Distinct flags values are few, so a memo keeps the per-read cost to
-// one Map lookup.
-let _nodeFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _nodeFlagsRemapCache = new Map<number, number>();
-
-function nodeFlagsPairs(): ReadonlyArray<readonly [number, number]> {
-    if (!_nodeFlagsPairs) {
-        const tsgo = loadTsgoEnums();
-        _nodeFlagsPairs = buildFlagPairsByName(tsgo.NodeFlags, (ts as any).NodeFlags);
-    }
-    return _nodeFlagsPairs;
-}
-
-function remapNodeFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _nodeFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    const out = remapFlagsByPairs(tsgoFlags, nodeFlagsPairs());
-    _nodeFlagsRemapCache.set(tsgoFlags, out);
-    return out;
-}
-
-// ── ObjectFlags remap (tsgo bit layout → fork bit layout), by member name ──
-// Low bits (Class…CouldContainTypeVariables) are identical and map to
-// themselves; the high cache bits diverge. The one that reaches consumers is
-// InstantiationExpressionType (no-misused-spread reads
-// `type.objectFlags & ts.ObjectFlags.InstantiationExpressionType`) — tsgo bit24
-// vs fork bit23. Derived by name, so each tsgo bit lands on its fork-named home.
-let _objectFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _objectFlagsRemapCache = new Map<number, number>();
-
-function objectFlagsPairs(): ReadonlyArray<readonly [number, number]> {
-    if (!_objectFlagsPairs) {
-        const tsgo = loadTsgoEnums();
-        _objectFlagsPairs = buildFlagPairsByName(tsgo.ObjectFlags, (ts as any).ObjectFlags);
-    }
-    return _objectFlagsPairs;
-}
-
-function remapObjectFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _objectFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    const out = remapFlagsByPairs(tsgoFlags, objectFlagsPairs());
-    _objectFlagsRemapCache.set(tsgoFlags, out);
-    return out;
-}
-
-// ── SignatureFlags remap (tsgo bit layout → fork bit layout), by member name ──
-// tsgo inserts a Construct bit (1<<2) the fork does not have (construct-ness
-// lives in SignatureKind there), shifting Abstract (tsgo 1<<3 vs fork 1<<2)
-// and every bit above it. vendor Signature.flags carries the RAW tsgo layout
-// (constructor: `this.flags = data.flags`), but fork services read it against
-// the FORK enum — symbolDisplay.ts prints `abstract` for alias construct
-// signatures when `signature.flags & SignatureFlags.Abstract` (fork 1<<2) is
-// set, which the tsgo Construct bit lights up on every construct signature.
-// buildFlagPairsByName drops the tsgo-only Construct bit and lands each named
-// bit on its fork home.
-let _signatureFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _signatureFlagsRemapCache = new Map<number, number>();
-
-function signatureFlagsPairs(): ReadonlyArray<readonly [number, number]> {
-    if (!_signatureFlagsPairs) {
-        const tsgo = loadTsgoEnums();
-        _signatureFlagsPairs = buildFlagPairsByName(tsgo.SignatureFlags, (ts as any).SignatureFlags);
-    }
-    return _signatureFlagsPairs;
-}
-
-// CheckFlags: TypeScript 7.1 inserted ContainsWrite{Public,Protected,Private}
-// at bits 11-13 and shifted every later bit by three (Late, ReverseMapped,
-// Mapped, RestParameter, …), so a bridge symbol's raw checkFlags no longer
-// reads right against the fork's CheckFlags (stock getCheckFlags via links).
-let _checkFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _checkFlagsRemapCache = new Map<number, number>();
-function remapCheckFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _checkFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    _checkFlagsPairs ??= buildFlagPairsByName(loadTsgoEnums().CheckFlags, (ts as any).CheckFlags);
-    const out = remapFlagsByPairs(tsgoFlags, _checkFlagsPairs);
-    _checkFlagsRemapCache.set(tsgoFlags, out);
-    return out;
-}
-
-function remapSignatureFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _signatureFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    const out = remapFlagsByPairs(tsgoFlags, signatureFlagsPairs());
-    _signatureFlagsRemapCache.set(tsgoFlags, out);
-    return out;
+    return (_kindRemap ??= enumPairs("SyntaxKind", () => true)).get(tsgoKind)!;
 }
 
 /**
@@ -4341,12 +3391,11 @@ function remapSignatureFlags(tsgoFlags: number): number {
  * `extends`. The texts, ranges, children and their order are the same, so the
  * same RemoteNode answers under stock's kind and property names; handles sent
  * to Go carry the node's index and `_rawKind` and do not change. The kind is
- * also what maps a host node to its tsgo node (findTsgoNodeAtPosition), so
+ * also what maps a host node to its tsgo node (nodeWithSpan), so
  * without this an open file's heritage type found the wrong node.
  */
 function patchHeritageTypeShape(sampleNode: any): void {
-    const { SyntaxKind: TsgoSyntaxKind } = loadTsgoEnums();
-    const { TypeReference, QualifiedName, HeritageClause } = TsgoSyntaxKind;
+    const { TypeReference, QualifiedName, HeritageClause } = loadTsgoEnum("SyntaxKind");
     const isHeritageType = (node: any): boolean => node._rawKind === TypeReference && node.parent?._rawKind === HeritageClause;
     const isHeritageQualifiedName = (node: any): boolean => {
         if (node._rawKind !== QualifiedName) return false;
@@ -4380,8 +3429,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     const proc = tnbBridgeProcessState();
     if (proc.kindRemapApplied) return;
     proc.kindRemapApplied = true;
-    _kindRemap = buildKindRemap();
-    if (_kindRemap.size === 0 || !sampleNode) return;
+    if (!sampleNode) return;
 
     // Patch the kind getter to remap tsgo→fork kind values for external
     // consumers (lazy-estree, ts.forEachChild, ts.isXxx). tsgo internal
@@ -4440,6 +3488,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     // remapNodeFlags above). Remap it for external consumers; tsgo internal
     // dispatchers read `_rawFlags` (patched in node.generated.ts) so they keep
     // the raw value.
+    const { ModuleDeclaration } = loadTsgoEnum("SyntaxKind");
     const patchFlagsGetter = () => {
         let proto: any = Object.getPrototypeOf(sampleNode);
         while (proto && proto !== Object.prototype) {
@@ -4449,8 +3498,13 @@ function patchRemoteNodeKinds(sampleNode: any): void {
                 Object.defineProperty(proto, "flags", {
                     configurable: true,
                     get(this: any) {
-                        const v = origGet.call(this);
-                        return typeof v === "number" ? remapNodeFlags(v) : v;
+                        const flags = remapNodeFlags(origGet.call(this));
+                        if (this._rawKind !== ModuleDeclaration) return flags;
+                        // TypeScript 7 has no flags for these; the client's `keyword` is `module` for `declare global`.
+                        return flags
+                            | (this.parent._rawKind === ModuleDeclaration ? NodeFlags.NestedNamespace : 0)
+                            | (this.keyword === SyntaxKind.NamespaceKeyword ? NodeFlags.Namespace :
+                                this.name.kind === SyntaxKind.Identifier && this.name.text === "global" ? NodeFlags.GlobalAugmentation : 0);
                     },
                 });
                 return;
@@ -4631,24 +3685,6 @@ function installRemoteNodeTraversalHooks(s: any): void {
             configurable: true,
             get(this: any) {
                 return this.kind === SyntaxKind.ImportAttributes ? this.attributes : origElementsGet.call(this);
-            },
-        });
-    }
-    // tsgo's nodebuilder leaves RawText empty on synthesized TemplateHead/
-    // Middle/Tail; the decoder surfaces that as rawText="" (present, not
-    // undefined). Stock getLiteralText prefers rawText over text with `??`,
-    // so "" shadows the cooked text and template literal prefixes vanish
-    // (`on${Capitalize<...>}` printed as `${Capitalize<...>}` — issue #4).
-    // Empty raw text means "no raw form": surface it as undefined so stock
-    // printing falls back to the cooked text.
-    const rawTextDesc = Object.getOwnPropertyDescriptor(RemoteNode.prototype, "rawText");
-    const origRawTextGet = rawTextDesc?.get;
-    if (origRawTextGet) {
-        Object.defineProperty(RemoteNode.prototype, "rawText", {
-            configurable: true,
-            get(this: any) {
-                const v = origRawTextGet.call(this);
-                return v === "" ? undefined : v;
             },
         });
     }
@@ -5032,6 +4068,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.replacementStart !== undefined ? { replacementSpan: { start: e.replacementStart, length: e.replacementLength } } : {}),
             // As in stock: `.`, `,` and `;` are part of a string and of a word that is only a guess.
             ...(e.elementKind === "string" || e.elementKind === "warning" ? { commitCharacters: [] } : {}),
+            ...(e.elementKind === "warning" ? { isFromUncheckedFile: true } : {}),
             ...(e.data !== undefined ? { data: e.data } : {}),
             ...(e.symbol !== undefined ? { symbol: publicSymbols(objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol)) } : {}),
             ...(e.hasAction ? { hasAction: true } : {}),
@@ -5044,6 +4081,11 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
         })),
         defaultCommitCharacters: r.defaultCommitCharacters,
     };
+}
+
+/** @internal — the imports that resolve the unresolved name at `position`, the preferred one first. */
+export function tsgoGetImportFixes(program: any, fileName: string, position: number, preferences: any, formatOptions: any): TsgoApiMethodInfo["getImportFixes"]["result"] {
+    return tsgoLsApiRequest(program, "getImportFixes", { file: fileName, position, preferences: toTsgoUserPreferences(preferences, formatOptions) });
 }
 
 function lsNavDocumentSpanToStock(s: any): any {
@@ -5073,27 +4115,6 @@ function lsNavDefinitionToStock(d: any): any {
         ...(d.isAmbient !== undefined ? { isAmbient: d.isAmbient } : {}),
         ...(d.failedAliasResolution !== undefined ? { failedAliasResolution: d.failedAliasResolution } : {}),
     };
-}
-
-/**
- * moduleFileName is the one file-name field on the module-export-map wire
- * payload (module specifiers are not paths). Stock consumers ===-compare it
- * against SourceFile.fileName (exportInfoMap), so it crosses
- * wireFileNameToHost at the fetch boundary; entries already in host form
- * keep their objects (no per-call copies on the auto-import hot path).
- */
-function normalizeExportMapWireNames(batch: any): any {
-    const modules = batch?.modules;
-    if (!modules?.length) return batch;
-    let out: any[] | undefined;
-    for (let i = 0; i < modules.length; i++) {
-        const m = modules[i];
-        if (typeof m?.moduleFileName !== "string") continue;
-        const n = wireFileNameToHost(m.moduleFileName);
-        if (n === m.moduleFileName) continue;
-        (out ??= modules.slice())[i] = { ...m, moduleFileName: n };
-    }
-    return out ? { ...batch, modules: out } : batch;
 }
 
 /** Stock's emitter write: an output that the host cannot write is an error of the emit. False when it was not written. */
@@ -5127,6 +4148,7 @@ function writeOutput(
  */
 function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined) {
     const byPath = new Map<Path, ts.ResolvedProjectReference | undefined>();
+    const configFileNames: string[] = [];
     const missing = new Map<Path, string>();
     const toPath = (fileName: string) => canonicalSourceFilePath(resolveHostFileName(fileName, host)) as Path;
     const resolve = (ref: ts.ProjectReference): ts.ResolvedProjectReference | undefined => {
@@ -5134,6 +4156,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         const path = toPath(fileName);
         if (byPath.has(path)) return byPath.get(path);
         byPath.set(path, undefined);
+        configFileNames.push(fileName);
         const compilerHost = host ??= ts.createCompilerHost(options);
         let commandLine: ts.ParsedCommandLine | undefined;
         if (compilerHost.getParsedCommandLine) {
@@ -5148,6 +4171,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
             return undefined;
         }
         const sourceFile = ts.Debug.checkDefined(commandLine.options.configFile);
+        configFileNames.push(...sourceFile.extendedSourceFiles ?? []);
         sourceFile.fileName = sourceFile.originalFileName = fileName;
         sourceFile.path = sourceFile.resolvedPath = path;
         const resolved: ts.ResolvedProjectReference = { commandLine, sourceFile };
@@ -5178,7 +4202,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         });
         return { fromSource, fromOutput };
     });
-    return { resolved, byPath, missing, toPath, redirects };
+    return { resolved, byPath, missing, toPath, redirects, configFileNames };
 }
 
 /** Tells the host which references of the old program the new one does not have. Not a part of
@@ -5189,6 +4213,27 @@ function releaseReferences(oldProgram: Program | undefined, host: ts.CompilerHos
         const fileName = ts.resolveProjectReferencePath((parent?.commandLine.projectReferences ?? oldProgram.getProjectReferences()!)[index]);
         if (!byPath.has(toPath(fileName))) host.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
     });
+}
+
+let timing = false;
+/**
+ * Takes the time of a phase for `tsc --diagnostics`, under stock's name. A phase that another one enters is part of that one.
+ * @internal
+ */
+export function timed<A extends any[], R>(phase: "Program" | "Check" | "Emit", run: (...args: A) => R): (...args: A) => R {
+    return (...args) => {
+        if (timing) return run(...args);
+        timing = true;
+        performance.mark("before" + phase);
+        try {
+            return run(...args);
+        }
+        finally {
+            timing = false;
+            performance.mark("after" + phase);
+            performance.measure(phase, "before" + phase, "after" + phase);
+        }
+    };
 }
 
 /** @internal */
@@ -5213,39 +4258,47 @@ export function createTsgoProgram(
     ensureBridgeSession();
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterEnsureBridge ms=${Date.now()-_tp0}`);
 
-    // Host script text captured once at createProgram time (safe to call
-    // host.getSourceFile here — program does not exist yet; Volar injects
-    // virtual TS for .vue via getSourceFile). Reused by getOrCreateSourceFile
-    // for skeleton text / diagnostic line maps without re-entering getSourceFile.
-    // Only true overlays (content differing from disk) are retained: keeping
-    // disk-identical reads here made fileHasHostSourceContent true for the
-    // whole corpus, so builder getSourceFiles walks full-materialized every
-    // file on every watch generation instead of serving light stubs
-    // (issue #11).
-    const hostContentByFile = new Map<string, { text: string; scriptKind: number; fromHost?: boolean }>();
-    // An overlay an earlier generation pushed and this collect found unchanged
-    // gets no hostContentByFile entry (planOverlayPush returns no wire entry),
-    // yet it is still the file's text in Go — and the text stock's program
-    // holds, since stock keeps the SourceFile its host produced at creation.
-    // A later host or disk read instead serves an extra-extension file's raw
-    // source (the .vue SFC, not its virtual TS), or the empty file an
-    // in-progress save leaves, which drops the file to the RemoteSourceFile
-    // fallback that Volar's fillSourceFileText cannot write to (issue #88).
+    // An overlay an earlier generation pushed and this creation found unchanged
+    // is not among the texts this one sent (hostContentByFile below), yet it is
+    // still the file's text in Go — and the text stock's program holds, since
+    // stock keeps the SourceFile its host produced at creation. A later host or
+    // disk read instead serves an extra-extension file's raw source (the .vue
+    // SFC, not its virtual TS), or the empty file an in-progress save leaves,
+    // which drops the file to the RemoteSourceFile fallback that Volar's
+    // fillSourceFileText cannot write to (issue #88).
     const syncedOverlayTextOf = (hostFileName: string): string | undefined => _syncedOverlayContentByFile.get(hostFileName);
 
-    // Collect host file content for tsgo overlays — makes the fork host the
-    // single source of truth. Uses getSourceFile when present (vue-tsc / Volar
-    // inject virtual TS for .vue); falls back to readFile. Only sends content
-    // that differs from disk (or is missing on disk); unchanged on-disk .ts is
-    // read by tsgo itself.
-    const overlays: any[] = [];
     const names = new Set<string>();
     const lsHost = host?.languageServiceHost ?? host;
+    for (const fn of rootNames) {
+        if (typeof fn === "string") names.add(fn);
+    }
+    for (const f of collectTsgoOpenFileNames(lsHost)) names.add(f);
     const programCtx: TnbProgramContext = {
         lsHost,
-        overlayHostCtx: { host: lsHost, options, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.() },
+        // `names` mixes the host's own forms with resolved ones (Windows:
+        // backslash rootNames + forward collectTsgoOpenFileNames). A file that
+        // goes out twice in openFilesWithContent makes Go's processChanges
+        // panic ("should see no changes after open", win32 release gate).
+        hostFiles: new Set(Array.from(names, n => resolveHostFileNameMemoized(n, host))),
+        ownTextFiles: new Set(),
+        heldByService: lsHost !== host,
+        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.(), roots: [] },
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
+    const references = resolveProjectReferences(projectReferences, options, host);
+    releaseReferences(oldProgram, host, references);
+    const referencedProjects = ts.arrayFrom(ts.mapDefinedIterator(references.byPath.values(), ref => ref && !ts.optionsOfConfigAlone.has(ref.commandLine.options) ? {
+        file: resolveHostFileName(ref.sourceFile.fileName, host),
+        compilerOptions: toWireCompilerOptions(ref.commandLine.options, host),
+    } : undefined));
+    if (referencedProjects.length) programCtx.overlayHostCtx.referencedProjects = referencedProjects;
+    // tsgo reads the config, what it extends and the referenced ones from disk, whatever the host
+    // is. Its own probe (detectStaleDiskFiles) does not see them once its cache was cleaned.
+    const configFileNames = [configFilePath, ...options.configFile?.extendedSourceFiles ?? [], ...references.configFileNames];
+    for (const f of restampDiskFiles(configFileNames.map(f => resolveHostFileName(f, host)), programCtx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() })) {
+        tnbNoteExternalFileChange(f);
+    }
     // The previous generation's files are stamped before the drain so a moved
     // one takes the same transport as any external-change signal; files new to
     // this config are stamped once the program lists them (ensureProject).
@@ -5254,125 +4307,16 @@ export function createTsgoProgram(
             tnbNoteExternalFileChange(f);
         }
     }
-    // Drained external-change signals (issue #49) — declared outside the
-    // collect block: the walk bypasses contentCanDiverge on these paths and
-    // ensureProject forwards externalChanges as fileChanges.
-    let pendingExternalSet: Set<string> | undefined;
-    let externalChanges: DiskFileChanges | undefined;
-    const overlayCloses: string[] = [];
-    {
-        for (const fn of rootNames) {
-            if (typeof fn === "string") names.add(fn);
-        }
-        for (const resolvedFn of collectTsgoOpenFileNames(lsHost)) {
-            names.add(resolvedFn);
-        }
-        // Compare only files whose host content can actually diverge from
-        // disk: extra-extension files (Volar virtualizes them by extension),
-        // files the host claims but disk lacks (glint-style virtual CompilerHost
-        // files — e.g. App.gts transformed and served as App.ts, which exists
-        // only in the host's readFile), files carrying a pushed overlay (re-sync
-        // bookkeeping below), and files the host manages as snapshots (the LS
-        // contract — unsaved buffers); under tsserver only OPEN ScriptInfos
-        // count (closed ones are disk reads). Watch/CLI CompilerHost answers
-        // (getSourceFile / readFile) for files that exist on disk are disk
-        // reads by construction — the compare is always false for those,
-        // EXCEPT files an external-change signal fired on (issue #49): those
-        // bypass this gate (pendingExternalSet below) so the walk re-reads the
-        // host text and the changed/fallback transport below decides. A
-        // CompilerHost serving in-memory text for an on-disk file without
-        // getScriptSnapshot is outside this contract — the accepted boundary
-        // in AGENTS.md ("A CompilerHost's own text …"), pinned by
-        // triage-external-edits' hosttext phase.
-        const ps = (lsHost as any)?.projectService;
-        const contentCanDiverge = (fn: string, resolvedFn: string): boolean => {
-            if (isExtraExtensionFileName(fn) || _syncedOverlayContentByFile.has(resolvedFn)) return true;
-            if (!fileExistsOnDisk(resolvedFn)) return true;
-            if (ps) {
-                const info = ps.getScriptInfoForPath?.(canonicalSourceFilePath(resolvedFn));
-                return !!info?.isScriptOpen?.();
-            }
-            return !!(lsHost?.getScriptSnapshot?.(fn) ?? lsHost?.getScriptSnapshot?.(resolvedFn));
-        };
-        // The per-program sfCache is empty here (fresh per createTsgoProgram,
-        // populated only by later materialization), so the drain's stable
-        // eviction is the only host-SF invalidation this site needs.
-        const external = drainExternalFileChanges();
-        pendingExternalSet = external?.drained;
-        externalChanges = external?.fileChanges;
-        // Skip the whole collect when host content provably cannot diverge
-        // anywhere: no snapshot/LS host, no projectService, no extra-extension
-        // or disk-absent file, no still-synced overlay, no external-change
-        // signal — contentCanDiverge would be false for every name, so running
-        // the loop is identical to skipping it. Watch-mode lint otherwise
-        // walks the whole corpus per generation (issue #11 perf).
-        let collectNeeded = _syncedOverlayContentByFile.size > 0
-            || typeof (lsHost as any)?.getScriptSnapshot === "function"
-            || !!ps
-            || !!pendingExternalSet;
-        if (!collectNeeded) {
-            for (const n of names) {
-                // Raw absolute name for the gate scan (per-name resolution
-                // dominated the walk): glint-style virtual files are absolute
-                // and absent on disk. A relative name can only
-                // false-open the gate, which the per-file compare closes.
-                if (isExtraExtensionFileName(n) || ((n.startsWith("/") || /^[A-Za-z]:[\\/]/.test(n)) && !fileExistsOnDisk(n))) { collectNeeded = true; break; }
-            }
-        }
-        if (collectNeeded) {
-            // `names` mixes raw host names with their resolved forms (Windows:
-            // backslash rootNames + forward collectTsgoOpenFileNames) — both
-            // resolve to the same file. Dedup by resolvedFn or the same file
-            // goes out twice in openFilesWithContent and Go's processChanges
-            // panics ("should see no changes after open", win32 release gate).
-            const seenResolved = programCtx.overlayCollected = new Set<string>();
-            for (const fn of names) {
-            const resolvedFn = resolveHostFileNameMemoized(fn, host);
-            if (seenResolved.has(resolvedFn)) continue;
-            seenResolved.add(resolvedFn);
-            // #49: an externally-rewritten file must be re-compared even when the
-            // divergence heuristics below would skip it (e.g. markdown/md - the
-            // eslint repro rewrites a .md-adjacent .ts through the plain-disk path).
-            if (!pendingExternalSet?.has(resolvedFn) && !contentCanDiverge(fn, resolvedFn)) continue;
-            const content = getHostScriptContent(lsHost, resolvedFn, options);
-            // Only true overlays (content differs from disk — Volar virtual
-            // .vue TS, unsaved edits) are retained and pushed. No AST parse
-            // here: the parse is lazy (getLanguageServiceSourceFile re-parses
-            // from the same host snapshot on first access), so program
-            // creation pays text only, not one JS AST per virtual file (B-1).
-            // Pure disk lint skips this and uses tsgo-backed single-parse.
-            const { entry, diverges, close } = planOverlayPush(resolvedFn, content);
-            if (close) overlayCloses.push(resolvedFn);
-            if (!entry) continue;
-            if (diverges) hostContentByFile.set(resolvedFn, content!);
-            overlays.push(entry);
-            }
-        }
-    }
-    const preferHostSourceFiles = overlays.length > 0
-        || !!(lsHost as any)?.projectService;
-    programCtx.hostServesOpenFiles = preferHostSourceFiles;
-    programCtx.pendingOverlays = overlays.length > 0 ? overlays : undefined;
-    programCtx.pendingOverlayCloses = overlayCloses.length > 0 ? overlayCloses : undefined;
-    // #49: host==disk external rewrites and deletions ride the next
-    // updateSnapshot as fileChanges (consumed in ensureProject); undefined
-    // when nothing was pending or every drained path holds a synced overlay.
-    programCtx.pendingExternalChanges = externalChanges;
-    programCtx.pendingExtraFileExtensions = collectExtraFileExtensions(names, options);
+    const extraExtensions = collectExtraFileExtensions(configFilePath, names, options, lsHost);
+    programCtx.overlayHostCtx.extraFileExtensions = extraExtensions.files;
+    _extraExtensions.set(options, extraExtensions);
     // Host-computed root set (rootNames + LS getScriptFileNames) — tsgo's
     // config expansion may miss entries (injected shim d.ts, readDirectory
     // overrides); Go adds them as program roots (deduped by containment).
-    programCtx.pendingAdditionalFiles = [...names].filter(n => !isBundledLibPath(n));
-    _lastExtraFileExtensions = programCtx.pendingExtraFileExtensions;
-    if (_tp0) rpcTraceEvent("thinProgram.t", `afterHostOverlayCollect ms=${Date.now()-_tp0} overlays=${overlays.length} names=${names.size}`);
+    programCtx.overlayHostCtx.roots = [...programCtx.hostFiles].filter(n => !isBundledLibPath(n));
     // Mirror Volar proxyCreateProgram: extra extensions require allowArbitraryExtensions
     // for module resolution / auto-import in .vue virtual TS.
-    if (programCtx.pendingExtraFileExtensions?.length && options.allowArbitraryExtensions !== false) {
-        options.allowArbitraryExtensions = true;
-    }
-
-    const references = resolveProjectReferences(projectReferences, options, host);
-    releaseReferences(oldProgram, host, references);
+    if (extraExtensions.imported.length) options.allowArbitraryExtensions = true;
 
     // Eagerly create the tsgo project (shared bridge client, kind remap, etc.)
     // by calling createTsgoChecker which sets up ensureProject + overlays.
@@ -5393,22 +4337,26 @@ export function createTsgoProgram(
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterCreateChecker ms=${Date.now()-_tp0}`);
 
     // The tsgo project is now created (ensureProject ran inside createTsgoChecker).
+    // The host's own texts it sent for this program. Only those: with every read
+    // of the host in here, fileHasHostSourceContent is true for the whole corpus,
+    // and a builder's getSourceFiles walk materializes every file on every watch
+    // generation instead of serving light stubs (issue #11).
+    const hostContentByFile: ReadonlyMap<string, HostText> = programCtx.sentTexts!;
+    const preferHostSourceFiles = programCtx.hostServesOpenFiles = hostContentByFile.size > 0
+        || !!(lsHost as any)?.projectService;
     const liveProject = () => liveProjectOf(configFilePath);
+    /** For a query of this program's content, which an out-of-date program must not answer (followSnapshot).
+     * What stock reads of a program it has replaced (files, resolutions) takes liveProject. */
+    const ownProject = () => {
+        programCtx.ensureOwnProject!();
+        return liveProject();
+    };
 
     // Build a thin Program object that delegates to the tsgo project.
-    // File-name list is a pure function of the Go program — memoized per
-    // content epoch (Go-reported changes), not per vendored Project wrapper:
-    // watch-mode lint otherwise refetches the full list on every one of
-    // ~1000 generations (issue #11 perf). Falls back to proj-keying when the
-    // epoch is unknown. The membership set (both host-cased and canonical
-    // forms) rides the same epoch.
-    const getTsgoSourceFileNames = () => {
-        return tsgoSourceFileNames(configFilePath, liveProject()).names;
-    };
+    const ownNames = programCtx.ownNames!;
     // Fresh array per call (stock semantics); elements are already interned,
     // host-form names (see tsgoSourceFileNames).
-    const getSourceFileNames = () => getTsgoSourceFileNames().slice();
-    const tsgoGetSourceFile = (fileName: string) => liveProject().program?.getSourceFile?.(toTsgoFileName(fileName));
+    const getSourceFileNames = () => ownNames().names.slice();
 
     // ── Program-info payloads (module-level TnbProgramInfo store) ──
     // Stock-shaped Program state materialized from Go on first consultation.
@@ -5430,6 +4378,27 @@ export function createTsgoProgram(
             info.missingFilePaths = map;
         }
         return info.missingFilePaths;
+    };
+
+    const getDuplicatePackageFiles = () =>
+        programInfo().duplicatePackageFiles ??= new Map(liveProject().program.getDuplicatePackageFiles().map((duplicate): [string, DuplicatePackageFile] => {
+            const fileName = wireFileNameToHost(duplicate.fileName);
+            return [canonicalSourceFilePath(fileName), { fileName, target: wireFileNameToHost(duplicate.target) }];
+        }));
+    /**
+     * The program has one file for all copies of a package's file. As in stock, asking for another copy gives that
+     * file under the name of the copy; as in TypeScript 7, getSourceFiles() does not list it.
+     */
+    const getDuplicatePackageFile = (fileName: string): any => {
+        const path = canonicalSourceFilePath(resolveHostFileNameMemoized(fileName, host));
+        const duplicate = getDuplicatePackageFiles().get(path);
+        if (!duplicate) return undefined;
+        const redirectTarget = getOrCreateSourceFile(duplicate.target);
+        if (duplicate.file?.redirectInfo.redirectTarget !== redirectTarget) {
+            duplicate.file = ts.parseNodeFactory.createRedirectedSourceFile({ redirectTarget, unredirected: redirectTarget });
+            Object.assign(duplicate.file, { fileName: duplicate.fileName, originalFileName: duplicate.fileName, path, resolvedPath: path });
+        }
+        return duplicate.file;
     };
 
     const getUsesUriStyleNodeCoreModules = (): boolean | undefined => {
@@ -5461,6 +4430,12 @@ export function createTsgoProgram(
                         referencingFiles.add(reason.file);
                     }
                     if (r.index !== undefined) reason.index = r.index;
+                    else if (r.specifierEnd !== undefined) {
+                        Object.defineProperty(reason, "index", {
+                            enumerable: true,
+                            get: () => thinProgram.getSourceFileByPath(reason.file).imports.findIndex((specifier: ts.Node) => specifier.end === r.specifierEnd),
+                        });
+                    }
                     if (r.typeReference !== undefined) reason.typeReference = r.typeReference;
                     if (r.packageId !== undefined) reason.packageId = r.packageId;
                     map.add(key, reason);
@@ -5488,7 +4463,7 @@ export function createTsgoProgram(
     // parse (issue #41: 389 duplicate SourceFiles on hoppscotch-common —
     // 259 .vue and 130 .ts/.js — ~150MB of settled JS heap).
     const hostNameForQuery = (name: string): string =>
-        tsgoSourceFileNames(configFilePath, liveProject()).canonicalToHost.get(canonicalSourceFilePath(name)) ?? name;
+        ownNames().canonicalToHost.get(canonicalSourceFilePath(name)) ?? name;
     const includeReasonReferencingHostName = (pathStr: string): string | undefined => {
         if (!programInfo().includeReasons?.referencingFiles.has(pathStr)) return undefined;
         return hostNameForQuery(pathStr);
@@ -5648,6 +4623,7 @@ export function createTsgoProgram(
     const registerFullSf = (name: string, sf: any): void => {
         const prev = fullSfByName.get(name);
         if (prev === sf) return;
+        Object.assign(sf, moduleFormatOf(name));
         fullSfByName.set(name, sf);
         const files = sourceFilesView?.files;
         if (!files) return;
@@ -5688,16 +4664,30 @@ export function createTsgoProgram(
             || hostContentByFile.has(hostFileName);
     };
 
+    let packageJsons: ts.PackageJsonInfoCache | undefined;
+    /** What stock puts on a file when it creates one (getCreateSourceFileOptions): the module format, and the package.json that
+     * decides it. As in stock, a program reads each package.json once and the next program reads it again. */
+    const moduleFormatOf = (hostFileName: string): Partial<ts.CreateSourceFileOptions> => {
+        packageJsons ??= ts.createModuleResolutionCache(host.getCurrentDirectory(), canonicalSourceFilePath).getPackageJsonInfoCache();
+        const format = ts.getImpliedNodeFormatForFileWorker(hostFileName, packageJsons, host, options);
+        return typeof format === "object" ? format : { impliedNodeFormat: format };
+    };
+    /** Files of different formats are different files, as in stock's document registry. */
+    const hasModuleFormatOf = (hostFileName: string, sf: any): boolean => sf.impliedNodeFormat === moduleFormatOf(hostFileName).impliedNodeFormat;
+
+    const setExternalModuleIndicator = ts.getSetExternalModuleIndicator(options);
+    /** The options that a parse depends on: the target, and those of setExternalModuleIndicator. */
+    const parsedFor = [ts.getEmitScriptTarget(options), ts.getEmitModuleDetectionKind(options), ts.getEmitModuleKind(options), options.jsx].join();
     /** Every host parse of a program file: one SourceFile per file and
      * text for every program that serves that text (_hostSfByName). */
     const parseHostSourceFile = (hostFileName: string, text: string, scriptKind: ScriptKind): any => {
-        const languageVersion = options.target ?? 99;
         const held = _hostSfByName.get(hostFileName)?.deref();
-        if (held && held.text === text && held.scriptKind === scriptKind && held.languageVersion === languageVersion) return held;
+        if (held && held.text === text && held.scriptKind === scriptKind && held.__tnbParsedFor === parsedFor && hasModuleFormatOf(hostFileName, held)) return held;
         const sf = attachHostSourceFileMetadata(
-            createSourceFile(hostFileName, text, hostSourceFileOptions(languageVersion), /*setParentNodes*/ true, scriptKind),
+            createSourceFile(hostFileName, text, { ...hostSourceFileOptions(ts.getEmitScriptTarget(options)), ...moduleFormatOf(hostFileName), setExternalModuleIndicator }, /*setParentNodes*/ true, scriptKind),
             hostFileName,
         );
+        sf.__tnbParsedFor = parsedFor;
         _hostSfByName.set(hostFileName, new WeakRef(sf));
         return sf;
     };
@@ -5751,7 +4741,7 @@ export function createTsgoProgram(
         if (sfCache.has(cacheKey)) return sfCache.get(cacheKey);
         if (stableSfCache) {
             const hit = stableSfCache.get(hostFileName);
-            if (hit && hit.version === String(scriptVersion)) {
+            if (hit && hit.version === String(scriptVersion) && hasModuleFormatOf(hostFileName, hit.sf)) {
                 ensureHostSourceFileBound(hit.sf, options);
                 ensureTnbVersion(hit.sf, hostFileName);
                 sfCache.set(cacheKey, hit.sf);
@@ -5797,7 +4787,7 @@ export function createTsgoProgram(
                 }
                 const scriptKind = getHostScriptKind(ls, fileName, hostFileName);
                 const sf = attachHostSourceFileMetadata(
-                    createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind),
+                    createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind),
                     hostFileName,
                 );
                 ensureTnbVersion(sf, hostFileName);
@@ -5847,11 +4837,11 @@ export function createTsgoProgram(
             // override serving unsaved/transformed content); snapshot-sourced
             // and self-read text are same-as-disk by construction, so pure
             // disk hosts pay nothing here. Divergence must re-run the walk's
-            // overlay compare even when contentCanDiverge skips this file.
+            // overlay compare even when hostTextMayDiffer skips this file.
             // This program already synced, so the signal reaches Go at the
             // NEXT creation's drain; a host that announces its change (a
             // watch program's onSourceFileChange, #87) reaches this one's.
-            if (hostTextFromHostRead && hostText !== readDiskTextForOverlayCompare(hostFileName)) {
+            if (hostTextFromHostRead && hostText !== readDiskText(hostFileName)) {
                 tnbNoteExternalFileChange(hostFileName);
             }
             if (typeof hostText === "string" && hostText.length) {
@@ -5875,7 +4865,7 @@ export function createTsgoProgram(
         const hostContent = hostContentByFile.get(hostFileName);
         const text = hostContent?.text ?? host?.readFile?.(hostFileName) ?? "";
         const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
-        const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
+        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
         const anySf = sf as any;
         anySf.path = canon;
@@ -5885,22 +4875,19 @@ export function createTsgoProgram(
         const result = backed ?? anySf;
         ensureTnbVersion(result, hostFileName);
         if (result && result !== anySf) {
-            try {
-                // Canonical path identity: BuilderState keys fileInfos and the
-                // referencedMap by resolvedPath — it must match the light-stub
-                // and builder-meta canonicalization or dependency edges dangle.
-                if (result.resolvedPath === undefined) {
-                    Object.defineProperty(result, "resolvedPath", { value: canon, writable: true, configurable: true });
-                }
-                if (result.path === undefined) {
-                    Object.defineProperty(result, "path", { value: canon, writable: true, configurable: true });
-                }
-                if (result.originalFileName === undefined) {
-                    Object.defineProperty(result, "originalFileName", { value: hostFileName, writable: true, configurable: true });
-                }
-            } catch {}
+            // Canonical path identity: BuilderState keys fileInfos and the
+            // referencedMap by resolvedPath — it must match the light-stub
+            // and builder-meta canonicalization or dependency edges dangle.
+            if (result.resolvedPath === undefined) {
+                Object.defineProperty(result, "resolvedPath", { value: canon, writable: true, configurable: true });
+            }
+            if (result.path === undefined) {
+                Object.defineProperty(result, "path", { value: canon, writable: true, configurable: true });
+            }
+            if (result.originalFileName === undefined) {
+                Object.defineProperty(result, "originalFileName", { value: hostFileName, writable: true, configurable: true });
+            }
         }
-        ensureFileModuleMeta(result);
         // Lib shells wrap the shared (client SourceFileCache) RemoteSourceFile;
         // a scan walk tags the per-program wrapper for eviction like any
         // other scan materialization — re-wrapping is a cache hit, not a
@@ -5954,7 +4941,7 @@ export function createTsgoProgram(
         const hostContent = hostContentByFile.get(fileName) ?? hostContentByFile.get(hostFileName);
         const text = hostContent?.text ?? syncedOverlayTextOf(hostFileName) ?? host?.readFile?.(fileName) ?? "";
         const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
-        const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
+        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
         const anyDiagSf = sf as any;
         anyDiagSf.path = canon;
@@ -5982,22 +4969,16 @@ export function createTsgoProgram(
     // a light stub for every file (issue #41).
     // Other modes keep content-gated materialization in the view.
     const tsserverWalk = !!(lsHost as any)?.projectService;
-    // Mirror of the getBuilderMetaState fetch gate, for shared-stub version getters.
-    const builderMetaEnabled = !((options as any).tscBuild && !options.incremental && !options.composite);
     // Per-program host-version snapshot for the createLanguageService path: a
     // content-only edit (host.getScriptVersion bump) must recreate the program
     // so tsgo re-reads the host content. Captured in this program's closure
     // scope — never read by versionForFile/tnbSharedStubVersion, so
     // sourceFile.version stays the Go content hash everywhere.
-    let lsHostVersionSnapshot: Map<string, string> | undefined;
-    if (!tsserverWalk && typeof lsHost?.getScriptVersion === "function") {
-        const snap = new Map<string, string>();
-        for (const fn of getSourceFileNames()) {
-            const hv = lsHost.getScriptVersion(fn);
-            snap.set(fn, typeof hv === "string" && hv.length ? hv : "1");
-        }
-        lsHostVersionSnapshot = snap;
-    }
+    const hostVersionOf = (fileName: string): string => lsHost.getScriptVersion(fileName) || "1";
+    const lsHostVersionSnapshot = !tsserverWalk && typeof lsHost?.getScriptVersion === "function"
+        ? new Map<string, string>(getSourceFileNames().map(f => [f, hostVersionOf(f)]))
+        : undefined;
+    programCtx.hostMovedOn = () => !tsserverWalk && (!lsHostVersionSnapshot || !!ts.forEachEntry(lsHostVersionSnapshot, (version, f) => hostVersionOf(f) !== version));
     const getOrCreateLightSourceFile = (fileName: string): any => {
         // Use the SAME host-name normalization as getOrCreateSourceFile
         // (resolveHostFileName + folded-Path recovery), not the weaker
@@ -6007,6 +4988,8 @@ export function createTsgoProgram(
         // silently drifting the BuilderState fileInfos key (Axis C).
         return lightStubForHostFile(hostNameForQuery(resolveHostFileNameMemoized(fileName, host)));
     };
+    // They have the methods of a file. Not said on the class: the services install their nodes after this module has run.
+    Object.setPrototypeOf(SharedLightStub.prototype, ts.objectAllocator.getSourceFileConstructor().prototype);
     const configStubs = _lightSfByConfig.get(configFilePath) ?? new Map<string, any>();
     _lightSfByConfig.set(configFilePath, configStubs);
     const lightStubForHostFile = (hostFileName: string): any => {
@@ -6018,8 +5001,7 @@ export function createTsgoProgram(
             // fileInfos and to ask for referenced/imported files (empty here).
             // tsserver getScriptInfos() requires ScriptInfo for every returned file;
             // default libs are not opened as ScriptInfo — exclude them here.
-            sf = new SharedLightStub(hostFileName, configFilePath, builderMetaEnabled, options.target ?? 99);
-            ensureFileModuleMeta(sf);
+            sf = new SharedLightStub(hostFileName, configFilePath, !isBuiltOnce(options));
             configStubs.set(key, sf);
         }
         return sf;
@@ -6044,7 +5026,7 @@ export function createTsgoProgram(
     // The delegate goes through the scan entry (B-3): files a whole-program
     // walk (find-all-references' import tracker reads every file's imports)
     // upgrades are tagged for idle eviction.
-    _lightStubSourceByConfig.set(configFilePath, { materialize: getOrCreateScanSourceFile, host: lsHost });
+    _lightStubSourceByConfig.set(configFilePath, { materialize: getOrCreateScanSourceFile, moduleFormat: moduleFormatOf, host: lsHost });
 
     const tsgoFileArg = (fileName: string | undefined) => fileName ? toTsgoFileName(fileName) : fileName;
 
@@ -6055,10 +5037,9 @@ export function createTsgoProgram(
     // tsconfig's wildcard extension priority skipped in favor of component.ts).
     // Fabricating a SourceFile here would mask the miss and later checker RPCs
     // would fail with "source file not found". Names ride the shared epoch
-    // entry (see getTsgoSourceFileNames).
+    // entry (see tsgoSourceFileNames).
     const programContainsFile = (fileName: string): boolean => {
-        const proj = liveProject();
-        const nameSet = tsgoSourceFileNames(configFilePath, proj).nameSet;
+        const { nameSet } = ownNames();
         // Callers pass raw user paths (stock program.getSourceFile normalizes
         // via toPath): a Windows backslash path must resolve to the same
         // member — the nameSet only carries forward-slash forms.
@@ -6173,41 +5154,13 @@ export function createTsgoProgram(
         // a version getter must degrade (undefined), never serve stale meta.
         const proj = _projectCache.get(configFilePath);
         if (!proj?.program) return undefined;
-        // Non-incremental build-mode projects (tsc -b / vue-tsc -b over plain
-        // noEmit tsconfigs, e.g. Nuxt-generated ones): the graph has no
-        // consumer — Go writes the (non-incremental) buildinfo itself, and the
-        // JS builder starts from a fresh state (the non-incremental buildinfo
-        // restores no old program), where the fresh-state drain gate already
-        // skips reference propagation. Fetching it would force a whole-program
-        // hash + referenced-files walk per project (~300ms each) purely to be
-        // discarded. Incremental/composite projects keep the fetch — their
-        // buildinfo diff and change propagation consume it — and Go serves it
-        // from the already-built incremental snapshot at no extra cost.
-        if ((options as any).tscBuild && !options.incremental && !options.composite) return undefined;
+        // The graph costs a hash of every file and a walk over all imports.
+        if (isBuiltOnce(options)) return undefined;
         // Shared per-config store: one live generation, replaced per snapshot
         // instead of pinned per program (issue #11).
         return ensureBuilderMetaCurrent(configFilePath, proj);
     };
-    /** Attach Go builder-graph implied module format for explainFiles / watch logging. */
-    const ensureFileModuleMeta = (sf: any): void => {
-        if (!sf || sf.impliedNodeFormat !== undefined) return;
-        const rawName = sf.fileName ?? sf.originalFileName;
-        if (typeof rawName !== "string" || !rawName) return;
-        const hostFileName = resolveHostFileName(rawName, host);
-        const implied = getBuilderMetaState()?.byHostFile.get(hostFileName)?.impliedFormat;
-        if (implied !== undefined) sf.impliedNodeFormat = implied;
-    };
     const goProgram = () => liveProject().program;
-    const programFileId = (file: any) => {
-        const name = file?.fileName ?? file?.originalFileName;
-        return typeof name === "string" && name ? tsgoFileArg(name) : undefined;
-    };
-    const usagePosition = (usage: any): number | undefined => {
-        if (!usage) return undefined;
-        const sf = usage.getSourceFile?.();
-        if (!sf || typeof usage.getStart !== "function") return undefined;
-        try { return usage.getStart(sf); } catch { return undefined; }
-    };
     const useSourceOfReferences = !!references.resolved && !options.disableSourceOfProjectReferenceRedirect && programCtx.overlayHostCtx.useSourceOfProjectReferenceRedirect;
     // The program has the source of a referenced project under the name of its
     // output too, as in stock's filesByName.
@@ -6230,19 +5183,6 @@ export function createTsgoProgram(
         }
         return redirect?.resolvedRef.commandLine.options ?? options;
     };
-    const shouldTransformImportCallForFile = (file: any): boolean => {
-        if (!file) return false;
-        const id = programFileId(file);
-        if (!id) return false;
-        try {
-            const moduleKind = ts.getEmitModuleKind(optionsForFile(file));
-            if ((ModuleKind.Node16 <= moduleKind && moduleKind <= ModuleKind.NodeNext) || moduleKind === ModuleKind.Preserve) {
-                return false;
-            }
-            const fmt = goProgram()?.getEmitModuleFormatOfFile?.(id);
-            return typeof fmt === "number" && fmt < ModuleKind.ES2015;
-        } catch { return false; }
-    };
     /** Content-derived SourceFile version: Go hash when known, host script version otherwise. */
     const versionForFile = (hostFileName: string): string => {
         const meta = getBuilderMetaState()?.byHostFile.get(hostFileName);
@@ -6255,25 +5195,8 @@ export function createTsgoProgram(
     // consults this instead of materializing each SourceFile to inspect
     // fileIncludeReasons, which the thin program does not track).
     let rootPathSetCache: Set<string> | undefined;
-    // A host with no root source of its own (no getScriptFileNames, no
-    // projectService: a CompilerHost, a watch program's) gives the program's
-    // rootNames, fixed for the program's life — a root added is a new
-    // program — so its root names are collected once. watch.getProgram()
-    // compares them with the host's on every call (isProgramUptoDate), and
-    // typescript-estree calls it for every linted file.
-    let fixedRootFileNames: string[] | undefined;
-    const getRootFileNames = (): string[] => {
-        const lsHost = programCtx.lsHost;
-        if (lsHost?.getScriptFileNames || lsHost?.projectService) return collectTsgoOpenFileNames(lsHost, rootNames as string[]);
-        return fixedRootFileNames ??= collectTsgoOpenFileNames(lsHost, rootNames as string[]);
-    };
     const isRootFilePath = (path: any): boolean => {
-        if (!rootPathSetCache) {
-            rootPathSetCache = new Set();
-            for (const fn of getRootFileNames()) {
-                rootPathSetCache.add(canonicalSourceFilePath(fn));
-            }
-        }
+        rootPathSetCache ??= new Set(rootNames.map(fn => canonicalSourceFilePath(resolveHostFileNameMemoized(fn, host))));
         return rootPathSetCache.has(String(path));
     };
 
@@ -6295,12 +5218,6 @@ export function createTsgoProgram(
     // getScriptSnapshot without tsserver or pure-disk light mode: there
     // hostHasScriptSnapshot is the host's per-call answer, so that host
     // class walks on every call.
-    // Default libraries join the view under a language-service host
-    // (tsserver's included): find-all-references, highlights and rename walk
-    // them for their declarations and uses, like stock. A compiler host's
-    // consumers do not, and its builder would ask Go for every library's
-    // diagnostics (a watch program over 2,000 files: +0.5 s per creation).
-    const libsInView = typeof (lsHost as any)?.getScriptSnapshot === "function";
     const sourceFilesViewIsStable = tsserverWalk || preferLightProgramFiles || typeof (lsHost as any)?.getScriptSnapshot !== "function";
     const collectSourceFiles = (names: readonly string[]): NonNullable<typeof sourceFilesView> => {
         const files: any[] = [];
@@ -6316,7 +5233,6 @@ export function createTsgoProgram(
         // vue-tsc (preferHost via overlays, no projectService) keeps
         // content-gated materialization to avoid --build OOM.
         for (const name of names) {
-            if (isHostLibFile(name) && !libsInView) continue;
             let sf: any;
             // name is host-form already (getSourceFileNames decode boundary).
             // tsserverWalk: every file is a delegating light stub (B-1);
@@ -6376,17 +5292,6 @@ export function createTsgoProgram(
         // mandatory) releaseDocumentWithKey pass, which would fault on the missing
         // registry bucket and abort ConfiguredProject.close mid-teardown.
         isTsgoBackedProgram: true,
-        __tnbGetSourceVersion: (fileName: string): string | undefined => {
-            // Must return the exact value SourceFile.version reports for the
-            // same file, so isProgramUptoDate's version comparison is a no-op
-            // (content edits are handled by __tnbSyncOverlay, not a rebuild).
-            // getSourceFiles() serves fullSfByName hits (host-parsed files whose
-            // version is the host script version) and light stubs (version is the
-            // Go content hash via tnbSharedStubVersion); mirror that same lookup.
-            const full = fullSfByName.get(fileName);
-            if (full) return full.version;
-            return getOrCreateLightSourceFile(fileName).version;
-        },
         __tnbIsProgramUptoDate: (_rootFileNames: readonly string[], currentOptions: any): boolean => {
             // Structure-shape check (file set + structure-affecting options) —
             // shared by tsserver and createLanguageService.
@@ -6404,19 +5309,12 @@ export function createTsgoProgram(
             )) {
                 return false;
             }
-            // createLanguageService (non-projectService): a content-only edit has
-            // no structure change, so also check the per-program host-version
-            // snapshot captured in this program's scope (never sourceFile.version).
-            if (!tsserverWalk) {
-                if (!lsHostVersionSnapshot) return false;
-                for (const fn of lsHostVersionSnapshot.keys()) {
-                    const prev = lsHostVersionSnapshot.get(fn);
-                    const hv = lsHost?.getScriptVersion?.(fn);
-                    const cur = typeof hv === "string" && hv.length ? hv : "1";
-                    if (prev !== cur) return false;
-                }
-            }
-            return true;
+            // A content-only edit has no structure change.
+            return !programCtx.hostMovedOn!();
+        },
+        /** The language service that made this program has another one now, or none. */
+        __tnbServiceReleased: (): void => {
+            programCtx.heldByService = false;
         },
         __tnbSyncOverlay: (requestedFileName?: string): void => {
             programCtx.syncHostFiles!(requestedFileName);
@@ -6435,25 +5333,29 @@ export function createTsgoProgram(
             }
             return sf;
         },
-        __tnbInvalidateHostSourceFile: (fileName: string): void => {
+        __tnbInvalidateHostSourceFile: (fileName: string, text: string | undefined): void => {
             // A content edit pushed via updateSnapshot leaves the JS-side host
             // SourceFile caches stale: sfCache keys on host.getScriptVersion,
             // which tsserver reports as a constant, so a version-keyed miss
             // never fires and the old host AST/text is served against the fresh
             // Go snapshot (semantic highlights computed off stale positions).
-            // Drop every JS-side materialization of this file so the next
-            // getSourceFile re-parses the fresh host snapshot.
+            // Drop every JS-side materialization of this file that has another
+            // text than the one pushed, so the next getSourceFile re-parses the
+            // fresh host snapshot.
             const rawHostName = resolveHostFileName(fileName, host);
             const hostFileName = hostNameForQuery(rawHostName);
-            dropFullSf(hostFileName);
-            diagnosticSfCache.delete(rawHostName);
-            diagnosticSfCache.delete(hostFileName);
+            if (fullSfByName.get(hostFileName)?.text !== text) dropFullSf(hostFileName);
+            for (const name of [rawHostName, hostFileName]) {
+                if (diagnosticSfCache.get(name)?.text !== text) diagnosticSfCache.delete(name);
+            }
             const prefix = hostFileName + "@";
-            for (const key of sfCache.keys()) {
-                if (key.startsWith(prefix)) sfCache.delete(key);
+            for (const [key, sf] of sfCache) {
+                if (key.startsWith(prefix) && sf?.text !== text) sfCache.delete(key);
             }
         },
-        getRootFileNames,
+        // As given, for the program's life: isProgramUptoDate compares them with
+        // the host's present list, and another list is another program.
+        getRootFileNames: () => rootNames,
         getCompilerOptions: () => options,
         getSourceFileNames,
         getSourceFile: (fileName: string) => {
@@ -6463,7 +5365,7 @@ export function createTsgoProgram(
             // from tsgo's bundled libs).
             if (!isHostLibFile(toHostFileName(fileName)) && !programContainsFile(fileName)) {
                 const source = sourceOfReferencedOutput(fileName);
-                return source && getOrCreateSourceFile(source);
+                return source ? getOrCreateSourceFile(source) : getDuplicatePackageFile(fileName);
             }
             return getOrCreateSourceFile(fileName);
         },
@@ -6486,7 +5388,7 @@ export function createTsgoProgram(
             // getSourceFile above.
             if (!isHostLibFile(toHostFileName(pathStr)) && !programContainsFile(pathStr)) {
                 const source = sourceOfReferencedOutput(pathStr);
-                return source && thinProgram.getSourceFileByPath(references.toPath(source));
+                return source ? thinProgram.getSourceFileByPath(references.toPath(source)) : getDuplicatePackageFile(pathStr);
             }
             // Pure-disk lint: the builder's affected-file drain calls this once
             // per changed file (and per graph node on incremental runs). A
@@ -6529,7 +5431,7 @@ export function createTsgoProgram(
             return fullSfByName.get(hostNameForQuery(pathStr)) ?? getOrCreateLightSourceFile(pathStr);
         },
         getSourceFiles: () => {
-            const names = tsgoSourceFileNames(configFilePath, liveProject()).names;
+            const { names } = ownNames();
             if (!sourceFilesViewIsStable) return collectSourceFiles(names).files;
             let view = sourceFilesView;
             if (view && view.names === names && view.stubEvictions === _lightStubEvictions) {
@@ -6568,7 +5470,7 @@ export function createTsgoProgram(
         },
         getConfigFileParsingDiagnostics: () => configDiags,
         getOptionsDiagnostics: () => {
-            const proj = liveProject();
+            const proj = ownProject();
             if (!optionsDiagnosticsCache || optionsDiagnosticsCache.proj !== proj) {
                 optionsDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(thinProgram, proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
             }
@@ -6577,12 +5479,12 @@ export function createTsgoProgram(
         // One request answers a whole call, so a cancelled one stops before it.
         getSemanticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
-            const proj = liveProject();
+            const proj = ownProject();
             if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
             return mapTsgoDiagnostics(thinProgram, proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile);
         },
         getSyntacticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
-            const proj = liveProject();
+            const proj = ownProject();
             if (sourceFile?.fileName) return getSyntacticDiagnosticsForFile(proj, sourceFile.fileName);
             cancellationToken?.throwIfCancellationRequested();
             return mapTsgoDiagnostics(thinProgram, proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile);
@@ -6593,7 +5495,7 @@ export function createTsgoProgram(
         // semantic diagnostics, so no pass runs here: tsserver asks on every
         // project load (sendConfigFileDiagEvent).
         getGlobalDiagnostics: () => {
-            const proj = liveProject();
+            const proj = ownProject();
             if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
                 globalDiagnosticsCache = { proj, result: mapTsgoDiagnostics(thinProgram, proj.program.getGlobalDiagnostics(), getDiagnosticSourceFile) };
             }
@@ -6602,13 +5504,13 @@ export function createTsgoProgram(
         getSuggestionDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
             const raw = sourceFile?.fileName
-                ? liveProject().program?.getSuggestionDiagnostics?.(tsgoFileArg(sourceFile.fileName))
-                : liveProject().program?.getSuggestionDiagnostics?.();
+                ? ownProject().program?.getSuggestionDiagnostics?.(tsgoFileArg(sourceFile.fileName))
+                : ownProject().program?.getSuggestionDiagnostics?.();
             return mapTsgoDiagnostics(thinProgram, raw, getDiagnosticSourceFile);
         },
         getDeclarationDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
-            const proj = liveProject();
+            const proj = ownProject();
             // Per-file requests stay per-file: a whole-program declaration pass
             // covers files (shared includes, cross-project sources) whose decl
             // check the builder never asks for, and measures slower than the
@@ -6623,16 +5525,15 @@ export function createTsgoProgram(
             }
             return declarationDiagnosticsCache.result;
         },
-        getDiagnostics: () => [],
         // tsgo's semantic diagnostics of a file contain the program's own in it.
         getBindAndCheckDiagnostics: (sourceFile: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
-            const semantic = getSemanticDiagnosticsForFile(liveProject(), sourceFile.fileName);
+            const semantic = getSemanticDiagnosticsForFile(ownProject(), sourceFile.fileName);
             const own = thinProgram.getProgramDiagnostics(sourceFile);
             return own.length ? semantic.filter(d => !own.some((o: any) => ts.compareDiagnostics(d, o) === ts.Comparison.EqualTo)) : semantic;
         },
         getProgramDiagnostics: (sourceFile: any) => {
-            const proj = liveProject();
+            const proj = ownProject();
             if (fileProgramDiagnosticsCache?.proj !== proj) {
                 fileProgramDiagnosticsCache = { proj, byPath: ts.arrayToMultiMap(mapTsgoDiagnostics(thinProgram, proj.program.getFileProgramDiagnostics(), getDiagnosticSourceFile), (d: any) => canonicalSourceFilePath(d.file.fileName)) };
             }
@@ -6658,33 +5559,11 @@ export function createTsgoProgram(
         getCanonicalFileName: (fileName: string) => canonicalSourceFilePath(fileName),
         // BuilderState.create hook: whole-program builder metadata from Go
         // (content-hash versions + referenced-file graph). See the builder-meta
-        // block above.
-        tnbBuilderFileMetas: () => getBuilderMetaState()?.byPath,
-        // Batch auto-import export index (exportInfoMap cold populate).
-        // RPC errors propagate: an "undefined = no batch data" result is only
-        // legitimate when Go says so — degrading a bridge failure to the
-        // per-module fallback once hid a disposed-snapshot read and surfaced
-        // downstream as a symbol-identity assert (completion details array).
-        getModuleExportMap: () => {
-            const proj = liveProject();
-            return normalizeExportMapWireNames(proj.checker.getModuleExportMap());
-        },
-        // Batch auto-import module specifier resolution (collectAutoImports cold path).
-        // moduleSymbols === undefined resolves the export map's whole module set
-        // Go-side, so the map itself never crosses the wire just to feed ids back.
-        getModuleSpecifiersBatch: (importingFile: any, moduleSymbols: readonly any[] | undefined, preferences: any) => {
-            const proj = liveProject();
-            return proj.checker.getModuleSpecifiersBatch(
-                toTsgoFileName(importingFile.fileName),
-                moduleSymbols,
-                preferences && {
-                    importModuleSpecifierPreference: preferences.importModuleSpecifierPreference,
-                    importModuleSpecifierEnding: preferences.importModuleSpecifierEnding,
-                    autoImportSpecifierExcludeRegexes: preferences.autoImportSpecifierExcludeRegexes,
-                },
-                isFullSourceFile(importingFile) ? undefined : getDefaultResolutionModeForFileWorker(importingFile, options),
-            );
-        },
+        // block above. A project that is built once has no graph, and nobody asks for it:
+        // stock's walk would parse every file of the program for one.
+        tnbBuilderFileMetas: () => isBuiltOnce(options)
+            ? new Map(thinProgram.getSourceFiles().map((file: any) => [file.resolvedPath, { version: file.version }]))
+            : getBuilderMetaState()?.byPath,
         // LS nav bridge (issue #12 batch 1): Go-computed, stock-services-shaped
         // quickinfo / references / definitionAndBoundSpan — one arena call instead
         // of dozens of inner checker RPCs. Services reroute here for tsgo-backed
@@ -6785,35 +5664,46 @@ export function createTsgoProgram(
             // maps the per-call emitOnlyDtsFiles builder state.
             // DocumentIdentifier wire format is plain path string or { uri }, not { fileName }.
             const file = targetSourceFile?.fileName ? tsgoFileArg(targetSourceFile.fileName) : undefined;
-            const res = liveProject().program?.emitToHost?.({
+            const res = ownProject().program?.emitToHost?.({
                 file,
-                // 0..2 are All/Js/Dts there; a forced declaration emit is forceDtsEmit.
-                emitOnly: emitOnly === EmitOnly.Js ? 1 : emitOnly ? 2 : undefined,
+                // tsgo has All before stock's three; a forced declaration emit is forceDtsEmit.
+                emitOnly: emitOnly === true ? EmitOnly.Dts + 1 : typeof emitOnly === "number" ? emitOnly + 1 : undefined,
                 forceDtsEmit: !!forceDtsEmit,
                 // A builder writes the build info afterwards; in build mode tsgo serializes it.
                 forBuildInfo: !!options.tscBuild && !!skipBuildInfo,
+                force: !!host?.tnbForceBuild,
             });
             const outputs = res?.outputFiles ?? [];
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
             // Match stock emitter.ts — see emitBuildInfo comment above.
             const emittedFiles: string[] | undefined = options.listEmittedFiles ? [] : undefined;
             const writeErrors: Diagnostic[] = [];
+            // tsgo gives absolute names. Stock names an output from the directory as the
+            // option writes it, and a tool that gave "." or "dist" looks for that.
+            const asWritten = (directory: string | undefined) => {
+                if (!directory) return (fileName: string) => fileName;
+                const resolved = ts.ensureTrailingDirectorySeparator(resolveHostFileName(directory, host));
+                return (fileName: string) => fileName.startsWith(resolved) ? ts.combinePaths(directory, fileName.slice(resolved.length)) : fileName;
+            };
+            const inOutDir = asWritten(options.outDir), inDeclarationDir = asWritten(options.declarationDir || options.outDir);
             for (const o of outputs) {
-                // Go-computed output path — crosses the wire boundary before
-                // reaching writeFile/emittedFiles consumers.
-                const outFileName = wireFileNameToHost(o.fileName);
+                const absoluteName = wireFileNameToHost(o.fileName);
+                const isDeclaration = ts.isDeclarationFileName(ts.removeSuffix(absoluteName, ".map"));
+                const outFileName = (isDeclaration ? inDeclarationDir : inOutDir)(absoluteName);
                 // Like stock, a write names the one program file it was
                 // emitted from (tsgo has no outFile bundle): the builder keys
                 // declaration signatures on it, and @volar/typescript maps a
                 // plugin file's source maps back to its source through it.
                 const sourceFiles = [thinProgram.getSourceFileByPath(canonicalSourceFilePath(wireFileNameToHost(o.sourceFile)))];
-                // Builder wrappers mutate data (data.skippedDtsWrite on the
-                // dts-unchanged skip path in builder.ts), so a data object
-                // must always ride along — stock emitter threads one too.
-                if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, {})) {
+                const data: WriteFileCallbackData = {
+                    sourceMapUrlPos: o.sourceMapUrlPos,
+                    diagnostics: o.diagnostics && mapTsgoDiagnostics(thinProgram, o.diagnostics, getDiagnosticSourceFile) as DiagnosticWithLocation[],
+                };
+                if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, data)) {
                     filesNotWritten.add(o.sourceFile);
                 }
-                emittedFiles?.push(outFileName);
+                // A builder says here that it did not write a declaration file with the same text.
+                if (!data.skippedDtsWrite) emittedFiles?.push(outFileName);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? false,
@@ -6863,11 +5753,8 @@ export function createTsgoProgram(
             // tsgo version — so a JS-serialized file would poison the Go
             // incremental state and every later build would start cold.
             if (!(options as any).tscBuild && typeof writeFile === "function") {
-                let builderBuildInfo: any;
-                try {
-                    builderBuildInfo = thinProgram.getBuildInfo();
-                } catch { /* fall through to the Go path */ }
-                if (builderBuildInfo?.version) {
+                const builderBuildInfo = thinProgram.getBuildInfo?.();
+                if (builderBuildInfo) {
                     // Written through stock's emitter, as stock Program.emitBuildInfo
                     // does: its `host.getBuildInfo() || { version }` is where build
                     // info is stamped, and a tool that patches that stamp (and the
@@ -6896,11 +5783,8 @@ export function createTsgoProgram(
             const outputs = res?.outputFiles ?? [];
             const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
-                const outFileName = wireFileNameToHost(o.fileName);
-                let buildInfo: any;
-                try { buildInfo = JSON.parse(o.text); } catch { /* write text regardless */ }
-                if (write) writeOutput(write, writeErrors, outFileName, o, undefined, buildInfo !== undefined ? { buildInfo } : undefined);
-                emittedFiles?.push(outFileName);
+                if (write) writeOutput(write, writeErrors, buildInfoPath, o, undefined, { buildInfo: JSON.parse(o.text) });
+                emittedFiles?.push(buildInfoPath);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? true,
@@ -6911,14 +5795,6 @@ export function createTsgoProgram(
         },
         isSourceFileFromExternalLibrary: (sf: any) => goProgram().isSourceFileFromExternalLibrary(sf),
         isSourceFileDefaultLibrary: (sf: any) => goProgram().isSourceFileDefaultLibrary(sf),
-        // getBuildInfo is stock-overridden by createBuilderProgram (the JS
-        // builder installs its state-based generator on the program object);
-        // the buildinfo actually written comes from emitBuildInfo above, so
-        // this default is only reachable outside builder flows. That IS stock
-        // parity: Program.getBuildInfo is optional and absent on a base
-        // program — createBuilderProgram installs it (builder.ts), and the
-        // emitBuildInfo JS-builder bypass above consumes the installed one.
-        getBuildInfo: () => undefined,
         // Stock semantics: resolve the triple-slash path relative to the
         // referencing file, then the program's file lookup. Live path:
         // goToDefinition on /// <reference path> and importTracker's
@@ -6937,49 +5813,27 @@ export function createTsgoProgram(
         // optional memo — undefined just recomputes. A JS cache here would be
         // a second, diverging source of resolution truth.
         getModuleResolutionCache: () => undefined,
-        // Vestigial: thin file sets carry no project-reference redirects (the
-        // LS never redirects — stock Project.getRedirectFromSourceFile answers
-        // undefined too — and no thin SourceFile has redirectInfo), so the
-        // empty map is the truthful answer, not a degrading default.
-        redirectTargetsMap: new Map(),
+        get redirectTargetsMap() {
+            const copies = ts.createMultiMap<string, string>();
+            for (const { fileName, target } of getDuplicatePackageFiles().values()) copies.add(canonicalSourceFilePath(target), fileName);
+            return copies;
+        },
         // Stock: maybeBind(host, host.getGlobalTypingsCacheLocation) — plain
         // host passthrough.
         getGlobalTypingsCacheLocation: () => host?.getGlobalTypingsCacheLocation?.(),
         // ── Module format / resolution (delegated to tsgo program RPC) ──
         getCompilerOptionsForFile: (file: any) => optionsForFile(file),
-        getImpliedNodeFormatForEmit: (file: any) => {
-            const id = programFileId(file);
-            if (!id) return undefined;
-            try { return goProgram()?.getImpliedNodeFormatForEmit?.(id); } catch { return undefined; }
+        getImpliedNodeFormatForEmit: (file: any) => goProgram().getImpliedNodeFormatForEmit(toTsgoFileName(file.fileName)),
+        getDefaultResolutionModeForFile: (file: any) => goProgram().getDefaultResolutionModeForFile(toTsgoFileName(file.fileName)),
+        getModeForUsageLocation: (file: any, usage: any) => goProgram().getModeForUsageLocationAtPosition(toTsgoFileName(file.fileName), ts.getTokenPosOfNode(usage, file)),
+        getModeForResolutionAtIndex: (file: any, index: number) => getModeForResolutionAtIndex(file, index, optionsForFile(file)),
+        getEmitModuleFormatOfFile: (file: any) => goProgram().getEmitModuleFormatOfFile(toTsgoFileName(file.fileName)),
+        shouldTransformImportCall: (file: any) => {
+            const moduleKind = ts.getEmitModuleKind(optionsForFile(file));
+            return !(ModuleKind.Node16 <= moduleKind && moduleKind <= ModuleKind.NodeNext) && moduleKind !== ModuleKind.Preserve
+                && thinProgram.getEmitModuleFormatOfFile(file) < ModuleKind.ES2015;
         },
-        getDefaultResolutionModeForFile: (file: any) => {
-            const id = programFileId(file);
-            if (!id) return undefined;
-            try { return goProgram()?.getDefaultResolutionModeForFile?.(id); } catch { return undefined; }
-        },
-        getModeForUsageLocation: (file: any, usage: any) => {
-            const id = programFileId(file);
-            const pos = usagePosition(usage);
-            if (!id || typeof pos !== "number") return undefined;
-            try { return goProgram()?.getModeForUsageLocationAtPosition?.(id, pos); } catch { return undefined; }
-        },
-        getModeForResolutionAtIndex: (file: any, index: number) => {
-            if (!file) return undefined;
-            ensureFileModuleMeta(file);
-            return getModeForResolutionAtIndex(file, index, optionsForFile(file));
-        },
-        getEmitModuleFormatOfFile: (file: any) => {
-            const id = programFileId(file);
-            if (!id) return ts.getEmitModuleKind(options);
-            try { return goProgram()?.getEmitModuleFormatOfFile?.(id) ?? ts.getEmitModuleKind(options); } catch { return ts.getEmitModuleKind(options); }
-        },
-        shouldTransformImportCall: (file: any) => shouldTransformImportCallForFile(file),
-        getEmitSyntaxForUsageLocation: (file: any, usage: any) => {
-            const id = programFileId(file);
-            const pos = usagePosition(usage);
-            if (!id || typeof pos !== "number") return undefined;
-            try { return goProgram()?.getEmitSyntaxForUsageLocation?.(id, pos); } catch { return undefined; }
-        },
+        getEmitSyntaxForUsageLocation: (file: any, usage: any) => goProgram().getEmitSyntaxForUsageLocation(toTsgoFileName(file.fileName), ts.getTokenPosOfNode(usage, file)),
         // ── ModuleSpecifierResolutionHost / project metadata ──
         useCaseSensitiveFileNames: () => host?.useCaseSensitiveFileNames?.() ?? false,
         fileExists: (fileName: string) => !!(host?.fileExists?.(fileName) ?? host?.fileExists?.(toHostFileName(fileName))),
@@ -7050,9 +5904,7 @@ export function createTsgoProgram(
         },
         typesPackageExists: (packageName: string) => packagesMap().has(ts.getTypesPackageName(packageName)),
         packageBundlesTypes: (packageName: string) => !!packagesMap().get(packageName),
-        // Stock delegates the counters to the checker; so does the thin
-        // program — the tsgo checker adapter owns the (currently zero) values.
-        // tsc --diagnostics reads them off the program.
+        // As stock; tsc --diagnostics reads them off the program.
         getNodeCount: () => checker.getNodeCount(),
         getIdentifierCount: () => checker.getIdentifierCount(),
         getSymbolCount: () => checker.getSymbolCount(),
@@ -7066,6 +5918,8 @@ export function createTsgoProgram(
         // Go-computed names (rides the resolution batch): @types packages the
         // program auto-included (options.types or typeRoots sweep).
         getAutomaticTypeDirectiveNames: () => getProgramResolutions().automaticTypeDirectiveNames,
+        /** For the typings installer of tsserver, which looks for packages. */
+        getUnresolvedImports: () => liveProject().program.getUnresolvedImports(),
         // Vestigial: the JS-side preprocessing diagnostic container is empty by
         // construction — Go surfaces resolution/processing diagnostics through
         // its own diagnostics RPCs (getProgramDiagnostics). No fork consumer.
@@ -7139,9 +5993,6 @@ export function createTsgoProgram(
             return getUsesUriStyleNodeCoreModules();
         },
         writeFile: host?.writeFile?.bind(host) ?? (() => {}),
-        // BuilderProgram support
-        structureIsChanged: () => false,
-        getFilesWithInvalidatedResolutions: () => new Set(),
         forEachResolvedModule: (callback: any, file?: any) => forEachResolution(getProgramResolutions().modules, callback, file),
         forEachResolvedTypeReferenceDirective: (callback: any, file?: any) => forEachResolution(getProgramResolutions().typeRefs, callback, file),
         // Mode-aware cache of the automatic (@types / types-list) directive
@@ -7152,11 +6003,9 @@ export function createTsgoProgram(
     registerProgramContext(thinProgram, programCtx);
     programCtx.thinProgram = thinProgram;
 
-    // Stock BuilderProgram.getProgram/getProgramOrUndefined return the current
-    // program (undefined after release); the thin program IS that program and
-    // has no release semantics.
-    thinProgram.getProgram = () => thinProgram;
-    thinProgram.getProgramOrUndefined = () => thinProgram;
+    for (const member of ["getSemanticDiagnostics", "getBindAndCheckDiagnostics"]) thinProgram[member] = timed("Check", thinProgram[member]);
+    for (const member of ["emit", "emitBuildInfo"]) thinProgram[member] = timed("Emit", thinProgram[member]);
+
     return thinProgram;
 }
 
@@ -7179,9 +6028,6 @@ function installNodeHandleHooks(s: any): void {
     // the prototype chain — the classes aren't exported by the sync API.
     const NodeHandle = s.NodeHandle;
     if (!NodeHandle?.prototype) return;
-    // Stash the class (not exported by the sync API) so convertTypeWireShape
-    // can materialize declaration handles carried on type records.
-    proc.NodeHandleCtor ??= NodeHandle;
     const proto = NodeHandle.prototype;
     // Resolve the handle to its full tsgo RemoteNode once, caching on the
     // instance so repeat reads skip the resolve() walk.
@@ -7193,21 +6039,9 @@ function installNodeHandleHooks(s: any): void {
             // contain this handle's file — resolve() would miss and services
             // then crash on undefined structural fields (e.g.
             // ExportAssignment.expression → isIdentifier(undefined)).
-            let resolved: any = null;
-            try { resolved = self.resolve() ?? null; } catch { /* handle without canonicalProject */ }
-            if (resolved === null) {
-                const project = _currentProjectRef.project;
-                if (project) {
-                    try { resolved = self.resolve(project) ?? null; } catch { /* best-effort */ }
-                }
-            }
-            // Do not memoize failure: a transient miss (project unset during an
-            // early call, or a snapshot rotation) must not poison the handle for
-            // the rest of the session.
-            if (resolved === null) {
-                return self._resolvedNode = null;
-            }
-            self._resolvedNode = resolved;
+            // A miss is null, and asked again.
+            const project = _currentProjectRef.project;
+            self._resolvedNode = self.resolve() ?? (project && self.resolve(project)) ?? null;
         }
         return self._resolvedNode;
     };
@@ -7225,10 +6059,8 @@ function installNodeHandleHooks(s: any): void {
             // Prefer the handle's producing project (v7.0.2 canonicalProject):
             // the global _currentProjectRef may point at a sibling project that
             // doesn't contain this handle's file.
-            try {
-                const own = this.canonicalProject?.program?.getSourceFile(this.path);
-                if (own) return own;
-            } catch { /* best-effort */ }
+            const own = this.canonicalProject?.program?.getSourceFile(this.path);
+            if (own) return own;
             const project = _currentProjectRef.project;
             if (!project) return undefined;
             return project.program.getSourceFile(this.path);
@@ -7402,14 +6234,13 @@ function installNodeHandleHooks(s: any): void {
     // hook we install here. RemoteNode.kind is remapped via patchRemoteNodeKinds;
     // this keeps NodeHandle.kind consistent so `ts.isXxx(handle)` type-guards
     // (which compare against fork kind values) fire correctly.
-    if (!_kindRemap) _kindRemap = buildKindRemap();
     s.setNodeHandleKindRemap(remapKind);
     proc.nodeHandlePatched = true;
 }
 
 /* @internal */
 export function createTsgoChecker(program: any): any {
-    const programCtx = getProgramContext(program);
+    const programCtx = getProgramContext(program)!;
     const hostForOverlaySyncLocal = (): any => programCtx?.lsHost;
 
     const options = program.getCompilerOptions();
@@ -7420,25 +6251,85 @@ export function createTsgoChecker(program: any): any {
     configFilePath = resolveTsconfigPath(configFilePath);
     options.configFilePath = configFilePath;
 
-    let bridgeAddon = _bridgeAddon;
     let sync = _sync;
-    let bridgeFns = _bridgeFns;
     // Set by ensureProject(), which every entry into this checker runs first.
     let project!: TsgoSync.Project;
-    /** The project this program's own last send yielded. */
-    let sentProject: TsgoSync.Project | undefined;
+    /** What Go held for this program after its own last send: the config's content (projectEpoch), its
+     * files, the texts of those that came from a host, and how often a stamp had moved (_diskStampByFile). */
+    let own!: { epoch: number | undefined; names: TnbProgramNames; hostTexts: Map<string, string>; diskStampMoves: number };
+    function noteOwnContent(): void {
+        const names = tsgoSourceFileNames(configFilePath!, project);
+        own = {
+            epoch: projectEpoch(configFilePath!),
+            names,
+            hostTexts: hostTextsOf(names),
+            diskStampMoves: tnbBridgeProcessState().diskStampMoves ?? 0,
+        };
+    }
+    const hostTextsOf = (names: TnbProgramNames) => new Map([..._syncedOverlayContentByFile].filter(([f]) => names.nameSet.has(f)));
+
+    /**
+     * Another program of the config sent a snapshot, which disposed this
+     * program's (liveProjectOf). Where the send changed nothing the config
+     * holds, this program goes on from the new one. Where it did, this program
+     * brings back everything it was made from: options, roots, extensions and
+     * the texts of its files. One that a language service holds asks its host for
+     * the texts; one that reads the disk itself closes the texts of other hosts
+     * (textsOfOthers). Where those are not the texts it was made from any more,
+     * its answers would be the other program's, so it fails instead; and so does
+     * one that does not get its files back, since Go keeps a file that was once
+     * opened as a root.
+     */
+    function followSnapshot(live: TsgoSync.Project): void {
+        const sameContent = projectEpoch(configFilePath!) === own.epoch;
+        const last = { project, own };
+        const ctx = programCtx!;
+        const closeFiles = !sameContent && ctx.diskStampPass ? textsOfOthers(tsgoSourceFileNames(configFilePath!, live)) : undefined;
+        if (!sameContent && (_checkerQueryDepth > 0 || !closeFiles && (!ctx.heldByService || ctx.hostMovedOn!()))) throw outOfDate();
+        project = live;
+        startSnapshotGeneration();
+        if (sameContent) return;
+        if (closeFiles) {
+            for (const f of closeFiles) forgetSyncedOverlay(f);
+            sendToTsgo({ closeFiles });
+        }
+        else {
+            pushHostOverlayToTsgo(/*requestedFileName*/ undefined, [...hostTextsOf(own.names).keys()]);
+        }
+        if (!ts.arrayIsEqualTo(own.names.sortedNames, last.own.names.sortedNames)) {
+            ({ project, own } = last);
+            throw outOfDate();
+        }
+    }
+    /**
+     * The files of this program that Go holds another host's text for, where
+     * this program read the disk; undefined when a file of it is not what it was
+     * at the creation. Nobody looks at the disk for that: every change that Go
+     * was told of moved the file's stamp. Only a file that Go reads again now, one
+     * of the result or one that is not in the live program, is looked at.
+     */
+    function textsOfOthers(liveNames: TnbProgramNames): string[] | undefined {
+        const others: string[] = [];
+        for (const f of own.names.names) {
+            if (isBundledLibPath(f)) continue;
+            const text = own.hostTexts.get(f), held = _syncedOverlayContentByFile.get(f);
+            if (text !== undefined) {
+                if (held !== text) return undefined;
+                continue;
+            }
+            if (held !== undefined) others.push(f);
+            if ((held !== undefined || !liveNames.nameSet.has(f)) && restampDiskFile(f, Date.now()) !== "same") return undefined;
+            const stamp = _diskStampByFile.get(f);
+            if (!stamp || stamp.since > own.diskStampMoves) return undefined;
+        }
+        return others;
+    }
+    const outOfDate = () => new Error(`tsgoChecker: this program of ${configFilePath} is out of date. Another program or language service of the same config changed what tsgo holds for it. Ask the program that was created last.`);
 
     function ensureProject(): TsgoSync.Project {
         if (project) {
-            // Another program of the config sent a snapshot since, which disposed this one (liveProjectOf).
             const live = _projectCache.get(configFilePath!);
-            if (live && live !== project) {
-                project = live;
-                startSnapshotGeneration();
-                tsgoSfCache.clear();
-                nodeIndexCache.clear();
-                nodeAtPosCache.clear();
-            }
+            if (live && live !== project) followSnapshot(live);
             // Re-point the module-global active-project ref at THIS checker's
             // project. With several configured projects in one tsserver
             // session, the sibling project's creation leaves the ref pointing
@@ -7452,141 +6343,62 @@ export function createTsgoChecker(program: any): any {
             return project;
         }
 
-        // Return cached project for this tsconfig if already created. The cache
-        // is process-global, so the project may have been created by the other
-        // bundle's copy of this module — hydrate this bundle's locals first.
-        const cached = _projectCache.get(configFilePath!);
-        if (cached) {
-            ensureBridgeSession();
-            project = cached;
-            bridgeAddon = _bridgeAddon; sync = _sync; bridgeFns = _bridgeFns;
-            _currentProjectRef.project = project;
-            patchSymbolProto(sync);
-            patchSignatureProto(sync);
-            patchSignatureFlagsRemap(sync, project);
-            patchRegistryWireShapes(project);
-            installNodeHandleHooks(sync);
-            installTsgoBackedSourceFileLoader(() => project);
-            return project;
-        }
-
         if (process.env.TSGO_PROFILE === "1") _tsgoLoadStart = Date.now();
         ensureBridgeSession();
-        bridgeAddon = _bridgeAddon; sync = _sync; bridgeFns = _bridgeFns;
+        sync = _sync;
 
-        // The host's text of the files where it is not what is on disk, for Go
-        // to read instead of its own disk read: the host is the single source
-        // of truth. createTsgoProgram collected it.
-        const openFilesWithContent: any[] = [];
-        if (programCtx?.pendingOverlays) {
-            openFilesWithContent.push(...programCtx.pendingOverlays);
-            programCtx.pendingOverlays = undefined;
-        }
-
-        if (programCtx?.pendingExtraFileExtensions) _lastExtraFileExtensions = programCtx.pendingExtraFileExtensions;
-        if (programCtx) programCtx.pendingExtraFileExtensions = undefined;
-
-        // Host-computed root set the tsconfig expansion may miss (LS
-        // getScriptFileNames shims, glint readDirectory extras) — Go adds them
-        // as program roots (deduped by containment); persists per config while
-        // the project stays open (see _lastAdditionalFilesByConfig).
-        if (programCtx?.pendingAdditionalFiles) {
-            _lastAdditionalFilesByConfig.set(configFilePath!, programCtx.pendingAdditionalFiles);
-            programCtx.pendingAdditionalFiles = undefined;
-        }
-
-        // #49: files the host told us were rewritten on disk (or where a
-        // host read diverged from disk at materialization), or deleted. They
-        // are NOT pushed as overlays — host text == disk text — instead Go
-        // re-reads or forgets them via fileChanges (its disk-file cache entry
-        // is marked needsReload). One-shot per collect; not persisted per
-        // config.
-        const externalChanges = programCtx?.pendingExternalChanges;
-        const overlayCloses = programCtx?.pendingOverlayCloses;
-        if (programCtx) programCtx.pendingExternalChanges = programCtx.pendingOverlayCloses = undefined;
-
-        const syncHost = hostForOverlaySyncLocal();
-        const openFiles = syncHost ? collectTsgoOpenFileNames(syncHost) : [];
-        const closedTabs = releaseClosedTabs(syncHost);
         // Build mode: close the previous solution-build project in the same
         // updateSnapshot call that opens this one (see beginBuildProject).
         const buildClose = (options as any).tscBuild
             ? beginBuildProject(configFilePath!)
             : { closeParams: undefined, staleSnapshots: undefined };
+        const hostFiles = planHostFiles(programCtx, programCtx.hostFiles, drainExternalFileChanges());
+        programCtx.sentTexts = hostFiles.sentTexts;
         // Build mode: ask tsgo to start the whole-program semantic pass in the
         // background as soon as the project opens — it overlaps with the JS
         // builder's work between this call and getDiagnosticsBatch, which
         // then joins the in-flight pass (Go-side singleflight). Never set for
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
-        const steady = steadySyncParams(configFilePath!, options, !!programCtx?.overlayHostCtx.useSourceOfProjectReferenceRedirect, openFiles);
-        const closeFiles = [...closedTabs, ...overlayCloses ?? [], ...buildClose.closeParams?.closeFiles ?? []];
-        const synced = syncSnapshot(configFilePath!, steady, {
-            openFilesWithContent,
-            ...(externalChanges ? { fileChanges: externalChanges } : {}),
+        const closeFiles = [...hostFiles.closeFiles, ...buildClose.closeParams?.closeFiles ?? []];
+        const synced = syncSnapshot(configFilePath!, steadySyncParams(programCtx.overlayHostCtx), {
             ...buildClose.closeParams,
-            ...(closeFiles.length ? { closeFiles } : {}),
+            ...hostFiles,
+            closeFiles,
             prefetchDiagnostics,
         });
         project = synced.project;
         releaseStaleBuildSnapshots(buildClose.staleSnapshots);
-        // Program files outside the overlay collect (imports, not roots) are
-        // first known here, from Go's listing — tsgo already read them from
-        // disk. The ones whose host text can differ take the collect's
-        // overlay-vs-disk rule in a follow-up updateSnapshot, mirroring stock,
-        // where program construction pulls every file through
-        // host.getSourceFile: extra-extension files not yet overlaid (Volar
-        // virtual TS for a cross-project ../other/foo.vue) and, for a direct
-        // createProgram, files whose disk stamp moved (the drain's re-compare,
-        // so host text over a rewritten file wins) or that hold a synced
-        // overlay (so a host back at disk releases it, and a host that no
-        // longer serves the file — deleted — closes it). A language service's
-        // own sync owns its overlays — and its getSourceFile would re-enter
-        // the program under construction.
-        {
-            const lateOverlays: any[] = [];
-            const lateCloses: string[] = [];
+        // Files the host did not name (imports, not roots) are first known here,
+        // from Go's listing, and Go has already read them from disk. Stock's
+        // program construction pulls every file through the host, so they take
+        // the rule in a follow-up updateSnapshot, like files whose disk stamp
+        // moved past the drain. A text can import files that the one on disk does
+        // not, and the host can resolve an import that Go did not: the listing is
+        // repeated until it has nothing new.
+        for (let listed: ReadonlySet<string> = new Set<string>();;) {
             // names are host-form already (decode-boundary normalized in
             // tsgoSourceFileNames) — no per-entry re-normalization here.
-            const programNames = tsgoSourceFileNames(configFilePath!, project).names;
-            const stampPass = programCtx?.diskStampPass;
-            const lateDiskChanged = stampPass ? restampDiskFiles(programNames, stampPass) : [];
-            const lateStampMoved = new Set(lateDiskChanged);
-            const collected = programCtx?.overlayCollected;
-            for (const hostFileName of programNames) {
-                const synced = _syncedOverlayContentByFile.has(hostFileName);
-                const redecide = !!stampPass && !collected?.has(hostFileName) && (synced || lateStampMoved.has(hostFileName));
-                if (!redecide && (synced || !isExtraExtensionFileName(hostFileName))) continue;
-                const content = getHostScriptContent(syncHost ?? programCtx?.overlayHostCtx?.host, hostFileName, options);
-                if (content && !content.fromHost) continue;
-                const { entry, close } = planOverlayPush(hostFileName, content);
-                if (entry) lateOverlays.push(entry);
-                if (close) lateCloses.push(hostFileName);
-            }
-            const lateOverlaid = new Set(lateOverlays.map(f => f.fileName));
-            const lateChanges = diskFileChanges(lateDiskChanged.filter(f => !lateOverlaid.has(f)));
-            // Go already read these for this snapshot, past the drain — the
-            // drain's stable-SF eviction is repeated here.
-            for (const f of lateDiskChanged) if (isStableHostSfPath(f)) _hostSfStableGlobal.delete(f);
-            if (lateOverlays.length > 0 || lateChanges || lateCloses.length > 0) {
-                // This push supersedes the snapshot that carried the
-                // build-mode prefetch, and Go cancels a superseded
-                // snapshot's in-flight pass — re-request it here so the
-                // whole-program check restarts on the virtual-content
-                // state and overlaps the remaining builder work instead
-                // of running synchronously inside getDiagnosticsBatch.
-                const late = syncSnapshot(configFilePath!, steady, {
-                    openFilesWithContent: lateOverlays,
-                    ...(lateChanges ? { fileChanges: lateChanges } : {}),
-                    ...(lateCloses.length ? { closeFiles: lateCloses } : {}),
-                    prefetchDiagnostics,
-                });
-                project = late.project;
-            }
+            const { names, nameSet } = tsgoSourceFileNames(configFilePath!, project);
+            const added = names.filter(f => !listed.has(f));
+            listed = nameSet;
+            const moved = new Set(programCtx.diskStampPass ? restampDiskFiles(added, programCtx.diskStampPass) : []);
+            const late = planHostFiles(programCtx, added.filter(f => moved.has(f) || !programCtx.hostFiles.has(f)), { changed: moved, created: [] });
+            const learned = learnImportedExtensions(programCtx.overlayHostCtx, project.unknownExtensionFiles);
+            if (!learned && !late.openFilesWithContent.length && !late.closeFiles.length && !late.fileChanges) break;
+            // This push supersedes the snapshot that carried the
+            // build-mode prefetch, and Go cancels a superseded
+            // snapshot's in-flight pass — re-request it here so the
+            // whole-program check restarts on the virtual-content
+            // state and overlaps the remaining builder work instead
+            // of running synchronously inside getDiagnosticsBatch.
+            project = syncSnapshot(configFilePath!, steadySyncParams(programCtx.overlayHostCtx), { ...late, prefetchDiagnostics }).project;
         }
         _projectCache.set(configFilePath!, project);
         programCtx!.syncHostFiles = syncHostFiles;
-        sentProject = project;
+        programCtx!.ensureOwnProject = ensureProject;
+        programCtx!.ownNames = () => own.names;
+        noteOwnContent();
         _currentProjectRef.project = project;
         patchSymbolProto(sync);
         patchSignatureProto(sync);
@@ -7613,46 +6425,34 @@ export function createTsgoChecker(program: any): any {
         return project;
     }
 
-    // ── Position → tsgo Node finder (cached per file) ────────────────
-    const tsgoSfCache = new Map<string, any>();
-    const nodeAtPosCache = new Map<string, Map<string, any>>();
+    /** Files that Go was given the host's text of before their first query. */
+    const filesPushedForQuery = new Set<string>();
     // ── Snapshot-generation caches ───────────────────────────────────
     // Every memo here holds handles bound to one Go snapshot generation.
     // Each updateSnapshot disposes the previous generation's handle registry,
     // content change or not, so a snapshot bump inside this checker's
     // lifetime (pushHostOverlayToTsgo) replaces the whole object — a new
-    // snapshot-bound memo cannot be forgotten by a clear list. The per-file
-    // scan caches (tsgoSfCache, nodeIndexCache, nodeAtPosCache) stay outside:
-    // they reuse across generations and invalidate per changed file.
+    // snapshot-bound memo cannot be forgotten by a clear list.
     const newSnapshotCaches = () => ({
-        // Symbol cache keyed by (fileName, end-offset) — the fast path for
-        // getSymbolAtLocation, which resolves the vast majority of the ~30k
-        // scope-manager identifier queries without touching the node index.
-        symByPos: new Map<string, Map<string, any>>(),
+        // tsgo's SourceFile by file name. Its node handles name that very parse
+        // of the file: Go parses again when a text goes and comes back. Whether
+        // the next snapshot has the same object is up to the client's
+        // SourceFileCache, which goes by Go's report of changed files; asking it
+        // for a file that did not change costs no request.
+        tsgoSfCache: new Map<string, any>(),
+        /** getSymbolAtLocation memo. Held weakly: the program drops the trees of a finished scan. */
+        nodeSymbolCache: new WeakMap<any, any>(),
         // refineNavSymbol memo: the same symbol is refined once even when
         // queried from many reference sites (e.g. 100 refs to `foo`). Keyed by
         // symbol object identity (tsgo symbols are id-keyed singletons via
         // objectRegistry; host-bound symbols are real TS symbol objects).
         refinedSymBySym: new WeakMap<any, any>(),
-        // Files whose import/export module-specifier symbols were
-        // batch-resolved in one getSymbolsAtLocations RPC over the tsgo
-        // SourceFile's `imports` list (see
-        // ensureModuleSpecifierSymbolsPrefetched). Multi-project lint runners
-        // resolve every import literal of every program file (BuilderState
-        // dependency walks, cache hashing); per-literal RPC dominates without this.
-        moduleSpecPrefetched: new Set<string>(),
-        /** getSymbolsInScope memo — keyed (file:start:end:meaning); see adapter. */
-        symbolsInScopeCache: new Map<string, any[]>(),
-        /** tryFindAmbientModule memo — keyed unquoted module name; null = miss. */
-        ambientModuleByNameCache: new Map<string, any | null>(),
+        /** getSymbolsInScope memo, by location and meaning; see adapter. */
+        symbolsInScopeCache: new WeakMap<any, Map<number, any[]>>(),
         // Light ambient-module batch for builder referenced-files (module names +
         // declaration merge only) via Checker.getAmbientModules. null = fetched
         // and empty; undefined = not fetched.
         ambientModuleBatchCache: undefined as any,
-        // Checker-quality ambient symbols for tryFindAmbientModule / export-info
-        // rehydrate. Binder-only light symbols lack merged exports and can hang
-        // getAliasedSymbol when auto-import walks ambient modules.
-        ambientModuleExportBatchCache: undefined as any,
         /** Host→tsgo resolution memo (see rpc()). */
         rpcSymbolCache: new Map<any, any>(),
         mergedSymbolCache: new Map<any, any>(),
@@ -7692,78 +6492,8 @@ export function createTsgoChecker(program: any): any {
         peekMissSyms: new Map<string, any[]>(),
     });
     let gen = newSnapshotCaches();
-    const symCacheFileName = (fileName: string): string => {
-        const h = hostForOverlaySyncLocal();
-        return resolveHostFileName(fileName, h);
-    };
-    const getSymFileCache = (fileName: string, create = false): Map<string, any> | undefined => {
-        const key = symCacheFileName(fileName);
-        let fc = gen.symByPos.get(key);
-        if (!fc && create) {
-            fc = new Map();
-            gen.symByPos.set(key, fc);
-        }
-        return fc;
-    };
-    // Exact-span keys only. The old start/end/end-1 triple-key scheme let a
-    // token's END key collide with the next token's START key, so a cached
-    // `undefined` (no-symbol token, e.g. `(`) poisoned the adjacent
-    // identifier's lookup and getSymbolAtLocation returned undefined without
-    // ever querying (def for `useCssModule` went empty).
-    const probeSymCache = (fileName: string, start: number, end: number): { found: boolean; sym: any } => {
-        const fc = getSymFileCache(fileName);
-        if (!fc) return { found: false, sym: undefined };
-        const key = `${start}:${end}`;
-        if (fc.has(key)) return { found: true, sym: fc.get(key) };
-        return { found: false, sym: undefined };
-    };
-    // Mirrors Go tryGetImportFromModuleSpecifier coverage (the sites the
-    // allIdentifiers prefetch and SourceFile.imports both include): static
-    // import/export, require()/import() calls, and import-type arguments.
-    const isModuleSpecifierStringLiteral = (node: any): boolean => {
-        if (node?.kind !== SyntaxKind.StringLiteral) return false;
-        const p = node.parent;
-        if (!p) return false;
-        switch (p.kind) {
-            case SyntaxKind.ImportDeclaration:
-            case SyntaxKind.ExportDeclaration:
-                return p.moduleSpecifier === node;
-            case SyntaxKind.ExternalModuleReference:
-                return p.expression === node;
-            case SyntaxKind.CallExpression: {
-                const callee = p.expression;
-                return callee?.kind === SyntaxKind.ImportKeyword
-                    || (callee?.kind === SyntaxKind.Identifier && String(callee.escapedText ?? callee.text ?? "") === "require");
-            }
-            case SyntaxKind.LiteralType:
-                return p.parent?.kind === SyntaxKind.ImportType && p.parent.argument === p;
-            default:
-                return false;
-        }
-    };
-    const storeSymCache = (fileName: string, start: number, end: number, sym: any): void => {
-        const fc = getSymFileCache(fileName, true)!;
-        fc.set(`${start}:${end}`, sym);
-    };
-    // tsserver (projectService) needs full ambient export batch for exportInfoMap;
-    // vue-tsc / builder hosts without projectService use the light batch.
+    // tsserver's programs answer getAmbientModules from the checker, the ones of a builder from the light list.
     const isProjectServiceProgram = !!(programCtx?.lsHost as any)?.projectService;
-    // Per-file index: start position → all tsgo nodes that start there.
-    // Built once per file via a single AST walk, after which every
-    // findTsgoNodeAtPosition call is an O(1) map lookup + a tiny kind/end
-    // filter. This replaces the old per-query full AST walk that dominated
-    // wall time (~8s → ~2s) — the hot path issues thousands of
-    // getTypeAtLocation / getSymbolAtLocation queries per file.
-    const nodeIndexCache = new Map<string, Map<number, any[]>>();
-    const nodeIndexGen = ++_nodeIndexGenCounter;
-    // Idle drain (B-3 contract): per-generation memos only — promoted indexes
-    // re-prime from _nodeIndexBySf, everything else rebuilds per file on
-    // demand. The 5s debounce keeps request bursts on the built indexes.
-    const evictScanIndexes = (): void => {
-        nodeIndexCache.clear();
-        nodeAtPosCache.clear();
-    };
-
     /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration is a node. */
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
         fixupType(info.valueType);
@@ -7795,11 +6525,7 @@ export function createTsgoChecker(program: any): any {
         ensureProject();
         const bridge = resolveRpcSymbol(moduleSymbol);
         if (!bridge || typeof bridge.id !== "number" || bridge.id === 0) return [];
-        try {
-            return rpc().getExportsOfModule(bridge) ?? [];
-        } catch {
-            return [];
-        }
+        return rpc().getExportsOfModule(bridge) ?? [];
     }
 
 
@@ -7813,13 +6539,13 @@ export function createTsgoChecker(program: any): any {
         // A plain language service makes a new program for every change its
         // host announces (__tnbIsProgramUptoDate), so within one program only
         // a send of another program leaves something to bring back.
-        const last = _lastSyncByConfig.get(configFilePath!);
         if (requestedFileName === undefined && !hostForOverlaySyncLocal()?.projectService
-            && last && last.project === sentProject && last.epoch === projectEpoch(configFilePath!)) return;
+            && own.epoch === projectEpoch(configFilePath!)) return;
         pushHostOverlayToTsgo(requestedFileName);
     }
 
-    function pushHostOverlayToTsgo(requestedFileName?: string): void {
+    /** `alsoTexts`: more files whose text is to be compared, such as those that hold another host's in Go. */
+    function pushHostOverlayToTsgo(requestedFileName?: string, alsoTexts?: readonly string[]): void {
         if (_checkerQueryDepth > 0) return;
         ensureProject();
         const ctx = programCtx?.overlayHostCtx;
@@ -7827,42 +6553,18 @@ export function createTsgoChecker(program: any): any {
         const syncHost = hostForOverlaySyncLocal();
         if (!syncHost) return;
 
-        // Drained before the walk so the synced-overlay exclusion sees the
-        // mirror the walk is about to reconcile — the same order as the collect.
-        const externalChanges = drainExternalFileChanges()?.fileChanges;
-        const openFiles = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
-        const openFilesWithContent: any[] = [];
-        const closeFiles = releaseClosedTabs(syncHost);
-        for (const hostFileName of openFiles) {
-            const { entry, close } = planOverlayPush(hostFileName, getHostScriptContent(syncHost, hostFileName, ctx.options));
-            if (entry) openFilesWithContent.push(entry);
-            if (close) closeFiles.push(hostFileName);
-        }
-        if (!openFiles.length && !openFilesWithContent.length && !externalChanges && !closeFiles.length) return;
-        const { project: refreshed, snapshot } = syncSnapshot(ctx.configFilePath, steadySyncParams(ctx.configFilePath, ctx.options, ctx.useSourceOfProjectReferenceRedirect, openFiles), {
-            openFilesWithContent,
-            ...(externalChanges ? { fileChanges: externalChanges } : {}),
-            ...(closeFiles.length ? { closeFiles } : {}),
-        });
-        sentProject = refreshed;
-        if (!snapshot) return;
-        project = refreshed;
-        // Wire objects route prototype API calls through their registry's
-        // project, so a replacement generation must own the live checker
-        // before it becomes reachable through the process-global caches.
-        (project as TnbFacadeProject).__tnbTypeChecker = checkerProxyRef;
-        _projectCache.set(ctx.configFilePath, refreshed);
-        _currentProjectRef.project = refreshed;
-        installTsgoBackedSourceFileLoader(() => project);
-        for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...externalChanges?.changed ?? [], ...externalChanges?.deleted ?? [], ...closeFiles]) {
-            tsgoSfCache.delete(fileName);
-            nodeIndexCache.delete(fileName);
-            nodeAtPosCache.delete(fileName);
+        const names = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
+        const hostFiles = planHostFiles(programCtx, new Set([...names, ...programCtx.ownTextFiles, ...alsoTexts ?? []]), drainExternalFileChanges());
+        const { openFilesWithContent, closeFiles, fileChanges } = hostFiles;
+        if (!sendToTsgo(hostFiles)) return;
+        for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...fileChanges?.changed ?? [], ...fileChanges?.deleted ?? [], ...closeFiles]) {
             // The Go snapshot advanced; the JS-side host SourceFile caches for
             // this file are now stale (sfCache keys on a constant host version),
             // so drop them too or semantic highlights/diagnostics walk the old
-            // AST against the new snapshot.
-            programCtx?.thinProgram?.__tnbInvalidateHostSourceFile?.(fileName);
+            // AST against the new snapshot. One that was made from the very text
+            // that tsgo has now stays: a program that takes over again
+            // (followSnapshot) serves the same SourceFile as before.
+            programCtx?.thinProgram?.__tnbInvalidateHostSourceFile?.(fileName, _syncedOverlayContentByFile.get(fileName) ?? readDiskText(fileName));
         }
         // Any bump starts a new generation, content change or not (see
         // newSnapshotCaches); syncSnapshot's no-op skip is what keeps this
@@ -7870,11 +6572,27 @@ export function createTsgoChecker(program: any): any {
         rpcTraceEvent(
             "overlay.refresh.clearCaches",
             `files=${openFilesWithContent.length} paths=${openFilesWithContent.map(f => f.fileName).join(",")}`
-            + ` symByPosFiles=${gen.symByPos.size} symbolsInScope=${gen.symbolsInScopeCache.size}`
             + ` nodeType=${gen.nodeTypeCache.size} typeOfSymbol=${gen.typeOfSymbolCache.size}`
             + ` properties=${gen.propertiesCache.size}`,
         );
         startSnapshotGeneration();
+    }
+
+    /** This program's inputs, and `delta`. Whether that made a new snapshot. */
+    function sendToTsgo(delta: SyncDelta): boolean {
+        const ctx = programCtx!.overlayHostCtx;
+        const { project: refreshed, snapshot } = syncSnapshot(ctx.configFilePath, steadySyncParams(ctx), delta);
+        if (snapshot) project = refreshed;
+        noteOwnContent();
+        if (!snapshot) return false;
+        // Wire objects route prototype API calls through their registry's
+        // project, so a replacement generation must own the live checker
+        // before it becomes reachable through the process-global caches.
+        (project as TnbFacadeProject).__tnbTypeChecker = checkerProxyRef;
+        _projectCache.set(ctx.configFilePath, refreshed);
+        _currentProjectRef.project = refreshed;
+        installTsgoBackedSourceFileLoader(() => project);
+        return true;
     }
 
     function startSnapshotGeneration(): void {
@@ -7889,247 +6607,42 @@ export function createTsgoChecker(program: any): any {
         return gen.ambientModuleBatchCache ?? undefined;
     }
 
-    function getAmbientModuleExportBatch(): any {
-        if (gen.ambientModuleExportBatchCache !== undefined) return gen.ambientModuleExportBatchCache ?? undefined;
-        try {
-            gen.ambientModuleExportBatchCache = normalizeExportMapWireNames(project.checker.getModuleExportMap?.()) ?? null;
-        }
-        catch {
-            gen.ambientModuleExportBatchCache = null;
-        }
-        return gen.ambientModuleExportBatchCache ?? undefined;
-    }
-
     function getTsgoSourceFile(fileName: string): any {
         const hostFileName = toHostFileName(fileName);
-        if (tsgoSfCache.has(hostFileName)) return tsgoSfCache.get(hostFileName);
-        pushHostOverlayToTsgo(hostFileName);
+        if (gen.tsgoSfCache.has(hostFileName)) return gen.tsgoSfCache.get(hostFileName);
+        if (!filesPushedForQuery.has(hostFileName)) {
+            filesPushedForQuery.add(hostFileName);
+            pushHostOverlayToTsgo(hostFileName);
+        }
         const proj = _currentProjectRef.project ?? ensureProject();
         const sf = proj.program.getSourceFile(toTsgoFileName(hostFileName));
-        tsgoSfCache.set(hostFileName, sf);
+        gen.tsgoSfCache.set(hostFileName, sf);
         return sf;
-    }
-
-    function buildNodeIndex(fileName: string, sf: any): Map<number, any[]> | undefined {
-        const cached = nodeIndexCache.get(fileName);
-        if (cached) return cached;
-        // Cross-generation reuse: same RemoteSourceFile object ⇒ same index.
-        if (sf && typeof sf === "object") {
-            const stable = _nodeIndexBySf.get(sf);
-            if (stable) {
-                nodeIndexCache.set(fileName, stable);
-                return stable;
-            }
-        }
-        const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        const idx = new Map<number, any[]>();
-        nodeIndexCache.set(fileName, idx);
-        const visit = (node: any) => {
-            const start = typeof node.getStart === "function" ? node.getStart() : node.pos;
-            if (typeof start === "number") {
-                let bucket = idx.get(start);
-                if (!bucket) { bucket = []; idx.set(start, bucket); }
-                bucket.push(node);
-            }
-            if (typeof node.forEachChild === "function") {
-                node.forEachChild(visit);
-            }
-        };
-        if (sf) visit(sf);
-        if (sf && typeof sf === "object") {
-            // Demand-gated promotion (see _nodeIndexBySf): only a file indexed
-            // again in a later generation proves cross-generation demand.
-            const stamped = _nodeIndexGenStampByPath.get(fileName);
-            if (stamped !== undefined && stamped !== nodeIndexGen) {
-                _nodeIndexBySf.set(sf, idx);
-                _nodeIndexPromotedPaths.add(sf.fileName);
-            }
-            _nodeIndexGenStampByPath.set(fileName, nodeIndexGen);
-        }
-        scheduleScanSfEviction(programCtx!, evictScanIndexes);
-        _sharedDecodedAstToDrop = true;
-        if (process.env.TSGO_PROFILE === "1") { _stats.indexBuildMs += Date.now() - t0; _stats.indexBuildCount++; }
-        return idx;
-    }
-
-    /**
-     * Batch-resolve the module symbols of every import/export/require/import()
-     * specifier in a file with ONE getSymbolsAtLocations RPC, seeded from the
-     * tsgo SourceFile's `imports` node list (decoded from the binary blob — no
-     * AST walk, no node-index build). Multi-project lint runners (BuilderState
-     * referencedMap, dependency cache hashing) call getSymbolAtLocation on every
-     * import literal of every program file; per-literal positional RPC plus the
-     * node-index fallback dominated lint wall time. Results (including
-     * undefined for unresolved modules) are stored positionally so subsequent
-     * queries hit gen.symByPos. Returns false when the file has no tsgo mirror.
-     */
-    function ensureModuleSpecifierSymbolsPrefetched(fileName: string): boolean {
-        const cacheName = symCacheFileName(fileName);
-        if (gen.moduleSpecPrefetched.has(cacheName)) return true;
-        const sf = getTsgoSourceFile(fileName);
-        if (!sf) return false;
-        gen.moduleSpecPrefetched.add(cacheName);
-        const importNodes: readonly any[] = sf.imports ?? [];
-        if (!importNodes.length) return true;
-        let syms: readonly any[];
-        try {
-            syms = project.checker.getSymbolAtLocation(importNodes as any[]) ?? [];
-        } catch {
-            gen.moduleSpecPrefetched.delete(cacheName);
-            return false;
-        }
-        for (let i = 0; i < importNodes.length; i++) {
-            const n = importNodes[i];
-            const pos = typeof n.pos === "number" ? n.pos : undefined;
-            const end = typeof n.end === "number" ? n.end : undefined;
-            if (pos === undefined || end === undefined) continue;
-            storeSymCache(cacheName, pos, end, refineNavSymbol(syms[i]));
-        }
-        return true;
-    }
-
-    // The tsgo node a property-access predicate is asked at: undefined when the host node
-    // has no tsgo counterpart of its kind (the callers then keep every member).
-    function tsgoPropertyAccessNode(node: any): any {
-        const sf = node.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        let start: number | undefined;
-        let end: number | undefined;
-        try {
-            start = node.getStart(sf);
-            end = node.getEnd(sf);
-        } catch { return undefined; }
-        if (typeof start !== "number") return undefined;
-        ensureProject();
-        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-        return tsgoNode?.kind === node.kind ? tsgoNode : undefined;
-    }
-
-    function findTsgoNodeAtPosition(fileName: string, pos: number, expectedKind?: number, expectedEnd?: number): any {
-        const cacheKey = expectedKind != null
-            ? `${pos}:${expectedEnd ?? -1}:${expectedKind}`
-            : `${pos}`;
-        let fileCache = nodeAtPosCache.get(fileName);
-        if (fileCache) {
-            const hit = fileCache.get(cacheKey);
-            if (hit !== undefined) return hit;
-        } else {
-            fileCache = new Map();
-            nodeAtPosCache.set(fileName, fileCache);
-        }
-
-        const sf = getTsgoSourceFile(fileName);
-        let result: any = undefined;
-        if (sf) {
-            const idx = buildNodeIndex(fileName, sf);
-            const bucket = idx?.get(pos);
-            if (bucket && bucket.length) {
-                let bestWithKind: any = undefined;
-                let bestWithKindAndEnd: any = undefined;
-                for (const node of bucket) {
-                    if (expectedKind != null && node.kind === expectedKind) {
-                        if (!bestWithKind) bestWithKind = node;
-                        if (expectedEnd != null) {
-                            const end = typeof node.getEnd === "function" ? node.getEnd() : node.end;
-                            if (end === expectedEnd) {
-                                bestWithKindAndEnd = node;
-                                break;
-                            }
-                        }
-                    }
-                }
-                // Children are pushed after their parent in pre-order
-                // traversal, so the last entry sharing a start position is
-                // the innermost (deepest) node — matches the old "deepest
-                // containing" fallback semantics.
-                result = bestWithKindAndEnd ?? bestWithKind ?? bucket[bucket.length - 1];
-                // Never map a non-zero position to the file root — LS passes
-                // DotToken/etc. that RemoteSourceFile's index may not contain;
-                // sending SourceFile to getContextualType panics Go (nil parent).
-                if (result?.kind === SyntaxKind.SourceFile && pos > 0) result = undefined;
-            }
-        }
-        fileCache.set(cacheKey, result);
-        return result;
     }
 
     const isBelowSourceFile = (node: any): boolean => node.kind !== SyntaxKind.SourceFile;
 
     /**
-     * Map a host AST node to its tsgo mirror. Stock TypeChecker entry points
-     * (getTypeAtLocation / getSignatureFromDeclaration) call getParseTreeNode
-     * first so synthesized transform clones still resolve via `.original`.
-     * Without that walk, convertToAsyncFunction's renameCollidingVarNames clone
-     * misses the tsgo index (pos may be -1 / no fileName) and early-returns.
+     * Go's node for a node that a caller passes in: of its parse tree node, as stock takes
+     * one, and only the node of the same kind with the same text. Go's tree has none for a
+     * token that only the scanner sees (`(`, the `function` of a declaration).
      */
-    function resolveHostNodeToTsgo(node: any, nodeTest?: (n: any) => boolean): any {
-        if (!node) return undefined;
-        const parseNode = getParseTreeNode(node, nodeTest as any);
-        const target = parseNode ?? (!nodeTest ? node : undefined);
-        // getParseTreeNode answers a parse tree node untested. Stock goes on and
-        // throws; tsgo panics on a kind that it does not expect, which ends the process.
-        if (!target || nodeTest && !nodeTest(target)) return undefined;
-        const sf = target.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        // Synthesized nodes that never linked an original have no source span.
-        if (typeof target.pos === "number" && target.pos < 0) return undefined;
-        let start: number;
-        let end: number;
-        try {
-            start = typeof target.getStart === "function" ? target.getStart(sf) : target.pos;
-            end = typeof target.getEnd === "function" ? target.getEnd(sf) : target.end;
-        }
-        catch {
-            return undefined;
-        }
-        if (typeof start !== "number" || typeof end !== "number" || start < 0) return undefined;
-        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, target.kind, end);
-        // The two parsers differ in JSDoc: the node found may be of another kind.
-        return tsgoNode && nodeTest && !nodeTest(tsgoNode) ? undefined : tsgoNode;
+    function tsgoNodeOf(nodeIn: any, nodeTest?: (n: any) => boolean): any {
+        const node = nodeIn && getParseTreeNode(nodeIn);
+        // For a node that stock's test refuses, stock goes on and throws; tsgo panics, which ends the process.
+        if (!node || nodeTest && !nodeTest(node)) return undefined;
+        const fileName = ts.getSourceFileOfNode(node)?.fileName;
+        const sf = fileName && getTsgoSourceFile(fileName);
+        return node.kind === SyntaxKind.SourceFile ? sf : sf?.nodeWithSpan(node.pos, node.end, ts.isJSDocTypeAlias(node) ? SyntaxKind.TypeAliasDeclaration : node.kind);
     }
 
-    /**
-     * Map a host enclosingDeclaration to its tsgo mirror for NodeBuilder
-     * context. signatureHelp's contextual invocations pass *tokens* (e.g. the
-     * OpenParenToken of `onEvent(`), which never appear in the tsgo node index
-     * (forEachChild skips tokens), so the exact-position lookup misses and Go
-     * loses the enclosing context — disabling stock's annotation-reuse branch
-     * (`once?: boolean` degrades to `once?: boolean | undefined`). Fall back
-     * to the innermost tsgo *node* containing the position; NodeBuilder only
-     * needs it for scoping/reuse, not identity.
-     */
-    function mapHostEnclosingToTsgo(enclosingDeclaration: any): any {
-        if (!enclosingDeclaration || typeof enclosingDeclaration.getStart !== "function") return undefined;
-        const sf = enclosingDeclaration.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        // A source file is its mirror. By position it would be refused (the
-        // lookup never maps a non-zero position to the root, and a file
-        // starting with a comment starts past 0) and the descent below would
-        // walk every statement to land on the first token's node.
-        if (enclosingDeclaration.kind === SyntaxKind.SourceFile) {
-            const tsgoSf = getTsgoSourceFile(sf.fileName);
-            return tsgoSf?.kind === SyntaxKind.SourceFile ? tsgoSf : undefined;
+    /** Where a node of the host's is in Go's tree, for a question about a scope: the nearest node around it that is in both. */
+    function tsgoPlaceOf(nodeIn: any): any {
+        for (let node = nodeIn; node; node = node.parent) {
+            const tsgoNode = tsgoNodeOf(node);
+            if (tsgoNode) return tsgoNode;
         }
-        const start = enclosingDeclaration.getStart(sf);
-        const exact = findTsgoNodeAtPosition(sf.fileName, start, enclosingDeclaration.kind, enclosingDeclaration.getEnd(sf));
-        if (exact) return exact;
-        const tsgoSf = getTsgoSourceFile(sf.fileName);
-        if (!tsgoSf) return undefined;
-        let deepest: any;
-        let cur: any = tsgoSf;
-        for (;;) {
-            let next: any;
-            cur.forEachChild?.((child: any) => {
-                if (next) return;
-                const cPos = child.pos ?? child.getFullStart?.();
-                const cEnd = typeof child.getEnd === "function" ? child.getEnd() : child.end;
-                if (cPos <= start && start < cEnd) next = child;
-            });
-            if (!next) break;
-            deepest = next;
-            cur = next;
-        }
-        return deepest;
+        return undefined;
     }
 
     // ── Host↔tsgo symbol RPC boundary ────────────────────────────────
@@ -8149,53 +6662,11 @@ export function createTsgoChecker(program: any): any {
     // Adapter methods therefore never branch on a symbol's origin.
 
     function tsgoSymbolForHostDeclaration(decl: any): any {
-        const sf = decl?.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        // SourceFile declarations (module symbols): the tsgo counterpart is the
-        // mirror SourceFile itself — resolve it directly instead of walking the
-        // whole file to index every node position (auto-import codefix resolves
-        // the module symbol of every external module per keystroke; the index
-        // build was the dominant cost for project files, whose RemoteSourceFile
-        // objects are not retained across generations).
-        if (decl.kind === SyntaxKind.SourceFile) {
-            const tsgoSf = getTsgoSourceFile(sf.fileName);
-            if (!tsgoSf || tsgoSf.kind !== SyntaxKind.SourceFile) return undefined;
-            try {
-                return project.checker.getSymbolAtLocation(tsgoSf) ?? undefined;
-            } catch {
-                return undefined;
-            }
-        }
-        // Anchor on the declaration's name node when present — identifiers sit
-        // at identical offsets in the tsgo AST (host text is the overlay
-        // source of truth for tsgo).
-        const node = decl.name && typeof decl.name.getStart === "function" ? decl.name : decl;
-        let start: number | undefined;
-        let end: number | undefined;
-        try {
-            start = node.getStart(sf);
-            end = node.getEnd(sf);
-        } catch {
-            return undefined;
-        }
-        if (typeof start !== "number") return undefined;
-        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-        // findTsgoNodeAtPosition falls back to the innermost node (or the
-        // SourceFile) on a miss; the mapping is only valid when the tsgo node
-        // is the same syntax at the same coordinates.
-        if (!tsgoNode || tsgoNode.kind !== node.kind) return undefined;
-        if (node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.PrivateIdentifier) {
-            const hostText = node.escapedText ?? node.text;
-            const remoteText = tsgoNode.escapedText ?? tsgoNode.text;
-            if (hostText != null && remoteText != null && String(hostText) !== String(remoteText)) return undefined;
-        }
-        try {
-            // A declaration without a name (a function or class expression, a type
-            // literal, `export default …`) has no symbol "at" its node.
-            return (node === decl ? project.checker.getSymbolOfDeclaration(tsgoNode) : project.checker.getSymbolAtLocation(tsgoNode)) ?? undefined;
-        } catch {
-            return undefined;
-        }
+        // A declaration without a name (a function or class expression, a type
+        // literal, `export default …`) has no symbol "at" its node.
+        const tsgoNode = tsgoNodeOf(decl.name ?? decl);
+        if (!tsgoNode) return undefined;
+        return decl.name ? project.checker.getSymbolAtLocation(tsgoNode) : project.checker.getSymbolOfDeclaration(tsgoNode);
     }
 
     /**
@@ -8278,55 +6749,16 @@ export function createTsgoChecker(program: any): any {
         return facade;
     }
 
-    const memoGet = <K, V>(cache: Map<K, V>, key: K, compute: () => V): V => {
+    const memoGet = <K, V>(cache: { has(key: K): boolean; get(key: K): V | undefined; set(key: K, value: V): unknown; }, key: K, compute: () => V): V => {
         if (cache.has(key)) return cache.get(key)!;
         const v = compute();
         cache.set(key, v);
         return v;
     };
 
-    // Stock's type-returning checker methods never return undefined. The rpc()
-    // facade returns undefined when a host-bound symbol has no tsgo counterpart
-    // (volar virtual-doc host binder SymbolObject), so adapters that answer with
-    // a Type must converge that undefined onto a real Type instead of leaking it
-    // to stock services (the type-tree plugin does `'intrinsicName' in type`).
-    const errorOrAny = (): any => {
-        let fallback: any;
-        try {
-            fallback = typeof project.checker.getErrorType === "function"
-                ? project.checker.getErrorType()
-                : project.checker.getAnyType?.();
-        } catch { fallback = undefined; }
-        if (fallback) {
-            fixupType(fallback);
-            return fallback;
-        }
-        // Last resort: object shaped enough for tryGetReturnTypeOfFunction
-        // (`type.symbol === …`) and definitionFromType (`t.symbol && …`).
-        const TF = sync.TypeFlags;
-        return {
-            flags: TF.Any,
-            symbol: undefined,
-            getFlags() { return this.flags; },
-            getSymbol() { return undefined; },
-            getCallSignatures() { return []; },
-            getConstructSignatures() { return []; },
-            getProperties() { return []; },
-            getProperty() { return undefined; },
-            getApparentProperties() { return []; },
-            getStringIndexType() { return undefined; },
-            getNumberIndexType() { return undefined; },
-            getBaseTypes() { return []; },
-            isUnion() { return false; },
-            isIntersection() { return false; },
-            isLiteral() { return false; },
-            isStringLiteral() { return false; },
-            isNumberLiteral() { return false; },
-            isTypeParameter() { return false; },
-            isClassOrInterface() { return false; },
-            isClass() { return false; },
-        };
-    };
+    // Stock's type-returning checker methods never return undefined: what has no type
+    // answers with the error type (a host-bound symbol without a tsgo counterpart, say).
+    const errorType = () => fixupType(project.checker.getErrorType());
 
     // ── Object-literal completion batch ──────────────────────────────
     // Stock Completions.getPropertiesForObjectExpression makes O(3N) checker
@@ -8392,13 +6824,7 @@ export function createTsgoChecker(program: any): any {
         // merged-union branch stays dead, matching the stock comparison.
         const last = pending.results[pending.results.length - 1];
         const completionsType = last && last !== contextualType ? last : undefined;
-        let info: any;
-        try {
-            info = proj.checker.getPropertiesForObjectExpression(contextualType, completionsType, pending.tsgoNode);
-        }
-        catch {
-            return undefined;
-        }
+        const info = proj.checker.getPropertiesForObjectExpression(contextualType, completionsType, pending.tsgoNode);
         if (!info) return undefined;
         const TF = sync.TypeFlags;
         const promised = new Map<any, any>();
@@ -8446,8 +6872,7 @@ export function createTsgoChecker(program: any): any {
     };
 
     const resolvePropertyOfType = (type: any, name: string): any => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj || !type) return undefined;
+        if (!type) return undefined;
         let byName = gen.propertyByNameCache.get(type);
         if (!byName) {
             byName = new Map<string, any>();
@@ -8457,33 +6882,29 @@ export function createTsgoChecker(program: any): any {
         // One getPropertiesOfType RPC per type replaces many getPropertyOfType RPCs.
         if (!gen.propertyBulkLoaded.has(type)) {
             gen.propertyBulkLoaded.add(type);
-            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(proj.checker).fetchPropertiesOfType(type));
+            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
             for (const p of props) {
                 if (p?.name) byName.set(p.name, p);
             }
             if (byName.has(name)) return byName.get(name);
         }
-        const direct = proj.checker.getPropertyOfType(type, name);
+        const direct = project.checker.getPropertyOfType(type, name);
         byName.set(name, direct);
         return direct;
     };
 
     const getSignaturesCached = (type: any, kind: number): readonly any[] => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj) return [];
         let byKind = gen.signaturesByKindCache.get(type);
         if (!byKind) { byKind = new Map(); gen.signaturesByKindCache.set(type, byKind); }
         const hit = byKind.get(kind);
         if (hit !== undefined) return hit;
-        const r = objectRegistryOf(proj.checker).fetchSignaturesOfType(type, kind);
+        const r = objectRegistryOf(project.checker).fetchSignaturesOfType(type, kind);
         byKind.set(kind, r);
         return r;
     };
 
     const getBaseTypesCached = (type: any): readonly any[] => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj) return [];
-        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(proj.checker).fetchBaseTypes(type));
+        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(project.checker).fetchBaseTypes(type));
     };
 
     // Faithful forward: tsgo GetTypeAtLocation (checker getTypeOfNode) handles
@@ -8583,7 +7004,6 @@ export function createTsgoChecker(program: any): any {
         // The way back is exact, and costs no request.
         if (host) gen.rpcSymbolCache.set(host, sym);
         const refined = host ?? remapSymbolDeclarationsToHost(sym, getHostBoundSf);
-        if (_traceSymEnabled) traceSym(`refineNavSymbol in=${traceSymSymbol(sym)} out=${traceSymSymbol(refined)}`);
         gen.refinedSymBySym.set(sym, refined);
         return refined;
     };
@@ -8593,112 +7013,6 @@ export function createTsgoChecker(program: any): any {
         const [first] = answer;
         return Array.isArray(first) || isTsgoBridgeSymbol(first) ? answer.map(publicSymbolsOf) : answer;
     };
-
-    // Stock checker.getSymbolAtLocation keyword switch: most keywords →
-    // undefined; Function/Class/Default/=> resolve via parent declaration.
-    // Returns:
-    //   { action:"continue" }           — not keyword-governed; keep looking up
-    //   { action:"undefined" }          — stock returns undefined
-    //   { action:"redirect", node }     — continue lookup with this node instead
-    //   { action:"symbol", symbol }     — already resolved
-    function classifyKeywordSymbolLookup(node: any):
-        | { action: "continue" }
-        | { action: "undefined" }
-        | { action: "redirect"; node: any }
-        | { action: "symbol"; symbol: any } {
-        const kind = node?.kind;
-        switch (kind) {
-            case SyntaxKind.DefaultKeyword:
-            case SyntaxKind.FunctionKeyword:
-            case SyntaxKind.EqualsGreaterThanToken:
-            case SyntaxKind.ClassKeyword: {
-                const parent = node.parent;
-                if (!parent) return { action: "undefined" };
-                // Prefer the declaration name so Soft-P′ remapping / host identity
-                // matches Identifier lookups. parent.symbol can retain RemoteSourceFile
-                // decls that FAR filters out under documentHighlights filesToSearch.
-                if (parent.name && parent.name !== node) return { action: "redirect", node: parent.name };
-                if (parent.symbol) return { action: "symbol", symbol: parent.symbol };
-                return { action: "undefined" };
-            }
-            case SyntaxKind.ConstructorKeyword: {
-                // The class, through its name like ClassKeyword: the host
-                // binder's class symbol is not the checker's, so references
-                // compared against it matched nothing.
-                const ctor = node.parent;
-                if (ctor?.kind !== SyntaxKind.Constructor) return { action: "undefined" };
-                if (ctor.parent?.name) return { action: "redirect", node: ctor.parent.name };
-                if (ctor.parent?.symbol) return { action: "symbol", symbol: ctor.parent.symbol };
-                return { action: "undefined" };
-            }
-            case SyntaxKind.ExportKeyword: {
-                if (node.parent?.kind === SyntaxKind.ExportAssignment && node.parent.symbol) {
-                    return { action: "symbol", symbol: node.parent.symbol };
-                }
-                return { action: "undefined" };
-            }
-            // This / Super / InstanceOf / MetaProperty need the expression /
-            // special paths below — do not short-circuit.
-            case SyntaxKind.ThisKeyword:
-            case SyntaxKind.SuperKeyword:
-            case SyntaxKind.ThisType:
-            case SyntaxKind.InstanceOfKeyword:
-            case SyntaxKind.MetaProperty:
-                return { action: "continue" };
-            // Stock: ImportKeyword/NewKeyword resolve only as meta-property
-            // keywords (import.meta / new.target); an ImportDeclaration's
-            // `import` keyword is undefined, not the module symbol.
-            case SyntaxKind.ImportKeyword:
-            case SyntaxKind.NewKeyword:
-                return node.parent?.kind === SyntaxKind.MetaProperty
-                    ? { action: "continue" }
-                    : { action: "undefined" };
-            // Interpolation punctuation spans (`...${`, `}...${`, `}...`):
-            // stock's switch has no case for these tokens → undefined.
-            // Positional RPC would latch onto the neighboring interpolated
-            // identifier ((parameter) id at a `${` span).
-            case SyntaxKind.TemplateHead:
-            case SyntaxKind.TemplateMiddle:
-            case SyntaxKind.TemplateTail:
-                return { action: "undefined" };
-            // `{` (object literal braces): stock's switch has no OpenBraceToken
-            // case → default undefined. Positional RPC resolves the brace of an
-            // export-assigned object literal to the `default` symbol, which made
-            // go-to-def on `defineComponent({...})` include the local
-            // export-assignment statement as an extra definition.
-            case SyntaxKind.OpenBraceToken:
-                return { action: "undefined" };
-            // Object/array literals themselves (issue #5): stock's switch has
-            // no case and these carry no binder symbol → undefined. FAR's
-            // getAdjustedLocation maps an `export` keyword to its
-            // ExportAssignment's expression (the whole `{}`), which the
-            // positional RPC latches to the synthetic `default` symbol —
-            // references on the keyword then found the `default` keyword where
-            // stock answers none. Same latch class as OpenBraceToken, one AST
-            // level up.
-            case SyntaxKind.ObjectLiteralExpression:
-            case SyntaxKind.ArrayLiteralExpression:
-                return { action: "undefined" };
-            // JSDocComment only (not the whole FirstJSDocNode..LastJSDocNode
-            // range): stock returns undefined for the comment container, and
-            // allowing positional/cache hits here poisons quickinfo inside
-            // param JSDoc (`/** left */ a`) after an earlier probe warms
-            // gen.symByPos. Broader JSDoc* short-circuit breaks component-meta
-            // (JSDoc type/tag nodes still need normal resolution).
-            case SyntaxKind.JSDocComment:
-                return { action: "undefined" };
-            default:
-                // Remaining keywords (extends, as, type, interface, …): stock
-                // default branch returns undefined. Blocking positional RPC here
-                // is what restores find-refs asserts + quickinfo empty parity.
-                if (typeof kind === "number"
-                    && kind >= SyntaxKind.FirstKeyword
-                    && kind <= SyntaxKind.LastKeyword) {
-                    return { action: "undefined" };
-                }
-                return { action: "continue" };
-        }
-    }
 
     let checkerProxyRef: any;
 
@@ -8725,12 +7039,7 @@ export function createTsgoChecker(program: any): any {
         ensureProject();
         while (isAliasSymbol(current) && !seen.has(current)) {
             seen.add(current);
-            let target: any;
-            try {
-                target = rpc().getImmediateAliasedSymbol(current);
-            } catch {
-                target = undefined;
-            }
+            let target = rpc().getImmediateAliasedSymbol(current);
             if (!target || target === current) {
                 target = current.target;
             }
@@ -8750,290 +7059,52 @@ export function createTsgoChecker(program: any): any {
             // getTypeOfNode, else errorType. Walk original before position map.
             return memoGet(gen.nodeTypeCache, node, () => {
                 const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-                const tsgoNode = resolveHostNodeToTsgo(node);
+                const tsgoNode = tsgoNodeOf(node);
                 if (!tsgoNode) {
-                    // Stock returns errorType (TypeFlags.Any intrinsic "error").
-                    // Prefer getErrorType when wired; else getAnyType (same flags).
-                    // fixupType so the returned type is a full stock-shaped Type
-                    // (proto methods like getConstructSignatures) even when this
-                    // is the first type query in the checker.
-                    const fallback = typeof project.checker.getErrorType === "function"
-                        ? project.checker.getErrorType()
-                        : project.checker.getAnyType?.();
-                    if (fallback) fixupType(fallback);
                     if (process.env.TSGO_PROFILE === "1") { const d = Date.now() - t0; _stats.queryCount++; _stats.queryMs += d; _stats.getTypeCount++; _stats.getTypeMs += d; }
-                    return fallback;
+                    return errorType();
                 }
                 const r = computeGetTypeAtLocation(tsgoNode);
                 if (process.env.TSGO_PROFILE === "1") { const d = Date.now() - t0; _stats.queryCount++; _stats.queryMs += d; _stats.getTypeCount++; _stats.getTypeMs += d; }
                 return r;
             });
         },
-        getSymbolAtLocation(node: any): any {
+        getSymbolAtLocation(nodeIn: any): any {
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            // Stock resolves `a.b` to the symbol of `b`
-            // (getSymbolOfNameOrPropertyAccessExpression). Query the name node
-            // for the whole pipeline — the position-keyed symbol cache stores
-            // identifier entries, so probing with the whole-node span would hit
-            // the LHS identifier that shares the node's start position (e.g.
-            // signatureHelp call-target `ctx.withThis` displaying `ctx`).
-            if (node.kind === SyntaxKind.PropertyAccessExpression && node.name?.getSourceFile) {
-                node = node.name;
-            }
-            const lookupNode = node;
-            const finish = (sym: any) => gateExternalModuleSymbolLookup(lookupNode, sym);
-            // Stock checker.getSymbolAtLocation (switch on node.kind): most
-            // keywords return undefined; a few resolve via the parent
-            // declaration. Never "symbol at this text position" — positional
-            // RPC would latch onto a neighboring identifier (ExtendsKeyword →
-            // type param T; AsKeyword / export / type → decl name), which
-            // breaks find-all-refs Debug.asserts and quickinfo empty-result
-            // parity with stock.
-            const kw = classifyKeywordSymbolLookup(node);
-            if (kw.action === "undefined") return undefined;
-            if (kw.action === "symbol") return finish(refineNavSymbol(kw.symbol));
-            if (kw.action === "redirect") node = kw.node;
-            // Stock getSymbolAtLocation switch: NamedTupleMember falls through to
-            // default → undefined. Positional RPC on the member span (`value: T`)
-            // latches onto the element-type identifier (type param T); SymbolDisplay
-            // then sets kind="type parameter" with empty displayParts (Type meaning
-            // absent at the NamedTupleMember location). QI should use the type
-            // fallback path → displayString "T" like stock.
-            if (node.kind === SyntaxKind.NamedTupleMember) {
-                return undefined;
-            }
-            const start = typeof node.pos === "number" ? node.pos : node.getStart(sf);
-            const end = typeof node.end === "number" ? node.end : node.getEnd(sf);
-            // traceSym arguments are built eagerly — every call site on this
-            // hot path (50k+ calls per lint run) must be gated so the string
-            // work (getText / JSON.stringify) only happens when tracing.
-            if (_traceSymEnabled) {
-                traceSym(
-                    `getSymbolAtLocation enter file=${sf.fileName} start=${start} end=${end} `
-                    + `kind=${traceSymKind(node.kind)} parentKind=${traceSymKind(node.parent?.kind)} `
-                    + `text=${JSON.stringify(traceSymNodeText(node, sf))}`,
-                );
-            }
-            // component-meta: getSymbolAtLocation(sourceFile) must return the
-            // file's module symbol (sf.symbol), not a tsgo position hit on the
-            // first statement (e.g. the codegen export const) which lacks the default export.
-            if (node.kind === SyntaxKind.SourceFile && sf.symbol) {
-                // Return the module symbol directly. Do NOT write gen.symByPos here:
-                // this whole-file symbol has no single span, and caching it under
-                // position 0 would poison lookups for any real node at pos 0.
-                // This branch already short-circuits every SourceFile query, so a
-                // cache is unnecessary anyway.
-                if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=sourcefile sym=${traceSymSymbol(sf.symbol)}`);
-                return finish(adapter.getMergedSymbol(sf.symbol));
-            }
-            const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-            const cacheName = symCacheFileName(sf.fileName);
-            const recordHit = () => {
-                if (process.env.TSGO_PROFILE === "1") {
-                    const d = Date.now() - t0;
-                    _stats.getSymCount++;
-                    _stats.getSymMs += d;
-                    _stats.getSymHitCount++;
-                }
-            };
-            const recordRpc = () => {
-                if (process.env.TSGO_PROFILE === "1") {
-                    const d = Date.now() - t0;
-                    _stats.getSymCount++;
-                    _stats.getSymMs += d;
-                    _stats.getSymRpcCount++;
-                }
-            };
-            if (sf.__tnbHostBound && !isCrossFileImportExportName(node)) {
-                const hostSym = getHostBoundSymbolAtLocation(node);
-                if (hostSym) {
-                    const sym = adapter.getMergedSymbol(hostSym);
-                    storeSymCache(cacheName, start, end, sym);
-                    recordHit();
-                    if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=host-first sym=${traceSymSymbol(sym)}`);
-                    return finish(sym);
-                }
-            }
-            const resolveSymbolRpc = (): any => {
-                const tsgoFile = toTsgoFileName(sf.fileName);
-                const isHostBound = !!sf.__tnbHostBound;
-                const idText = node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.PrivateIdentifier
-                    ? String(node.escapedText ?? node.text ?? "")
-                    : "";
-                // Host-bound files need the node mapping up front (virtual-doc
-                // position remapping below). Plain disk files resolve
-                // positionally; the node-index walk is deferred until the
-                // positional RPC comes back empty — building the whole-file
-                // index eagerly dominated lint on large .d.ts files.
-                let tsgoNode = isHostBound
-                    ? findTsgoNodeAtPosition(sf.fileName, start, node.kind, end)
+            const node = getParseTreeNode(nodeIn);
+            return node && memoGet(gen.nodeSymbolCache, node, () => {
+                const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
+                const tsgoNode = tsgoNodeOf(node);
+                const symbol = tsgoNode ? project.checker.getSymbolAtLocation(tsgoNode)
+                    // The tokens that Go's tree has no node for and stock answers: the keyword of a function,
+                    // a class, a constructor or an export assignment, the `=>` of a type. Go finds them by place.
+                    : ts.isKeyword(node.kind) || node.kind === SyntaxKind.EqualsGreaterThanToken ? project.checker.getSymbolAtPosition(toTsgoFileName(ts.getSourceFileOfNode(node).fileName), node.end - 1)
                     : undefined;
-                if (isHostBound && (!tsgoNode || tsgoNode.kind !== node.kind)) {
-                    const tokenStart = typeof node.getStart === "function" ? node.getStart(sf) : undefined;
-                    if (typeof tokenStart === "number" && tokenStart !== start) {
-                        const retryNode = findTsgoNodeAtPosition(sf.fileName, tokenStart, node.kind, end);
-                        if (retryNode?.kind === node.kind) tsgoNode = retryNode;
-                    }
-                    if ((!tsgoNode || tsgoNode.kind !== node.kind) && end > start) {
-                        const tailNode = findTsgoNodeAtPosition(sf.fileName, end - 1, node.kind, end);
-                        if (tailNode?.kind === node.kind) tsgoNode = tailNode;
-                    }
-                }
-                // Query the token interior first: `start` is the node's full
-                // start, which can sit in leading trivia and miss the token —
-                // end-1 is always inside a width>0 token, so the common case
-                // resolves in one RPC. `start` stays as the fallback for
-                // zero-width nodes and position-shifted host docs.
-                let posSym: any = end > start
-                    ? project.checker.getSymbolAtPosition(tsgoFile, end - 1)
-                    : undefined;
-                if (!posSym) {
-                    const startSym = project.checker.getSymbolAtPosition(tsgoFile, start);
-                    if (startSym) posSym = startSym;
-                }
-                let sym: any = posSym;
-                if (_traceSymEnabled && tsgoNode && isHostBound) {
-                    traceSym(
-                        `getSymbolAtLocation rpc-map file=${sf.fileName} virtualPos=${start} `
-                        + `expectedKind=${traceSymKind(node.kind)} expectedEnd=${end} `
-                        + `tsgoKind=${traceSymKind(tsgoNode?.kind)} tsgoParentKind=${traceSymKind(tsgoNode?.parent?.kind)} `
-                        + `tsgoStart=${typeof tsgoNode?.getStart === "function" ? tsgoNode.getStart() : tsgoNode?.pos} `
-                        + `tsgoEnd=${typeof tsgoNode?.getEnd === "function" ? tsgoNode.getEnd() : tsgoNode?.end} `
-                        + `tsgoText=${JSON.stringify(traceSymNodeText(tsgoNode))}`,
-                    );
-                }
-                if (isHostBound && tsgoNode && tsgoNode.kind === node.kind) {
-                    const nodeSym = project.checker.getSymbolAtLocation(tsgoNode);
-                    if (nodeSym) {
-                        sym = nodeSym;
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `getSymbolAtLocation rpc-prefer-node file=${sf.fileName} `
-                                + `text=${JSON.stringify(traceSymNodeText(node, sf))} sym=${traceSymSymbol(sym)}`,
-                            );
-                        }
-                    }
-                }
-                if (isHostBound && posSym && idText) {
-                    const posName = symbolDisplayNameOf(posSym);
-                    if (posName && posName !== idText) {
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `getSymbolAtLocation rpc-pos-mismatch-retry file=${sf.fileName} `
-                                + `idText=${JSON.stringify(idText)} posName=${JSON.stringify(posName)} `
-                                + `posSym=${traceSymSymbol(posSym)}`,
-                            );
-                        }
-                        if (tsgoNode && tsgoNode.kind === node.kind) {
-                            const retrySym = project.checker.getSymbolAtLocation(tsgoNode);
-                            sym = retrySym ?? undefined;
-                        } else if (sym === posSym) {
-                            sym = undefined;
-                        }
-                    }
-                }
-                if (!sym) {
-                    // Deferred node-index fallback for plain disk files —
-                    // reached only when the positional query resolved nothing
-                    // (e.g. non-token nodes whose interior token has no symbol).
-                    tsgoNode ??= findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-                    if (tsgoNode) {
-                        sym = project.checker.getSymbolAtLocation(tsgoNode);
-                    }
-                }
-                if (!sym) {
-                    sym = getHostBoundSymbolAtLocation(node);
-                }
-                sym = refineNavSymbol(sym);
-                storeSymCache(cacheName, start, end, sym);
-                recordRpc();
-                if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=rpc sym=${traceSymSymbol(sym)}`);
-                return finish(sym);
-            };
-            let cached = probeSymCache(cacheName, start, end);
-            if (cached.found) {
-                recordHit();
-                if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=cache sym=${traceSymSymbol(cached.sym)}`);
-                return finish(cached.sym);
-            }
-            // Module-specifier literals: batch-resolve every module reference
-            // of the file in one RPC on first miss (import literals are the
-            // dominant cross-file query in multi-project lint). If the literal
-            // wasn't in the file's imports list (rare — e.g. require() text in
-            // a non-module position), fall through to the per-node path.
-            if (!sf.__tnbHostBound && !gen.moduleSpecPrefetched.has(cacheName) && isModuleSpecifierStringLiteral(node)) {
-                if (ensureModuleSpecifierSymbolsPrefetched(sf.fileName)) {
-                    cached = probeSymCache(cacheName, start, end);
-                    if (cached.found) {
-                        recordHit();
-                        if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=import-prefetch sym=${traceSymSymbol(cached.sym)}`);
-                        return finish(cached.sym);
-                    }
-                }
-            }
-            // Direct per-position RPC (~18µs on this bridge, measured): the
-            // whole-file allIdentifiers prefetch never broke even once its
-            // transfer + JS hydration was counted, so it was removed.
-            return resolveSymbolRpc();
+                if (process.env.TSGO_PROFILE === "1") { _stats.getSymCount++; _stats.getSymMs += Date.now() - t0; }
+                return symbol;
+            });
         },
         getTypeOfSymbolAtLocation(symbol: any, location: any): any {
             ensureProject();
             // Stock's TypeChecker.getTypeOfSymbolAtLocation always returns a Type
             // (never undefined). Returning undefined lets tryGetReturnTypeOfFunction
             // crash on `type.symbol` (cluster E: typeDefinition at `return`).
-            // Shared errorOrAny() (defined above) converges undefined onto a real
+            // errorType() converges undefined onto a real
             // Type, incl. the cold-prefix case before checker intrinsics are wired.
-            const sf = location?.getSourceFile?.();
-            if (sf) {
-                let start: number | undefined;
-                let end: number | undefined;
-                try {
-                    start = location.getStart(sf);
-                    end = location.getEnd(sf);
-                } catch { /* fall through */ }
-                if (typeof start === "number") {
-                    try {
-                        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
-                        if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation sym=${traceSymSymbol(symbol)} locKind=${location.kind} start=${start} hit=${!!tsgoNode} hitKind=${tsgoNode?.kind}`);
-                        if (tsgoNode) {
-                            const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
-                            if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation rpc-result flags=${t?.flags} id=${t?.id}`);
-                            if (t) { fixupType(t); return t; }
-                        }
-                    } catch (e) {
-                        if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation rpc-throw ${String((e as any)?.message ?? e).split("\n")[0]}`);
-                        /* fall through to errorType */
-                    }
-                }
+            const tsgoNode = tsgoNodeOf(location);
+            if (tsgoNode) {
+                const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
+                if (t) return fixupType(t);
             }
             // Auto-import completion entries may query export symbols at virtual-doc
             // locations where the host AST node has no tsgo mirror yet — fall back
             // to the location-independent type.
-            if (typeof project.checker.getTypeOfSymbol === "function") {
-                try {
-                    const t = rpc().getTypeOfSymbol(symbol);
-                    if (t) { fixupType(t); return t; }
-                } catch { /* fall through to errorType */ }
-            }
-            return errorOrAny();
+            return fixupType(rpc().getTypeOfSymbol(symbol)) ?? errorType();
         },
         getContextualType(node: any, contextFlags?: number): any {
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            // Punctuation / file roots are not expressions and have no contextual
-            // type — stock returns undefined without querying the checker.
-            if (node.kind === SyntaxKind.SourceFile
-                || node.kind === SyntaxKind.DotToken
-                || node.kind === SyntaxKind.QuestionDotToken
-                || node.kind === SyntaxKind.EndOfFileToken) {
-                return undefined;
-            }
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
-            if (_traceSymEnabled) traceSym(`getContextualType file=${sf.fileName} kind=${node.kind} hit=${!!tsgoNode}`);
-            if (!tsgoNode || tsgoNode.kind === SyntaxKind.SourceFile) return undefined;
+            const tsgoNode = tsgoNodeOf(node, isBelowSourceFile);
+            if (!tsgoNode) return undefined;
             // ContextFlags (e.g. IgnoreNodeInferences) are implemented natively
             // by tsgo's checker — forward them (issue #5: goToDefinition's
             // object-literal path re-queries with IgnoreNodeInferences to drop
@@ -9043,7 +7114,7 @@ export function createTsgoChecker(program: any): any {
             // Record object-literal / JSX-attributes contextual queries: stock
             // completions asks these right before getPropertiesForObjectExpression,
             // which lets the per-member calls below collapse into one batch RPC.
-            if ((node.kind === SyntaxKind.ObjectLiteralExpression || node.kind === SyntaxKind.JsxAttributes) && tsgoNode.kind === node.kind) {
+            if (node.kind === SyntaxKind.ObjectLiteralExpression || node.kind === SyntaxKind.JsxAttributes) {
                 const pending = gen.objCompletionPending;
                 if (pending && pending.hostNode === node) {
                     pending.results.push(t);
@@ -9056,7 +7127,7 @@ export function createTsgoChecker(program: any): any {
         },
         getResolvedSignature(node: any): any {
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, ts.isCallLikeExpression);
+            const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             return project.checker.getResolvedSignature(tsgoNode);
         },
@@ -9066,7 +7137,7 @@ export function createTsgoChecker(program: any): any {
         // the resolved signature.
         getResolvedSignatureForSignatureHelp(node: any, candidatesOutArray?: any[], argumentCount?: number): any {
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, ts.isCallLikeExpression);
+            const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             const { resolved, candidates } = project.checker.getResolvedSignatureForSignatureHelp(tsgoNode, argumentCount ?? node.arguments?.length ?? 0);
             if (candidatesOutArray) {
@@ -9088,7 +7159,7 @@ export function createTsgoChecker(program: any): any {
         getContextualTypeForObjectLiteralElement(element: any, _contextFlags?: number): any {
             if (!element) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(element, n => ts.isObjectLiteralElement(n) && !ts.isJsxSpreadAttribute(n));
+            const tsgoNode = tsgoNodeOf(element, n => ts.isObjectLiteralElement(n) && !ts.isJsxSpreadAttribute(n));
             if (!tsgoNode) return undefined;
             // LS callers omit flags; Go defaults to ContextFlagsNone.
             const t = project.checker.getContextualTypeForObjectLiteralElement(tsgoNode, 0);
@@ -9099,36 +7170,18 @@ export function createTsgoChecker(program: any): any {
         // Host ParameterDeclaration → tsgo mirror (same mapping as isDeclarationVisible).
         isOptionalParameter(node: any): boolean {
             if (!node) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.isOptionalParameter(tsgoNode);
         },
         // symbolDisplay / references: whether a signature decl is the overload
         // implementation body. Host SignatureDeclaration → tsgo mirror.
         isImplementationOfOverload(node: any): boolean {
             if (!node) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.isImplementationOfOverload(tsgoNode);
         },
         // SymbolDisplay / references: enum member constant value (e.g.
@@ -9137,11 +7190,9 @@ export function createTsgoChecker(program: any): any {
         getConstantValue(node: any): string | number | undefined {
             if (!node) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isEnumMember(n) || ts.isExpression(n));
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return undefined;
-            try {
-                return project.checker.getConstantValue(tsgoNode);
-            } catch { return undefined; }
+            const tsgoNode = tsgoNodeOf(node, n => ts.isEnumMember(n) || ts.isExpression(n));
+            if (!tsgoNode) return undefined;
+            return project.checker.getConstantValue(tsgoNode);
         },
         // SymbolDisplay resolves a type parameter's owning signature from its
         // declaration ("(type parameter) T in pick<...>"). Declarations reaching
@@ -9151,33 +7202,15 @@ export function createTsgoChecker(program: any): any {
             if (!declaration) return undefined;
             ensureProject();
             // Stock (checker.ts:1796-1798): getParseTreeNode(declarationIn, isFunctionLike).
-            const tsgoNode = resolveHostNodeToTsgo(declaration, isFunctionLike);
+            const tsgoNode = tsgoNodeOf(declaration, isFunctionLike);
             if (!tsgoNode) return undefined;
             return project.checker.getSignatureFromDeclaration(tsgoNode);
         },
         getTypeFromTypeNode(typeNode: any): any {
-            // Host type nodes (e.g. async return annotations) must be mapped to
-            // RemoteNode before the RPC — getNodeId requires a tsgo node.
-            // No type node is the file or its end, and tsgo looks for the statement around it.
-            if (typeNode?.kind === SyntaxKind.SourceFile || typeNode?.kind === SyntaxKind.EndOfFileToken) return errorOrAny();
             ensureProject();
-            let node = typeNode;
-            if (typeNode && typeof typeNode.getStart === "function") {
-                const sf = typeNode.getSourceFile?.();
-                if (sf?.fileName) {
-                    let start: number | undefined;
-                    let end: number | undefined;
-                    try {
-                        start = typeNode.getStart(sf);
-                        end = typeNode.getEnd(sf);
-                    } catch { /* ignore */ }
-                    if (typeof start === "number") {
-                        const mapped = findTsgoNodeAtPosition(sf.fileName, start, typeNode.kind, end);
-                        if (mapped) node = mapped;
-                    }
-                }
-            }
-            const t = project.checker.getTypeFromTypeNode(node);
+            const tsgoNode = tsgoNodeOf(typeNode, n => n.kind !== SyntaxKind.EndOfFileToken && isBelowSourceFile(n));
+            if (!tsgoNode) return errorType();
+            const t = project.checker.getTypeFromTypeNode(tsgoNode);
             if (t) fixupType(t);
             return t;
         },
@@ -9202,7 +7235,7 @@ export function createTsgoChecker(program: any): any {
                 // convergence getTypeAtLocation / getTypeOfSymbolAtLocation already
                 // apply for unmapped nodes. Known gap: a host-only symbol that is a
                 // value/function/class has no computable type here, unlike stock.
-                return errorOrAny();
+                return errorType();
             });
         },
         getDeclaredTypeOfSymbol(symbol: any): any {
@@ -9213,7 +7246,7 @@ export function createTsgoChecker(program: any): any {
             // Stock: `tryGetDeclaredTypeOfSymbol(symbol) || errorType` — never
             // undefined. Host-bound (volar virtual-doc) symbols have no tsgo
             // counterpart, so rpc() returns undefined; converge onto errorType.
-            return errorOrAny();
+            return errorType();
         },
         // Symbol-only queries the scope manager uses — see delegation in the
         // stubs section below (getShorthandAssignmentValueSymbol etc.).
@@ -9222,7 +7255,7 @@ export function createTsgoChecker(program: any): any {
         typeToTypeNode(type: any, enclosingDeclaration?: any, flags?: number): any {
             if (!type) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeToTypeNode(type, tsgoLocation, flags);
             if (!decoded) return undefined;
             const typeNode = toFactoryNode(decoded);
@@ -9236,7 +7269,7 @@ export function createTsgoChecker(program: any): any {
         // alone is not enough for annotation reuse). Map host → tsgo mirror.
         typeToString(type: any, enclosing?: any, flags?: number): string {
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosing);
+            const tsgoLocation = tsgoPlaceOf(enclosing);
             return project.checker.typeToString(type, tsgoLocation, flags);
         },
         // SymbolDisplay formats type-parameter-typed variables via the checker
@@ -9246,7 +7279,7 @@ export function createTsgoChecker(program: any): any {
         typeParameterToDeclaration(parameter: any, enclosingDeclaration?: any, flags?: number): any {
             if (!parameter) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeParameterToDeclaration(parameter, tsgoLocation, flags);
             if (!decoded) return undefined;
             const node = toFactoryNode(decoded);
@@ -9267,7 +7300,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const nodes = (project.checker.symbolToTypeParameterDeclarations(rpcSym, tsgoLocation, flags) ?? []).map(toFactoryNode);
             if (nodes.length) {
                 // Stock builds each declaration from the symbol's local type
@@ -9293,30 +7326,19 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.symbolToParameterDeclaration(rpcSym, tsgoLocation, flags);
             if (!decoded) return undefined;
             const node = toFactoryNode(decoded);
             if (node.type) {
                 let typeParams: readonly any[] | undefined;
                 const paramDecl = rpcSym.valueDeclaration ?? rpcSym.declarations?.[0];
-                const parent = paramDecl?.parent;
-                if (parent) {
-                    const sf = parent.getSourceFile?.();
-                    if (sf?.fileName) {
-                        const tsgoParent = findTsgoNodeAtPosition(sf.fileName, parent.getStart(sf), parent.kind, parent.getEnd(sf));
-                        // findTsgoNodeAtPosition falls back to the innermost node on
-                        // a kind miss; getSignatureFromDeclaration unconditionally reads
-                        // .Parameters(), so only function-like parents may cross the wire
-                        // (type-tree plugin probes transient property symbols whose parent
-                        // is a TypeLiteral — stock never calls getSignatureFromDeclaration
-                        // here, this enrichment is bridge-only).
-                        if (tsgoParent && isFunctionLikeKind(tsgoParent.kind)) {
-                            const sig = project.checker.getSignatureFromDeclaration(tsgoParent);
-                            typeParams = sig?.typeParameters ?? sig?.target?.typeParameters;
-                            if (typeParams) for (const t of typeParams) fixupType(t);
-                        }
-                    }
+                // Only bridge-side: stock has no question for a signature here.
+                const tsgoParent = tsgoNodeOf(paramDecl?.parent, isFunctionLike);
+                if (tsgoParent) {
+                    const sig = project.checker.getSignatureFromDeclaration(tsgoParent);
+                    typeParams = sig?.typeParameters ?? sig?.target?.typeParameters;
+                    if (typeParams) for (const t of typeParams) fixupType(t);
                 }
                 attachTypeParameterNameSymbols(node.type, typeParams);
             }
@@ -9349,13 +7371,13 @@ export function createTsgoChecker(program: any): any {
         ): void {
             if (!type || !writer) return;
             ensureProject();
-            const written = project.checker.writeType(type, mapHostEnclosingToTsgo(enclosingDeclaration), flags ?? TypeFormatFlagsWriteTypeDefault, maximumLength, verbosityLevel);
+            const written = project.checker.writeType(type, tsgoPlaceOf(enclosingDeclaration), flags ?? TypeFormatFlagsWriteTypeDefault, maximumLength, verbosityLevel);
             writeDisplayPartsOnto(writer, written, out);
         },
         writeTypePredicate(predicate: any, enclosingDeclaration?: any, flags?: number, writer?: any): void {
             if (!predicate || !writer) return;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = predicate.type && project.checker.typeToTypeNode(predicate.type, tsgoLocation, flags);
             const typeNode = decoded && toFactoryNode(decoded);
             const predicateNode = bridgeTypePredicateToHostNode(predicate, typeNode);
@@ -9373,9 +7395,8 @@ export function createTsgoChecker(program: any): any {
             if (!rpcSym) {
                 // A host-bound symbol with no counterpart in the tsgo program (a
                 // package.json auto-import candidate's export, read from a light
-                // stub) has no node for Go to build: its name, as before.
-                const text = symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
-                if (text) writer.writeSymbol(text, symbol);
+                // stub) has no node for Go to build: its name.
+                writer.writeSymbol(symbol.name, symbol);
                 return;
             }
             // A host binder symbol carrying exportSymbol is the module-local
@@ -9383,7 +7404,7 @@ export function createTsgoChecker(program: any): any {
             // scope lookup returns). It resolves to the exported tsgo symbol;
             // Go writes that declaration's local instead, as stock names it.
             const local = rpcSym !== symbol && !!symbol.exportSymbol;
-            const written = project.checker.writeSymbol(rpcSym, mapHostEnclosingToTsgo(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind, local);
+            const written = project.checker.writeSymbol(rpcSym, tsgoPlaceOf(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind, local);
             writeDisplayPartsOnto(writer, written);
         },
         writeSignature(
@@ -9398,63 +7419,21 @@ export function createTsgoChecker(program: any): any {
         ): void {
             if (!signature || !writer) return;
             ensureProject();
-            const written = project.checker.writeSignature(signature, mapHostEnclosingToTsgo(enclosing), flags, kind, maximumLength, verbosityLevel);
+            const written = project.checker.writeSignature(signature, tsgoPlaceOf(enclosing), flags, kind, maximumLength, verbosityLevel);
             writeDisplayPartsOnto(writer, written, out);
         },
-        // tsgo has no symbolToString/getFullyQualifiedName RPC. Stock semantics
-        // for the common LS consumers (renameInfo displayName/fullDisplayName,
-        // definition names) reduce to the unescaped symbol name qualified by
-        // the parent chain — both symbol kinds (host SymbolObject and bridge
-        // Symbol) carry name/parent, so this is served uniformly in JS.
-        symbolToString(symbol: any, enclosing?: any, _meaning?: number, flags?: number): string {
-            return symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
+        symbolToString(symbol: any, enclosing?: any, meaning?: number, flags?: number): string {
+            return usingSingleLineStringWriter(writer => checkerProxyRef.writeSymbol(symbol, enclosing, meaning, flags, writer));
         },
         getFullyQualifiedName(symbol: any): string {
-            let name = symbolDisplayNameOf(symbol);
-            const seen = new Set<any>();
-            let parent = symbolParentOf(symbol);
-            while (parent && !seen.has(parent)) {
-                seen.add(parent);
-                const parentName = symbolDisplayNameOf(parent);
-                if (!parentName) break;
-                name = `${parentName}.${name}`;
-                parent = symbolParentOf(parent);
-            }
-            return name;
-        },
-        getDocumentationCommentOfSymbol(symbol: any): string {
-            if (!symbol) return "";
             ensureProject();
-            try {
-                return rpc().getDocumentationCommentOfSymbol(symbol) ?? "";
-            }
-            catch {
-                return "";
-            }
-        },
-        getJsDocTagsOfSymbol(symbol: any): readonly any[] {
-            if (!symbol) return [];
-            ensureProject();
-            try {
-                const tags = rpc().getJsDocTagsOfSymbol(symbol) ?? [];
-                // tsgo's JSDocTagInfo renders `text` as a plain string; stock TS uses
-                // SymbolDisplayPart[]. Consumers (displayPartsToString, tsserver
-                // protocol mapping) iterate the parts, so a raw string silently
-                // flattens to "". Convert at the RPC boundary.
-                return tags.map((t: any) =>
-                    typeof t?.text === "string"
-                        ? { name: t.name, text: t.text.length ? displayPartsFromDocText(t.text) : undefined }
-                        : t
-                );
-            }
-            catch {
-                return [];
-            }
+            const rpcSym = symbol.parent && resolveRpcSymbol(symbol);
+            return rpcSym ? project.checker.getFullyQualifiedName(rpcSym) : checkerProxyRef.symbolToString(symbol, undefined, undefined, SymbolFormatFlags.DoNotIncludeSymbolChain | SymbolFormatFlags.AllowAnyNodeKind);
         },
         signatureToString(signature: any, enclosingDeclaration?: any, flags?: number, kind?: number): string {
             ensureProject();
             if (!signature || typeof signature.id !== "number") return "";
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             // Stock: ConstructSignature only when kind===SignatureKind.Construct.
             // tsgo: Construct when signature.flags&Construct unless WriteCallStyleSignature.
             // Services signatureToDisplayParts always passes kind=undefined → call style.
@@ -9549,10 +7528,8 @@ export function createTsgoChecker(program: any): any {
                 const verdict = batch.verdicts.get(type);
                 if (verdict) return verdict.invalidDueToUnionDiscriminant;
             }
-            const sf = node.getSourceFile?.();
-            if (!sf) return false;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.isTypeInvalidDueToUnionDiscriminant(type, tsgoNode);
         },
         typeHasCallOrConstructSignatures(type: any): boolean {
@@ -9583,28 +7560,7 @@ export function createTsgoChecker(program: any): any {
         getReturnTypeOfSignature(signature: any): any {
             ensureProject();
             if (!signature) return undefined;
-            try {
-                const t = objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false);
-                if (t) {
-                    fixupType(t);
-                    // Some tsgo return types omit `.symbol`; definitionFromType
-                    // and tryGetReturnTypeOfFunction read it. Ensure the property
-                    // exists (value may still be undefined).
-                    if (!("symbol" in t)) {
-                        try {
-                            const sym = typeof t.getSymbol === "function" ? t.getSymbol() : undefined;
-                            Object.defineProperty(t, "symbol", {
-                                configurable: true,
-                                enumerable: true,
-                                writable: true,
-                                value: sym,
-                            });
-                        } catch { /* best-effort */ }
-                    }
-                    return t;
-                }
-            } catch { /* fall through */ }
-            return undefined;
+            return fixupType(objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false));
         },
         getBaseConstraintOfType(type: any): any {
             ensureProject();
@@ -9643,7 +7599,7 @@ export function createTsgoChecker(program: any): any {
         },
         getBigIntLiteralType(value: any): any {
             ensureProject();
-            const t = project.checker.getBigIntLiteralType(value);
+            const t = project.checker.getBigIntLiteralType(BigInt(pseudoBigIntToString(value)));
             if (t) fixupType(t);
             return t;
         },
@@ -9657,7 +7613,7 @@ export function createTsgoChecker(program: any): any {
         getTypeOfAssignmentPattern(pattern: any): any {
             ensureProject();
             if (!pattern) return undefined;
-            const tsgoNode = resolveHostNodeToTsgo(pattern);
+            const tsgoNode = tsgoNodeOf(pattern);
             if (!tsgoNode) return undefined;
             const t = project.checker.getTypeOfAssignmentPattern(tsgoNode);
             if (t) fixupType(t);
@@ -9668,7 +7624,7 @@ export function createTsgoChecker(program: any): any {
             if (!leftType || !location) return undefined;
             // Stock resolves the lexically scoped private identifier at
             // location first, then reads it as a property — one RPC does both.
-            const tsgoLocation = resolveHostNodeToTsgo(location);
+            const tsgoLocation = tsgoNodeOf(location);
             if (!tsgoLocation) return undefined;
             return project.checker.getPrivateIdentifierPropertyOfType(leftType, name, tsgoLocation);
         },
@@ -9708,11 +7664,9 @@ export function createTsgoChecker(program: any): any {
                         const parent = n.parent;
                         if ((parent?.kind === SyntaxKind.TypeReference && parent.typeArguments && n === parent.typeName)
                             || (parent?.kind === SyntaxKind.ImportType && parent.typeArguments && n === parent.qualifier)) return false;
-                        const tsgoNode = resolveHostNodeToTsgo(n);
+                        const tsgoNode = tsgoNodeOf(n);
                         if (!tsgoNode) return false;
-                        let t: any;
-                        try { t = project.checker.getTypeFromTypeNode(tsgoNode); } catch { return false; }
-                        return t === tp;
+                        return project.checker.getTypeFromTypeNode(tsgoNode) === tp;
                     }
                     case SyntaxKind.TypeQuery: {
                         const firstIdentifier = ts.getFirstIdentifier(n.exprName);
@@ -9753,18 +7707,9 @@ export function createTsgoChecker(program: any): any {
         // must match stock (non-PA-name → undefined).
         getIndexInfosAtLocation(node: any): readonly any[] | undefined {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return undefined;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return undefined;
             const infos = project.checker.getIndexInfosAtLocation(tsgoNode);
             // Stock returns undefined (not []) for non-PA-name; preserve that.
             if (infos == null) return undefined;
@@ -9892,55 +7837,40 @@ export function createTsgoChecker(program: any): any {
         symbolIsValue(symbol: any): boolean {
             if (!symbol) return false;
             ensureProject();
-            try { return !!rpc().symbolIsValue(symbol); } catch { return false; }
+            return !!rpc().symbolIsValue(symbol);
         },
         // Go export takes the parameter node only; enclosing is unused on the RPC.
         requiresAddingImplicitUndefined(node: any, _enclosing?: any): boolean {
             if (!node) return false;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isParameter(n) || ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isJSDocPropertyLikeTag(n));
+            const tsgoNode = tsgoNodeOf(node, n => ts.isParameter(n) || ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isJSDocPropertyLikeTag(n));
             if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
             return !!project.checker.requiresAddingImplicitUndefined(tsgoNode);
         },
         getTypeOnlyAliasDeclaration(symbol: any): any {
             if (!symbol) return undefined;
             ensureProject();
-            try {
-                const handle = rpc().getTypeOnlyAliasDeclaration(symbol);
-                if (!handle) return undefined;
-                if (typeof handle.resolve === "function") {
-                    const resolved = handle.resolve(project);
-                    if (resolved) return resolved;
-                }
-                return handle;
-            } catch { return undefined; }
+            const handle = rpc().getTypeOnlyAliasDeclaration(symbol);
+            if (!handle) return undefined;
+            if (typeof handle.resolve === "function") {
+                const resolved = handle.resolve(project);
+                if (resolved) return remapDeclarationToHost(resolved, getHostBoundSf);
+            }
+            return handle;
         },
         resolveExternalModuleName(moduleSpecifier: any): any {
             if (!moduleSpecifier) return undefined;
-            const sf = moduleSpecifier.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = moduleSpecifier.getStart(sf);
-                end = moduleSpecifier.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, moduleSpecifier.kind, end);
+            const tsgoNode = tsgoNodeOf(moduleSpecifier);
             if (!tsgoNode) return undefined;
-            try {
-                return project.checker.resolveExternalModuleName(tsgoNode);
-            } catch { return undefined; }
+            return project.checker.resolveExternalModuleName(tsgoNode);
         },
         getPropertySymbolOfDestructuringAssignment(location: any): any {
             if (!location) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(location, ts.isIdentifier);
+            const tsgoNode = tsgoNodeOf(location, ts.isIdentifier);
             if (!tsgoNode) return undefined;
-            try {
-                return project.checker.getPropertySymbolOfDestructuringAssignment(tsgoNode);
-            } catch { return undefined; }
+            return project.checker.getPropertySymbolOfDestructuringAssignment(tsgoNode);
         },
         isSymbolAccessible(
             symbol: any,
@@ -9952,17 +7882,13 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return { accessibility: 3 /* NotResolved */ };
-            const tsgoEnclosing = mapHostEnclosingToTsgo(enclosingDeclaration);
-            try {
-                return project.checker.isSymbolAccessible(
-                    rpcSym,
-                    tsgoEnclosing,
-                    meaning >>> 0,
-                    !!shouldComputeAliasesToMakeVisible,
-                ) ?? { accessibility: 0 };
-            } catch {
-                return { accessibility: 3 /* NotResolved */ };
-            }
+            const tsgoEnclosing = tsgoPlaceOf(enclosingDeclaration);
+            return project.checker.isSymbolAccessible(
+                rpcSym,
+                tsgoEnclosing,
+                meaning >>> 0,
+                !!shouldComputeAliasesToMakeVisible,
+            ) ?? { accessibility: 0 };
         },
         getIndexInfosOfIndexSymbol(indexSymbol: any, _siblingSymbols?: readonly any[]): any[] {
             if (!indexSymbol) return [];
@@ -9970,26 +7896,13 @@ export function createTsgoChecker(program: any): any {
             const rpcSym = resolveRpcSymbol(indexSymbol);
             if (!rpcSym) return [];
             // The engine finds the declaration's sibling index signatures itself.
-            let infos: TsgoSync.IndexInfo[];
-            try {
-                infos = project.checker.getIndexInfosOfIndexSymbol(rpcSym);
-            } catch { return []; }
-            return infos.map(toStockIndexInfo);
+            return project.checker.getIndexInfosOfIndexSymbol(rpcSym).map(toStockIndexInfo);
         },
         containsArgumentsReference(node: any): boolean {
             if (!node) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.containsArgumentsReference(tsgoNode);
         },
         getAugmentedPropertiesOfType(type: any): readonly any[] {
@@ -10002,68 +7915,45 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             // Stock accepts MemberName | string; Go takes *ast.Node. LS always passes a node.
             if (typeof name === "string") return undefined;
-            const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
+            const tsgoNode = tsgoNodeOf(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
-            try {
-                return project.checker.getSuggestedSymbolForNonexistentProperty(tsgoNode, containingType);
-            } catch { return undefined; }
+            return project.checker.getSuggestedSymbolForNonexistentProperty(tsgoNode, containingType);
         },
         getSuggestedSymbolForNonexistentClassMember(name: string, baseType: any): any {
             if (typeof name !== "string" || !baseType) return undefined;
             ensureProject();
-            try {
-                return project.checker.getSuggestedSymbolForNonexistentClassMember(name, baseType);
-            } catch { return undefined; }
+            return project.checker.getSuggestedSymbolForNonexistentClassMember(name, baseType);
         },
         getSuggestedSymbolForNonexistentJSXAttribute(name: any, containingType: any): any {
             if (!containingType) return undefined;
             ensureProject();
             const strName = typeof name === "string" ? name : (name?.escapedText ?? name?.text ?? name?.getText?.());
             if (typeof strName !== "string" || !strName) return undefined;
-            try {
-                return project.checker.getSuggestedSymbolForNonexistentJSXAttribute(strName, containingType);
-            } catch { return undefined; }
+            return project.checker.getSuggestedSymbolForNonexistentJSXAttribute(strName, containingType);
         },
         getSuggestedSymbolForNonexistentModule(name: any, targetModule: any): any {
             if (!name || !targetModule) return undefined;
             ensureProject();
             const rpcMod = resolveRpcSymbol(targetModule);
             if (!rpcMod) return undefined;
-            const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
+            const tsgoNode = tsgoNodeOf(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
-            try {
-                return project.checker.getSuggestedSymbolForNonexistentModule(tsgoNode, rpcMod);
-            } catch { return undefined; }
+            return project.checker.getSuggestedSymbolForNonexistentModule(tsgoNode, rpcMod);
         },
         getSuggestedSymbolForNonexistentSymbol(location: any, name: string, meaning: number): any {
             if (!location || typeof name !== "string") return undefined;
             ensureProject();
-            const sf = location.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = location.getStart(sf);
-                end = location.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
+            const tsgoNode = tsgoNodeOf(location);
             if (!tsgoNode) return undefined;
-            try {
-                return project.checker.getSuggestedSymbolForNonexistentSymbol(tsgoNode, name, meaning >>> 0);
-            } catch { return undefined; }
+            return project.checker.getSuggestedSymbolForNonexistentSymbol(tsgoNode, name, meaning >>> 0);
         },
         symbolToExpression(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags));
         },
         // Unlocks class-member snippet completions (addNewNodeForMemberSymbol →
         // createSignatureDeclarationFromSignature) which pass a host ClassLike as
@@ -10078,69 +7968,35 @@ export function createTsgoChecker(program: any): any {
         ): any {
             if (!signature) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.signatureToSignatureDeclaration(
-                    signature,
-                    kind,
-                    tsgoLocation,
-                    flags,
-                );
-            }
-            catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.signatureToSignatureDeclaration(signature, kind, tsgoLocation, flags));
         },
         symbolToNode(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags));
         },
         symbolToEntityName(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags));
         },
         typePredicateToTypePredicateNode(predicate: any, enclosingDeclaration?: any, flags?: number): any {
             if (!predicate) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags));
         },
         indexInfoToIndexSignatureDeclaration(info: any, enclosingDeclaration?: any, flags?: number): any {
             if (!info) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                const keyId = info.keyType?.id;
-                const valId = (info.type ?? info.valueType)?.id;
-                if (typeof keyId !== "number" || typeof valId !== "number") {
-                    return undefined;
-                }
-                decoded = project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoLocation, flags);
-            } catch {
-                return undefined;
-            }
-            return builtNode(decoded);
+            return builtNode(project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoPlaceOf(enclosingDeclaration), flags));
         },
         // ── Misc batch 2+5+6 (Promise / B-combo / JSX / inlay) ──
         getPromiseType(): any {
@@ -10164,63 +8020,23 @@ export function createTsgoChecker(program: any): any {
         getExactOptionalProperties(type: any): readonly any[] {
             if (!type) return [];
             ensureProject();
-            try {
-                return project.checker.getExactOptionalProperties(type) ?? [];
-            } catch { return []; }
+            return project.checker.getExactOptionalProperties(type) ?? [];
         },
         getJsxNamespace(location?: any): string {
             ensureProject();
-            let tsgoLocation: any;
-            if (location && typeof location.getStart === "function") {
-                const sf = location.getSourceFile?.();
-                if (sf?.fileName) {
-                    try {
-                        tsgoLocation = findTsgoNodeAtPosition(
-                            sf.fileName,
-                            location.getStart(sf),
-                            location.kind,
-                            location.getEnd(sf),
-                        );
-                    } catch { /* optional */ }
-                }
-            } else if (location && typeof location.id === "number") {
-                tsgoLocation = location;
-            }
-            try {
-                return project.checker.getJsxNamespace(tsgoLocation) ?? "";
-            } catch { return ""; }
+            return project.checker.getJsxNamespace(tsgoPlaceOf(location)) ?? "";
         },
         getJsxFragmentFactory(location: any): string {
             if (!location) return "";
             ensureProject();
-            let tsgoLocation: any;
-            if (typeof location.getStart === "function") {
-                const sf = location.getSourceFile?.();
-                if (sf?.fileName) {
-                    try {
-                        tsgoLocation = findTsgoNodeAtPosition(
-                            sf.fileName,
-                            location.getStart(sf),
-                            location.kind,
-                            location.getEnd(sf),
-                        );
-                    } catch { return ""; }
-                }
-            } else if (typeof location.id === "number" || typeof location.resolve === "function") {
-                tsgoLocation = location;
-            }
+            const tsgoLocation = tsgoPlaceOf(location);
             if (!tsgoLocation) return "";
-            try {
-                return project.checker.getJsxFragmentFactory(tsgoLocation) ?? "";
-            } catch { return ""; }
+            return project.checker.getJsxFragmentFactory(tsgoLocation) ?? "";
         },
         getParameterIdentifierInfoAtPosition(signature: any, position: number): any {
             if (!signature) return undefined;
             ensureProject();
-            let info: any;
-            try {
-                info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
-            } catch { return undefined; }
+            const info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
             if (!info) return undefined;
             let parameter = info.parameter;
             if (parameter && typeof parameter.resolve === "function") {
@@ -10229,13 +8045,11 @@ export function createTsgoChecker(program: any): any {
                     // Prefer host Identifier when the declaration file is host-bound
                     // (interactive inlay displayParts need createTextSpanFromNode).
                     parameter = remapDeclarationToHost(resolved, (fileName: string) => {
-                        try {
-                            const host = hostForOverlaySyncLocal();
-                            const overlayCtx = programCtx?.overlayHostCtx;
-                            if (!host || !overlayCtx?.options || !fileName) return undefined;
-                            const hostFile = resolveHostFileName(fileName, host);
-                            return sourceFileFromHostSnapshot(host, hostFile, hostFile, overlayCtx.options.target ?? 99);
-                        } catch { return undefined; }
+                        const host = hostForOverlaySyncLocal();
+                        const overlayCtx = programCtx?.overlayHostCtx;
+                        if (!host || !overlayCtx?.options || !fileName) return undefined;
+                        const hostFile = resolveHostFileName(fileName, host);
+                        return sourceFileFromHostSnapshot(host, hostFile, hostFile, ts.getEmitScriptTarget(overlayCtx.options));
                     });
                 }
             }
@@ -10375,10 +8189,10 @@ export function createTsgoChecker(program: any): any {
         // ── Final-3: override status / expando / symbolWalker narrow RPC ──
         getMemberOverrideModifierStatus(node: any, member: any, memberSymbol: any): number {
             // Stock MemberOverrideStatus.Ok = 0. Synthetic ClassElement (completions)
-            // cannot be mapped via findTsgoNodeAtPosition — extract modifier flags in JS.
+            // has no tsgo node — extract modifier flags in JS.
             if (!node || !memberSymbol) return 0;
             ensureProject();
-            const tsgoClass = resolveHostNodeToTsgo(node, ts.isClassLike);
+            const tsgoClass = tsgoNodeOf(node, ts.isClassLike);
             if (!tsgoClass) return 0;
             const rpcSym = resolveRpcSymbol(memberSymbol);
             if (!rpcSym || typeof rpcSym.id !== "number") return 0;
@@ -10394,37 +8208,21 @@ export function createTsgoChecker(program: any): any {
             }
             // Stock speculative path: no parent → hasSyntacticModifier only (covered above).
             const memberHasName = !!(member?.name);
-            try {
-                return project.checker.getMemberOverrideModifierStatus(
-                    tsgoClass,
-                    rpcSym,
-                    memberHasOverride,
-                    memberHasAbstract,
-                    memberIsStatic,
-                    memberHasName,
-                ) ?? 0;
-            }
-            catch { return 0; }
+            return project.checker.getMemberOverrideModifierStatus(
+                tsgoClass,
+                rpcSym,
+                memberHasOverride,
+                memberHasAbstract,
+                memberIsStatic,
+                memberHasName,
+            ) ?? 0;
         },
         getSymbolOfExpando(node: any, allowDeclaration: boolean): any {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            }
-            catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return undefined;
-            try {
-                return project.checker.getSymbolOfExpando(tsgoNode, !!allowDeclaration);
-            }
-            catch { return undefined; }
+            return project.checker.getSymbolOfExpando(tsgoNode, !!allowDeclaration);
         },
         getSymbolWalker(_accept?: (symbol: any) => boolean): any {
             // Narrow bypass: collectVisitedTypeParameters returns only TypeParameter
@@ -10433,14 +8231,9 @@ export function createTsgoChecker(program: any): any {
                 walkType: (type: any) => {
                     if (!type) return { visitedTypes: [], visitedSymbols: [] };
                     ensureProject();
-                    try {
-                        const visited = project.checker.collectVisitedTypeParameters(type) ?? [];
-                        for (const t of visited) fixupType(t);
-                        return { visitedTypes: visited, visitedSymbols: [] };
-                    }
-                    catch {
-                        return { visitedTypes: [], visitedSymbols: [] };
-                    }
+                    const visited = project.checker.collectVisitedTypeParameters(type) ?? [];
+                    for (const t of visited) fixupType(t);
+                    return { visitedTypes: visited, visitedSymbols: [] };
                 },
                 walkSymbol: () => ({ visitedTypes: [], visitedSymbols: [] }),
             };
@@ -10453,10 +8246,8 @@ export function createTsgoChecker(program: any): any {
             const candidates = [hostFile, toTsgoFileName(hostFile), sourceFile.fileName];
             for (const file of candidates) {
                 if (!file) continue;
-                try {
-                    const sym = rpc().getModuleSymbolForSourceFile?.(file);
-                    if (sym && typeof sym.id === "number" && sym.id !== 0) return sym;
-                } catch { /* try next path shape */ }
+                const sym = rpc().getModuleSymbolForSourceFile?.(file);
+                if (sym && typeof sym.id === "number" && sym.id !== 0) return sym;
             }
             return sourceFile.symbol;
         },
@@ -10464,6 +8255,16 @@ export function createTsgoChecker(program: any): any {
             for (const symbol of publicSymbolsOf(adapter.getExportsAndPropertiesOfModule(moduleSymbol))) {
                 if (!isReservedExportMemberName(symbol.escapedName)) cb(symbol, symbol.escapedName);
             }
+        },
+        /** The modules that export the symbol, under the name or as what the module itself stands for. */
+        getModulesExportingSymbol(symbol: any, name: string): any[] {
+            ensureProject();
+            return (rpc().getModulesExportingSymbol(symbol, name) ?? []).map((entry: any) => ({
+                exportKind: entry.exportKind,
+                moduleFileName: entry.moduleFileName && wireFileNameToHost(entry.moduleFileName),
+                moduleSymbol: publicSymbolsOf(entry.moduleSymbol),
+                symbol: publicSymbolsOf(entry.symbol),
+            }));
         },
         getExportsOfModule(moduleSymbol: any): readonly any[] {
             const exports = getRpcExportsOfModule(moduleSymbol);
@@ -10501,7 +8302,7 @@ export function createTsgoChecker(program: any): any {
                 }
                 // Related info may point at other files; return a minimal
                 // skeleton so convertTsgoDiagnostic doesn't NPE on .file.
-                return createSkeletonSourceFile(fn, "", options.target ?? 99, ensureScriptKind(fn, /*scriptKind*/ undefined));
+                return createSkeletonSourceFile(fn, "", ts.getEmitScriptTarget(options), ensureScriptKind(fn, /*scriptKind*/ undefined));
             };
             return [
                 ...mapTsgoDiagnostics(programCtx!.thinProgram, project.program.getSyntacticDiagnostics?.(fileArg), getSf),
@@ -10510,118 +8311,44 @@ export function createTsgoChecker(program: any): any {
         },
         getAmbientModules(): readonly any[] {
             ensureProject();
-            // Language-service auto-import also calls getAmbientModules while
-            // populating exportInfoMap, where binder-only symbols are not
-            // sufficient (aliases need the merged export table). The light
-            // batch is reserved for non-projectService compiler/builder walks.
-            const batch = isProjectServiceProgram
-                ? getAmbientModuleExportBatch()
-                : getAmbientModuleBatch();
-            return (batch?.modules ?? []).filter((m: any) => !m.moduleFileName).map((m: any) => m.moduleSymbol);
+            // A builder only reads which files declare a module; that list needs no type checker.
+            return isProjectServiceProgram
+                ? project.checker.getAmbientModules()
+                : (getAmbientModuleBatch()?.modules ?? []).map((m: any) => m.moduleSymbol);
         },
         tryFindAmbientModule(moduleName: string): any {
-            if (!moduleName) return undefined;
-            const key = moduleName.replace(/^"|"$/g, "");
-            ensureProject();
-            if (gen.ambientModuleByNameCache.has(key)) {
-                return gen.ambientModuleByNameCache.get(key) ?? undefined;
-            }
-            try {
-                const batch = getAmbientModuleExportBatch();
-                for (const mod of batch?.modules ?? []) {
-                    if (mod.moduleFileName) continue;
-                    const name = mod.moduleName?.replace(/^"|"$/g, "");
-                    if (name === key) {
-                        gen.ambientModuleByNameCache.set(key, mod.moduleSymbol);
-                        return mod.moduleSymbol;
-                    }
-                }
-            }
-            catch { /* empty */ }
-            gen.ambientModuleByNameCache.set(key, null);
-            return undefined;
+            return adapter.resolveName(`"${moduleName}"`, /*location*/ undefined, SymbolFlags.ValueModule, /*excludeGlobals*/ false);
         },
 
         // ── Stubs ──
         getSymbolsInScope(location: any, meaning: number): any[] {
             if (!location) return [];
-            const sf = location.getSourceFile?.();
-            if (!sf) return [];
             ensureProject();
             // Memoized per (location, meaning): the response marshals every
             // visible symbol (globals included — hundreds), and scope-manager
             // callers re-ask at the same location (e.g. once per constructor
             // parameter property). Snapshot-stable; cleared on overlay refresh.
-            const start = location.getStart(sf);
-            const end = location.getEnd(sf);
-            const scopeKey = `${symCacheFileName(sf.fileName)}:${start}:${end}:${meaning}`;
-            const memo = gen.symbolsInScopeCache.get(scopeKey);
-            if (memo) return memo;
-            let tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
-            if (!tsgoNode) {
-                // Scope anchor can be a token tsgo's index doesn't cover (EOF,
-                // synthetic nodes). SourceFile scope still includes globals.
-                tsgoNode = getTsgoSourceFile(sf.fileName);
-            }
-            if (tsgoNode) {
-                const raw = project.checker.getSymbolsInScopeDedup(tsgoNode, meaning >>> 0) ?? [];
-                let result = publicSymbolsOf(raw);
+            const byMeaning = memoGet(gen.symbolsInScopeCache, location, () => new Map<number, any[]>());
+            return memoGet(byMeaning, meaning, () => {
+                const tsgoLocation = tsgoPlaceOf(location);
                 // Stock never puts module-default / re-export aliases into scope;
                 // filtering them restores the `default` keyword completion slot.
-                result = result.filter((sym: any) => !isStolenDefaultKeywordScopeSymbol(sym));
-                gen.symbolsInScopeCache.set(scopeKey, result);
-                return result;
-            }
-            // Genuine host-only virtual files have no tsgo mirror; walk host
-            // bindSourceFile locals/exports (no lib globals — tsgo unavailable).
-            if (sf.__tnbHostBound) {
-                return getHostSymbolsInScope(location, meaning);
-            }
-            return [];
+                return tsgoLocation ? publicSymbolsOf(project.checker.getSymbolsInScopeDedup(tsgoLocation, meaning >>> 0) ?? []).filter((sym: any) => !isStolenDefaultKeywordScopeSymbol(sym)) : [];
+            });
         },
         getExportSpecifierLocalTargetSymbol(node: any): any {
             if (!node) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isExportSpecifier(n) || ts.isIdentifier(n));
+            const tsgoNode = tsgoNodeOf(node, n => ts.isExportSpecifier(n) || ts.isIdentifier(n));
             if (!tsgoNode) return undefined;
-            try {
-                return project.checker.getExportSpecifierLocalTargetSymbol(tsgoNode);
-            } catch { return undefined; }
+            return project.checker.getExportSpecifierLocalTargetSymbol(tsgoNode);
         },
         getShorthandAssignmentValueSymbol(node: any): any {
             if (!node) return undefined;
-            if (node.kind === SyntaxKind.ShorthandPropertyAssignment) {
-                const sf = node.getSourceFile?.();
-                const nameNode = node.name;
-                if (sf?.__tnbHostBound && nameNode) {
-                    const name = String(nameNode.text ?? nameNode.escapedName);
-                    let sym = resolveEntityNameOnHostBoundAst(
-                        name,
-                        node,
-                        SymbolFlags.Value | SymbolFlags.Alias,
-                    );
-                    if (!sym || ((sym.flags & SymbolFlags.Property)
-                        && !(sym.flags & (SymbolFlags.FunctionScopedVariable | SymbolFlags.BlockScopedVariable)))) {
-                        const decl = findHostModuleScopedDeclaration(sf, name);
-                        if (decl?.symbol) sym = decl.symbol;
-                    }
-                    if (sym) {
-                        if (_traceSymEnabled) traceSym(`getShorthandAssignmentValueSymbol path=host-fast sym=${traceSymSymbol(sym)}`);
-                        return adapter.getMergedSymbol(sym);
-                    }
-                    traceSym("getShorthandAssignmentValueSymbol path=host-fast sym=undefined");
-                }
-            }
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return undefined;
-            try {
-                const rpcSym = project.checker.getShorthandAssignmentValueSymbol(tsgoNode);
-                if (_traceSymEnabled) traceSym(`getShorthandAssignmentValueSymbol path=rpc sym=${traceSymSymbol(rpcSym)}`);
-                return rpcSym;
-            } catch { return undefined; }
+            return project.checker.getShorthandAssignmentValueSymbol(tsgoNode);
         },
         getAliasedSymbol(symbol: any): any {
             ensureProject();
@@ -10630,22 +8357,14 @@ export function createTsgoChecker(program: any): any {
             if (!(symbol.flags & SF.Alias)) {
                 return symbol;
             }
-            try {
-                return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
-            } catch {
-                return resolveHostAliasedSymbol(symbol);
-            }
+            return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
         },
         getImmediateAliasedSymbol(symbol: any): any {
             ensureProject();
             if (!symbol) return symbol;
             const SF = sync.SymbolFlags;
             if (!(symbol.flags & SF.Alias)) return symbol;
-            try {
-                const target = rpc().getImmediateAliasedSymbol(symbol);
-                if (target) return target;
-            } catch { /* fall through to host binder target */ }
-            const target = symbol.target;
+            const target = rpc().getImmediateAliasedSymbol(symbol) ?? symbol.target;
             // Stock never echoes the input alias back: an unresolvable alias
             // yields undefined (issue #18 shape). Returning `symbol` here
             // makes alias-chain walks non-terminating (issue #27).
@@ -10679,46 +8398,33 @@ export function createTsgoChecker(program: any): any {
             return getSymbolFlagsImpl(symbol, excludeLocalMeanings);
         },
         // ── Intrinsic-symbol predicates ──
-        // Rename (getSymbolKind), symbolDisplay, exportInfoMap and
-        // suggestionDiagnostics probe these. The sync client answers them as
+        // Rename (getSymbolKind), symbolDisplay and suggestionDiagnostics
+        // probe these. The sync client answers them as
         // local id compares against the checker's cached intrinsic symbols;
         // rpc() resolves host symbols first, and a symbol with no tsgo
         // counterpart can never be a checker intrinsic (facade → undefined).
         isUndefinedSymbol(symbol: any): boolean {
             if (!symbol) return false;
             ensureProject();
-            try { return !!rpc().isUndefinedSymbol(symbol); } catch { return false; }
+            return !!rpc().isUndefinedSymbol(symbol);
         },
         isArgumentsSymbol(symbol: any): boolean {
             if (!symbol) return false;
             ensureProject();
-            try { return !!rpc().isArgumentsSymbol(symbol); } catch { return false; }
+            return !!rpc().isArgumentsSymbol(symbol);
         },
         isUnknownSymbol(symbol: any): boolean {
             if (!symbol) return false;
             ensureProject();
-            try { return !!rpc().isUnknownSymbol(symbol); } catch { return false; }
+            return !!rpc().isUnknownSymbol(symbol);
         },
         // goToDefinition → isDefinitionVisible → DefinitionInfo.isLocal.
-        // Kind-mismatched fallback hits from findTsgoNodeAtPosition would
-        // yield a wrong verdict, so require an exact node mapping; unmapped
-        // (host-only) declarations report not-visible, matching the stock
-        // default for unknown declarations.
         isDeclarationVisible(declaration: any): boolean {
             if (!declaration) return false;
-            const sf = declaration.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = declaration.getStart(sf);
-                end = declaration.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, declaration.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== declaration.kind) return false;
-            try { return !!project.checker.isDeclarationVisible(tsgoNode); } catch { return false; }
+            const tsgoNode = tsgoNodeOf(declaration);
+            if (!tsgoNode) return false;
+            return !!project.checker.isDeclarationVisible(tsgoNode);
         },
         // Completions property filtering (addTypeProperties, and the export list of a
         // namespace). Each list is one round trip: completion details recomputes the whole
@@ -10728,13 +8434,10 @@ export function createTsgoChecker(program: any): any {
         // (private/protected) members — a rare miss is cosmetic, an empty list is broken.
         filterValidPropertyAccessesForCompletions(node: any, type: any, properties: readonly any[]): any[] {
             if (!node || !type) return [];
-            const tsgoNode = tsgoPropertyAccessNode(node);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return [...properties];
             const rpcSyms = properties.map(resolveRpcSymbol);
-            let valid: boolean[];
-            try {
-                valid = project.checker.areValidPropertyAccessesForCompletions(tsgoNode, type, rpcSyms.filter(Boolean));
-            } catch { return [...properties]; }
+            const valid: boolean[] = project.checker.areValidPropertyAccessesForCompletions(tsgoNode, type, rpcSyms.filter(Boolean));
             let i = 0;
             // A host-only symbol has no tsgo verdict: kept.
             return properties.filter((_, j) => !rpcSyms[j] || valid[i++]);
@@ -10745,17 +8448,8 @@ export function createTsgoChecker(program: any): any {
         // Type-argument constraint for completions / stringCompletions / codefixes.
         getTypeArgumentConstraint(node: any): any {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return undefined;
             const t = project.checker.getTypeArgumentConstraint(tsgoNode);
             if (t) fixupType(t);
@@ -10770,40 +8464,20 @@ export function createTsgoChecker(program: any): any {
         // JSX intrinsic tag name completions (`<di`).
         getJsxIntrinsicTagNamesAt(location: any): readonly any[] {
             if (!location) return [];
-            const sf = location.getSourceFile?.();
-            if (!sf?.fileName) return [];
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = location.getStart(sf);
-                end = location.getEnd(sf);
-            } catch { return []; }
-            if (typeof start !== "number") return [];
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
+            const tsgoNode = tsgoNodeOf(location);
             if (!tsgoNode) return [];
             return project.checker.getJsxIntrinsicTagNamesAt(tsgoNode) ?? [];
         },
         // Object-literal completion filtering for private/protected members.
         isPropertyAccessible(node: any, isSuper: boolean, isWrite: boolean, containingType: any, property: any): boolean {
             if (!node || !containingType || !property) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return true;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return true; }
-            if (typeof start !== "number") return true;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return true;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return true;
             const rpcSym = resolveRpcSymbol(property);
             if (!rpcSym) return true;
-            try {
-                return !!project.checker.isPropertyAccessible(tsgoNode, !!isSuper, !!isWrite, containingType, rpcSym);
-            } catch { return true; }
+            return !!project.checker.isPropertyAccessible(tsgoNode, !!isSuper, !!isWrite, containingType, rpcSym);
         },
         // Auto-import / FQN chain: undefined when no accessible chain (not []).
         getAccessibleSymbolChain(
@@ -10816,19 +8490,13 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            // LS passes the dot token as enclosing for `a.` completions; the
-            // tsgo node index has no dot entry. mapHostEnclosingToTsgo falls
-            // back to the innermost node containing the position (the
-            // PropertyAccessExpression) so the scope walk matches stock's
-            // parent-chain walk instead of degrading to globals-only.
-            const tsgoEnclosing = mapHostEnclosingToTsgo(enclosingDeclaration);
-            return project.checker.getAccessibleSymbolChain(rpcSym, tsgoEnclosing, meaning >>> 0, !!useOnlyExternalAliasing);
+            return project.checker.getAccessibleSymbolChain(rpcSym, tsgoPlaceOf(enclosingDeclaration), meaning >>> 0, !!useOnlyExternalAliasing);
         },
         // Call-argument contextual type (object-literal member completions).
         getContextualTypeForArgumentAtIndex(callTarget: any, argIndex: number): any {
             if (!callTarget) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(callTarget, ts.isCallLikeExpression);
+            const tsgoNode = tsgoNodeOf(callTarget, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             const t = project.checker.getContextualTypeForArgumentAtIndex(tsgoNode, argIndex);
             if (t) fixupType(t);
@@ -10838,13 +8506,13 @@ export function createTsgoChecker(program: any): any {
         // "Extract constant" asks this about the selected expression.
         isContextSensitive(node: any): boolean {
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node);
+            const tsgoNode = tsgoNodeOf(node);
             return !!tsgoNode && project.checker.isContextSensitive(tsgoNode);
         },
         getContextualTypeForJsxAttribute(attribute: any, _contextFlags?: number): any {
             if (!attribute) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(attribute, isBelowSourceFile);
+            const tsgoNode = tsgoNodeOf(attribute, isBelowSourceFile);
             if (!tsgoNode) return undefined;
             const t = project.checker.getContextualTypeForJsxAttribute(tsgoNode);
             if (t) fixupType(t);
@@ -10854,12 +8522,9 @@ export function createTsgoChecker(program: any): any {
         // one round trip per list like filterValidPropertyAccessesForCompletions.
         filterValidPropertyAccesses(node: any, symbols: readonly any[]): any[] {
             if (!node || !(ts.isPropertyAccessExpression(node) || ts.isQualifiedName(node) || ts.isImportTypeNode(node))) return [];
-            const tsgoNode = tsgoPropertyAccessNode(node);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return [...symbols];
-            let valid: boolean[];
-            try {
-                valid = project.checker.areValidPropertyAccesses(tsgoNode, symbols.map(s => s.name));
-            } catch { return [...symbols]; }
+            const valid: boolean[] = project.checker.areValidPropertyAccesses(tsgoNode, symbols.map(s => s.name));
             return symbols.filter((_, i) => valid[i]);
         },
         isValidPropertyAccess(node: any, propertyName: string): boolean {
@@ -10869,25 +8534,16 @@ export function createTsgoChecker(program: any): any {
         getCandidateSignaturesForStringLiteralCompletions(call: any, editingArgument: any): readonly any[] {
             if (!call || !editingArgument) return [];
             ensureProject();
-            const tsgoCall = resolveHostNodeToTsgo(call, ts.isCallLikeExpression);
-            const tsgoArg = resolveHostNodeToTsgo(editingArgument);
+            const tsgoCall = tsgoNodeOf(call, ts.isCallLikeExpression);
+            const tsgoArg = tsgoNodeOf(editingArgument);
             if (!tsgoCall || !tsgoArg) return [];
             return project.checker.getCandidateSignaturesForStringLiteralCompletions(tsgoCall, tsgoArg) ?? [];
         },
         // Parameter-property dual symbols (references / codefixes).
         getSymbolsOfParameterPropertyDeclaration(parameter: any, parameterName: string): readonly any[] {
             if (!parameter || typeof parameterName !== "string") return [];
-            const sf = parameter.getSourceFile?.();
-            if (!sf?.fileName) return [];
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = parameter.getStart(sf);
-                end = parameter.getEnd(sf);
-            } catch { return []; }
-            if (typeof start !== "number") return [];
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, parameter.kind, end);
+            const tsgoNode = tsgoNodeOf(parameter);
             if (!tsgoNode) return [];
             // The engine names the pair from the declaration itself.
             const { parameter: parameterSymbol, property } = project.checker.getSymbolsOfParameterPropertyDeclaration(tsgoNode);
@@ -10897,23 +8553,11 @@ export function createTsgoChecker(program: any): any {
         tryGetThisTypeAt(node: any, includeGlobalThis: boolean = true, container?: any): any {
             if (!node) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, isBelowSourceFile);
+            const tsgoNode = tsgoNodeOf(node, isBelowSourceFile);
             if (!tsgoNode) return undefined;
-            let tsgoContainer: any;
-            if (container) {
-                const csf = container.getSourceFile?.();
-                if (csf?.fileName) {
-                    try {
-                        const mapped = findTsgoNodeAtPosition(csf.fileName, container.getStart(csf), container.kind, container.getEnd(csf));
-                        if (mapped && mapped.kind === container.kind) tsgoContainer = mapped;
-                    } catch { /* container is advisory; fall back to tsgo's own container walk */ }
-                }
-            }
-            try {
-                const t = project.checker.tryGetThisTypeAt(tsgoNode, includeGlobalThis, tsgoContainer);
-                if (t) fixupType(t);
-                return t ?? undefined;
-            } catch { return undefined; }
+            const t = project.checker.tryGetThisTypeAt(tsgoNode, includeGlobalThis, tsgoNodeOf(container));
+            if (t) fixupType(t);
+            return t ?? undefined;
         },
         getRootSymbols(symbol: any): any[] {
             if (!symbol) return [];
@@ -10926,10 +8570,7 @@ export function createTsgoChecker(program: any): any {
             if (!(flags & (SymbolFlags.Transient | SymbolFlags.Alias))) {
                 return [symbol];
             }
-            let roots: readonly any[] | undefined;
-            try {
-                roots = rpc().getRootSymbols(symbol);
-            } catch { /* unresolvable → own root */ }
+            const roots: readonly any[] | undefined = rpc().getRootSymbols(symbol);
             return roots?.length ? [...roots] : [symbol];
         },
         // Stock: getMergedSymbol(symbol.exportSymbol || symbol). Bridge symbols
@@ -10943,7 +8584,7 @@ export function createTsgoChecker(program: any): any {
         // below stays symbol-free by construction.
         getReferencesToSymbolInFile(file: any, symbol: any): any[] {
             ensureProject();
-            try { return rpc().getReferencesToSymbolInFile(file, symbol) ?? []; } catch { return []; }
+            return rpc().getReferencesToSymbolInFile(file, symbol) ?? [];
         },
         getMemberInModuleExports(symbol: any, name: string): any {
             return adapter.tryGetMemberInModuleExports(name, symbol);
@@ -10953,95 +8594,17 @@ export function createTsgoChecker(program: any): any {
         getEmitResolver: () => ({ getExternalModuleIndicator: () => false }),
         resolveName(name: string, location: any, meaning: number, excludeGlobals?: boolean): any {
             ensureProject();
-            let tsgoLocation: any = undefined;
-            if (location && typeof location.getStart === "function") {
-                const sf = location.kind === SyntaxKind.SourceFile
-                    ? location
-                    : location.getSourceFile?.();
-                if (sf?.fileName) {
-                    // SourceFile scopes must map to the tsgo SourceFile root — a
-                    // positional deepest-node hit at 0 can land inside the first
-                    // statement and make resolveName see nested locals (extract
-                    // free-var falsely treats parameters as in global scope).
-                    if (location.kind === SyntaxKind.SourceFile) {
-                        tsgoLocation = getTsgoSourceFile(sf.fileName) ?? undefined;
-                    }
-                    else {
-                        tsgoLocation = findTsgoNodeAtPosition(
-                            sf.fileName,
-                            location.getStart(sf),
-                            location.kind,
-                            location.getEnd(sf),
-                        );
-                    }
-                }
-            }
-            if (tsgoLocation) {
-                try {
-                    const sym = project.checker.resolveName(name, meaning >>> 0, tsgoLocation, excludeGlobals);
-                    if (sym) {
-                        const refined = refineNavSymbol(sym);
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `resolveName name=${JSON.stringify(name)} meaning=${meaning >>> 0} `
-                                + `locKind=${traceSymKind(location?.kind)} tsgoKind=${traceSymKind(tsgoLocation?.kind)} `
-                                + `→ ${traceSymSymbol(refined)}`,
-                            );
-                        }
-                        return refined;
-                    }
-                } catch {
-                    // fall through to host-bound AST
-                }
-            }
-            if (!tsgoLocation && location == null) {
-                // Stock resolveName with an undefined location skips the scope
-                // walk and falls straight to the globals table. tsgo's
-                // resolveName with a nil node does the same — route it there
-                // instead of the host fallback, which can only see host-bound
-                // scopes. (typeDefinition enrichment: the
-                // getFirstTypeArgumentDefinitions unwrap gate compares
-                // resolveName's result against type.target.symbol / the type's
-                // aliasSymbol — lib globals like Array/Readonly/Promise.)
-                try {
-                    const sym = project.checker.resolveName(name, meaning >>> 0, undefined, excludeGlobals);
-                    if (sym) {
-                        const refined = refineNavSymbol(sym);
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `resolveName name=${JSON.stringify(name)} meaning=${meaning >>> 0} `
-                                + `loc=none → ${traceSymSymbol(refined)} (global)`,
-                            );
-                        }
-                        return refined;
-                    }
-                } catch {
-                    // fall through to host-bound AST
-                }
-            }
-            // Host lexical resolve (file/block scopes) — mirrors stock when the
-            // Go location map is missing or returns nothing visible.
-            const hostSym = location?.getSourceFile?.()?.__tnbHostBound
-                ? resolveEntityNameOnHostBoundAst(String(name), location, meaning >>> 0)
-                : resolveNameOnHostBoundAst(name, location);
-            const hostResolved = refineNavSymbol(hostSym ?? undefined);
-            if (_traceSymEnabled) {
-                traceSym(
-                    `resolveName name=${JSON.stringify(name)} meaning=${meaning >>> 0} `
-                    + `locKind=${traceSymKind(location?.kind)} tsgoKind=${traceSymKind(tsgoLocation?.kind)} `
-                    + `→ ${traceSymSymbol(hostResolved)} (host-fallback)`,
-                );
-            }
-            return hostResolved;
+            // Without a location only the globals, as in stock.
+            return project.checker.resolveName(name, meaning >>> 0, tsgoPlaceOf(location), excludeGlobals);
         },
 
-        // ── Counts (for getProgramDiagnostics etc.) ──
-        getNodeCount: () => 0,
-        getIdentifierCount: () => 0,
-        getSymbolCount: () => 0,
-        getTypeCount: () => 0,
-        getInstantiationCount: () => 0,
-        getRelationCacheSizes: () => ({ assignable: 0, identity: 0, subtype: 0, strictSubtype: 0 }),
+        // ── Counts (tsc --diagnostics) ──
+        getNodeCount: () => ensureProject().program.getStatistics().nodeCount,
+        getIdentifierCount: () => ensureProject().program.getStatistics().identifierCount,
+        getSymbolCount: () => ensureProject().program.getStatistics().symbolCount,
+        getTypeCount: () => ensureProject().program.getStatistics().typeCount,
+        getInstantiationCount: () => ensureProject().program.getStatistics().instantiationCount,
+        getRelationCacheSizes: () => ensureProject().program.getStatistics().relationCacheSizes,
 
         // Stock TypeChecker: callback receives the checker proxy (see checker.ts).
         // Vue references → getQuickInfoAtPosition → SymbolDisplay uses this API.
@@ -11055,6 +8618,8 @@ export function createTsgoChecker(program: any): any {
 
     const wrapCheckerCall = <T extends (...args: any[]) => any>(fn: T): T => {
         return ((...args: any[]) => {
+            // Outside of the query, where a send is still possible.
+            ensureProject();
             _checkerQueryDepth++;
             pushActiveProject(project);
             try {
@@ -11294,109 +8859,3 @@ const _tnbCheckerCoverage = {
     getTypeArgumentsForResolvedSignature: "adapter",
     isLibType: "adapter",
 } as const satisfies Record<keyof TypeChecker, TnbCheckerCoverage>;
-
-// ── Program adapter coverage (compile-time guard) ──
-//   "adapter" — explicit thinProgram implementation with real/stock-parity behavior.
-//   "stub"    — audited vestigial: the state is tsgo-owned (or never populated
-//               on a tsgo-backed program) and no TNB JS path consults it. Every
-//               "stub" entry carries an inline justification below and a fuller
-//               comment at the implementation site.
-type TnbProgramCoverage = "adapter" | "stub";
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-const _tnbProgramCoverage = {
-    getCompilerOptions: "adapter",
-    getSourceFile: "adapter",
-    getSourceFileByPath: "adapter",
-    getCurrentDirectory: "adapter",
-    getRootFileNames: "adapter",
-    getSourceFiles: "adapter",
-    getMissingFilePaths: "adapter",
-    // Vestigial: resolution happens in Go; JS consumers pass this only as an
-    // optional memo cache (undefined recomputes).
-    getModuleResolutionCache: "stub",
-    getFilesByNameMap: "adapter",
-    resolvedModules: "adapter",
-    resolvedTypeReferenceDirectiveNames: "adapter",
-    getResolvedModule: "adapter",
-    getResolvedModuleFromModuleSpecifier: "adapter",
-    getResolvedTypeReferenceDirective: "adapter",
-    getResolvedTypeReferenceDirectiveFromTypeReferenceDirective: "adapter",
-    forEachResolvedModule: "adapter",
-    forEachResolvedTypeReferenceDirective: "adapter",
-    emit: "adapter",
-    getOptionsDiagnostics: "adapter",
-    getGlobalDiagnostics: "adapter",
-    getSyntacticDiagnostics: "adapter",
-    getSemanticDiagnostics: "adapter",
-    getDeclarationDiagnostics: "adapter",
-    getConfigFileParsingDiagnostics: "adapter",
-    getSuggestionDiagnostics: "adapter",
-    getBindAndCheckDiagnostics: "adapter",
-    getProgramDiagnostics: "adapter",
-    getTypeChecker: "adapter",
-    getCommonSourceDirectory: "adapter",
-    // Vestigial: no JS-side bind/check diagnostic cache exists (Go owns
-    // diagnostics); undefined is the truthful cache-miss.
-    getCachedSemanticDiagnostics: "stub",
-    getClassifiableNames: "adapter",
-    getNodeCount: "adapter",
-    getIdentifierCount: "adapter",
-    getSymbolCount: "adapter",
-    getTypeCount: "adapter",
-    getInstantiationCount: "adapter",
-    getRelationCacheSizes: "adapter",
-    // Vestigial: Go surfaces processing diagnostics via its diagnostics RPCs;
-    // the JS preprocessing container is empty by construction.
-    getFileProcessingDiagnostics: "stub",
-    getAutomaticTypeDirectiveNames: "adapter",
-    getAutomaticTypeDirectiveResolutions: "adapter",
-    isSourceFileFromExternalLibrary: "adapter",
-    isSourceFileDefaultLibrary: "adapter",
-    getModeForUsageLocation: "adapter",
-    getModeForResolutionAtIndex: "adapter",
-    getDefaultResolutionModeForFile: "adapter",
-    getImpliedNodeFormatForEmit: "adapter",
-    getEmitModuleFormatOfFile: "adapter",
-    shouldTransformImportCall: "adapter",
-    structureIsReused: "adapter",
-    getSourceFileFromReference: "adapter",
-    getLibFileFromReference: "adapter",
-    sourceFileToPackageName: "adapter",
-    // Vestigial: thin file sets carry no redirects (LS never redirects, thin
-    // SourceFiles never carry redirectInfo) — empty is truthful.
-    redirectTargetsMap: "stub",
-    usesUriStyleNodeCoreModules: "adapter",
-    // Vestigial: stock's lib-resolution cache for structure reuse; tsgo owns
-    // reuse, and getLibFileFromReference resolves libs directly.
-    resolvedLibReferences: "stub",
-    getProgramDiagnosticsContainer: "adapter",
-    getCurrentPackagesMap: "adapter",
-    isEmittedFile: "adapter",
-    getFileIncludeReasons: "adapter",
-    useCaseSensitiveFileNames: "adapter",
-    getCanonicalFileName: "adapter",
-    getProjectReferences: "adapter",
-    getResolvedProjectReferences: "adapter",
-    getRedirectFromSourceFile: "adapter",
-    forEachResolvedProjectReference: "adapter",
-    getResolvedProjectReferenceByPath: "adapter",
-    getRedirectFromOutput: "adapter",
-    isSourceOfProjectReferenceRedirect: "adapter",
-    getCompilerOptionsForFile: "adapter",
-    getBuildInfo: "adapter",
-    emitBuildInfo: "adapter",
-    fileExists: "adapter",
-    directoryExists: "adapter",
-    readFile: "adapter",
-    realpath: "adapter",
-    getSymlinkCache: "adapter",
-    getModuleSpecifierCache: "adapter",
-    getPackageJsonInfoCache: "adapter",
-    getGlobalTypingsCacheLocation: "adapter",
-    getNearestAncestorDirectoryWithPackageJson: "adapter",
-    trace: "adapter",
-    writeFile: "adapter",
-    getEmitSyntaxForUsageLocation: "adapter",
-    typesPackageExists: "adapter",
-    packageBundlesTypes: "adapter",
-} as const satisfies Record<keyof Program, TnbProgramCoverage>;

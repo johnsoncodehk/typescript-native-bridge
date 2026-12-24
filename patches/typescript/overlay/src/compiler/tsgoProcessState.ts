@@ -8,6 +8,18 @@ import type { BridgeClient } from "./tsgoTransport.js";
 
 const TNB_BRIDGE_STATE_KEY = Symbol.for("typescript-native-bridge.bridgeState");
 
+/** A file on disk as Go last read it (_diskStampByFile). */
+export interface DiskStamp {
+    stamp: string;
+    mtimeMs: number;
+    /** When Go last read the file, or the text on disk was found to be the one it has. */
+    readMs: number;
+    /** diskStampMoves when the file got this stamp, or when Go last read the file again. */
+    since: number;
+    /** The text that Go read, where the stamp may not show the next write and Go may drop it (keepDoubtfulTexts). */
+    text?: string;
+}
+
 export type TnbBridgeProcessState = {
     bridgeAddon?: any;
     sync?: typeof TsgoSync;
@@ -35,10 +47,6 @@ export type TnbBridgeProcessState = {
      * process — the wrap converts raw nested wire handles to lazy accessors,
      * and a second wrap would bury the first one's memoized reads. */
     wireShapeWrapApplied?: boolean;
-    /** NodeHandle class stashed from the sync API (not exported) so
-     * convertTypeWireShape can materialize declaration handles carried on
-     * type records (labeledElementDeclarations, issue #52). */
-    NodeHandleCtor?: any;
     /** NodeHandle.prototype hooks are installed exactly once per process —
      * the prototype is shared across lib/typescript.js and lib/_tsc.js bundles. */
     nodeHandlePatched?: boolean;
@@ -71,7 +79,9 @@ export type TnbBridgeProcessState = {
     pendingCreatedPaths?: Set<string>;
     /** Disk stamp per file Go serves from disk, for direct createProgram
      * programs (see _diskStampByFile). */
-    diskStampByFile?: Map<string, string>;
+    diskStampByFile?: Map<string, DiskStamp>;
+    /** Counts the moves of those stamps. */
+    diskStampMoves?: number;
     /** Solution-build (tsc -b / vue-tsc -b) active-project tracker. The build
      * orchestrator finishes each project completely before the next program is
      * created, so the previously opened tsgo project can be closed when the

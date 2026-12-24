@@ -73,10 +73,18 @@ index 34adf6e49b..4048af803d 100644
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
 diff --git a/src/compiler/builderState.ts b/src/compiler/builderState.ts
-index 625a64e266..c3e7504f11 100644
+index 625a64e266..14339c0733 100644
 --- a/src/compiler/builderState.ts
 +++ b/src/compiler/builderState.ts
-@@ -23,6 +23,7 @@ import {
+@@ -13,6 +13,7 @@ import {
+     getIsolatedModules,
+     getSourceFileOfNode,
+     HostForComputeHash,
++    isBuiltOnce,
+     isDeclarationFileName,
+     isExternalOrCommonJsModule,
+     isGlobalScopeAugmentation,
+@@ -23,6 +24,7 @@ import {
      mapDefinedIterator,
      ModuleDeclaration,
      ModuleKind,
@@ -84,7 +92,7 @@ index 625a64e266..c3e7504f11 100644
      OutputFile,
      Path,
      Program,
-@@ -190,8 +191,17 @@ export namespace BuilderState {
+@@ -190,8 +192,17 @@ export namespace BuilderState {
          return false;
      }
  
@@ -103,7 +111,7 @@ index 625a64e266..c3e7504f11 100644
      }
  
      /**
-@@ -274,12 +284,9 @@ export namespace BuilderState {
+@@ -274,12 +285,9 @@ export namespace BuilderState {
              }
              // Add any file other than our own as reference
              for (const declaration of symbol.declarations) {
@@ -119,7 +127,7 @@ index 625a64e266..c3e7504f11 100644
                  }
              }
          }
-@@ -302,6 +309,14 @@ export namespace BuilderState {
+@@ -302,6 +310,14 @@ export namespace BuilderState {
              undefined;
      }
  
@@ -134,7 +142,7 @@ index 625a64e266..c3e7504f11 100644
      /**
       * Creates the state of file references and signature for the new program from oldState if it is safe
       */
-@@ -311,6 +326,36 @@ export namespace BuilderState {
+@@ -311,6 +327,36 @@ export namespace BuilderState {
          const referencedMap = createReferencedMap(options);
          const useOldState = canReuseOldState(referencedMap, oldState);
  
@@ -171,7 +179,16 @@ index 625a64e266..c3e7504f11 100644
          // Ensure source files have parent pointers set
          newProgram.getTypeChecker();
  
-@@ -592,7 +637,12 @@ export namespace BuilderState {
+@@ -321,7 +367,7 @@ export namespace BuilderState {
+             const signature = oldUncommittedSignature === undefined ?
+                 useOldState ? oldState!.fileInfos.get(sourceFile.resolvedPath)?.signature : undefined :
+                 oldUncommittedSignature || undefined;
+-            if (referencedMap) {
++            if (referencedMap && !isBuiltOnce(options)) {
+                 const newReferences = getReferencedFiles(newProgram, sourceFile, newProgram.getCanonicalFileName);
+                 if (newReferences) {
+                     referencedMap.set(sourceFile.resolvedPath, newReferences);
+@@ -592,7 +638,12 @@ export namespace BuilderState {
          cancellationToken: CancellationToken | undefined,
          host: HostForComputeHash,
      ) {
@@ -224,7 +241,7 @@ index 0567712f11..a62d6339c1 100644
              const declaration = getParseTreeNode(declarationIn, isFunctionLike);
              return declaration ? getSignatureFromDeclaration(declaration) : undefined;
 diff --git a/src/compiler/commandLineParser.ts b/src/compiler/commandLineParser.ts
-index c17cc4ef9c..582d4a5bbc 100644
+index c17cc4ef9c..4ed0106a5d 100644
 --- a/src/compiler/commandLineParser.ts
 +++ b/src/compiler/commandLineParser.ts
 @@ -122,6 +122,7 @@ import {
@@ -235,7 +252,18 @@ index c17cc4ef9c..582d4a5bbc 100644
  
  const compileOnSaveCommandLineOption: CommandLineOption = {
      name: "compileOnSave",
-@@ -140,130 +141,6 @@ const jsxOptionMap = new Map(Object.entries({
+@@ -137,133 +138,17 @@ const jsxOptionMap = new Map(Object.entries({
+     "react": JsxEmit.React,
+ }));
+ 
++/**
++ * TNB: the options that are what their config says, with nothing put over it as `tsc -b` does with its flags.
++ * tsgo reads the same from the config.
++ *
++ * @internal
++ */
++export const optionsOfConfigAlone: WeakSet<CompilerOptions> = new WeakSet<CompilerOptions>();
++
  /** @internal */
  export const inverseJsxOptionMap: Map<string, string> = new Map(mapIterator(jsxOptionMap.entries(), ([key, value]: [string, JsxEmit]) => ["" + value, key] as const));
  
@@ -366,7 +394,7 @@ index c17cc4ef9c..582d4a5bbc 100644
  /**
   * An array of supported "lib" reference file names used to determine the order for inclusion
   * when referenced, as well as for spelling suggestions. This ensures the correct ordering for
-@@ -587,6 +464,7 @@ export const targetOptionDeclaration: CommandLineOptionOfCustomType = {
+@@ -587,6 +472,7 @@ export const targetOptionDeclaration: CommandLineOptionOfCustomType = {
          es2023: ScriptTarget.ES2023,
          es2024: ScriptTarget.ES2024,
          es2025: ScriptTarget.ES2025,
@@ -374,6 +402,14 @@ index c17cc4ef9c..582d4a5bbc 100644
          esnext: ScriptTarget.ESNext,
      })),
      affectsSourceFile: true,
+@@ -3089,6 +2975,7 @@ function parseJsonConfigFileContentWorker(
+     const configFileSpecs = getConfigFileSpecs();
+     if (sourceFile) sourceFile.configFileSpecs = configFileSpecs;
+     setConfigFileInOptions(options, sourceFile);
++    if (!some(Object.keys(existingOptions), name => name !== "tscBuild")) optionsOfConfigAlone.add(options);
+ 
+     return {
+         options,
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts
@@ -392,7 +428,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..e6acd13298 100644
+index b44a155f01..efb9661074 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -403,7 +439,34 @@ index b44a155f01..e6acd13298 100644
      createTypeReferenceDirectiveResolutionCache,
      CustomTransformers,
      Debug,
-@@ -1528,6 +1529,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
+@@ -303,6 +304,7 @@ import {
+     SyntaxKind,
+     sys,
+     System,
++    timed,
+     toFileNameLowerCase,
+     tokenToString,
+     toPath as ts_toPath,
+@@ -1229,7 +1231,8 @@ export function isProgramUptoDate(
+     program: Program | undefined,
+     rootFileNames: string[],
+     newOptions: CompilerOptions,
+-    getSourceVersion: (path: Path, fileName: string) => string | undefined,
++    /** TNB: absent when the caller has compared the versions itself. */
++    getSourceVersion: ((path: Path, fileName: string) => string | undefined) | undefined,
+     fileExists: (fileName: string) => boolean,
+     hasInvalidatedResolutions: HasInvalidatedResolutions,
+     hasInvalidatedLibResolutions: HasInvalidatedLibResolutions,
+@@ -1274,7 +1277,7 @@ export function isProgramUptoDate(
+     }
+ 
+     function sourceFileVersionUptoDate(sourceFile: SourceFile) {
+-        return sourceFile.version === getSourceVersion(sourceFile.resolvedPath, sourceFile.fileName);
++        return !getSourceVersion || sourceFile.version === getSourceVersion(sourceFile.resolvedPath, sourceFile.fileName);
+     }
+ 
+     function projectReferenceUptoDate(oldRef: ProjectReference, newRef: ProjectReference, index: number) {
+@@ -1528,6 +1531,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
          }
      }
  
@@ -413,7 +476,7 @@ index b44a155f01..e6acd13298 100644
 +    // createProgram overhead on self-lint. The tsgo backend is the fork's whole
 +    // purpose, so it is always taken when a tsconfig is available.
 +    if (options.configFilePath) {
-+        return createTsgoProgram(rootNames, options, createProgramOptionsHost || createCompilerHost(options), projectReferences, configFileParsingDiagnostics, oldProgram) as Program;
++        return timed("Program", createTsgoProgram)(rootNames, options, createProgramOptionsHost || createCompilerHost(options), projectReferences, configFileParsingDiagnostics, oldProgram) as Program;
 +    }
 +
      const reportInvalidIgnoreDeprecations = memoize(() => createOptionValueDiagnostic("ignoreDeprecations", Diagnostics.Invalid_value_for_ignoreDeprecations));
@@ -447,18 +510,153 @@ index da7c2f2889..82243fb299 100644
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..e1ed32c9eb 100644
+index 04ca4db0fd..5aacad0925 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
-@@ -112,6 +112,7 @@ import {
+@@ -40,10 +40,12 @@ import {
+     emitFilesAndReportErrors,
+     EmitResult,
+     emptyArray,
++    ensureTrailingDirectorySeparator,
+     ExitStatus,
+     ExtendedConfigCacheEntry,
+     FileWatcher,
+     FileWatcherCallback,
++    FileWatcherEventKind,
+     findIndex,
+     firstOrUndefinedIterator,
+     flattenDiagnosticMessageText,
+@@ -68,19 +70,23 @@ import {
+     getNormalizedAbsolutePath,
+     getParsedCommandLineOfConfigFile,
+     getPendingEmitKindWithSeen,
+-    getSourceFileVersionAsHashFromText,
+     getTsBuildInfoEmitOutputFilePath,
+     getWatchErrorSummaryDiagnosticMessage,
+     hasProperty,
+     identity,
+     IncrementalBuildInfo,
+     IncrementalBundleEmitBuildInfo,
++    IncrementalBundleEmitBuildInfoFileInfo,
+     IncrementalMultiFileEmitBuildInfo,
++    IncrementalMultiFileEmitBuildInfoFileInfo,
+     isIgnoredFileFromWildCardWatching,
+     isIncrementalBuildInfo,
+     isIncrementalCompilation,
+     isPackageJsonInfo,
++    isRootedDiskPath,
+     isSolutionConfig,
++    isString,
++    last,
+     loadWithModeAwareCache,
+     maybeBind,
+     missingFileModifiedTime,
+@@ -93,6 +99,7 @@ import {
+     parseConfigHostFromCompilerHostLike,
+     ParsedCommandLine,
+     Path,
++    pathIsRelative,
+     PollingInterval,
+     Program,
+     ProgramHost,
+@@ -112,6 +119,10 @@ import {
      Status,
      sys,
      System,
++    tnbGetTextVersion,
 +    tnbGetTsgoBuildInfoVersion,
++    tnbNoteExternalFileChange,
++    tnbOwnModuleResolver,
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -1537,17 +1538,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -342,7 +353,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
+ }
+ 
+ export function createSolutionBuilderWithWatch<T extends BuilderProgram>(host: SolutionBuilderWithWatchHost<T>, rootNames: readonly string[], defaultOptions: BuildOptions, baseWatchOptions?: WatchOptions): SolutionBuilder<T> {
+-    return createSolutionBuilderWorker(/*watch*/ true, host, rootNames, defaultOptions, baseWatchOptions);
++    return createSolutionBuilderWorker(/*watch*/ true, host, rootNames, { ...defaultOptions, watch: true }, baseWatchOptions);
+ }
+ 
+ type ConfigFileCacheEntry = ParsedCommandLine | Diagnostic;
+@@ -354,6 +365,8 @@ interface SolutionBuilderStateCache {
+     originalWriteFile: CompilerHost["writeFile"] | undefined;
+     originalReadFileWithCache: CompilerHost["readFile"];
+     originalGetSourceFile: CompilerHost["getSourceFile"];
++    /** The times of files that are not watched. Many projects can read the same file. */
++    modifiedTimes: Map<Path, Date>;
+ }
+ 
+ interface FileWatcherWithModifiedTime {
+@@ -434,6 +447,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+     const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
+     const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
+     setGetSourceFileAsHashVersioned(compilerHost);
++    // tsgo emits what its build info says is pending, a forced build everything.
++    (compilerHost as CompilerHost & { tnbForceBuild?: boolean; }).tnbForceBuild = !!options.force;
+     compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
+     compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
+     compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
+@@ -455,6 +470,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+                 moduleResolutionCache,
+                 createModuleResolutionLoader,
+             );
++        tnbOwnModuleResolver(compilerHost.resolveModuleNameLiterals);
+         compilerHost.getModuleResolutionCache = () => moduleResolutionCache;
+     }
+     if (!compilerHost.resolveTypeReferenceDirectiveReferences && !compilerHost.resolveTypeReferenceDirectives) {
+@@ -772,6 +788,7 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
+         originalWriteFile,
+         originalReadFileWithCache,
+         originalGetSourceFile,
++        modifiedTimes: new Map(),
+     };
+ }
+ 
+@@ -1094,6 +1111,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+             (name, text, writeByteOrderMark, onError, sourceFiles, data) => {
+                 const path = toPath(state, name);
+                 emittedOutputs.set(toPath(state, name), name);
++                state.cache?.modifiedTimes.delete(path);
+                 if (data?.buildInfo) {
+                     // Update buildInfo cache
+                     now ||= getCurrentTime(state.host);
+@@ -1155,6 +1173,8 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+             buildResult |= BuildResultFlags.AnyErrors;
+         }
+         afterProgramDone(state, program);
++        // The program can have other files than before
++        if (!state.watchAllProjectsPending) watchInputFiles(state, project, projectPath, config);
+         step = BuildStep.QueueReferencingProjects;
+         return emitResult;
+     }
+@@ -1372,8 +1392,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
+     return !!(value as FileWatcherWithModifiedTime).watcher;
+ }
+ 
+-function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T>, fileName: string): Date {
+-    const path = toPath(state, fileName);
++function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T>, fileName: string, path: Path = toPath(state, fileName)): Date {
+     const existing = state.filesWatched.get(path);
+     if (state.watch && !!existing) {
+         if (!isFileWatcherWithModifiedTime(existing)) return existing;
+@@ -1382,11 +1401,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
+     // In watch mode we store the modified times in the cache
+     // This is either Date | FileWatcherWithModifiedTime because we query modified times first and
+     // then after complete compilation of the project, watch the files so we dont want to loose these modified times.
+-    const result = ts_getModifiedTime(state.host, fileName);
++    const result = !state.watch && state.cache?.modifiedTimes.get(path) || ts_getModifiedTime(state.host, fileName);
+     if (state.watch) {
+         if (existing) (existing as FileWatcherWithModifiedTime).modifiedTime = result;
+         else state.filesWatched.set(path, result);
+     }
++    else {
++        state.cache?.modifiedTimes.set(path, result);
++    }
+     return result;
+ }
+ 
+@@ -1537,17 +1559,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -490,6 +688,138 @@ index 04ca4db0fd..e1ed32c9eb 100644
      ) {
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
+@@ -1639,7 +1671,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+                 const resolvedInputPath = buildInfoVersionMap.roots.get(inputPath);
+                 version = buildInfoVersionMap.fileInfos.get(resolvedInputPath ?? inputPath);
+                 const text = version ? state.readFileWithCache(resolvedInputPath ?? inputFile) : undefined;
+-                currentVersion = text !== undefined ? getSourceFileVersionAsHashFromText(host, text) : undefined;
++                currentVersion = text !== undefined ? tnbGetTextVersion(text) : undefined;
+                 if (version && version === currentVersion) pseudoInputUpToDate = true;
+             }
+ 
+@@ -1777,6 +1809,26 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+     );
+     if (dependentPackageFileStatus) return dependentPackageFileStatus;
+ 
++    const otherInputStatus = forEachOtherInput(state, buildInfo, buildInfoPath, (inputFile, inputPath, existed, version): UpToDateStatus | undefined => {
++        if (seenRoots.has(inputPath)) return undefined;
++        const inputTime = getModifiedTime(state, inputFile, inputPath);
++        if (inputTime === missingFileModifiedTime) return existed ? { type: UpToDateStatusType.ErrorReadingFile, fileName: inputFile } : undefined;
++        if (existed && inputTime <= oldestOutputFileTime) return undefined;
++        if (version) {
++            const text = state.readFileWithCache(inputFile);
++            if (text !== undefined && tnbGetTextVersion(text) === version) {
++                pseudoInputUpToDate = true;
++                return undefined;
++            }
++        }
++        return {
++            type: UpToDateStatusType.OutOfDateWithSelf,
++            outOfDateOutputFileName: oldestOutputFileName,
++            newerInputFileName: inputFile,
++        };
++    });
++    if (otherInputStatus) return otherInputStatus;
++
+     // Up to date
+     return {
+         type: pseudoUpToDate ?
+@@ -1790,6 +1842,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+     };
+ }
+ 
++/**
++ * Calls `callback` for each file that the last build read and the config does not list, until it answers: the other
++ * files of the program with the version they had, and without a version the package.json files it found or looked for.
++ * TypeScript 7 compares and watches them. TypeScript 6 does not: the project stays "up to date" after an edit of a file
++ * that it imports from outside of `include`, or an update of a package.
++ */
++function forEachOtherInput<T extends BuilderProgram, U>(
++    state: SolutionBuilderState<T>,
++    buildInfo: BuildInfo & { packageJsons?: readonly string[]; missingPackageJsons?: readonly string[]; },
++    buildInfoPath: string,
++    callback: (fileName: string, path: Path, existed: boolean, version?: string) => U | undefined,
++): U | undefined {
++    const { getCurrentDirectory, getCanonicalFileName } = state.compilerHost;
++    const directories = [ensureTrailingDirectorySeparator(getDirectoryPath(getNormalizedAbsolutePath(buildInfoPath, getCurrentDirectory())))];
++    const visit = (name: string, existed: boolean, version?: string) => {
++        const fileName = getFileName(name);
++        return callback(fileName, getCanonicalFileName(fileName) as Path, existed, version);
++    };
++    return forEach(buildInfo.packageJsons, name => visit(name, /*existed*/ true)) ||
++        forEach(buildInfo.missingPackageJsons, name => visit(name, /*existed*/ false)) ||
++        (isIncrementalBuildInfo(buildInfo) ? forEach<IncrementalMultiFileEmitBuildInfoFileInfo | IncrementalBundleEmitBuildInfoFileInfo, U>(buildInfo.fileInfos, (info, index) => {
++            const name = buildInfo.fileNames[index];
++            // A default library has only its name. It changes with the version of the compiler.
++            return pathIsRelative(name) || isRootedDiskPath(name) ? visit(name, /*existed*/ true, isString(info) ? info : info.version) : undefined;
++        }) : undefined);
++
++    // The names are normalized: a relative one starts with "./" or with each "../" that it has. A build can have a hundred thousand.
++    function getFileName(name: string) {
++        if (!pathIsRelative(name)) return name;
++        let depth = 0;
++        while (name.startsWith("../", depth * 3)) depth++;
++        while (directories.length <= depth) directories.push(ensureTrailingDirectorySeparator(getDirectoryPath(last(directories))));
++        return directories[depth] + name.slice(depth ? depth * 3 : 2);
++    }
++}
++
+ function hasSameBuildInfo<T extends BuilderProgram>(state: SolutionBuilderState<T>, buildInfoCacheEntry: BuildInfoCacheEntry, resolvedRefPath: ResolvedConfigFilePath) {
+     const refBuildInfo = state.buildInfoCache.get(resolvedRefPath)!;
+     return refBuildInfo.path === buildInfoCacheEntry.path;
+@@ -2179,23 +2267,48 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+ 
+ function watchInputFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
+     if (!state.watch) return;
++    const inputs = new Set(parsed.fileNames);
++    const otherInputs = new Set<string>();
++    const packageJsons = new Set<string>();
++    const { path: buildInfoPath, buildInfo } = state.buildInfoCache.get(resolvedPath) || {};
++    if (buildInfoPath && buildInfo) {
++        const roots = new Set(parsed.fileNames.map(fileName => toPath(state, fileName)));
++        forEachOtherInput(state, buildInfo, buildInfoPath, (fileName, path, _existed, version) => {
++            if (roots.has(path)) return;
++            otherInputs.add(fileName);
++            if (version === undefined) packageJsons.add(fileName);
++            inputs.add(fileName);
++        });
++    }
+     mutateMap(
+         getOrCreateValueMapFromConfigFileMap(state.allWatchedInputFiles, resolvedPath),
+-        new Set(parsed.fileNames),
++        inputs,
+         {
+             createNewValue: input =>
+                 watchFile(
+                     state,
+                     input,
+-                    () => invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update),
+-                    PollingInterval.Low,
++                    otherInputs.has(input) ?
++                        otherInputChanged :
++                        () => invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update),
++                    // A package.json that is not there is polled, and there can be thousands
++                    packageJsons.has(input) ? PollingInterval.High : PollingInterval.Low,
+                     parsed?.watchOptions,
+-                    WatchType.SourceFile,
++                    packageJsons.has(input) ? WatchType.PackageJson : WatchType.SourceFile,
+                     resolved,
+                 ),
+             onDeleteValue: closeFileWatcher,
+         },
+     );
++
++    function otherInputChanged(fileName: string, eventKind: FileWatcherEventKind) {
++        // Another project of this build can have written the file. This project then is built after it, or is still to be built.
++        const isPending = state.projectPendingBuild.has(resolvedPath);
++        if (!isPending && eventKind !== FileWatcherEventKind.Deleted && ts_getModifiedTime(state.host, fileName) <= state.buildInfoCache.get(resolvedPath)!.modifiedTime) return;
++        tnbNoteExternalFileChange(fileName);
++        if (isPending) invalidateProject(state, resolvedPath, ProgramUpdateLevel.Update);
++        else invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update);
++    }
+ }
+ 
+ function watchPackageJsonFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
 diff --git a/src/compiler/types.ts b/src/compiler/types.ts
 index 4d8d22afb5..d06d706652 100644
 --- a/src/compiler/types.ts
@@ -562,7 +892,7 @@ index 07242439c3..9a9393cda4 100644
          case ScriptTarget.ES2024:
          case ScriptTarget.ES2023:
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..327d8d24e6 100644
+index 4bcedabb7e..7a09de53d1 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -581,17 +911,18 @@ index 4bcedabb7e..327d8d24e6 100644
      ProgramUpdateLevel,
      ProjectReference,
      ResolutionCache,
-@@ -82,6 +84,9 @@ import {
+@@ -82,6 +84,10 @@ import {
      StringLiteralLike,
      sys,
      System,
 +    TnbLookupWatch,
 +    tnbNoteExternalFileChange,
++    tnbOwnModuleResolver,
 +    tnbSessionHoldsText,
      toPath,
      toPath as ts_toPath,
      updateErrorForNoInputFiles,
-@@ -448,6 +453,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -448,6 +454,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      let reportFileChangeDetectedOnCreateProgram = false; // True if synchronizeProgram should report "File change detected..." when a new program is created
  
      const sourceFilesCache = new Map<string, HostFileInfo>(); // Cache that stores the source file and version info
@@ -619,7 +950,7 @@ index 4bcedabb7e..327d8d24e6 100644
      let missingFilePathsRequestedForRelease: Path[] | undefined; // These paths are held temporarily so that we can remove the entry from source file cache if the file is not tracked by missing files
      let hasChangedCompilerOptions = false; // True if the compiler options have changed between compilations
  
-@@ -516,6 +542,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -516,6 +543,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      compilerHost.getCurrentProgram = getCurrentProgram;
      compilerHost.writeLog = writeLog;
      compilerHost.getParsedCommandLine = getParsedCommandLine;
@@ -629,7 +960,16 @@ index 4bcedabb7e..327d8d24e6 100644
  
      // Cache for the module resolution
      const resolutionCache = createResolutionCache(
-@@ -562,6 +591,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -529,7 +559,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
+     compilerHost.resolveModuleNames = maybeBind(host, host.resolveModuleNames);
+     if (!compilerHost.resolveModuleNameLiterals && !compilerHost.resolveModuleNames) {
+-        compilerHost.resolveModuleNameLiterals = resolutionCache.resolveModuleNameLiterals.bind(resolutionCache);
++        compilerHost.resolveModuleNameLiterals = tnbOwnModuleResolver(resolutionCache.resolveModuleNameLiterals.bind(resolutionCache));
+     }
+     compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
+     compilerHost.resolveTypeReferenceDirectives = maybeBind(host, host.resolveTypeReferenceDirectives);
+@@ -562,6 +592,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      function close() {
          clearInvalidateResolutionsOfFailedLookupLocations();
          resolutionCache.clear();
@@ -638,7 +978,7 @@ index 4bcedabb7e..327d8d24e6 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +737,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +738,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -681,7 +1021,7 @@ index 4bcedabb7e..327d8d24e6 100644
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -798,6 +865,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +866,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function nextSourceFileVersion(path: Path) {
@@ -690,7 +1030,7 @@ index 4bcedabb7e..327d8d24e6 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +880,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +881,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
@@ -709,7 +1049,7 @@ index 4bcedabb7e..327d8d24e6 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1134,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1135,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -723,7 +1063,7 @@ index 4bcedabb7e..327d8d24e6 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1061,6 +1149,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1061,6 +1150,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
              resolutionCache.invalidateResolutionOfFile(path);
          }
          nextSourceFileVersion(path);
@@ -737,7 +1077,7 @@ index 4bcedabb7e..327d8d24e6 100644
  
          // Update the program
          scheduleProgramUpdate();
-@@ -1123,6 +1218,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1123,6 +1219,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
@@ -955,7 +1295,7 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..99cad4cab8 100644
+index 8635d543cd..89e9ce2b6b 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
 @@ -34,6 +34,8 @@ import {
@@ -1003,17 +1343,19 @@ index 8635d543cd..99cad4cab8 100644
      /**
       * Reads the contents from tempFile(if supplied) or own file and sets it as contents
       * returns true if text changed
-@@ -179,6 +210,9 @@ export class TextStorage {
+@@ -179,6 +210,11 @@ export class TextStorage {
              this.getFileTextAndSize(tempFileName) :
              { text: "", fileSize: undefined };
          const reloaded = this.reload(newText);
 +        // #74: tsserver `reload` of an open file (the client re-read it from
 +        // disk after an external rewrite) — same signal as reloadForOpen.
++        // The first read of a file signals too: Go read it earlier, when it
++        // built the program, and the file may have been written since.
 +        if (reloaded) tnbNoteExternalFileChange(this.info.fileName);
          this.fileSize = fileSize; // NB: after reload since reload clears it
          this.ownFileText = !tempFileName || tempFileName === this.info.fileName;
          // In case we update this text before mTime gets updated to present file modified time
-@@ -440,7 +474,7 @@ export class ScriptInfo {
+@@ -440,7 +476,7 @@ export class ScriptInfo {
          this.textStorage.isOpen = true;
          if (
              newText !== undefined &&
@@ -1022,7 +1364,7 @@ index 8635d543cd..99cad4cab8 100644
          ) {
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
-@@ -675,6 +709,13 @@ export class ScriptInfo {
+@@ -675,6 +711,13 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);
@@ -1068,10 +1410,71 @@ index 56331182c0..2a978c35cb 100644
              this.projectService.logErrorForScriptInfoNotFound(normalizedFile);
              return Errors.ThrowNoProject();
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
-index 6034c9dfc3..0c9a6178db 100644
+index 6034c9dfc3..50b88d72a7 100644
 --- a/src/services/codefixes/importFixes.ts
 +++ b/src/services/codefixes/importFixes.ts
-@@ -1257,13 +1257,14 @@ function getNewImportFixes(
+@@ -35,6 +35,7 @@ import {
+     ExportKind,
+     ExportMapInfoKey,
+     factory,
++    find,
+     findAncestor,
+     first,
+     firstDefined,
+@@ -57,6 +58,7 @@ import {
+     getExportInfoMap,
+     getImpliedNodeFormatForEmitWorker,
+     getIsFileExcluded,
++    getLocalSymbolForExportDefault,
+     getMeaningFromLocation,
+     getNameForExportedSymbol,
+     getOutputExtension,
+@@ -74,6 +76,7 @@ import {
+     Identifier,
+     identity,
+     ImportClause,
++    ImportDeclaration,
+     ImportEqualsDeclaration,
+     importFromModuleSpecifier,
+     ImportKind,
+@@ -81,6 +84,7 @@ import {
+     insertImports,
+     InternalSymbolName,
+     isDefaultImport,
++    isExternalModuleNameRelative,
+     isExternalModuleReference,
+     isFullSourceFile,
+     isIdentifier,
+@@ -154,6 +158,7 @@ import {
+     toSorted,
+     tryCast,
+     tryGetModuleSpecifierFromDeclaration,
++    tsgoGetImportFixes,
+     TypeChecker,
+     TypeOnlyAliasDeclaration,
+     UserPreferences,
+@@ -962,6 +967,20 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
+     const mergedModuleSymbol = program.getTypeChecker().getMergedSymbol(moduleSymbol);
+     const moduleSourceFile = isFileExcluded && mergedModuleSymbol.declarations && getDeclarationOfKind(mergedModuleSymbol, SyntaxKind.SourceFile);
+     const moduleSymbolExcluded = moduleSourceFile && isFileExcluded(moduleSourceFile as SourceFile);
++    if ((program as any).isTsgoBackedProgram) {
++        // TypeScript 7 finds the modules that export one symbol; an export map would list every export of the program for it.
++        const checker = program.getTypeChecker();
++        const isAmbient = !isExternalModuleNameRelative(stripQuotes(moduleSymbol.name));
++        const infos = mapDefined((checker as any).getModulesExportingSymbol(symbol, symbolName), ({ moduleSymbol: module, moduleFileName, symbol: exported, exportKind }: SymbolExportInfo) => {
++            if (isAmbient ? module !== moduleSymbol : !moduleFileName) return undefined;
++            const files = moduleFileName ? [program.getSourceFile(moduleFileName)!] : mapDefined(module.declarations, getSourceFileOfNode);
++            if (isFileExcluded && every(files, isFileExcluded)) return undefined;
++            const named = exportKind === ExportKind.Default && getLocalSymbolForExportDefault(exported) || exported;
++            if (exportKind !== ExportKind.Named && forEachNameOfDefaultExport(named, checker, /*scriptTarget*/ undefined, name => name) !== symbolName) return undefined;
++            return { symbol: exported, moduleSymbol: module, moduleFileName, exportKind, targetFlags: symbol.flags, isFromPackageJson: false };
++        });
++        return some(infos, i => !!moduleSymbolExcluded || i.moduleSymbol === moduleSymbol || i.symbol.parent === moduleSymbol) ? infos : undefined;
++    }
+     return getExportInfoMap(importingFile, host, program, preferences, cancellationToken)
+         .search(importingFile.path, preferCapitalized, name => name === symbolName, info => {
+             const checker = getChecker(info[0].isFromPackageJson);
+@@ -1257,13 +1276,14 @@ function getNewImportFixes(
  ): { computedWithoutCacheCount: number; fixes: readonly (FixAddNewImport | FixAddJsdocTypeImport)[]; } {
      const isJs = hasJSFileExtension(sourceFile.fileName);
      const compilerOptions = program.getCompilerOptions();
@@ -1089,6 +1492,51 @@ index 6034c9dfc3..0c9a6178db 100644
  
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
+@@ -1371,7 +1391,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
+         return fix && [{ fix, symbolName, errorIdentifierText: symbolToken.text }];
+     }
+     else {
+-        info = getFixesInfoForNonUMDImport(context, symbolToken, useAutoImportProvider);
++        return getFixInfosWithoutDiagnostic(context, symbolToken, useAutoImportProvider);
+     }
+ 
+     const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
+@@ -1387,11 +1407,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
+ }
+ 
+ function getFixInfosWithoutDiagnostic(context: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] | undefined {
++    if ((context.program as any).isTsgoBackedProgram) {
++        return getFixInfosFromTsgo(context, symbolToken, useAutoImportProvider);
++    }
+     const info = getFixesInfoForNonUMDImport(context, symbolToken, useAutoImportProvider);
+     const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
+     return info && sortFixInfo(info, context.sourceFile, context.program, packageJsonImportFilter, context.host, context.preferences);
+ }
+ 
++/** Which imports resolve a name, TypeScript 7 answers from its auto-import registry; the edits are written here. */
++function getFixInfosFromTsgo({ program, sourceFile, preferences, formatContext }: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] {
++    const usagePosition = symbolToken.getStart(sourceFile);
++    const offerPackages = useAutoImportProvider && preferences.includePackageJsonAutoImports !== "off";
++    return mapDefined(tsgoGetImportFixes(program, sourceFile.fileName, usagePosition, preferences, formatContext.options), answer => {
++        if (answer.outsideProgram && !offerPackages) return undefined;
++        const { kind, moduleSpecifier, importKind, addAsTypeOnly, useRequire = false, namespacePrefix } = answer;
++        const base = { kind, moduleSpecifier, importKind, addAsTypeOnly };
++        const qualification = namespacePrefix ? { namespacePrefix, usagePosition } : undefined;
++        const fix = kind === ImportFixKind.AddNew ? { ...base, useRequire, qualification }
++            : kind === ImportFixKind.AddToExisting ? { ...base, importClauseOrBindingPattern: getBindingsOfExistingImport(sourceFile, answer.existingImportEnd!) }
++            : { ...base, usagePosition, namespacePrefix };
++        return { fix: fix as ImportFix, symbolName: answer.name, errorIdentifierText: symbolToken.text };
++    });
++}
++
++function getBindingsOfExistingImport(sourceFile: SourceFile, moduleSpecifierEnd: number) {
++    const declaration = importFromModuleSpecifier(find(sourceFile.imports, i => i.end === moduleSpecifierEnd)!);
++    return isVariableDeclarationInitializedToRequire(declaration.parent) ? declaration.parent.name : (declaration as ImportDeclaration).importClause;
++}
++
+ function getBestFix(fixes: readonly ImportFixWithModuleSpecifier[], sourceFile: SourceFile | FutureSourceFile, program: Program, packageJsonImportFilter: PackageJsonImportFilter, host: LanguageServiceHost, preferences: UserPreferences): ImportFixWithModuleSpecifier | undefined {
+     if (!some(fixes)) return;
+     // These will always be placed first if available, and are better than other kinds
 diff --git a/src/services/completions.ts b/src/services/completions.ts
 index 28d29136da..789283271e 100644
 --- a/src/services/completions.ts
@@ -1209,1150 +1657,8 @@ index 28d29136da..789283271e 100644
  interface CompletionEntryDisplayNameForSymbol {
      readonly name: string;
      readonly needsConvertPropertyAccess: boolean;
-diff --git a/src/services/exportInfoMap.ts b/src/services/exportInfoMap.ts
-index dfd00ce2e9..cd2d9550e6 100644
---- a/src/services/exportInfoMap.ts
-+++ b/src/services/exportInfoMap.ts
-@@ -4,7 +4,9 @@ import {
-     append,
-     arrayIsEqualTo,
-     CancellationToken,
-+    combinePaths,
-     consumesNodeCoreModules,
-+    createModuleSpecifierResolutionHost,
-     createMultiMap,
-     Debug,
-     emptyArray,
-@@ -23,12 +25,16 @@ import {
-     getRegexFromPattern,
-     getSubPatternFromSpec,
-     getSymbolId,
-+    hasHostBoundSymbols,
-     hostGetCanonicalFileName,
-     hostUsesCaseSensitiveFileNames,
-     InternalSymbolName,
-     isExternalModuleNameRelative,
-+    isExternalModuleImportEqualsDeclaration,
-+    isExternalModuleReference,
-     isExternalModuleSymbol,
-     isExternalOrCommonJsModule,
-+    isImportDeclaration,
-     isKnownSymbol,
-     isNonGlobalAmbientModule,
-     isPrivateIdentifierSymbol,
-@@ -50,6 +56,7 @@ import {
-     SourceFile,
-     startsWith,
-     Statement,
-+    SyntaxKind,
-     stripQuotes,
-     Symbol,
-     SymbolFlags,
-@@ -83,6 +90,8 @@ export interface SymbolExportInfo {
-     readonly moduleSymbol: Symbol;
-     /** Set if `moduleSymbol` is an external module, not an ambient module */
-     moduleFileName: string | undefined;
-+    /** Ambient module specifier string when `moduleFileName` is undefined. */
-+    moduleName?: string;
-     exportKind: ExportKind;
-     targetFlags: SymbolFlags;
-     /** True if export was only found via the package.json AutoImportProvider (for telemetry). */
-@@ -118,7 +127,7 @@ interface CachedSymbolExportInfo {
- export interface ExportInfoMap {
-     isUsableByFile(importingFile: Path): boolean;
-     clear(): void;
--    add(importingFile: Path, symbol: Symbol, key: __String, moduleSymbol: Symbol, moduleFile: SourceFile | undefined, exportKind: ExportKind, isFromPackageJson: boolean, checker: TypeChecker): void;
-+    add(importingFile: Path, symbol: Symbol, key: __String, moduleSymbol: Symbol, moduleFile: SourceFile | undefined, exportKind: ExportKind, isFromPackageJson: boolean, checker: TypeChecker, targetFlags?: SymbolFlags, moduleNameOverride?: string, symbolNamesOverride?: string | readonly [string, string?]): void;
-     get(importingFile: Path, key: ExportMapInfoKey): readonly SymbolExportInfo[] | undefined;
-     search<T>(importingFile: Path, preferCapitalized: boolean, matches: (name: string, targetFlags: SymbolFlags) => boolean, action: (info: readonly SymbolExportInfo[], symbolName: string, isFromAmbientModule: boolean, key: ExportMapInfoKey) => T | undefined): T | undefined;
-     releaseSymbols(): void;
-@@ -160,7 +169,7 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
-             symbols.clear();
-             usableByFileName = undefined;
-         },
--        add: (importingFile, symbol, symbolTableKey, moduleSymbol, moduleFile, exportKind, isFromPackageJson, checker) => {
-+        add: (importingFile, symbol, symbolTableKey, moduleSymbol, moduleFile, exportKind, isFromPackageJson, checker, precomputedTargetFlags, moduleNameOverride, symbolNamesOverride) => {
-             if (importingFile !== usableByFileName) {
-                 cache.clear();
-                 usableByFileName = importingFile;
-@@ -197,21 +206,22 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
-             // 3. Otherwise, we have a default/namespace import that can be imported by any name, and
-             //    `symbolTableKey` will be something undesirable like `export=` or `default`, so we try to
-             //    get a better name.
--            const names = exportKind === ExportKind.Named || isExternalModuleSymbol(namedSymbol)
-+            const names = symbolNamesOverride ?? (exportKind === ExportKind.Named || isExternalModuleSymbol(namedSymbol)
-                 ? unescapeLeadingUnderscores(symbolTableKey)
--                : getNamesForExportedSymbol(namedSymbol, checker, /*scriptTarget*/ undefined);
-+                : getNamesForExportedSymbol(namedSymbol, checker, /*scriptTarget*/ undefined));
- 
-             const symbolName = typeof names === "string" ? names : names[0];
-             const capitalizedSymbolName = typeof names === "string" ? undefined : names[1];
- 
--            const moduleName = stripQuotes(moduleSymbol.name);
-+            const moduleName = stripQuotes(moduleNameOverride ?? moduleSymbol.name);
-             const id = exportInfoId++;
--            const target = skipAlias(symbol, checker);
-+            const targetFlags = precomputedTargetFlags ?? skipAlias(symbol, checker).flags;
-             const storedSymbol = symbol.flags & SymbolFlags.Transient ? undefined : symbol;
-             const storedModuleSymbol = moduleSymbol.flags & SymbolFlags.Transient ? undefined : moduleSymbol;
-             if (!storedSymbol || !storedModuleSymbol) symbols.set(id, [symbol, moduleSymbol]);
- 
--            exportInfo.add(key(symbolName, symbol, isExternalModuleNameRelative(moduleName) ? undefined : moduleName, checker), {
-+            const exportMapKey = key(symbolName, symbol, ambientModuleKeyForExportMap(moduleFile, moduleName, moduleNameOverride, isFromPackageJson), checker);
-+            const cachedInfo: CachedSymbolExportInfo = {
-                 id,
-                 symbolTableKey,
-                 symbolName,
-@@ -221,11 +231,18 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
-                 moduleFileName: moduleFile?.fileName,
-                 packageName,
-                 exportKind,
--                targetFlags: target.flags,
-+                targetFlags,
-                 isFromPackageJson,
-                 symbol: storedSymbol,
-                 moduleSymbol: storedModuleSymbol,
--            });
-+            };
-+            const existing = exportInfo.get(exportMapKey);
-+            if (existing && shouldPrependExportInfoEntry(cachedInfo, existing)) {
-+                existing.unshift(cachedInfo);
-+            }
-+            else {
-+                exportInfo.add(exportMapKey, cachedInfo);
-+            }
-         },
-         get: (importingFile, key) => {
-             if (importingFile !== usableByFileName) return;
-@@ -279,7 +296,12 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
-     return cache;
- 
-     function rehydrateCachedInfo(info: CachedSymbolExportInfo): SymbolExportInfo {
--        if (info.symbol && info.moduleSymbol) return info as SymbolExportInfo;
-+        if (info.symbol && info.moduleSymbol) {
-+            return {
-+                ...(info as SymbolExportInfo),
-+                moduleName: exportInfoModuleNameForRehydrate(info),
-+            };
-+        }
-         const { id, exportKind, targetFlags, isFromPackageJson, moduleFileName } = info;
-         const [cachedSymbol, cachedModuleSymbol] = symbols.get(id) || emptyArray;
-         if (cachedSymbol && cachedModuleSymbol) {
-@@ -287,17 +309,22 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
-                 symbol: cachedSymbol,
-                 moduleSymbol: cachedModuleSymbol,
-                 moduleFileName,
-+                moduleName: exportInfoModuleNameForRehydrate(info),
-                 exportKind,
-                 targetFlags,
-                 isFromPackageJson,
-             };
-         }
--        const checker = (isFromPackageJson
-+        const checkerProgram = isFromPackageJson
-             ? host.getPackageJsonAutoImportProvider()!
--            : host.getCurrentProgram()!).getTypeChecker();
-+            : host.getCurrentProgram()!;
-+        const checker = checkerProgram.getTypeChecker();
-         const moduleSymbol = info.moduleSymbol || cachedModuleSymbol || Debug.checkDefined(
-             info.moduleFile
--                ? checker.getMergedSymbol(info.moduleFile.symbol)
-+                // tsgo-backed module files (node_modules d.ts served by the thin
-+                // program) carry no binder `symbol`; resolve through the same
-+                // helper the populate path uses (getModuleSymbolForSourceFile RPC).
-+                ? getModuleSymbolOfExternalSourceFile(checker, info.moduleFile, undefined, checkerProgram)
-                 : checker.tryFindAmbientModule(info.moduleName),
-         );
-         const symbol = info.symbol || cachedSymbol || Debug.checkDefined(
-@@ -311,6 +338,7 @@ export function createCacheableExportInfoMap(host: CacheableExportInfoMapHost):
-             symbol,
-             moduleSymbol,
-             moduleFileName,
-+            moduleName: exportInfoModuleNameForRehydrate(info),
-             exportKind,
-             targetFlags,
-             isFromPackageJson,
-@@ -374,14 +402,21 @@ export function isImportable(
-     packageJsonFilter: PackageJsonImportFilter | undefined,
-     moduleSpecifierResolutionHost: ModuleSpecifierResolutionHost,
-     moduleSpecifierCache: ModuleSpecifierCache | undefined,
-+    moduleNameOverride?: string,
- ): boolean {
-     if (!toFile) {
-         // Ambient module
-         let useNodePrefix;
--        const moduleName = stripQuotes(toModule.name);
-+        const moduleName = stripQuotes(moduleNameOverride ?? toModule.name);
-         if (nodeCoreModules.has(moduleName) && (useNodePrefix = shouldUseUriStyleNodeCoreModules(fromFile, program)) !== undefined) {
--            return useNodePrefix === startsWith(moduleName, "node:");
-+            if (useNodePrefix === startsWith(moduleName, "node:")) return true;
-+            // Batch export map may list unprefixed @types/node ambient keys.
-+            if (useNodePrefix && nodeCoreModules.has(`node:${moduleName}`)) return true;
-+            return false;
-         }
-+        // Stock keys ambient importability off the declaring file's package
-+        // (e.g. "fs" -> @types/node); batch symbols without declarations are
-+        // trusted the same way stock trusts declaration-less ambient symbols.
-         return !packageJsonFilter
-             || packageJsonFilter.allowsImportingAmbientModule(toModule, moduleSpecifierResolutionHost)
-             || fileContainsPackageImport(fromFile, moduleName);
-@@ -405,7 +440,7 @@ export function isImportable(
-             const file = program.getSourceFile(toPath);
-             // Determine to import using toPath only if toPath is what we were looking at
-             // or there doesnt exist the file in the program by the symlink
--            return (file === toFile || !file) &&
-+            return (file === toFile || !file || file.fileName === toFile.fileName) &&
-                 isImportablePath(
-                     fromFile.fileName,
-                     toPath,
-@@ -429,6 +464,81 @@ function fileContainsPackageImport(sourceFile: SourceFile, packageName: string)
-     return sourceFile.imports && sourceFile.imports.some(i => i.text === packageName || i.text.startsWith(packageName + "/"));
- }
- 
-+/** True when a batch/auto-import module specifier is a real package name, not a disk path. */
-+function isNpmPackageSpecifier(specifier: string): boolean {
-+    if (!specifier || isExternalModuleNameRelative(specifier)) return false;
-+    if (specifier.includes("node_modules") || specifier.includes(".pnpm")) return false;
-+    if (specifier.startsWith("/") || /^[A-Za-z]:[\\/]/.test(specifier)) return false;
-+    if (nodeCoreModules.has(specifier) || (startsWith(specifier, "node:") && nodeCoreModules.has(specifier))) return true;
-+    if (specifier.includes("/..") || startsWith(specifier, ".")) return false;
-+    return /^(@[^/]+\/[^/]+(\/[^/]+)*|[^./@][^/]*(\/[^/]+)*)$/.test(specifier);
-+}
-+
-+function getNpmPackageRootFromSpecifier(specifier: string): string | undefined {
-+    if (!isNpmPackageSpecifier(specifier)) return undefined;
-+    const match = stripQuotes(specifier).match(/^(@[^/]+\/[^/]+|[^./@][^/]*)/);
-+    return match ? match[1] : undefined;
-+}
-+
-+function getNpmPackageSubpathSpecifier(moduleFile: SourceFile | undefined, moduleNameOverride: string | undefined): string | undefined {
-+    if (moduleNameOverride) {
-+        const pkgRoot = getNpmPackageRootFromSpecifier(moduleNameOverride);
-+        if (pkgRoot && moduleNameOverride !== pkgRoot) {
-+            return moduleNameOverride;
-+        }
-+    }
-+    const subpathFromFile = moduleFile && tryGetSubpathExportFromModuleFile(moduleFile);
-+    if (!subpathFromFile) return undefined;
-+    const pkgRoot = getNpmPackageRootFromSpecifier(subpathFromFile);
-+    return pkgRoot && subpathFromFile !== pkgRoot ? subpathFromFile : undefined;
-+}
-+
-+/** getImportFixes marks exportInfos[0] as non-re-export; prefer direct node_modules subpath exports ahead of barrels. */
-+function shouldPrependExportInfoEntry(newEntry: CachedSymbolExportInfo, existing: readonly CachedSymbolExportInfo[]): boolean {
-+    if (!newEntry.moduleFileName || !pathContainsNodeModules(newEntry.moduleFileName)) {
-+        return false;
-+    }
-+    const newSubpath = getNpmPackageSubpathSpecifier(newEntry.moduleFile, stripQuotes(newEntry.moduleName));
-+    if (!newSubpath) {
-+        return false;
-+    }
-+    const pkgRoot = getNpmPackageRootFromSpecifier(newSubpath);
-+    return existing.some(entry => {
-+        if (entry.moduleFileName && !pathContainsNodeModules(entry.moduleFileName)) {
-+            return true;
-+        }
-+        const existingName = entry.moduleName && stripQuotes(entry.moduleName);
-+        return !!(pkgRoot && existingName === pkgRoot);
-+    });
-+}
-+
-+function hasImportableModulePath(
-+    program: Program,
-+    fromFileName: string,
-+    toFile: SourceFile,
-+    host: ModuleSpecifierResolutionHost,
-+): boolean {
-+    const getCanonicalFileName = hostGetCanonicalFileName(host);
-+    const globalTypingsCache = host.getGlobalTypingsCacheLocation?.();
-+    return !!moduleSpecifiers.forEachFileNameOfModule(
-+        fromFileName,
-+        toFile.fileName,
-+        host,
-+        /*preferSymlinks*/ false,
-+        toPath => {
-+            const file = program.getSourceFile(toPath);
-+            return (file === toFile || !file || file.fileName === toFile.fileName) &&
-+                isImportablePath(
-+                    fromFileName,
-+                    toPath,
-+                    getCanonicalFileName,
-+                    globalTypingsCache,
-+                    host,
-+                );
-+        },
-+    );
-+}
-+
- /**
-  * Don't include something from a `node_modules` that isn't actually reachable by a global import.
-  * A relative import to node_modules is usually a bad idea.
-@@ -441,15 +551,106 @@ function isImportablePath(
-     host: ModuleSpecifierResolutionHost,
- ): boolean {
-     // If it's in a `node_modules` but is not reachable from here via a global import, don't bother.
--    const toNodeModules = forEachAncestorDirectoryStoppingAtGlobalCache(
-+    // pnpm (and other nested layouts) can place the target under an inner `node_modules` whose parent
-+    // directory is not an ancestor of the importing file; keep walking outward until we find a
-+    // `node_modules` directory that is reachable from the importer (or run out of ancestors).
-+    const canonicalFrom = getCanonicalFileName(fromPath);
-+    const canonicalGlobal = globalCachePath && getCanonicalFileName(globalCachePath);
-+    let foundNodeModules = false;
-+    const reachable = forEachAncestorDirectoryStoppingAtGlobalCache(
-         host,
-         toPath,
--        ancestor => getBaseFileName(ancestor) === "node_modules" ? ancestor : undefined,
-+        ancestor => {
-+            if (getBaseFileName(ancestor) !== "node_modules") {
-+                return undefined;
-+            }
-+            foundNodeModules = true;
-+            const toNodeModulesParent = getDirectoryPath(getCanonicalFileName(ancestor));
-+            if (startsWith(canonicalFrom, toNodeModulesParent)
-+                || (canonicalGlobal && startsWith(canonicalGlobal, toNodeModulesParent))) {
-+                return true;
-+            }
-+            return undefined;
-+        },
-     );
--    const toNodeModulesParent = toNodeModules && getDirectoryPath(getCanonicalFileName(toNodeModules));
--    return toNodeModulesParent === undefined
--        || startsWith(getCanonicalFileName(fromPath), toNodeModulesParent)
--        || (!!globalCachePath && startsWith(getCanonicalFileName(globalCachePath), toNodeModulesParent));
-+    return !foundNodeModules || reachable === true;
-+}
-+
-+function getBatchCoveredModuleFileNames(program: Program, importingFileName: string | undefined): Set<string> | undefined {
-+    if (!importingFileName) return undefined;
-+    const getBatch = (program as Program & { getModuleExportMap?: (importingFileName?: string) => { modules: readonly { moduleFileName?: string; }[]; } | undefined }).getModuleExportMap;
-+    if (!getBatch) return undefined;
-+    const batch = getBatch.call(program, importingFileName);
-+    if (!batch?.modules?.length) return undefined;
-+    const covered = new Set<string>();
-+    for (const mod of batch.modules) {
-+        if (mod.moduleFileName) covered.add(mod.moduleFileName);
-+    }
-+    return covered;
-+}
-+
-+function collectImportDependencySourceFiles(checker: TypeChecker, sourceFile: SourceFile): SourceFile[] {
-+    const deps: SourceFile[] = [];
-+    for (const stmt of sourceFile.statements) {
-+        let moduleSpecifier;
-+        if (isImportDeclaration(stmt)) {
-+            moduleSpecifier = stmt.moduleSpecifier;
-+        }
-+        else if (isExternalModuleImportEqualsDeclaration(stmt)) {
-+            moduleSpecifier = isExternalModuleReference(stmt.moduleReference) ? stmt.moduleReference.expression : undefined;
-+        }
-+        else {
-+            continue;
-+        }
-+        if (!moduleSpecifier || moduleSpecifier.kind !== SyntaxKind.StringLiteral) continue;
-+        const sym = checker.getSymbolAtLocation(moduleSpecifier);
-+        if (!sym) continue;
-+        const resolved = skipAlias(sym, checker);
-+        for (const decl of resolved.declarations ?? sym.declarations ?? []) {
-+            const modFile = decl.getSourceFile?.();
-+            if (modFile) deps.push(modFile);
-+        }
-+    }
-+    return deps;
-+}
-+
-+/** Root-entrypoint BFS for tsgo supplement: skip batch-covered provider modules. */
-+function collectAutoImportProviderGraphForSupplement(
-+    mainProgram: Program,
-+    autoImportProvider: Program,
-+    importingFileName: string | undefined,
-+): { graphSourceFiles: readonly SourceFile[]; externalModuleFiles: readonly SourceFile[]; batchCovered: Set<string> | undefined; } {
-+    const allSourceFiles = autoImportProvider.getSourceFiles();
-+    const batchCovered = getBatchCoveredModuleFileNames(mainProgram, importingFileName);
-+    if (!(mainProgram as any).isTsgoBackedProgram || !importingFileName || !batchCovered?.size) {
-+        return { graphSourceFiles: allSourceFiles, externalModuleFiles: allSourceFiles, batchCovered };
-+    }
-+    const rootNames = autoImportProvider.getRootFileNames();
-+    if (!rootNames.length) {
-+        const externalModuleFiles = allSourceFiles.filter(sf => isExternalOrCommonJsModule(sf) && !batchCovered.has(sf.fileName));
-+        return { graphSourceFiles: allSourceFiles, externalModuleFiles, batchCovered };
-+    }
-+    const checker = autoImportProvider.getTypeChecker();
-+    const visited = new Set<Path>();
-+    const graphSourceFiles: SourceFile[] = [];
-+    const externalModuleFiles: SourceFile[] = [];
-+    const queue: SourceFile[] = [];
-+    for (const root of rootNames) {
-+        const sf = autoImportProvider.getSourceFile(root);
-+        if (sf) queue.push(sf);
-+    }
-+    while (queue.length) {
-+        const sf = queue.shift()!;
-+        if (!addToSeen(visited, sf.path)) continue;
-+        graphSourceFiles.push(sf);
-+        if (isExternalOrCommonJsModule(sf) && !batchCovered.has(sf.fileName)) {
-+            externalModuleFiles.push(sf);
-+        }
-+        for (const dep of collectImportDependencySourceFiles(checker, sf)) {
-+            if (!visited.has(dep.path)) queue.push(dep);
-+        }
-+    }
-+    return { graphSourceFiles, externalModuleFiles, batchCovered };
- }
- 
- /** @internal */
-@@ -459,24 +660,42 @@ export function forEachExternalModuleToImportFrom(
-     preferences: UserPreferences,
-     useAutoImportProvider: boolean,
-     cb: (module: Symbol, moduleFile: SourceFile | undefined, program: Program, isFromPackageJson: boolean) => void,
-+    includeMainProgram: boolean = true,
-+    importingFileName?: string,
- ): void {
-     const useCaseSensitiveFileNames = hostUsesCaseSensitiveFileNames(host);
-     const excludePatterns = preferences.autoImportFileExcludePatterns && getIsExcludedPatterns(preferences, useCaseSensitiveFileNames);
- 
--    forEachExternalModule(program.getTypeChecker(), program.getSourceFiles(), excludePatterns, host, (module, file) => cb(module, file, program, /*isFromPackageJson*/ false));
-+    if (includeMainProgram) {
-+        forEachExternalModule(program.getTypeChecker(), program.getSourceFiles(), excludePatterns, host, buildModuleSymbolBySourceFileMap(program), (module, file) => cb(module, file, program, /*isFromPackageJson*/ false), program);
-+    }
-     const autoImportProvider = useAutoImportProvider && host.getPackageJsonAutoImportProvider?.();
-     if (autoImportProvider) {
-         const start = timestamp();
-         const checker = program.getTypeChecker();
--        forEachExternalModule(autoImportProvider.getTypeChecker(), autoImportProvider.getSourceFiles(), excludePatterns, host, (module, file) => {
--            if (file && !program.getSourceFile(file.fileName) || !file && !checker.resolveName(module.name, /*location*/ undefined, SymbolFlags.Module, /*excludeGlobals*/ false)) {
--                // The AutoImportProvider filters files already in the main program out of its *root* files,
--                // but non-root files can still be present in both programs, and already in the export info map
--                // at this point. This doesn't create any incorrect behavior, but is a waste of time and memory,
--                // so we filter them out here.
--                cb(module, file, autoImportProvider, /*isFromPackageJson*/ true);
-+        const providerGraph = (program as any).isTsgoBackedProgram && importingFileName
-+            ? collectAutoImportProviderGraphForSupplement(program, autoImportProvider, importingFileName)
-+            : { graphSourceFiles: autoImportProvider.getSourceFiles(), externalModuleFiles: autoImportProvider.getSourceFiles(), batchCovered: undefined };
-+        const autoImportModuleSymbols = buildModuleSymbolBySourceFileMap(autoImportProvider, providerGraph.graphSourceFiles);
-+        forEachExternalModule(autoImportProvider.getTypeChecker(), providerGraph.externalModuleFiles, excludePatterns, host, autoImportModuleSymbols, (module, file) => {
-+            if (file) {
-+                if ((program as any).isTsgoBackedProgram) {
-+                    // Membership check against the same covered-file Set the
-+                    // supplement graph already built — previously this pulled the
-+                    // whole export map across the wire once per provider module.
-+                    if (providerGraph.batchCovered?.has(file.fileName)) {
-+                        return;
-+                    }
-+                }
-+                else if (program.getSourceFile(file.fileName)) {
-+                    return;
-+                }
-             }
--        });
-+            else if (checker.resolveName(module.name, /*location*/ undefined, SymbolFlags.Module, /*excludeGlobals*/ false)) {
-+                return;
-+            }
-+            cb(module, file, autoImportProvider, /*isFromPackageJson*/ true);
-+        }, autoImportProvider);
-         host.log?.(`forEachExternalModuleToImportFrom autoImportProvider: ${timestamp() - start}`);
-     }
- }
-@@ -490,7 +709,88 @@ function getIsExcludedPatterns(preferences: UserPreferences, useCaseSensitiveFil
-     });
- }
- 
--function forEachExternalModule(checker: TypeChecker, allSourceFiles: readonly SourceFile[], excludePatterns: readonly RegExp[] | undefined, host: LanguageServiceHost, cb: (module: Symbol, sourceFile: SourceFile | undefined) => void) {
-+function buildModuleSymbolBySourceFileMap(program: Program, sourceFiles: readonly SourceFile[] = program.getSourceFiles()): Map<Path, Symbol> {
-+    const checker = program.getTypeChecker();
-+    const map = new Map<Path, Symbol>();
-+    for (const sf of sourceFiles) {
-+        for (const stmt of sf.statements) {
-+            let moduleSpecifier;
-+            if (isImportDeclaration(stmt)) {
-+                moduleSpecifier = stmt.moduleSpecifier;
-+            }
-+            else if (isExternalModuleImportEqualsDeclaration(stmt)) {
-+                moduleSpecifier = isExternalModuleReference(stmt.moduleReference) ? stmt.moduleReference.expression : undefined;
-+            }
-+            else {
-+                continue;
-+            }
-+            if (!moduleSpecifier || moduleSpecifier.kind !== SyntaxKind.StringLiteral) continue;
-+            const sym = checker.getSymbolAtLocation(moduleSpecifier);
-+            if (!sym) continue;
-+            const resolved = skipAlias(sym, checker);
-+            for (const decl of resolved.declarations ?? sym.declarations ?? []) {
-+                const modFile = decl.getSourceFile?.();
-+                if (modFile && isExternalOrCommonJsModule(modFile)) {
-+                    map.set(modFile.path, resolved);
-+                }
-+            }
-+        }
-+    }
-+    return map;
-+}
-+
-+/**
-+ * Stock checker-walk keys omit ambient module names for disk-backed modules
-+ * (moduleSymbol.name is a rooted path). Batch/supplement pass resolved package
-+ * specifiers via moduleNameOverride; fold those into the same key shape so
-+ * multimap entries merge and getBestFix picks the canonical specifier.
-+ */
-+function ambientModuleKeyForExportMap(
-+    moduleFile: SourceFile | undefined,
-+    moduleName: string,
-+    moduleNameOverride: string | undefined,
-+    isFromPackageJson: boolean,
-+): string | undefined {
-+    if (moduleNameOverride !== undefined) {
-+        if (isExternalModuleNameRelative(moduleName)) {
-+            return undefined;
-+        }
-+        // tsgo batch populate: fold resolved package specifiers into stock disk-backed keys.
-+        if (moduleFile && !isFromPackageJson) {
-+            return undefined;
-+        }
-+        return moduleName;
-+    }
-+    return isExternalModuleNameRelative(moduleName) ? undefined : moduleName;
-+}
-+
-+/** Keep batch-resolved package specifiers; drop only rooted disk-path module keys. */
-+function exportInfoModuleNameForRehydrate(info: CachedSymbolExportInfo): string | undefined {
-+    if (!info.moduleName) return undefined;
-+    if (info.moduleFileName && isExternalModuleNameRelative(stripQuotes(info.moduleName))) {
-+        return undefined;
-+    }
-+    return info.moduleName;
-+}
-+
-+function getModuleSymbolOfExternalSourceFile(checker: TypeChecker, sourceFile: SourceFile, moduleSymbolBySourceFile: Map<Path, Symbol> | undefined, program: Program): Symbol | undefined {
-+    const skipSourceFileSymbol = (program as any).isTsgoBackedProgram && !hasHostBoundSymbols(sourceFile.fileName);
-+    if (sourceFile.symbol && !skipSourceFileSymbol) {
-+        return checker.getMergedSymbol(sourceFile.symbol);
-+    }
-+    const fromImports = moduleSymbolBySourceFile?.get(sourceFile.path);
-+    if (fromImports) return fromImports;
-+    const resolve = (checker as TypeChecker & { getModuleSymbolForSourceFile?(sourceFile: SourceFile): Symbol | undefined }).getModuleSymbolForSourceFile;
-+    const fromResolve = resolve?.call(checker, sourceFile);
-+    if (fromResolve) return fromResolve;
-+    if (sourceFile.externalModuleIndicator || sourceFile.commonJsModuleIndicator) {
-+        const fileModule = checker.getSymbolAtLocation(sourceFile);
-+        if (fileModule) return checker.getMergedSymbol(fileModule);
-+    }
-+    return undefined;
-+}
-+
-+function forEachExternalModule(checker: TypeChecker, allSourceFiles: readonly SourceFile[], excludePatterns: readonly RegExp[] | undefined, host: LanguageServiceHost, moduleSymbolBySourceFile: Map<Path, Symbol>, cb: (module: Symbol, sourceFile: SourceFile | undefined) => void, program: Program) {
-     const isExcluded = excludePatterns && getIsExcluded(excludePatterns, host);
- 
-     for (const ambient of checker.getAmbientModules()) {
-@@ -500,7 +800,10 @@ function forEachExternalModule(checker: TypeChecker, allSourceFiles: readonly So
-     }
-     for (const sourceFile of allSourceFiles) {
-         if (isExternalOrCommonJsModule(sourceFile) && !isExcluded?.(sourceFile)) {
--            cb(checker.getMergedSymbol(sourceFile.symbol), sourceFile);
-+            const moduleSymbol = getModuleSymbolOfExternalSourceFile(checker, sourceFile, moduleSymbolBySourceFile, program);
-+            if (moduleSymbol) {
-+                cb(moduleSymbol, sourceFile);
-+            }
-         }
-     }
- }
-@@ -533,6 +836,544 @@ export function getIsFileExcluded(host: LanguageServiceHost, preferences: UserPr
-     return getIsExcluded(getIsExcludedPatterns(preferences, hostUsesCaseSensitiveFileNames(host)), host);
- }
- 
-+interface ModuleExportMapBatchModule {
-+    moduleFileName?: string;
-+    moduleName: string;
-+    moduleSymbol: Symbol;
-+    defaultExport?: { symbol: Symbol; tableKey: string; exportKind: ExportKind; targetFlags: number; };
-+    namedExports: readonly { symbol: Symbol; key: string; targetFlags: number; }[];
-+}
-+
-+interface ModuleExportMapBatch {
-+    modules: readonly ModuleExportMapBatchModule[];
-+}
-+
-+function populateExportInfoMapFromModuleExportMapBatch(
-+    cache: ExportInfoMap,
-+    importingSourceFile: SourceFile | FutureSourceFile,
-+    program: Program,
-+    host: LanguageServiceHost,
-+    preferences: UserPreferences,
-+    cancellationToken: CancellationToken | undefined,
-+): boolean {
-+    const { path: importingFile, fileName: importingFileName } = importingSourceFile;
-+    const getBatch = (program as Program & { getModuleExportMap?: (importingFileName?: string) => ModuleExportMapBatch | undefined }).getModuleExportMap;
-+    if (!getBatch) return false;
-+    const batch = getBatch.call(program, importingFileName);
-+    if (!batch?.modules?.length) return false;
-+
-+    const checker = program.getTypeChecker();
-+    const isExcluded = preferences.autoImportFileExcludePatterns
-+        ? getIsFileExcluded(host, preferences)
-+        : undefined;
-+    const moduleSpecifierResolutionHost = createModuleSpecifierResolutionHost(program, host);
-+    // Batch module files cross the Go→JS boundary as realpaths while the
-+    // importing file keeps the client-given path; a symlinked prefix
-+    // (/tmp -> /private/tmp on macOS) then fails isImportablePath's ancestor
-+    // walk. Stock never sees the mix: its resolver warms the symlink cache,
-+    // so forEachFileNameOfModule yields a same-prefix candidate first.
-+    // Compare from the real importing path instead: its directory's, because a
-+    // file that is about to be created has none.
-+    const importingDirectory = getDirectoryPath(importingFileName);
-+    const importingRealFileName = combinePaths(host.realpath?.(importingDirectory) ?? importingDirectory, getBaseFileName(importingFileName));
-+
-+    // tsgo batch export map uses disk-path moduleSymbol names for node_modules
-+    // files. Pre-resolve import specifiers once so export-info keys and
-+    // Node16 collectAutoImports can use package names (@vue/compiler-dom, etc.)
-+    // instead of failing getSourceFileOfModule on light RPC module symbols.
-+    const specifierByModuleSymbolId = new Map<number, string>();
-+    const getSpecifiersBatch = (program as Program & {
-+        getModuleSpecifiersBatch?: (
-+            importingFile: SourceFile | FutureSourceFile,
-+            moduleSymbols: readonly Symbol[],
-+            preferences: UserPreferences,
-+        ) => { results: readonly { moduleSymbol: Symbol; moduleSpecifiers: readonly string[]; }[]; } | undefined;
-+    }).getModuleSpecifiersBatch;
-+    if (getSpecifiersBatch) {
-+        const moduleSymbols = batch.modules.map((m: ModuleExportMapBatchModule) => m.moduleSymbol);
-+        const specBatch = getSpecifiersBatch.call(program, importingSourceFile, moduleSymbols, preferences);
-+        for (const entry of specBatch?.results ?? []) {
-+            const specifier = entry.moduleSpecifiers[0];
-+            if (specifier && !isExternalModuleNameRelative(specifier) && isNpmPackageSpecifier(specifier)) {
-+                specifierByModuleSymbolId.set(getSymbolId(entry.moduleSymbol), specifier);
-+            }
-+        }
-+    }
-+
-+    let moduleCount = 0;
-+    const skippedDefaultExports: { moduleName: string; moduleFileName?: string; }[] = [];
-+    const sortedModules = batch.modules.slice().sort((a: ModuleExportMapBatchModule, b: ModuleExportMapBatchModule) => {
-+        const specA = specifierByModuleSymbolId.get(getSymbolId(a.moduleSymbol)) ?? a.moduleName;
-+        const specB = specifierByModuleSymbolId.get(getSymbolId(b.moduleSymbol)) ?? b.moduleName;
-+        const subA = getNpmPackageSubpathSpecifier(undefined, specA) ? 1 : 0;
-+        const subB = getNpmPackageSubpathSpecifier(undefined, specB) ? 1 : 0;
-+        return subA - subB;
-+    });
-+    for (const mod of sortedModules) {
-+        if (++moduleCount % 100 === 0) cancellationToken?.throwIfCancellationRequested();
-+        const moduleFile = mod.moduleFileName ? program.getSourceFile(mod.moduleFileName) : undefined;
-+        if (mod.moduleFileName && !moduleFile) continue;
-+        if (moduleFile && isExcluded?.(moduleFile)) continue;
-+        const isProjectSource = !!(moduleFile && !pathContainsNodeModules(moduleFile.fileName));
-+        const resolvedSpecifier = specifierByModuleSymbolId.get(getSymbolId(mod.moduleSymbol));
-+        if (moduleFile && !resolvedSpecifier && !isProjectSource) continue;
-+        const moduleNameOverride = moduleFile
-+            ? (resolvedSpecifier ?? (isProjectSource ? mod.moduleName : undefined))
-+            : mod.moduleName;
-+        if (!moduleNameOverride) continue;
-+        if (!isNpmPackageSpecifier(stripQuotes(moduleNameOverride)) && !isProjectSource) continue;
-+        if (moduleFile && !hasImportableModulePath(program, importingRealFileName, moduleFile, moduleSpecifierResolutionHost)) {
-+            continue;
-+        }
-+        const overrideSpecifier = stripQuotes(moduleNameOverride);
-+        const overridePkgRoot = getNpmPackageRootFromSpecifier(overrideSpecifier);
-+        const isSubpathOverride = !!(overridePkgRoot && overrideSpecifier !== overridePkgRoot);
-+        const defaultInfo = mod.defaultExport;
-+        // tsgo batch default/export= symbols may lack declaration chains, so derive
-+        // entry names explicitly (with a moduleSymbolToValidIdentifier fallback, same
-+        // semantics as stock) and skip only the individual export when underivable.
-+        if (defaultInfo) {
-+            if (moduleFile && importingFile === moduleFile.path) {
-+                skippedDefaultExports.push({ moduleName: overrideSpecifier, moduleFileName: mod.moduleFileName });
-+            }
-+            else {
-+                const defaultTableKey = defaultInfo.exportKind === ExportKind.Default ? InternalSymbolName.Default : InternalSymbolName.ExportEquals;
-+                const defaultNames = resolveDefaultLikeExportNamesForBatch(
-+                    defaultInfo.symbol,
-+                    defaultTableKey,
-+                    defaultInfo.exportKind,
-+                    mod.moduleSymbol,
-+                    checker,
-+                    /*allowModuleSymbolFallback*/ true,
-+                );
-+                if (!defaultNames) {
-+                    skippedDefaultExports.push({ moduleName: overrideSpecifier, moduleFileName: mod.moduleFileName });
-+                }
-+                else {
-+                    cache.add(
-+                        importingFile,
-+                        defaultInfo.symbol,
-+                        defaultTableKey,
-+                        mod.moduleSymbol,
-+                        moduleFile,
-+                        defaultInfo.exportKind,
-+                        /*isFromPackageJson*/ false,
-+                        checker,
-+                        defaultInfo.targetFlags,
-+                        moduleNameOverride,
-+                        defaultNames,
-+                    );
-+                }
-+            }
-+        }
-+        const seenExports = new Set<__String>();
-+        for (const exp of mod.namedExports) {
-+            if (exp.symbol !== defaultInfo?.symbol && addToSeen(seenExports, exp.key as __String)) {
-+                // Ambient subpath modules (fs/promises, path/posix, ...) keep their ambient
-+                // name in the export map key, so stock naturally separates them; skipping
-+                // here would drop entries stock keeps. Only disk-backed subpath modules
-+                // (whose keys fold to the package root) need the duplicate check.
-+                if (moduleFile && isSubpathOverride && overridePkgRoot && isExportNameAlreadyInExportMapCache(
-+                    cache,
-+                    importingFile,
-+                    exp.symbol,
-+                    exp.key as __String,
-+                    ExportKind.Named,
-+                    checker,
-+                    overridePkgRoot,
-+                    /*matchExistingRootEntry*/ true,
-+                )) {
-+                    continue;
-+                }
-+                cache.add(
-+                    importingFile,
-+                    exp.symbol,
-+                    exp.key,
-+                    mod.moduleSymbol,
-+                    moduleFile,
-+                    ExportKind.Named,
-+                    /*isFromPackageJson*/ false,
-+                    checker,
-+                    exp.targetFlags,
-+                    moduleNameOverride,
-+                );
-+            }
-+        }
-+    }
-+    if (skippedDefaultExports.length) {
-+        host.log?.(`populateExportInfoMapFromModuleExportMapBatch: skipped ${skippedDefaultExports.length} default export(s) with no derivable name: ${skippedDefaultExports.map(s => s.moduleFileName ?? s.moduleName).join(", ")}`);
-+    }
-+    return true;
-+}
-+
-+/** tsgo batch default/export= symbols may lack declaration chains; skip when unnameable. */
-+function resolveDefaultLikeExportNamesForBatch(
-+    symbol: Symbol,
-+    symbolTableKey: __String,
-+    exportKind: ExportKind,
-+    moduleSymbol: Symbol,
-+    checker: TypeChecker,
-+    allowModuleSymbolFallback: boolean,
-+): string | readonly [string, string] | undefined {
-+    const isDefault = exportKind === ExportKind.Default;
-+    const namedSymbol = isDefault && getLocalSymbolForExportDefault(symbol) || symbol;
-+    if (exportKind === ExportKind.Named || isExternalModuleSymbol(namedSymbol)) {
-+        return unescapeLeadingUnderscores(symbolTableKey);
-+    }
-+    return tryGetNamesForBatchDefaultExport(namedSymbol, moduleSymbol, checker, /*scriptTarget*/ undefined, allowModuleSymbolFallback);
-+}
-+
-+function tryGetNamesForBatchDefaultExport(
-+    namedSymbol: Symbol,
-+    moduleSymbol: Symbol,
-+    checker: TypeChecker,
-+    scriptTarget: ScriptTarget | undefined,
-+    allowModuleSymbolFallback: boolean,
-+): string | readonly [string, string] | undefined {
-+    let names: string | readonly [string, string] | undefined;
-+    forEachNameOfDefaultExport(namedSymbol, checker, scriptTarget, (name, capitalizedName) => {
-+        names = capitalizedName !== undefined ? [name, capitalizedName] : name;
-+        return true;
-+    });
-+    if (names !== undefined || !allowModuleSymbolFallback) {
-+        return names;
-+    }
-+    const uncapitalized = moduleSymbolToValidIdentifier(moduleSymbol, scriptTarget, /*forceCapitalize*/ false);
-+    const capitalized = moduleSymbolToValidIdentifier(moduleSymbol, scriptTarget, /*forceCapitalize*/ true);
-+    if (uncapitalized) {
-+        return capitalized !== uncapitalized ? [uncapitalized, capitalized] : uncapitalized;
-+    }
-+    return undefined;
-+}
-+
-+/** Stock walks project sources plus AutoImportProvider package.json deps; tsgo batch can omit them. */
-+function supplementCheckerWalkExportInfoMap(
-+    cache: ExportInfoMap,
-+    importingSourceFile: SourceFile | FutureSourceFile,
-+    program: Program,
-+    host: LanguageServiceHost,
-+    preferences: UserPreferences,
-+    cancellationToken: CancellationToken | undefined,
-+    moduleCountRef: { count: number },
-+): void {
-+    const moduleNameOverrideByModuleSymbolId = new Map<number, string>();
-+    const moduleSymbolsForBatch: Symbol[] = [];
-+    const pendingModules: {
-+        moduleSymbol: Symbol;
-+        moduleFile: SourceFile;
-+        prog: Program;
-+        isFromPackageJson: boolean;
-+    }[] = [];
-+
-+    forEachExternalModuleToImportFrom(program, host, preferences, /*useAutoImportProvider*/ true, (moduleSymbol, moduleFile, prog, isFromPackageJson) => {
-+        if (!moduleFile) return;
-+        const fileName = moduleFile.fileName;
-+        if (!pathContainsNodeModules(fileName)) {
-+            pendingModules.push({ moduleSymbol, moduleFile, prog, isFromPackageJson });
-+            return;
-+        }
-+        if (isFromPackageJson) {
-+            pendingModules.push({ moduleSymbol, moduleFile, prog, isFromPackageJson });
-+        }
-+    }, /*includeMainProgram*/ false, importingSourceFile.fileName);
-+
-+    if (pendingModules.length) {
-+        const getSpecifiersBatch = (program as Program & {
-+            getModuleSpecifiersBatch?: (
-+                importingFile: SourceFile | FutureSourceFile,
-+                moduleSymbols: readonly Symbol[],
-+                preferences: UserPreferences,
-+            ) => { results: readonly { moduleSymbol: Symbol; moduleSpecifiers: readonly string[]; }[]; } | undefined;
-+        }).getModuleSpecifiersBatch;
-+        if (getSpecifiersBatch) {
-+            for (const { moduleSymbol } of pendingModules) {
-+                moduleSymbolsForBatch.push(moduleSymbol);
-+            }
-+            const specBatch = getSpecifiersBatch.call(program, importingSourceFile, moduleSymbolsForBatch, preferences);
-+            for (const entry of specBatch?.results ?? []) {
-+                const specifier = entry.moduleSpecifiers.find((s: string) => !isExternalModuleNameRelative(s) && isNpmPackageSpecifier(s));
-+                if (specifier) {
-+                    moduleNameOverrideByModuleSymbolId.set(getSymbolId(entry.moduleSymbol), specifier);
-+                }
-+            }
-+        }
-+    }
-+
-+    for (const { moduleSymbol, moduleFile, prog, isFromPackageJson } of pendingModules) {
-+        const moduleNameOverride = resolveSupplementModuleNameOverride(
-+            importingSourceFile,
-+            moduleSymbol,
-+            moduleFile,
-+            isFromPackageJson,
-+            program,
-+            prog,
-+            host,
-+            preferences,
-+            moduleNameOverrideByModuleSymbolId,
-+        );
-+        if (isFromPackageJson && moduleNameOverride) {
-+            const overrideSpecifier = stripQuotes(moduleNameOverride);
-+            const pkgRoot = getNpmPackageRootFromSpecifier(overrideSpecifier);
-+            const isSubpathOverride = !!(pkgRoot && overrideSpecifier !== pkgRoot);
-+            if (isSubpathOverride && pkgRoot && supplementModuleExportsAlreadyCovered(
-+                cache,
-+                importingSourceFile.path,
-+                moduleSymbol,
-+                prog,
-+                pkgRoot,
-+                /*matchExistingRootEntry*/ true,
-+            )) {
-+                continue;
-+            }
-+        }
-+        addExportInfoForModule(
-+            cache,
-+            importingSourceFile.path,
-+            moduleSymbol,
-+            moduleFile,
-+            isFromPackageJson,
-+            prog,
-+            cancellationToken,
-+            moduleCountRef,
-+            moduleNameOverride,
-+        );
-+    }
-+}
-+
-+function resolveSupplementModuleNameOverride(
-+    importingSourceFile: SourceFile | FutureSourceFile,
-+    moduleSymbol: Symbol,
-+    moduleFile: SourceFile,
-+    isFromPackageJson: boolean,
-+    mainProgram: Program,
-+    providerProgram: Program,
-+    host: LanguageServiceHost,
-+    preferences: UserPreferences,
-+    precomputed: Map<number, string>,
-+): string | undefined {
-+    const moduleSymbolId = getSymbolId(moduleSymbol);
-+    const cached = precomputed.get(moduleSymbolId);
-+    if (cached) return cached;
-+
-+    const isProjectSource = !pathContainsNodeModules(moduleFile.fileName);
-+    const resolutionHost = createModuleSpecifierResolutionHost(
-+        isFromPackageJson ? providerProgram : mainProgram,
-+        host,
-+    );
-+    const specResult = moduleSpecifiers.getModuleSpecifiersWithCacheInfo(
-+        moduleSymbol,
-+        providerProgram.getTypeChecker(),
-+        mainProgram.getCompilerOptions(),
-+        importingSourceFile,
-+        resolutionHost,
-+        preferences,
-+        /*options*/ undefined,
-+        /*forAutoImport*/ true,
-+    );
-+    const specifier = specResult?.moduleSpecifiers?.find((s: string) => !isExternalModuleNameRelative(s) && isNpmPackageSpecifier(s));
-+    if (specifier) {
-+        precomputed.set(moduleSymbolId, specifier);
-+        return specifier;
-+    }
-+
-+    if (isProjectSource) {
-+        const packageName = tryGetPackageNameFromModuleFile(moduleFile, host);
-+        if (packageName) {
-+            precomputed.set(moduleSymbolId, packageName);
-+            return packageName;
-+        }
-+    }
-+
-+    const subpathExport = tryGetSubpathExportFromModuleFile(moduleFile);
-+    if (subpathExport && isNpmPackageSpecifier(subpathExport)) {
-+        precomputed.set(moduleSymbolId, subpathExport);
-+        return subpathExport;
-+    }
-+
-+    return undefined;
-+}
-+
-+function tryGetSubpathExportFromModuleFile(moduleFile: SourceFile): string | undefined {
-+    const normalized = moduleFile.fileName.replace(/\\/g, "/");
-+    const nodeModules = "/node_modules/";
-+    const lastNodeModules = normalized.lastIndexOf(nodeModules);
-+    if (lastNodeModules < 0) return undefined;
-+    const rest = normalized.substring(lastNodeModules + nodeModules.length);
-+    const packageMatch = rest.match(/^((?:@[^/]+\/[^/]+|[^./@][^/]*))\/(.*)$/);
-+    if (!packageMatch) return undefined;
-+    const packageName = unmangleScopedPackageName(getPackageNameFromTypesPackageName(packageMatch[1]));
-+    let subpath = packageMatch[2];
-+    if (subpath.endsWith(".d.ts")) subpath = subpath.slice(0, -".d.ts".length);
-+    else if (subpath.endsWith(".ts")) subpath = subpath.slice(0, -".ts".length);
-+    else if (subpath.endsWith(".js")) subpath = subpath.slice(0, -".js".length);
-+    return subpath ? `${packageName}/${subpath}` : packageName;
-+}
-+
-+function tryGetPackageNameFromModuleFile(moduleFile: SourceFile, host: LanguageServiceHost): string | undefined {
-+    let dir = getDirectoryPath(moduleFile.fileName);
-+    while (dir) {
-+        const packageJsonPath = combinePaths(dir, "package.json");
-+        if (host.fileExists(packageJsonPath)) {
-+            const content = host.readFile(packageJsonPath);
-+            if (content) {
-+                try {
-+                    const parsed = JSON.parse(content);
-+                    if (typeof parsed.name === "string" && isNpmPackageSpecifier(parsed.name)) {
-+                        return parsed.name;
-+                    }
-+                }
-+                catch {
-+                    // ignore malformed package.json
-+                }
-+            }
-+            return undefined;
-+        }
-+        const parent = getDirectoryPath(dir);
-+        if (parent === dir) break;
-+        dir = parent;
-+    }
-+    return undefined;
-+}
-+
-+function symbolDeclarationFileName(symbol: Symbol, checker: TypeChecker): string | undefined {
-+    return skipAlias(symbol, checker).declarations?.[0]?.getSourceFile().fileName;
-+}
-+
-+function isExportNameAlreadyInExportMapCache(
-+    cache: ExportInfoMap,
-+    importingFile: Path,
-+    symbol: Symbol,
-+    symbolTableKey: __String,
-+    exportKind: ExportKind,
-+    checker: TypeChecker,
-+    pkgRoot?: string,
-+    matchExistingRootEntry?: boolean,
-+): boolean {
-+    const isDefault = exportKind === ExportKind.Default;
-+    const namedSymbol = isDefault && getLocalSymbolForExportDefault(symbol) || symbol;
-+    const names = exportKind === ExportKind.Named || isExternalModuleSymbol(namedSymbol)
-+        ? unescapeLeadingUnderscores(symbolTableKey)
-+        : getNamesForExportedSymbol(namedSymbol, checker, /*scriptTarget*/ undefined);
-+    const symbolName = typeof names === "string" ? names : names[0];
-+    const symbolId = getSymbolId(skipAlias(symbol, checker));
-+    return !!cache.search(
-+        importingFile,
-+        /*preferCapitalized*/ false,
-+        name => name === symbolName,
-+        infos => infos.some(info => {
-+            if (pkgRoot) {
-+                const infoModuleName = info.moduleName && stripQuotes(info.moduleName);
-+                const infoPkgRoot = infoModuleName && getNpmPackageRootFromSpecifier(infoModuleName);
-+                if (infoPkgRoot !== pkgRoot) {
-+                    return false;
-+                }
-+                // A root entry only covers a subpath export when it is the same underlying
-+                // symbol; e.g. fs/promises.access is distinct from fs.access and stock keeps both.
-+                if (matchExistingRootEntry && infoModuleName !== pkgRoot) {
-+                    return false;
-+                }
-+            }
-+            if (getSymbolId(skipAlias(info.symbol, checker)) === symbolId) {
-+                return true;
-+            }
-+            // Batch-populated (tsgo-backed) symbols and checker symbols for the same
-+            // declaration do not share ids; fall back to the declaration file as a
-+            // cross-backend identity proxy within the same package.
-+            if (pkgRoot) {
-+                const declFile = symbolDeclarationFileName(symbol, checker);
-+                return !!declFile && declFile === symbolDeclarationFileName(info.symbol, checker);
-+            }
-+            return false;
-+        }) ? true : undefined,
-+    );
-+}
-+
-+function supplementModuleExportsAlreadyCovered(
-+    cache: ExportInfoMap,
-+    importingFile: Path,
-+    moduleSymbol: Symbol,
-+    program: Program,
-+    pkgRoot?: string,
-+    matchExistingRootEntry?: boolean,
-+): boolean {
-+    const checker = program.getTypeChecker();
-+    const seenExports = new Set<__String>();
-+
-+    const defaultInfo = getDefaultLikeExportInfo(moduleSymbol, checker);
-+    if (defaultInfo && isImportableSymbol(defaultInfo.symbol, checker)) {
-+        if (!isExportNameAlreadyInExportMapCache(
-+            cache,
-+            importingFile,
-+            defaultInfo.symbol,
-+            defaultInfo.exportKind === ExportKind.Default ? InternalSymbolName.Default : InternalSymbolName.ExportEquals,
-+            defaultInfo.exportKind,
-+            checker,
-+            pkgRoot,
-+            matchExistingRootEntry,
-+        )) {
-+            return false;
-+        }
-+    }
-+
-+    let allCovered = true;
-+    checker.forEachExportAndPropertyOfModule(moduleSymbol, (exported, key) => {
-+        if (!allCovered) return;
-+        if (exported !== defaultInfo?.symbol && isImportableSymbol(exported, checker) && addToSeen(seenExports, key)) {
-+            if (!isExportNameAlreadyInExportMapCache(cache, importingFile, exported, key, ExportKind.Named, checker, pkgRoot, matchExistingRootEntry)) {
-+                allCovered = false;
-+            }
-+        }
-+    });
-+    return allCovered;
-+}
-+
-+function addExportInfoForModule(
-+    cache: ExportInfoMap,
-+    importingFile: Path,
-+    moduleSymbol: Symbol,
-+    moduleFile: SourceFile | undefined,
-+    isFromPackageJson: boolean,
-+    program: Program,
-+    cancellationToken: CancellationToken | undefined,
-+    moduleCountRef: { count: number },
-+    moduleNameOverride?: string,
-+): void {
-+    if (++moduleCountRef.count % 100 === 0) cancellationToken?.throwIfCancellationRequested();
-+    const seenExports = new Set<__String>();
-+    const checker = program.getTypeChecker();
-+    const defaultInfo = getDefaultLikeExportInfo(moduleSymbol, checker);
-+    if (defaultInfo && isImportableSymbol(defaultInfo.symbol, checker)) {
-+        cache.add(
-+            importingFile,
-+            defaultInfo.symbol,
-+            defaultInfo.exportKind === ExportKind.Default ? InternalSymbolName.Default : InternalSymbolName.ExportEquals,
-+            moduleSymbol,
-+            moduleFile,
-+            defaultInfo.exportKind,
-+            isFromPackageJson,
-+            checker,
-+            /*precomputedTargetFlags*/ undefined,
-+            moduleNameOverride,
-+        );
-+    }
-+    checker.forEachExportAndPropertyOfModule(moduleSymbol, (exported, key) => {
-+        if (exported !== defaultInfo?.symbol && isImportableSymbol(exported, checker) && addToSeen(seenExports, key)) {
-+            cache.add(
-+                importingFile,
-+                exported,
-+                key,
-+                moduleSymbol,
-+                moduleFile,
-+                ExportKind.Named,
-+                isFromPackageJson,
-+                checker,
-+                /*precomputedTargetFlags*/ undefined,
-+                moduleNameOverride,
-+            );
-+        }
-+    });
-+}
-+
- /** @internal */
- export function getExportInfoMap(importingFile: SourceFile | FutureSourceFile, host: LanguageServiceHost, program: Program, preferences: UserPreferences, cancellationToken: CancellationToken | undefined): ExportInfoMap {
-     const start = timestamp();
-@@ -552,42 +1393,17 @@ export function getExportInfoMap(importingFile: SourceFile | FutureSourceFile, h
-     }
- 
-     host.log?.("getExportInfoMap: cache miss or empty; calculating new results");
--    let moduleCount = 0;
-+    const moduleCountRef = { count: 0 };
-     try {
--        forEachExternalModuleToImportFrom(program, host, preferences, /*useAutoImportProvider*/ true, (moduleSymbol, moduleFile, program, isFromPackageJson) => {
--            if (++moduleCount % 100 === 0) cancellationToken?.throwIfCancellationRequested();
--            const seenExports = new Set<__String>();
--            const checker = program.getTypeChecker();
--            const defaultInfo = getDefaultLikeExportInfo(moduleSymbol, checker);
--            // Note: I think we shouldn't actually see resolved module symbols here, but weird merges
--            // can cause it to happen: see 'completionsImport_mergedReExport.ts'
--            if (defaultInfo && isImportableSymbol(defaultInfo.symbol, checker)) {
--                cache.add(
--                    importingFile.path,
--                    defaultInfo.symbol,
--                    defaultInfo.exportKind === ExportKind.Default ? InternalSymbolName.Default : InternalSymbolName.ExportEquals,
--                    moduleSymbol,
--                    moduleFile,
--                    defaultInfo.exportKind,
--                    isFromPackageJson,
--                    checker,
--                );
--            }
--            checker.forEachExportAndPropertyOfModule(moduleSymbol, (exported, key) => {
--                if (exported !== defaultInfo?.symbol && isImportableSymbol(exported, checker) && addToSeen(seenExports, key)) {
--                    cache.add(
--                        importingFile.path,
--                        exported,
--                        key,
--                        moduleSymbol,
--                        moduleFile,
--                        ExportKind.Named,
--                        isFromPackageJson,
--                        checker,
--                    );
--                }
-+        const usedBatch = populateExportInfoMapFromModuleExportMapBatch(cache, importingFile, program, host, preferences, cancellationToken);
-+        if (usedBatch) {
-+            supplementCheckerWalkExportInfoMap(cache, importingFile, program, host, preferences, cancellationToken, moduleCountRef);
-+        }
-+        else {
-+            forEachExternalModuleToImportFrom(program, host, preferences, /*useAutoImportProvider*/ true, (moduleSymbol, moduleFile, prog, isFromPackageJson) => {
-+                addExportInfoForModule(cache, importingFile.path, moduleSymbol, moduleFile, isFromPackageJson, prog, cancellationToken, moduleCountRef);
-             });
--        });
-+        }
-     }
-     catch (err) {
-         // Ensure cache is reset if operation is cancelled
 diff --git a/src/services/findAllReferences.ts b/src/services/findAllReferences.ts
-index a2ed0feb79..9db15771d7 100644
+index a2ed0feb79..d9f4fe4d1f 100644
 --- a/src/services/findAllReferences.ts
 +++ b/src/services/findAllReferences.ts
 @@ -1326,7 +1326,8 @@ export namespace Core {
@@ -2365,6 +1671,17 @@ index a2ed0feb79..9db15771d7 100644
          if (scope) {
              getReferencesInContainer(scope, scope.getSourceFile(), search, state, /*addReferencesHere*/ !(isSourceFile(scope) && !contains(state.sourceFiles, scope)));
          }
+@@ -1364,8 +1365,8 @@ export namespace Core {
+         // If the symbol is declared as part of a declaration like `{ type: "a" } | { type: "b" }`, use the property on the union type to get more references.
+         return firstDefined(symbol.declarations, decl => {
+             if (!decl.parent) {
+-                // Ignore UMD module and global merge
+-                if (symbol.flags & SymbolFlags.Transient) return undefined;
++                // Ignore UMD module and global merge, and `module` and `exports` of a CommonJS file, which tsgo's binder makes
++                if (symbol.flags & (SymbolFlags.Transient | SymbolFlags.ModuleExports)) return undefined;
+                 // Assertions for GH#21814. We should be handling SourceFile symbols in `getReferencedSymbolsForModule` instead of getting here.
+                 Debug.fail(`Unexpected symbol at ${Debug.formatSyntaxKind(node.kind)}: ${Debug.formatSymbol(symbol)}`);
+             }
 @@ -1455,6 +1456,17 @@ export namespace Core {
              return this.sourceFilesSet.has(sourceFile.fileName);
          }
@@ -2554,8 +1871,33 @@ index 0a45cc3e3e..a25ff3b71e 100644
  /** @internal */
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
+diff --git a/src/services/refactors/moveToFile.ts b/src/services/refactors/moveToFile.ts
+index 603f049a0d..aa14636b47 100644
+--- a/src/services/refactors/moveToFile.ts
++++ b/src/services/refactors/moveToFile.ts
+@@ -100,6 +100,7 @@ import {
+     isPrologueDirective,
+     isPropertyAccessExpression,
+     isPropertyAssignment,
++    isReferencedFile,
+     isRequireCall,
+     isSourceFile,
+     isStatement,
+@@ -341,8 +342,11 @@ function updateImportsInOtherFiles(
+     quotePreference: QuotePreference,
+ ): void {
+     const checker = program.getTypeChecker();
++    // tsgo: the statements of a file are fetched when they are read, so only
++    // the files that import the old one are.
++    const importers = new Set(program.getFileIncludeReasons().get(oldFile.path)?.map(reason => isReferencedFile(reason) ? reason.file : undefined));
+     for (const sourceFile of program.getSourceFiles()) {
+-        if (sourceFile === oldFile) continue;
++        if (sourceFile === oldFile || !importers.has(sourceFile.path)) continue;
+         for (const statement of sourceFile.statements) {
+             forEachImportInStatement(statement, importNode => {
+                 if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..986f832d72 100644
+index 9885093ed6..a88b80768d 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -2581,16 +1923,15 @@ index 9885093ed6..986f832d72 100644
      getQuotePreference,
      getScriptKind,
      getSetExternalModuleIndicator,
-@@ -330,6 +333,8 @@ import {
+@@ -330,6 +333,7 @@ import {
      timestamp,
      TodoComment,
      TodoCommentDescriptor,
-+    tnbSetJsDocProvider,
 +    tnbCollectOpenRootFileNames,
      Token,
      toPath,
      tracing,
-@@ -342,6 +347,10 @@ import {
+@@ -342,6 +346,10 @@ import {
      TypePredicate,
      TypeReference,
      typeToDisplayParts,
@@ -2601,35 +1942,18 @@ index 9885093ed6..986f832d72 100644
      UnionOrIntersectionType,
      UnionType,
      updateSourceFile,
-@@ -358,6 +367,17 @@ import {
- import * as classifier from "./classifier.js";
- import * as classifier2020 from "./classifier2020.js";
- 
-+// Inject the stock JSDoc parsers into tsgoChecker from the services bundle.
-+// tsgoChecker must not import services/jsDoc itself (that pulls services
-+// into the compiler bundle and breaks the eager `sys` init vue-tsc relies
-+// on), so the dependency is supplied here.
-+// No checker is passed: JSDoc text extraction must not depend on the
-+// (tsgo-backed) checker. See tnbSetJsDocProvider in tsgoChecker.ts.
-+tnbSetJsDocProvider({
-+    getComments: decls => JsDoc.getJsDocCommentsFromDeclarations(decls),
-+    getTags: decls => JsDoc.getJsDocTagsFromDeclarations(decls as Declaration[] | undefined),
-+});
-+
- /** The version of the language service API */
- export const servicesVersion = "0.8";
- 
-@@ -1723,6 +1743,9 @@ export function createLanguageService(
+@@ -1723,6 +1731,10 @@ export function createLanguageService(
          // so we need to make a copy in case the host mutates the underlying array - otherwise it would look
          // like every program always has the host's current list of root files.
          const rootFileNames = host.getScriptFileNames().slice();
++        const scriptFileNames = new Set(rootFileNames);
 +        for (const fn of tnbCollectOpenRootFileNames(host)) {
-+            if (rootFileNames.indexOf(fn) < 0) rootFileNames.push(fn);
++            if (!scriptFileNames.has(fn)) rootFileNames.push(fn);
 +        }
  
          // Get a fresh cache of the host information
          const newSettings = host.getCompilationSettings() || getDefaultCompilerOptions();
-@@ -1774,6 +1797,7 @@ export function createLanguageService(
+@@ -1774,6 +1786,7 @@ export function createLanguageService(
              getParsedCommandLine,
              jsDocParsingMode: host.jsDocParsingMode,
              getGlobalTypingsCacheLocation: maybeBind(host, host.getGlobalTypingsCacheLocation),
@@ -2637,7 +1961,7 @@ index 9885093ed6..986f832d72 100644
          };
  
          const originalGetSourceFile = compilerHost.getSourceFile;
-@@ -1807,7 +1831,17 @@ export function createLanguageService(
+@@ -1807,7 +1820,17 @@ export function createLanguageService(
          let releasedScriptKinds: Set<Path> | undefined = new Set();
  
          // If the program is already up-to-date, we can reuse it
@@ -2647,16 +1971,24 @@ index 9885093ed6..986f832d72 100644
 +        // createLanguageService, plus a content (host script version) check for
 +        // createLanguageService. Returns false when a rebuild is required.
 +        const thinProgramUpToDate = !tsgoProgram || tsgoProgram.__tnbIsProgramUptoDate?.(rootFileNames, newSettings) === true;
-+        // It asks the service's own `program`: a closure here that names the
-+        // program to be replaced would keep it for the life of the new one, whose
-+        // `compilerHost` shares this scope, and so on back to the first.
-+        const getSourceVersion = (_path: any, fileName: string) => (program as any)?.__tnbGetSourceVersion?.(fileName) ?? host.getScriptVersion(fileName);
++        // That was the comparison of the versions: a file's own `version` is the
++        // hash of its content, which nobody here needs, and to know it takes the
++        // file graph of the whole program.
++        const getSourceVersion = tsgoProgram ? undefined : (_path: Path, fileName: string) => host.getScriptVersion(fileName);
 +        if (thinProgramUpToDate && isProgramUptoDate(program, rootFileNames, newSettings, getSourceVersion, fileName => compilerHost!.fileExists(fileName), hasInvalidatedResolutions, hasInvalidatedLibResolutions, hasChangedAutomaticTypeDirectiveNames, getParsedCommandLine, projectReferences)) {
 +            tsgoProgram?.__tnbSyncOverlay?.();
              compilerHost = undefined;
              parsedCommandLines = undefined;
              releasedScriptKinds = undefined;
-@@ -1960,6 +1994,17 @@ export function createLanguageService(
+@@ -1828,6 +1851,7 @@ export function createLanguageService(
+             projectReferences,
+         };
+         program = createProgram(options);
++        (options.oldProgram as any)?.__tnbServiceReleased?.();
+ 
+         // 'getOrCreateSourceFile' depends on caching but should be used past this point.
+         // After this point, the cache needs to be cleared to allow all collected snapshots to be released
+@@ -1960,6 +1984,17 @@ export function createLanguageService(
          }
      }
  
@@ -2674,7 +2006,7 @@ index 9885093ed6..986f832d72 100644
      // TODO: GH#18217 frequently asserted as defined
      function getProgram(): Program | undefined {
          if (languageServiceMode === LanguageServiceMode.Syntactic) {
-@@ -2034,9 +2079,15 @@ export function createLanguageService(
+@@ -2034,9 +2069,16 @@ export function createLanguageService(
  
      function cleanupSemanticCache(): void {
          if (program) {
@@ -2690,10 +2022,11 @@ index 9885093ed6..986f832d72 100644
 +                const key = documentRegistry.getKeyForCompilationSettings(program.getCompilerOptions());
 +                forEach(program.getSourceFiles(), f => documentRegistry.releaseDocumentWithKey(f.resolvedPath, key, f.scriptKind, f.impliedNodeFormat));
 +            }
++            (program as any).__tnbServiceReleased?.();
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2238,7 +2289,8 @@ export function createLanguageService(
+@@ -2238,7 +2280,8 @@ export function createLanguageService(
              includeCompletionsForModuleExports: options.includeCompletionsForModuleExports || options.includeExternalModuleExports,
              includeCompletionsWithInsertText: options.includeCompletionsWithInsertText || options.includeInsertTextCompletions,
          };
@@ -2703,7 +2036,7 @@ index 9885093ed6..986f832d72 100644
          return Completions.getCompletionsAtPosition(
              host,
              program,
-@@ -2261,7 +2313,7 @@ export function createLanguageService(
+@@ -2261,7 +2304,7 @@ export function createLanguageService(
              log,
              getValidSourceFile(fileName),
              position,
@@ -2712,7 +2045,7 @@ index 9885093ed6..986f832d72 100644
              host,
              (formattingOptions && formatting.getFormatContext(formattingOptions, host))!, // TODO: GH#18217
              preferences,
-@@ -2271,11 +2323,21 @@ export function createLanguageService(
+@@ -2271,11 +2314,21 @@ export function createLanguageService(
  
      function getCompletionEntrySymbol(fileName: string, position: number, name: string, source?: string, preferences: UserPreferences = emptyOptions): Symbol | undefined {
          synchronizeHostData();
@@ -2736,7 +2069,7 @@ index 9885093ed6..986f832d72 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2464,8 @@ export function createLanguageService(
+@@ -2402,7 +2455,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -2746,7 +2079,7 @@ index 9885093ed6..986f832d72 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2478,13 @@ export function createLanguageService(
+@@ -2415,7 +2469,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -2761,7 +2094,7 @@ index 9885093ed6..986f832d72 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2499,11 @@ export function createLanguageService(
+@@ -2430,7 +2490,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -2774,7 +2107,7 @@ index 9885093ed6..986f832d72 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2542,8 @@ export function createLanguageService(
+@@ -2469,7 +2533,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -2784,7 +2117,7 @@ index 9885093ed6..986f832d72 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2571,8 @@ export function createLanguageService(
+@@ -2497,7 +2562,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -2794,7 +2127,7 @@ index 9885093ed6..986f832d72 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3330,8 @@ export function createLanguageService(
+@@ -3255,7 +3321,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
@@ -2830,59 +2163,10 @@ index 5329fe901b..e3f5dde954 100644
  
  export interface CompletionEntryDataUnresolved extends CompletionEntryDataAutoImport {
 diff --git a/src/services/utilities.ts b/src/services/utilities.ts
-index bec7d4b266..927d0cff0e 100644
+index bec7d4b266..a70dbe2c57 100644
 --- a/src/services/utilities.ts
 +++ b/src/services/utilities.ts
-@@ -107,6 +107,7 @@ import {
-     getNodeId,
-     getOriginalNode,
-     getPackageNameFromTypesPackageName,
-+    getNodeModulePathParts,
-     getPathComponents,
-     getRootDeclaration,
-     getSourceFileOfNode,
-@@ -3771,6 +3772,10 @@ export function createPackageJsonImportFilter(fromFile: SourceFile | FutureSourc
-         if (!importedFileName.includes("node_modules")) {
-             return undefined;
-         }
-+        const fromPath = getPackageNameFromNodeModulesFileName(importedFileName);
-+        if (fromPath) {
-+            return fromPath;
-+        }
-         const specifier = moduleSpecifiers.getNodeModulesPackageName(
-             host.getCompilationSettings(),
-             fromFile,
-@@ -3797,6 +3802,29 @@ export function createPackageJsonImportFilter(fromFile: SourceFile | FutureSourc
-         }
-         return components[0];
-     }
-+
-+    function getPackageNameFromNodeModulesFileName(fileName: string): string | undefined {
-+        const nodeModulesSegment = "/node_modules/";
-+        const innerNodeModulesIndex = fileName.lastIndexOf(nodeModulesSegment);
-+        if (innerNodeModulesIndex >= 0) {
-+            // Keep both components for scoped packages (@scope/name).
-+            const afterInner = fileName.substring(innerNodeModulesIndex + nodeModulesSegment.length);
-+            const components = afterInner.split("/");
-+            const segment = startsWith(components[0], "@") ? (components[1] ? `${components[0]}/${components[1]}` : undefined) : components[0];
-+            if (segment && segment !== ".pnpm") {
-+                return getNodeModuleRootSpecifier(segment);
-+            }
-+        }
-+        const parts = getNodeModulePathParts(fileName);
-+        if (!parts) {
-+            return undefined;
-+        }
-+        const segment = fileName.substring(parts.topLevelPackageNameIndex + 1, parts.packageRootIndex);
-+        if (!segment || segment.startsWith(".pnpm")) {
-+            return undefined;
-+        }
-+        return getNodeModuleRootSpecifier(segment);
-+    }
- }
- 
- /** @internal */
-@@ -3927,7 +3955,9 @@ export function getDefaultLikeExportNameFromDeclaration(symbol: Symbol): string
+@@ -3927,7 +3927,9 @@ export function getDefaultLikeExportNameFromDeclaration(symbol: Symbol): string
              return tryCast(skipOuterExpressions(d.expression), isIdentifier)?.text;
          }
          // "export { ~ as default }"

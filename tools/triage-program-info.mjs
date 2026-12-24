@@ -9,7 +9,9 @@
  *
  *   getMissingFilePaths        watch bookkeeping (updateMissingFilePathsWatch)
  *   getFileIncludeReasons      tsc --explainFiles / FAR non-module refs
- *   explainFiles (end-to-end)  the stock consumer, reason lines byte-equal
+ *   explainFiles (end-to-end)  the stock consumer, reason lines byte-equal, and
+ *                              the whole output of tsc --explainFiles in -p and
+ *                              -b for files of both module formats
  *   resolvedModules / resolvedTypeReferenceDirectiveNames (lazily materialized
  *                              from the Go resolution batch; tsgo does not
  *                              track failedLookupLocations, so only
@@ -20,8 +22,6 @@
  *   isEmittedFile              outDir/outFile/membership logic
  *   getSourceFileFromReference / getLibFileFromReference
  *   counter delegation         program.getXCount() === checker.getXCount()
- *                              (TNB counters are checker-owned zeros by
- *                              design — the delegation, not the value)
  *   getBuildInfo               undefined on a base program (builder installs)
  *   no host                    createProgram(files, options): the default host
  *                              — where the errors are, the text, what emit
@@ -83,6 +83,23 @@ const FIXTURE = {
 	// The import in the body of an ambient module is the only reason the package
 	// is there: explainFiles finds it by its index in the file's imports (#54).
 	'src/ambient.d.ts': 'declare module "ambient" {\n\timport { Dep } from "fake-dep";\n\texport const dep: Dep;\n}\n',
+	'formats/package.json': '{ "name": "formats", "type": "module" }',
+	'formats/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "lib": ["es2015"], "module": "nodenext", "skipLibCheck": true, "allowJs": true }, "include": ["src"] }',
+	// TypeScript 7's list of the imports of these files is another one: a dynamic
+	// import is there more than once for the word in its path or in a comment
+	// before it, and a JSDoc @import is before the statements.
+	'formats/src/words.ts': 'export const path = () => import("./import/require.js");\nexport const comment = () =>\n\t// import\n\timport("./nested/plain.js");\n',
+	'formats/src/import/require.ts': 'export const required = 1;\n',
+	'formats/src/tag.js': '/** @import { required } from "./import/require.js" */\nimport { x } from "./esm.js";\nexport const y = x;\n',
+	'formats/src/esm.ts': 'import { c } from "cjs-dep";\nimport { e } from "esm-dep";\nimport n = require("./nested/plain.js");\nexport const x = [c, e, n];\n',
+	'formats/src/common.cts': 'export const common = 1;\n',
+	'formats/src/script.ts': 'declare const script: number;\n',
+	'formats/src/nested/package.json': '{ "name": "nested" }',
+	'formats/src/nested/plain.ts': 'export const plain = 1;\n',
+	'formats/node_modules/cjs-dep/package.json': '{ "name": "cjs-dep", "version": "1.0.0", "types": "index.d.ts" }',
+	'formats/node_modules/cjs-dep/index.d.ts': 'export declare const c: number;\n',
+	'formats/node_modules/esm-dep/package.json': '{ "name": "esm-dep", "version": "1.0.0", "type": "module", "types": "index.d.ts" }',
+	'formats/node_modules/esm-dep/index.d.ts': 'export declare const e: number;\n',
 	'no-host/tsconfig.json': '{ "compilerOptions": { "types": [] }, "files": ["bad.ts"] }',
 	'no-host/bad.ts': 'export const first: number = 1;\n\nexport const s: string = 1;\n',
 	'node_modules/fake-dep/package.json': JSON.stringify({ name: 'fake-dep', types: 'index.d.ts' }),
@@ -143,8 +160,7 @@ function childMain() {
 	}
 	out.fileIncludeReasons = reasons;
 
-	// ── explainFiles end-to-end (reason lines only; implied-format lines read
-	// light-stub module state on TNB — out of scope for this witness) ──
+	// ── explainFiles end-to-end (reason lines only) ──
 	const explainLines = [];
 	ts.explainFiles(program, s => explainLines.push(s));
 	const sections = [];
@@ -246,7 +262,15 @@ function runChild(side, dir) {
 		console.error(`child ${side} FAILED (status ${res.status})\n${res.stderr?.slice(-3000) ?? ''}\n${res.stdout?.slice(-2000) ?? ''}`);
 		process.exit(1);
 	}
-	return JSON.parse(res.stdout.trim().split('\n').at(-1));
+	const out = JSON.parse(res.stdout.trim().split('\n').at(-1));
+	for (const mode of ['-p', '-b']) {
+		const tsc = path.join(path.dirname(side === 'tnb' ? tnbTsPath : stockTsPath), 'tsc.js');
+		const { stdout, status } = spawnSync(process.execPath, [tsc, mode, 'formats', '--explainFiles'], { cwd: dir, encoding: 'utf8' });
+		// A file and the lines below it; the libraries are not compared.
+		const sections = stdout.split(/\n(?=\S)/).filter(section => !LIB_FILE_LINE.test(section.split('\n')[0]));
+		out[`tsc ${mode} --explainFiles`] = { status, sections: sections.map(section => section.trimEnd()) };
+	}
+	return out;
 }
 
 function parentMain() {

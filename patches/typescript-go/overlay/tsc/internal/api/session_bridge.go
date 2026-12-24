@@ -502,7 +502,7 @@ func (s *Session) handleGetGlobalExportsOfSymbol(ctx context.Context, params *Ge
 
 // handleGetSymbolDeclarations resolves a symbol by id and returns its full
 // response (id/name/flags PLUS declarations + valueDeclaration). This is the
-// lazy-upgrade path for "light" symbols (ambient-module and export-map
+// lazy-upgrade path for "light" symbols (ambient-module and scope
 // payloads), which omit declarations to keep the wire small. The symbol is
 // already registered in the snapshot registry (newLightSymbolResponse called
 // registerSymbol), so no checker/project acquisition is required.
@@ -1338,7 +1338,9 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 	}
 
 	emitOnly := compiler.EmitAll
-	if params.ForceDtsEmit {
+	if params.EmitOnly != nil && compiler.EmitOnly(*params.EmitOnly) == compiler.EmitOnlyBuilderSignature {
+		emitOnly = compiler.EmitOnlyBuilderSignature
+	} else if params.ForceDtsEmit {
 		// Forced declaration emit: TypeScript 7.1 spells 7.0's
 		// EmitOnlyForcedDts as declarations plus ForceEmit.
 		emitOnly = compiler.EmitOnlyDts
@@ -1363,7 +1365,9 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 			return nil, fmt.Errorf("%w: an emit for the build info names its file", ErrClientError)
 		}
 		if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
-			emit = incrementalProgram.EmitForHost
+			emit = func(ctx context.Context, options compiler.EmitOptions) *compiler.EmitResult {
+				return incrementalProgram.EmitForHost(ctx, sourceFile, options, params.Force)
+			}
 		}
 	}
 
@@ -1374,8 +1378,20 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 		EmitOnly:          emitOnly,
 		ForceEmit:         params.ForceDtsEmit,
 		WriteFile: func(fileName tspath.RootedFilePath, text string, data *compiler.WriteFileData) error {
+			text, byteOrderMark := strings.CutPrefix(text, "\uFEFF")
+			output := &EmitToHostOutputFile{
+				FileName:           string(fileName),
+				Text:               text,
+				WriteByteOrderMark: byteOrderMark,
+				SourceFile:         string(data.SourceFile.FileName()),
+				Diagnostics:        NewDiagnosticResponses(data.Diagnostics),
+			}
+			if data.SourceMapUrlPos != -1 {
+				pos := int(core.UTF16Len(text[:data.SourceMapUrlPos]))
+				output.SourceMapUrlPos = &pos
+			}
 			mu.Lock()
-			outputs = append(outputs, &EmitToHostOutputFile{FileName: string(fileName), Text: text, SourceFile: string(data.SourceFile.FileName())})
+			outputs = append(outputs, output)
 			mu.Unlock()
 			return nil
 		},
@@ -1389,6 +1405,13 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 		EmittedFiles: core.Map(result.EmittedFiles, tspath.RootedFilePath.AsString),
 		OutputFiles:  outputs,
 	}, nil
+}
+
+// handleGetTextVersion answers the version that a .tsbuildinfo has for a file with
+// this text, so that the JS solution builder can see that a file with a newer time
+// has not changed.
+func (s *Session) handleGetTextVersion(params *GetTextVersionParams) (string, error) {
+	return incremental.ComputeHash(params.Text, false), nil
 }
 
 // handleEmitBuildInfo serializes the project's incremental build state to
@@ -1538,20 +1561,41 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 }
 
 // addBridgeSnapshotRequest adds what the bridge's requests carry beyond
-// upstream's: the client's effective compiler options per project, and
+// upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
 // ref or already held).
-func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) {
+func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) error {
 	for _, p := range changes.ProjectOptions {
 		if p.CompilerOptions == nil {
 			continue
 		}
-		if apiRequest.ProjectOptions == nil {
-			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*core.CompilerOptions, len(changes.ProjectOptions))
+		extras, err := decodeExtraFileExtensions(p.ExtraFileExtensions)
+		if err != nil {
+			return err
 		}
-		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = p.CompilerOptions
+		if apiRequest.ProjectOptions == nil {
+			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
+		}
+		var references map[tspath.PathKey]*core.CompilerOptions
+		if len(p.ReferencedProjects) > 0 {
+			references = make(map[tspath.PathKey]*core.CompilerOptions, len(p.ReferencedProjects))
+			for _, reference := range p.ReferencedProjects {
+				fileName := reference.File.ToFileName(s.currentDirectory())
+				reference.CompilerOptions.ConfigFilePath = fileName
+				references[s.pathKey(fileName)] = reference.CompilerOptions
+			}
+		}
+		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
+			CompilerOptions:     p.CompilerOptions,
+			ProjectReferences:   p.ProjectReferences,
+			ExtraFileExtensions: extras,
+			HostExtensions:      p.ImportedExtensions,
+			RootExtensions:      p.RootExtensions,
+			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
+			References:          references,
+		}
 	}
-	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
+	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
 		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))
 		for _, f := range changes.AdditionalFiles {
 			files = append(files, f.ToFileName(s.currentDirectory()))
@@ -1561,6 +1605,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			apiRequest.AdditionalFiles[p.ToFileName(s.currentDirectory())] = files
 		}
 	}
+	return nil
 }
 
 // applyLanguageServerBridgeChanges applies the session-state part of a
@@ -1836,6 +1881,23 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 	return result, nil
 }
 
+// handleGetFilesChangedOnDisk lists those of the files that the disk does not
+// have as the language server read them.
+func (s *Session) handleGetFilesChangedOnDisk(ctx context.Context, params *GetFilesChangedOnDiskParams) ([]string, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: getFilesChangedOnDisk requires an LSP-connected API session", ErrClientError)
+	}
+	cwd := s.GetCurrentDirectory()
+	fileNames := core.Map(params.Files, func(file DocumentIdentifier) tspath.RootedFilePath { return file.ToFileName(cwd) })
+	var changed []string
+	for i, matches := range s.projectSession.MatchDisk(fileNames) {
+		if !matches {
+			changed = append(changed, params.Files[i].String())
+		}
+	}
+	return changed, nil
+}
+
 // handleGetMissingFilePaths returns the paths referenced during program
 // creation but not found on disk; the JS watch layer installs watchers on
 // them (stock updateMissingFilePathsWatch).
@@ -1851,6 +1913,22 @@ func (s *Session) handleGetMissingFilePaths(ctx context.Context, params *GetProg
 	}
 
 	return program.MissingFilePaths(), nil
+}
+
+// handleGetDuplicatePackageFiles returns the files of packages that are
+// installed twice with the same version (Program.DuplicatePackageFiles).
+func (s *Session) handleGetDuplicatePackageFiles(ctx context.Context, params *GetProgramInfoParams) ([]compiler.DuplicatePackageFileWire, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+
+	return program.DuplicatePackageFiles(), nil
 }
 
 // handleGetLookupLocations returns what the project's program build probed
@@ -1912,6 +1990,25 @@ func (s *Session) handleGetProgramResolutionInfo(ctx context.Context, params *Ge
 	return program.ResolutionsWire(), nil
 }
 
+// handleGetUnresolvedImports returns the module names that no types were
+// found for, which the client's typings installer looks for. A module that is
+// declared in the program is none of them, as in stock.
+func (s *Session) handleGetUnresolvedImports(ctx context.Context, params *GetProgramInfoParams) ([]string, error) {
+	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
+	if err != nil {
+		return nil, err
+	}
+	defer setup.done()
+
+	var names []string
+	for name := range setup.program.GetUnresolvedImports().Keys() {
+		if setup.checker.TryFindAmbientModule(name) == nil {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
 // handleGetClassifiableNames returns the union of every program file's
 // binder-collected classifiable names — the pre-filter set the stock v1
 // semantic classifier gates identifier classification on.
@@ -1956,8 +2053,7 @@ func (s *Session) handleGetUsesUriStyleNodeCoreModules(ctx context.Context, para
 }
 
 // handleGetAmbientModules returns only ambient module names and light symbols.
-// It intentionally avoids the named/default export and importability work done
-// by handleGetModuleExportMap.
+// It creates no type checker.
 func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAmbientModulesParams) (*AmbientModulesResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -1970,84 +2066,6 @@ func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAm
 	}
 
 	return computeAmbientModules(program, sd, params.Project)
-}
-
-// handleGetModuleExportMap returns the auto-import export index for every
-// external/ambient module in one batch, mirroring stock exportInfoMap populate
-// (getDefaultLikeExportInfo + forEachExportAndPropertyOfModule +
-// isImportableSymbol). Memoized per program identity on the snapshot, served
-// as the self-contained binary codec on the binary transport.
-//
-// @gen-proto-result: SourceFileResponse
-func (s *Session) handleGetModuleExportMap(ctx context.Context, params *GetModuleExportMapParams) (any, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-
-	entry, err := sd.moduleExportMap(ctx, program, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	// The blob is the one wire form; a JSON transport carries it base64 like a
-	// source file, so both clients decode one codec.
-	if s.useBinaryResponses {
-		return RawBinary(entry.blob), nil
-	}
-	return &SourceFileResponse{Data: base64.StdEncoding.EncodeToString(entry.blob)}, nil
-}
-
-// handleGetModuleSpecifiersBatch resolves auto-import module specifiers for
-// many module symbols in one RPC, mirroring stock getModuleSpecifiersWithCacheInfo.
-// With AllModules set, the symbol list comes from the memoized export map —
-// completions' Node16/Bundler path otherwise ships the whole map across just
-// to feed moduleSymbol ids back in.
-func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *GetModuleSpecifiersBatchParams) (*ModuleSpecifiersBatchResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-
-	if params.File == nil {
-		return &ModuleSpecifiersBatchResponse{}, nil
-	}
-	importingSourceFile, host, err := params.importingFile(program)
-	if err != nil {
-		return nil, err
-	}
-
-	var moduleSymbols []*ast.Symbol
-	if params.AllModules {
-		entry, err := sd.moduleExportMap(ctx, program, params.Project)
-		if err != nil {
-			return nil, err
-		}
-		moduleSymbols = entry.moduleSymbols
-	} else {
-		// Resolved like a checker request's symbol parameter (a file-owned
-		// reference through its file in this program); no checker is leased
-		// here, computeModuleSpecifiersBatch takes its own.
-		resolver := checkerSetup{sd: sd, snapshot: params.Snapshot, program: program}
-		moduleSymbols = make([]*ast.Symbol, len(params.ModuleSymbols))
-		for i, ref := range params.ModuleSymbols {
-			if moduleSymbols[i], err = resolver.resolveSymbolHandle(ref); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	preferences := toModuleSpecifiersUserPreferences(params.Preferences)
-	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, host, moduleSymbols, preferences, sd, params.Project)
 }
 
 func resolutionModeResponse(mode core.ResolutionMode) *ResolutionModeResponse {
@@ -2872,22 +2890,26 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 	switch method {
 	case string(MethodGetBuilderFileGraph):
 		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
+	case string(MethodGetFilesChangedOnDisk):
+		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetDuplicatePackageFiles):
+		return s.handleGetDuplicatePackageFiles(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
 		return s.handleGetLookupLocations(ctx, parsed.(*GetLookupLocationsParams))
 	case string(MethodGetFileIncludeReasons):
 		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetProgramResolutionInfo):
 		return s.handleGetProgramResolutionInfo(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetUnresolvedImports):
+		return s.handleGetUnresolvedImports(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetClassifiableNames):
 		return s.handleGetClassifiableNames(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetUsesUriStyleNodeCoreModules):
 		return s.handleGetUsesUriStyleNodeCoreModules(ctx, parsed.(*GetProgramInfoParams))
-	case string(MethodGetModuleExportMap):
-		return s.handleGetModuleExportMap(ctx, parsed.(*GetModuleExportMapParams))
-	case string(MethodGetModuleSpecifiersBatch):
-		return s.handleGetModuleSpecifiersBatch(ctx, parsed.(*GetModuleSpecifiersBatchParams))
+	case string(MethodGetModulesExportingSymbol):
+		return s.handleGetModulesExportingSymbol(ctx, parsed.(*GetMemberInModuleExportsParams))
 	case string(MethodGetCompilerOptionsForFile):
 		return s.handleGetCompilerOptionsForFile(ctx, parsed.(*FileQueryParams))
 	case string(MethodGetImpliedNodeFormatForEmit):
@@ -3042,6 +3064,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleCollectVisitedTypeParameters(ctx, parsed.(*CheckerTypeParams))
 	case string(MethodResolveCompletionItem):
 		return s.handleResolveCompletionItem(ctx, parsed.(*ResolveCompletionItemParams))
+	case string(MethodGetImportFixes):
+		return s.handleGetImportFixes(ctx, parsed.(*GetImportFixesParams))
 	case string(MethodQuickinfo):
 		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
 	case string(MethodReferences):
@@ -3060,6 +3084,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetFileProgramDiagnostics(ctx, parsed.(*GetProjectDiagnosticsParams))
 	case string(MethodEmitBuildInfo):
 		return s.handleEmitBuildInfo(ctx, parsed.(*EmitBuildInfoParams))
+	case string(MethodGetTextVersion):
+		return s.handleGetTextVersion(parsed.(*GetTextVersionParams))
 	case string(MethodGetErrorType):
 		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetErrorType)
 	case string(MethodGetOptionalType):

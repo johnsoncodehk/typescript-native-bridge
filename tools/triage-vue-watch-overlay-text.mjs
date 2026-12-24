@@ -117,7 +117,8 @@ const sys = {
 };
 let diagnostics = [];
 const host = ts.createWatchCompilerHost(
-	path.join(dir, 'tsconfig.json'), { noEmit: true }, sys,
+	// Without allowNonTsExtensions the .vue root files are TS6054, and stock checks nothing.
+	path.join(dir, 'tsconfig.json'), { noEmit: true, allowNonTsExtensions: true }, sys,
 	(rootNames, options, host, oldProgram, configFileParsingDiagnostics, projectReferences) => ts.createEmitAndSemanticDiagnosticsBuilderProgram(
 		createProgram({ rootNames, options, host, oldProgram: oldProgram?.getProgram(), configFileParsingDiagnostics, projectReferences }),
 		host, oldProgram, configFileParsingDiagnostics),

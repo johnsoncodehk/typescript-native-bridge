@@ -12,19 +12,40 @@ import (
 )
 
 // OpenProjectParams pairs a tsconfig with the client's effective compiler
-// options (a snapshot request's projectOptions).
+// options and project references (a snapshot request's projectOptions).
 //
 // CompilerOptions is the client host's merged CLI + tsconfig + extends parse
 // (stock parseCommandLine result). CLI-only flags never appear in the on-disk
 // tsconfig, so a Go program built from the disk parse alone silently diverges
 // from the client's (`tsc --strict` against a `"strict": false` tsconfig
 // reported nothing). When present, the wire options REPLACE the disk-parsed
-// options for this project (file expansion still comes from the disk config);
-// a project without an entry keeps the disk parse (LS/tsserver hosts, whose
-// options live entirely in the tsconfig).
+// options for this project (file expansion still comes from the disk config),
+// and so do the references: a client that gives none has none, as in stock's
+// createProgram, whatever the tsconfig says. A project without an entry keeps
+// the disk parse.
 type OpenProjectParams struct {
 	File            DocumentIdentifier    `json:"file"`
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
+	// ProjectReferences has the shape of createPrograms' projectReferences.
+	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
+	// ExtraFileExtensions are the extensions beyond TypeScript's that the client's root files have. The
+	// field of the same name beside the changes is for the configs of the whole session.
+	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
+	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
+	ImportedExtensions []string `json:"importedExtensions,omitempty"`
+	// RootExtensions are the extensions that the client's compiler has for its own: a root file or a
+	// reference may have one without allowNonTsExtensions.
+	RootExtensions []string `json:"rootExtensions,omitempty"`
+	// TypingsLocation is where the client's typings installer puts the types it installs.
+	TypingsLocation string `json:"typingsLocation,omitempty"`
+	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
+	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each.
+	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
+}
+
+type ReferencedProjectParams struct {
+	File            DocumentIdentifier    `json:"file"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -82,12 +103,17 @@ type BuilderFileGraphEntry struct {
 }
 
 // GetProgramInfoParams are parameters for the program-info methods that need
-// only a snapshot and a project: getMissingFilePaths, getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
+// only a snapshot and a project: getMissingFilePaths, getDuplicatePackageFiles, getFileIncludeReasons, getProgramResolutionInfo, getUnresolvedImports, getClassifiableNames and
 // getUsesUriStyleNodeCoreModules. Response payloads are the wire DTOs built in
 // internal/compiler/programinfo.go.
 type GetProgramInfoParams struct {
 	Snapshot SnapshotID     `json:"snapshot"`
 	Project  project.Handle `json:"project"`
+}
+
+// GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
+type GetFilesChangedOnDiskParams struct {
+	Files []DocumentIdentifier `json:"files"`
 }
 
 // GetLookupLocationsParams are parameters for the getLookupLocations method.
@@ -533,13 +559,16 @@ type EmitToHostParams struct {
 	Snapshot SnapshotID          `json:"snapshot"`
 	Project  project.Handle      `json:"project"`
 	File     *DocumentIdentifier `json:"file,omitempty"`
-	// EmitOnly maps to compiler.EmitOnly (0=All, 1=Js, 2=Dts). nil = All.
+	// EmitOnly maps to compiler.EmitOnly (0=All, 1=Js, 2=Dts, 3=BuilderSignature). nil = All.
 	// Forced declaration emit is ForceDtsEmit.
 	EmitOnly     *int `json:"emitOnly,omitempty"`
 	ForceDtsEmit bool `json:"forceDtsEmit,omitempty"`
 	// ForBuildInfo is set by the solution builder, which emits file by file and
 	// then asks for the build info: that has to say what was emitted.
 	ForBuildInfo bool `json:"forBuildInfo,omitempty"`
+	// Force (with ForBuildInfo) emits a file of which nothing is pending too:
+	// `tsc -b --force`.
+	Force bool `json:"force,omitempty"`
 }
 
 // EmitToHostOutputFile is one file produced by emit; the JS host writes it to disk so
@@ -551,6 +580,10 @@ type EmitToHostOutputFile struct {
 	// SourceFile is the file the output was emitted from: stock's writeFile
 	// names it, and hosts (the builder, @volar/typescript) act on it.
 	SourceFile string `json:"sourceFile"`
+	// SourceMapUrlPos (in UTF-16 code units) and Diagnostics are what stock's writeFile gets as data: a builder's
+	// signature of a declaration file leaves out the comment that names the map, and takes in the errors.
+	SourceMapUrlPos *int                  `json:"sourceMapUrlPos,omitempty"`
+	Diagnostics     []*DiagnosticResponse `json:"diagnostics,omitempty"`
 }
 
 // EmitToHostResponse is the API response for the emit method.
@@ -559,6 +592,12 @@ type EmitToHostResponse struct {
 	Diagnostics  []*DiagnosticResponse   `json:"diagnostics,omitempty"`
 	EmittedFiles []string                `json:"emittedFiles,omitempty"`
 	OutputFiles  []*EmitToHostOutputFile `json:"outputFiles,omitempty"`
+}
+
+// GetTextVersionParams are parameters for the getTextVersion method: the text of
+// a file as the host reads it.
+type GetTextVersionParams struct {
+	Text string `json:"text"`
 }
 
 // EmitBuildInfoParams are parameters for the emitBuildInfo method. The response
@@ -605,14 +644,16 @@ type TnbCompletionDataResponse struct {
 // implements under the same name, live in proto.go.
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
+	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
+	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
+	MethodGetUnresolvedImports                                Method = "getUnresolvedImports"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
-	MethodGetModuleExportMap                                  Method = "getModuleExportMap"
-	MethodGetModuleSpecifiersBatch                            Method = "getModuleSpecifiersBatch"
+	MethodGetModulesExportingSymbol                           Method = "getModulesExportingSymbol"
 	MethodGetCompilerOptionsForFile                           Method = "getCompilerOptionsForFile"
 	MethodGetImpliedNodeFormatForEmit                         Method = "getImpliedNodeFormatForEmit"
 	MethodGetDefaultResolutionModeForFile                     Method = "getDefaultResolutionModeForFile"
@@ -690,6 +731,7 @@ const (
 	MethodGetSymbolOfExpando                                  Method = "getSymbolOfExpando"
 	MethodCollectVisitedTypeParameters                        Method = "collectVisitedTypeParameters"
 	MethodResolveCompletionItem                               Method = "resolveCompletionItem"
+	MethodGetImportFixes                                      Method = "getImportFixes"
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
@@ -699,6 +741,7 @@ const (
 	MethodGetDiagnosticsBatch                                 Method = "getDiagnosticsBatch"
 	MethodGetFileProgramDiagnostics                           Method = "getFileProgramDiagnostics"
 	MethodEmitBuildInfo                                       Method = "emitBuildInfo"
+	MethodGetTextVersion                                      Method = "getTextVersion"
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
 	MethodEmitToHost                                          Method = "emitToHost"
@@ -710,14 +753,16 @@ const (
 func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
+		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
+		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
+		MethodGetUnresolvedImports:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
-		MethodGetModuleExportMap:                                  unmarshallerFor[GetModuleExportMapParams],
-		MethodGetModuleSpecifiersBatch:                            unmarshallerFor[GetModuleSpecifiersBatchParams],
+		MethodGetModulesExportingSymbol:                           unmarshallerFor[GetMemberInModuleExportsParams],
 		MethodGetCompilerOptionsForFile:                           unmarshallerFor[FileQueryParams],
 		MethodGetImpliedNodeFormatForEmit:                         unmarshallerFor[FileQueryParams],
 		MethodGetDefaultResolutionModeForFile:                     unmarshallerFor[FileQueryParams],
@@ -795,6 +840,7 @@ func init() {
 		MethodGetSymbolOfExpando:                                  unmarshallerFor[GetSymbolOfExpandoParams],
 		MethodCollectVisitedTypeParameters:                        unmarshallerFor[CheckerTypeParams],
 		MethodResolveCompletionItem:                               unmarshallerFor[ResolveCompletionItemParams],
+		MethodGetImportFixes:                                      unmarshallerFor[GetImportFixesParams],
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
@@ -804,6 +850,7 @@ func init() {
 		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodGetFileProgramDiagnostics:                           unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodEmitBuildInfo:                                       unmarshallerFor[EmitBuildInfoParams],
+		MethodGetTextVersion:                                      unmarshallerFor[GetTextVersionParams],
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],
 		MethodEmitToHost:                                          unmarshallerFor[EmitToHostParams],

@@ -1,8 +1,16 @@
 diff --git a/tsc/internal/compiler/fileloader.go b/tsc/internal/compiler/fileloader.go
-index e8f37a30ae..b0ee63dc05 100644
+index e8f37a30ae..3d6d8b8761 100644
 --- a/tsc/internal/compiler/fileloader.go
 +++ b/tsc/internal/compiler/fileloader.go
-@@ -171,7 +171,7 @@ func processAllProgramFiles(
+@@ -125,6 +125,7 @@ type processedFiles struct {
+ 	filesByPath                   map[tspath.PathKey]*ast.SourceFile
+ 	projectReferenceFileMapper    *projectReferenceFileMapper
+ 	missingFiles                  collections.Set[tspath.PathKey]
++	unknownExtensionFiles         []tspath.RootedFilePath
+ 	resolvedModules               map[tspath.PathKey]module.ModeAwareCache[*module.ResolvedModule]
+ 	typeResolutionsInFile         map[tspath.PathKey]module.ModeAwareCache[*module.ResolvedTypeReferenceDirective]
+ 	sourceFileMetaDatas           map[tspath.PathKey]ast.SourceFileMetaData
+@@ -171,7 +172,7 @@ func processAllProgramFiles(
  ) (processedFiles, *module.ResolutionData, error) {
  	compilerOptions := opts.Config.CompilerOptions()
  	rootFiles := opts.Config.FileNames()
@@ -11,7 +19,7 @@ index e8f37a30ae..b0ee63dc05 100644
  	supportedExtensionsWithJsonIfResolveJsonModule := tsoptions.GetSupportedExtensionsWithJsonIfResolveJsonModule(compilerOptions, supportedExtensions)
  	var maxNodeModuleJsDepth int
  	if p := opts.Config.CompilerOptions().MaxNodeModuleJsDepth; p != nil {
-@@ -207,6 +207,7 @@ func processAllProgramFiles(
+@@ -207,6 +208,7 @@ func processAllProgramFiles(
  			ProjectReferenceSources:    projectReferenceSources,
  			ProjectReferenceExtensions: projectReferenceExtensions,
  		},
@@ -19,8 +27,26 @@ index e8f37a30ae..b0ee63dc05 100644
  	}
  	if opts.CreateModuleResolver != nil {
  		loader.resolver = opts.CreateModuleResolver(resolverOptions)
-@@ -757,7 +758,7 @@ func (p *fileLoader) getSourceFileFromReference(
- 	return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.Could_not_resolve_the_path_0_with_the_extensions_Colon_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedExtensions), "', '") + "'"}}
+@@ -726,11 +728,11 @@ func (p *fileLoader) getSourceFileFromReference(
+ 
+ 	if fileName.HasExtension() {
+ 		canonicalFileName := p.caseSensitivity.PathKey(tspath.RootedPath(fileName))
+-		if !allowNonTsExtensions && !p.isSupportedExtension(canonicalFileName) {
++		if !allowNonTsExtensions && !p.isSupportedRootExtension(canonicalFileName) /* Ledger(tsgo-extra-file-extensions) */ {
+ 			if canonicalFileName.HasJSFileExtension() {
+ 				return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.File_0_is_a_JavaScript_file_Did_you_mean_to_enable_the_allowJs_option, args: []string{diagnosticFileName}}
+ 			}
+-			return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.File_0_has_an_unsupported_extension_The_only_supported_extensions_are_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedExtensions), "', '") + "'"}}
++			return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.File_0_has_an_unsupported_extension_The_only_supported_extensions_are_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedRootExtensions()), "', '") + "'"}}
+ 		}
+ 
+ 		if !p.host.FS().FileExists(fileName) {
+@@ -754,10 +756,10 @@ func (p *fileLoader) getSourceFileFromReference(
+ 		}
+ 	}
+ 
+-	return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.Could_not_resolve_the_path_0_with_the_extensions_Colon_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedExtensions), "', '") + "'"}}
++	return "", "", &sourceFileFromReferenceDiagnostic{message: diagnostics.Could_not_resolve_the_path_0_with_the_extensions_Colon_1, args: []string{diagnosticFileName, "'" + strings.Join(core.Flatten(p.supportedRootExtensions()), "', '") + "'"}}
  }
  
 -func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containingFile tspath.RootedFilePath, index int) (*resolvedRef, *processingDiagnostic) {
@@ -28,7 +54,7 @@ index e8f37a30ae..b0ee63dc05 100644
  	normalizedFileName := containingFile.Directory().ResolveFile(moduleName)
  	containingPath := p.caseSensitivity.PathKey(tspath.RootedPath(containingFile))
  	includeReason := newReferencedFileIncludeReason(fileIncludeKindReferenceFile, containingPath, index, syntheticImportNone)
-@@ -767,6 +768,17 @@ func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containi
+@@ -767,6 +769,17 @@ func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containi
  		moduleName,
  	)
  	if diagnostic != nil {
@@ -46,7 +72,7 @@ index e8f37a30ae..b0ee63dc05 100644
  		return nil, &processingDiagnostic{
  			kind: processingDiagnosticKindExplainingFileInclude,
  			explanation: &includeExplainingDiagnostic{
-@@ -774,7 +786,7 @@ func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containi
+@@ -774,7 +787,7 @@ func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containi
  				message:          diagnostic.message,
  				args:             diagnostic.args,
  			},
@@ -55,7 +81,7 @@ index e8f37a30ae..b0ee63dc05 100644
  	}
  	if containingPath == resolvedPath {
  		return nil, &processingDiagnostic{
-@@ -783,14 +795,14 @@ func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containi
+@@ -783,14 +796,14 @@ func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containi
  				diagnosticReason: includeReason,
  				message:          diagnostics.A_file_cannot_have_a_reference_to_itself,
  			},
@@ -72,21 +98,45 @@ index e8f37a30ae..b0ee63dc05 100644
  }
  
  func (p *fileLoader) resolveTypeReferenceDirectives(ctx context.Context, t *parseTask) {
+@@ -936,6 +949,10 @@ func (p *fileLoader) resolveImportsAndModuleAugmentations(ctx context.Context, t
+ 			resolutionsTrace = append(resolutionsTrace, trace...)
+ 
+ 			if !resolvedModule.IsResolved() {
++				// Ledger(tsgo-extra-file-extensions) — README behavior table row.
++				if resolvedModule.UnknownExtensionFile != "" {
++					t.unknownExtensionFiles = append(t.unknownExtensionFiles, resolvedModule.UnknownExtensionFile)
++				}
+ 				continue
+ 			}
+ 
 diff --git a/tsc/internal/compiler/filesparser.go b/tsc/internal/compiler/filesparser.go
-index d79eb9c3c2..e55cd06761 100644
+index d79eb9c3c2..ff0276ab77 100644
 --- a/tsc/internal/compiler/filesparser.go
 +++ b/tsc/internal/compiler/filesparser.go
-@@ -48,6 +48,9 @@ type parseTaskResult struct {
+@@ -48,6 +48,10 @@ type parseTaskResult struct {
  	typeResolutionsInFile        module.ModeAwareCache[*module.ResolvedTypeReferenceDirective]
  	typeResolutionsTrace         []module.DiagAndArgs
  	processingDiagnostics        []*processingDiagnostic
 +	// missingFiles records triple-slash path references that resolved to
 +	// nothing on disk (stock Program.missingFilePaths parity).
 +	missingFiles                 []tspath.PathKey
++	unknownExtensionFiles        []tspath.RootedFilePath
  	importHelpersImportSpecifier *ast.StringLiteralNode
  	jsxRuntimeImportSpecifier    *jsxRuntimeImportSpecifier
  }
-@@ -158,9 +161,12 @@ func (t *parseTask) load(ctx context.Context, loader *fileLoader) {
+@@ -69,11 +73,6 @@ func (t *parseTask) load(ctx context.Context, loader *fileLoader) {
+ 		t.loadAutomaticTypeDirectives(ctx, loader)
+ 		return
+ 	}
+-	if t.failedLookup {
+-		// The root file name did not resolve to a supported extension; the task
+-		// exists only to carry its processing diagnostic, so nothing is parsed.
+-		return
+-	}
+ 	if loader.tracing != nil {
+ 		defer loader.tracing.Push(tracing.PhaseProgram, "findSourceFile", map[string]any{"fileName": t.normalizedFilePath.AsString()}, false)()
+ 	}
+@@ -158,9 +157,12 @@ func (t *parseTask) load(ctx context.Context, loader *fileLoader) {
  			if ctx.Err() != nil {
  				return
  			}
@@ -100,7 +150,45 @@ index d79eb9c3c2..e55cd06761 100644
  				continue
  			}
  			t.addSubTask(*resolvedRef, nil)
-@@ -558,6 +564,10 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+@@ -309,6 +311,13 @@ func (w *filesParser) start(ctx context.Context, loader *fileLoader, tasks []*pa
+ 		if task.path == "" {
+ 			panic("parse task must have a path key: " + task.normalizedFilePath.AsString())
+ 		}
++		if task.failedLookup {
++			// The root file name did not resolve to a supported extension; the task
++			// exists only to carry its processing diagnostic, so nothing is parsed.
++			// Fork-changed: nor is the path taken: an import may reach the file
++			// (Ledger(tsgo-extra-file-extensions)).
++			continue
++		}
+ 		candidate := getParseTaskData(task)
+ 		data, loaded := w.taskDataByPath.LoadOrStore(task.path, candidate)
+ 		if loaded {
+@@ -379,6 +388,7 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+ 	libFileCount := int(loader.libFileCount.Load())
+ 
+ 	var missingFiles collections.Set[tspath.PathKey]
++	var unknownExtensionFiles []tspath.RootedFilePath
+ 	var duplicateSourceFiles []*DuplicateSourceFile
+ 	files := make([]*ast.SourceFile, 0, totalFileCount-libFileCount)
+ 	libFiles := make([]*ast.SourceFile, 0, totalFileCount) // totalFileCount here since we append files to it later to construct the final list
+@@ -438,7 +448,14 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+ 				}
+ 				w.addIncludeReason(includeData, task, includeReason)
+ 			}
+-			data, _ := w.taskDataByPath.Load(task.path)
++			data, taken := w.taskDataByPath.Load(task.path)
++			if task.failedLookup {
++				includeData.processingDiagnostics = append(includeData.processingDiagnostics, task.processingDiagnostics...)
++				if !taken {
++					missingFiles.Add(task.path)
++				}
++				continue
++			}
+ 			if !task.loaded {
+ 				continue
+ 			}
+@@ -558,11 +575,24 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
  				includeData.processingDiagnostics = append(includeData.processingDiagnostics, task.processingDiagnostics...)
  			}
  
@@ -111,8 +199,30 @@ index d79eb9c3c2..e55cd06761 100644
  			if file == nil {
  				missingFiles.Add(path)
  				continue
+ 			}
+ 
++			// One file of each extension: whether the host resolves it is a question about the extension.
++			for _, unknown := range task.unknownExtensionFiles {
++				if !slices.ContainsFunc(unknownExtensionFiles, func(f tspath.RootedFilePath) bool {
++					return f.AnyExtension(nil, tspath.CaseSensitive) == unknown.AnyExtension(nil, tspath.CaseSensitive)
++				}) {
++					unknownExtensionFiles = append(unknownExtensionFiles, unknown)
++				}
++			}
++
+ 			if task.libFile != nil {
+ 				libFiles = append(libFiles, file)
+ 				libFilesMap[path] = task.libFile
+@@ -629,6 +659,7 @@ func (w *filesParser) getProcessedFiles(ctx context.Context, loader *fileLoader)
+ 		sourceFilesFoundSearchingNodeModules: sourceFilesFoundSearchingNodeModules,
+ 		libFiles:                             libFilesMap,
+ 		missingFiles:                         missingFiles,
++		unknownExtensionFiles:                unknownExtensionFiles,
+ 		fileIncludeData:                      *includeData,
+ 		outputFileToProjectReferenceSource:   outputFileToProjectReferenceSource,
+ 		redirectTargetsMap:                   redirectTargetsMap,
 diff --git a/tsc/internal/compiler/program.go b/tsc/internal/compiler/program.go
-index 350b461de2..e464788d91 100644
+index 350b461de2..c39c404a78 100644
 --- a/tsc/internal/compiler/program.go
 +++ b/tsc/internal/compiler/program.go
 @@ -285,7 +285,8 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
@@ -121,11 +231,22 @@ index 350b461de2..e464788d91 100644
  	fileName := origin.FileName().Directory().ResolveFile(ref.FileName)
 -	supportedExtensionsBase := tsoptions.GetSupportedExtensions(p.Options(), p.CommandLine().ContentMapperExtensions())
 +	// Ledger(tsgo-extra-file-extensions) — README behavior table row.
-+	supportedExtensionsBase := tsoptions.GetSupportedExtensions(p.Options(), p.CommandLine().SupportedExtraExtensions())
++	supportedExtensionsBase := tsoptions.GetSupportedExtensions(p.Options(), p.CommandLine().SupportedRootExtensions())
  	supportedExtensions := tsoptions.GetSupportedExtensionsWithJsonIfResolveJsonModule(p.Options(), supportedExtensionsBase)
  	allowNonTsExtensions := p.Options().AllowNonTsExtensions.IsTrue()
  	if fileName.HasExtension() {
-@@ -836,27 +837,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
+@@ -694,7 +695,10 @@ func (p *Program) GetTypeChecker(ctx context.Context) (*checker.Checker, func())
+ func (p *Program) ForEachCheckerParallel(cb func(idx int, c *checker.Checker)) {
+ 	if p.compilerCheckerPool != nil {
+ 		p.compilerCheckerPool.forEachCheckerParallel(cb)
++		return
+ 	}
++	// Ledger(tsgo-program-counts) — README behavior table row.
++	p.checkerPool.(passCheckerPool).ForEachChecker(cb)
+ }
+ 
+ // Return a checker for the given file. We may have multiple checkers in concurrent scenarios and this
+@@ -836,27 +840,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
  			diagnostics[fileIndex] = collect(ctx, c, file)
  		})
  	} else {
@@ -206,7 +327,7 @@ index 350b461de2..e464788d91 100644
  	}
  	return diagnostics
  }
-@@ -966,7 +1006,7 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
+@@ -966,7 +1009,7 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
  // file's cached diagnostics and leaves noEmit filtering to the builder.
  func (p *Program) GetSemanticDiagnosticsForIncremental(ctx context.Context, sourceFiles []*ast.SourceFile) map[*ast.SourceFile][]*ast.Diagnostic {
  	allDiags := p.collectCheckerDiagnosticsFromFiles(ctx, sourceFiles, func(ctx context.Context, c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
@@ -215,7 +336,7 @@ index 350b461de2..e464788d91 100644
  	})
  	result := make(map[*ast.SourceFile][]*ast.Diagnostic, len(sourceFiles))
  	for i, diags := range allDiags {
-@@ -1666,9 +1706,9 @@ func (p *Program) GetGlobalDiagnostics(ctx context.Context) []*ast.Diagnostic {
+@@ -1666,9 +1709,9 @@ func (p *Program) GetGlobalDiagnostics(ctx context.Context) []*ast.Diagnostic {
  		}
  		return p.compilerCheckerPool.GetGlobalDiagnostics()
  	}
@@ -228,7 +349,7 @@ index 350b461de2..e464788d91 100644
  }
  
  func (p *Program) GetDeclarationDiagnostics(ctx context.Context, sourceFile *ast.SourceFile) []*ast.Diagnostic {
-@@ -1686,7 +1726,7 @@ func FilterNoEmitSemanticDiagnostics(diagnostics []*ast.Diagnostic, options *cor
+@@ -1686,7 +1729,7 @@ func FilterNoEmitSemanticDiagnostics(diagnostics []*ast.Diagnostic, options *cor
  
  func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *checker.Checker, sourceFile *ast.SourceFile) []*ast.Diagnostic {
  	return core.Concatenate(
@@ -237,7 +358,7 @@ index 350b461de2..e464788d91 100644
  		p.GetIncludeProcessorDiagnostics(sourceFile),
  	)
  }
-@@ -1694,33 +1734,16 @@ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *chec
+@@ -1694,33 +1737,16 @@ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *chec
  // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file using a
  // caller-provided checker, including bind diagnostics, checker diagnostics, and handling
  // of @ts-ignore/@ts-expect-error directives.
@@ -273,6 +394,45 @@ index 350b461de2..e464788d91 100644
  
  	isPlainJS := ast.IsPlainJSFile(sourceFile, compilerOptions.CheckJs)
  	if isPlainJS {
+diff --git a/tsc/internal/compiler/projectreferencedtsfakinghost.go b/tsc/internal/compiler/projectreferencedtsfakinghost.go
+index 9eacfa3e64..a709ab6ebe 100644
+--- a/tsc/internal/compiler/projectreferencedtsfakinghost.go
++++ b/tsc/internal/compiler/projectreferencedtsfakinghost.go
+@@ -1,6 +1,7 @@
+ package compiler
+ 
+ import (
++	"sync"
+ 	"time"
+ 
+ 	"github.com/microsoft/TypeScript/tsc/internal/core"
+@@ -26,6 +27,9 @@ func newProjectReferenceDtsFakingHost(host module.ResolutionHost, references *pr
+ 			host:                       host,
+ 			projectReferenceFileMapper: references,
+ 			knownSymlinks:              symlinks.KnownSymlinks{},
++			outputDirectories: sync.OnceValue(func() map[tspath.PathKey]vfs.Entries {
++				return references.outputDirectories(host.FS().CaseSensitivity())
++			}),
+ 		}),
+ 	}
+ }
+@@ -44,6 +48,7 @@ type projectReferenceDtsFakingVfs struct {
+ 	host                       module.ResolutionHost
+ 	projectReferenceFileMapper *projectReferenceFileMapper
+ 	knownSymlinks              symlinks.KnownSymlinks
++	outputDirectories          func() map[tspath.PathKey]vfs.Entries
+ }
+ 
+ var _ vfs.FS = (*projectReferenceDtsFakingVfs)(nil)
+@@ -102,7 +107,7 @@ func (fs *projectReferenceDtsFakingVfs) DirectoryExists(path tspath.RootedDirect
+ 
+ // GetAccessibleEntries implements vfs.FS.
+ func (fs *projectReferenceDtsFakingVfs) GetAccessibleEntries(path tspath.RootedDirectoryPath) vfs.Entries {
+-	panic("should not be called by resolver")
++	return fs.accessibleEntriesUsingSource(path)
+ }
+ 
+ // Stat implements vfs.FS.
 diff --git a/tsc/internal/execute/incremental/programtosnapshot.go b/tsc/internal/execute/incremental/programtosnapshot.go
 index a1f6884977..538f78f394 100644
 --- a/tsc/internal/execute/incremental/programtosnapshot.go
@@ -323,21 +483,41 @@ index 69742c3204..0a8c55b810 100644
  	if opts.ContentMappers != nil {
  		data.contentMappers = *opts.ContentMappers
 diff --git a/tsc/internal/module/resolver.go b/tsc/internal/module/resolver.go
-index f591066199..d39fa3a259 100644
+index f591066199..52a5305603 100644
 --- a/tsc/internal/module/resolver.go
 +++ b/tsc/internal/module/resolver.go
-@@ -373,6 +373,10 @@ type ResolverOptions struct {
+@@ -281,6 +281,9 @@ type resolutionState struct {
+ 	// unclaimedCandidate is the first existing file skipped because its content mapper
+ 	// extension is outside every mapper's include.
+ 	unclaimedCandidate tspath.RootedFilePath
++	// unknownExtensionLookups are the names tried whose extension no one here knows. Whether a file has
++	// one is asked only once the resolution failed: most are the "./app.service" of an app.service.ts.
++	unknownExtensionLookups []tspath.RootedFilePath
+ }
+ 
+ func newResolutionState(
+@@ -373,6 +376,11 @@ type ResolverOptions struct {
  	ProjectName      string
  	ContentMappers   *ContentMapperResolution
  	PackageJsonCache *packagejson.InfoCache
 +	// Ledger(tsgo-extra-file-extensions) — README behavior table row.
-+	// HostExtensions are the host's extraFileExtensions (".vue"): an import
-+	// naming one resolves to the file itself after the declaration probe.
++	// HostExtensions are the extensions that the host's own resolution knows
++	// (".vue" for Volar's): an import naming one resolves to the file itself
++	// after the declaration probe.
 +	HostExtensions []string
  }
  
  // ContentMapperResolution describes the content-mapped files module resolution can load.
-@@ -1447,6 +1451,15 @@ func (r *resolutionState) createResolvedTypeReferenceDirective(resolved *resolve
+@@ -547,6 +555,8 @@ func (r *DefaultResolver) resolveModuleName(moduleName string, containingFile ts
+ 		result = state.resolveNodeLike()
+ 		if !result.IsResolved() {
+ 			result.UnclaimedContentMapperFile = state.unclaimedCandidate
++			// Ledger(tsgo-extra-file-extensions) — README behavior table row.
++			result.UnknownExtensionFile = core.Find(state.unknownExtensionLookups, r.fs.FileExists)
+ 		}
+ 	default:
+ 		panic(fmt.Sprintf("Unexpected moduleResolution: %d", moduleResolution))
+@@ -1447,6 +1457,15 @@ func (r *resolutionState) createResolvedTypeReferenceDirective(resolved *resolve
  		resolvedTypeReferenceDirective.ResolvedFileName = resolved.path
  		resolvedTypeReferenceDirective.Primary = primary
  		resolvedTypeReferenceDirective.PackageId = resolved.packageId
@@ -353,7 +533,7 @@ index f591066199..d39fa3a259 100644
  		resolvedTypeReferenceDirective.IsExternalLibraryImport = resolved.path.ContainsLowercaseDirectorySequence("/node_modules/")
  
  		if r.compilerOptions.PreserveSymlinks != core.TSTrue {
-@@ -1831,6 +1844,20 @@ func (r *resolutionState) tryAddingExtensions(extensionless tspath.FileNameStem,
+@@ -1831,6 +1850,22 @@ func (r *resolutionState) tryAddingExtensions(extensionless tspath.FileNameStem,
  				}
  			}
  		}
@@ -370,10 +550,27 @@ index f591066199..d39fa3a259 100644
 +				resolved.resolvedUsingExtraExtensions = true
 +				return resolved
 +			}
++		} else if !isExtraExtension {
++			r.unknownExtensionLookups = append(r.unknownExtensionLookups, fileName)
 +		}
  		return continueSearching()
  	}
  }
+diff --git a/tsc/internal/module/types.go b/tsc/internal/module/types.go
+index 119703a3ed..8ddb8cbfc1 100644
+--- a/tsc/internal/module/types.go
++++ b/tsc/internal/module/types.go
+@@ -102,6 +102,10 @@ type ResolvedModule struct {
+ 	// UnclaimedContentMapperFile is a file found during a failed resolution that was skipped
+ 	// because its content mapper extension is outside every mapper's include.
+ 	UnclaimedContentMapperFile tspath.RootedFilePath
++	// Ledger(tsgo-extra-file-extensions) — README behavior table row.
++	// UnknownExtensionFile is the file that a failed resolution found and did not take, because no one
++	// here knows its extension. The host's own resolution may (compiler.Program.UnknownExtensionFiles).
++	UnknownExtensionFile tspath.RootedFilePath
+ }
+ 
+ func (r *ResolvedModule) IsResolved() bool {
 diff --git a/tsc/internal/outputpaths/outputpaths.go b/tsc/internal/outputpaths/outputpaths.go
 index a47efe2d15..05e710c652 100644
 --- a/tsc/internal/outputpaths/outputpaths.go
@@ -430,7 +627,7 @@ index 3033f1c8bd..86fc09fb95 100644
  		globalDiagCheckerCount: make([]int, opts.MaxCheckers),
  	}
 diff --git a/tsc/internal/project/compilerhost.go b/tsc/internal/project/compilerhost.go
-index eed2faa087..91106131f0 100644
+index eed2faa087..8c85bdf185 100644
 --- a/tsc/internal/project/compilerhost.go
 +++ b/tsc/internal/project/compilerhost.go
 @@ -7,6 +7,7 @@ import (
@@ -441,7 +638,40 @@ index eed2faa087..91106131f0 100644
  	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
  	"github.com/microsoft/TypeScript/tsc/internal/locale"
  	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
-@@ -95,7 +96,21 @@ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePat
+@@ -24,6 +25,7 @@ type compilerHost struct {
+ 
+ 	sourceFS           *sourceFS
+ 	configFileRegistry *ConfigFileRegistry
++	apiReferences      *apiReferences
+ 
+ 	project              *Project
+ 	builder              *ProjectCollectionBuilder
+@@ -41,7 +43,8 @@ func newCompilerHost(
+ 		configFilePath: project.configFilePath,
+ 		sessionOptions: builder.sessionOptions,
+ 
+-		sourceFS: newSourceFS(true, builder.fs),
++		sourceFS:      newSourceFS(true, builder.fs),
++		apiReferences: project.apiReferences,
+ 
+ 		project: project,
+ 		builder: builder,
+@@ -82,11 +85,12 @@ func (c *compilerHost) FS() vfs.FS {
+ // GetResolvedProjectReference implements compiler.CompilerHost.
+ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePath, path tspath.PathKey) *tsoptions.ParsedCommandLine {
+ 	if c.builder == nil {
+-		return c.configFileRegistry.GetConfig(path)
++		return c.apiReferences.commandLineOf(path, c.configFileRegistry.GetConfig(path))
+ 	} else {
+ 		// acquireConfigForProject will bypass sourceFS, so track the file here.
+ 		c.sourceFS.Track(fileName)
+-		return c.builder.configFileRegistryBuilder.acquireConfigForProject(fileName, path, c.project, c.logger)
++		commandLine := c.builder.configFileRegistryBuilder.acquireConfigForProject(fileName, path, c.project, c.logger)
++		return c.apiReferences.commandLineOf(path, commandLine)
+ 	}
+ }
+ 
+@@ -95,7 +99,21 @@ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePat
  func (c *compilerHost) GetSourceFile(opts ast.SourceFileParseOptions) *ast.SourceFile {
  	c.ensureAlive()
  	if fh := c.sourceFS.GetFileByPath(opts.FileName, opts.PathKey); fh != nil {
@@ -465,7 +695,7 @@ index eed2faa087..91106131f0 100644
  	}
  	return nil
 diff --git a/tsc/internal/project/configfileregistrybuilder.go b/tsc/internal/project/configfileregistrybuilder.go
-index d9c002ac57..90dd7381e3 100644
+index d9c002ac57..5aa6c08e9f 100644
 --- a/tsc/internal/project/configfileregistrybuilder.go
 +++ b/tsc/internal/project/configfileregistrybuilder.go
 @@ -31,11 +31,13 @@ type configFileRegistryBuilder struct {
@@ -509,29 +739,16 @@ index d9c002ac57..90dd7381e3 100644
  	var changed bool
  	newRegistry := c.base
  	ensureCloned := func() {
-@@ -152,7 +160,20 @@ func (c *configFileRegistryBuilder) reloadIfNeeded(entry *configFileEntry, fileN
+@@ -152,7 +160,7 @@ func (c *configFileRegistryBuilder) reloadIfNeeded(entry *configFileEntry, fileN
  		entry.commandLine = entry.commandLine.ReloadFileNamesOfParsedCommandLine(c.fs)
  	case PendingReloadFull:
  		logger.Log("Loading config file: " + fileName.AsString())
 -		entry.commandLine, _ = tsoptions.GetParsedCommandLineOfConfigFilePath(fileName, path, nil /*existingOptions*/, nil /*optionsRaw*/, c, c)
 +		entry.commandLine, _ = tsoptions.GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions(fileName, path, nil /*existingOptions*/, nil /*optionsRaw*/, c, c.extraFileExtensions, c)
-+		// Ledger(tsgo-extra-file-extensions) — README behavior table row.
-+		// When host-provided extra file extensions are present (e.g. Volar
-+		// registers ".vue"), enable allowArbitraryExtensions so the resolver
-+		// may resolve those extensions to the file itself and the include
-+		// check does not reject them. Mirrors Volar's runtime setting of
-+		// options.allowArbitraryExtensions, which the on-disk tsconfig lacks.
-+		// Only infer when the option is unset — an explicit `false` in
-+		// tsconfig is the user opting out and must be respected.
-+		if entry.commandLine != nil && len(c.extraFileExtensions) > 0 {
-+			if opts := entry.commandLine.CompilerOptions(); opts.AllowArbitraryExtensions == core.TSUnknown {
-+				opts.AllowArbitraryExtensions = core.TSTrue
-+			}
-+		}
  		c.updateExtendingConfigs(path, entry.commandLine, oldCommandLine)
  		c.updateRootFilesWatch(fileName, entry)
  		logger.Log("Finished loading config file")
-@@ -841,7 +862,18 @@ func (c *configFileRegistryBuilder) GetExtendedConfig(fileName tspath.RootedFile
+@@ -841,7 +849,18 @@ func (c *configFileRegistryBuilder) GetExtendedConfig(fileName tspath.RootedFile
  	}).ExtendedConfigCacheEntry
  }
  
@@ -596,7 +813,7 @@ index 341fdbf953..ba2c019f81 100644
  
  func (f FileChangeSummary) HasExcessiveWatchEvents() bool {
 diff --git a/tsc/internal/project/overlayfs.go b/tsc/internal/project/overlayfs.go
-index e11d058fc5..0117e56ea9 100644
+index e11d058fc5..fffeec84a0 100644
 --- a/tsc/internal/project/overlayfs.go
 +++ b/tsc/internal/project/overlayfs.go
 @@ -7,6 +7,7 @@ import (
@@ -650,6 +867,15 @@ index e11d058fc5..0117e56ea9 100644
  	}
  }
  
+@@ -344,7 +355,7 @@ func (fs *overlayFS) GetAccessibleEntries(directoryName tspath.RootedDirectoryPa
+ 			entries.Directories = append(entries.Directories, childName)
+ 		}
+ 	}
+-	return entries
++	return sortEntries(entries) // Ledger(tsgo-directory-order)
+ }
+ 
+ func (fs *overlayFS) Stat(path tspath.RootedPath) vfs.FileInfo {
 @@ -511,15 +522,20 @@ func (fs *overlayFS) processChanges(changes []FileChange) (FileChangeSummary, ma
  		}
  
@@ -724,10 +950,10 @@ index 8cbe0622fc..d81ce944ed 100644
  		assert.Assert(t, result.Changed.Has(testURI1), "close then open should mark as changed")
  		// Should have the new content
 diff --git a/tsc/internal/project/project.go b/tsc/internal/project/project.go
-index 393e6eda39..4d8df61f7f 100644
+index 393e6eda39..62c56f4f74 100644
 --- a/tsc/internal/project/project.go
 +++ b/tsc/internal/project/project.go
-@@ -195,6 +195,17 @@ type Project struct {
+@@ -195,6 +195,19 @@ type Project struct {
  	installedTypingsInfo *ata.TypingsInfo
  	// typingsFiles are the root files added by the typings installer.
  	typingsFiles []tspath.RootedFilePath
@@ -737,24 +963,27 @@ index 393e6eda39..4d8df61f7f 100644
 +	// script file list — not the tsconfig — defines the program root set.
 +	// Kept sorted for deterministic comparison.
 +	apiRootFiles []tspath.RootedFilePath
-+	// apiOptionsWrap memoizes the WithCompilerOptions wrap of the registry
-+	// command line with the client's effective options (fork-added). See
++	// apiOptionsWrap memoizes the WithClientOptions wrap of the registry
++	// command line with the client's effective options and references (fork-added). See
 +	// updateProgram — an unmemoized wrap would force a program rebuild on
 +	// every snapshot.
 +	apiOptionsWrap apiOptionsWrapMemo
++	// apiReferences goes with apiOptionsWrap.options.
++	apiReferences *apiReferences
  }
  
  var _ ls.Project = (*Project)(nil)
-@@ -450,6 +461,8 @@ func (p *Project) Clone() *Project {
+@@ -450,6 +463,9 @@ func (p *Project) Clone() *Project {
  
  		installedTypingsInfo: p.installedTypingsInfo,
  		typingsFiles:         p.typingsFiles,
 +		apiRootFiles:         p.apiRootFiles,
 +		apiOptionsWrap:       p.apiOptionsWrap,
++		apiReferences:        p.apiReferences,
  	}
  }
  
-@@ -469,25 +482,30 @@ func (p *Project) SetCommandLine(commandLine *tsoptions.ParsedCommandLine) {
+@@ -469,25 +485,30 @@ func (p *Project) SetCommandLine(commandLine *tsoptions.ParsedCommandLine) {
  	p.dirtyFilePath = ""
  }
  
@@ -795,8 +1024,48 @@ index 393e6eda39..4d8df61f7f 100644
  
  			p.commandLineWithTypingsFiles = p.CommandLine.WithFileNames(newRootNames)
  		}
+@@ -594,6 +615,9 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
+ 		var typingsLocation tspath.RootedDirectoryPath
+ 		if p.GetTypeAcquisition().Enable.IsTrue() {
+ 			typingsLocation = p.host.sessionOptions.TypingsLocation
++			if options := p.apiOptionsWrap.options; options != nil {
++				typingsLocation = options.TypingsLocation
++			}
+ 		}
+ 		newProgram, err = compiler.NewProgram(
+ 			programCtx,
+diff --git a/tsc/internal/project/project_test.go b/tsc/internal/project/project_test.go
+index b81481c068..0a5c4268f5 100644
+--- a/tsc/internal/project/project_test.go
++++ b/tsc/internal/project/project_test.go
+@@ -673,16 +673,23 @@ func TestPushDiagnostics(t *testing.T) {
+ 			file := program.GetSourceFile("/src/index.ts")
+ 			diags := program.GetSemanticDiagnostics(core.WithCheckerLifetime(projecttestutil.WithRequestID(context.Background()), core.CheckerLifetimeDiagnostics), file)
+ 			assert.Assert(t, len(diags) > 0)
++			// Fork-changed (Ledger(tsgo-errors-without-file)): the error without a file that the
++			// check of this file finds is one of its diagnostics, each time.
++			withoutFile := 0
+ 			for _, diag := range diags {
+-				assert.Equal(t, diag.File(), file)
++				if diag.File() == nil {
++					withoutFile++
++				} else {
++					assert.Equal(t, diag.File(), file)
++				}
+ 			}
++			assert.Equal(t, withoutFile, 1)
+ 
+ 			report, err := ls.ProvideDiagnostics(core.WithCheckerLifetime(projecttestutil.WithRequestID(context.Background()), core.CheckerLifetimeDiagnostics), lsproto.DocumentUri("file:///src/index.ts"))
+ 			assert.NilError(t, err)
+ 			assert.Assert(t, report.FullDocumentDiagnosticReport != nil)
+ 			hasSourceDiag := false
+ 			for _, diag := range report.FullDocumentDiagnosticReport.Items {
+-				assert.Assert(t, !strings.Contains(diag.Message.AsString(), "Cannot find global"), "global diagnostic should only be published on tsconfig.json")
+ 				if diag.Code != nil && diag.Code.Integer != nil && *diag.Code.Integer == 2550 {
+ 					hasSourceDiag = true
+ 				}
 diff --git a/tsc/internal/project/projectcollection.go b/tsc/internal/project/projectcollection.go
-index 609985e2c8..c6629079a0 100644
+index 609985e2c8..c9f08d13b5 100644
 --- a/tsc/internal/project/projectcollection.go
 +++ b/tsc/internal/project/projectcollection.go
 @@ -54,17 +54,50 @@ type APIState struct {
@@ -806,13 +1075,13 @@ index 609985e2c8..c6629079a0 100644
 +	// additionalFiles is the set of API-supplied extra program roots, keyed by
 +	// config file path. Entries persist while the project stays API-open.
 +	additionalFiles map[tspath.PathKey][]tspath.RootedFilePath
-+	// projectOptions is the set of API-supplied effective compiler options,
-+	// keyed by config file path. Entries persist while the project stays
-+	// API-open and replace the project's disk-parsed options (fork-added:
++	// projectOptions is the set of API-supplied effective compiler options
++	// and project references, keyed by config file path. Entries persist while the project stays
++	// API-open and replace the project's disk-parsed ones (fork-added:
 +	// CLI-only flags never reach the on-disk tsconfig). Pointers are kept
 +	// stable across snapshots (see HandleAPIRequest's DeepEqual dedup) so
 +	// updateProgram's wrap memo can key on them.
-+	projectOptions map[tspath.PathKey]*core.CompilerOptions
++	projectOptions map[tspath.PathKey]*APIProjectOptions
  }
  
  func (s APIState) clone() APIState {
@@ -854,7 +1123,7 @@ index 609985e2c8..c6629079a0 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..cef8669565 100644
+index 60c59b19a4..8ea65da366 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
@@ -911,12 +1180,12 @@ index 60c59b19a4..cef8669565 100644
 +		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 +			continue
 +		}
-+		options = resolveWireOptionPaths(options, configFileName)
++		options.CompilerOptions.ConfigFilePath = configFileName
 +		if existing, ok := b.apiState.projectOptions[configPath]; ok && reflect.DeepEqual(existing, options) {
 +			continue
 +		}
 +		if b.apiState.projectOptions == nil {
-+			b.apiState.projectOptions = make(map[tspath.PathKey]*core.CompilerOptions)
++			b.apiState.projectOptions = make(map[tspath.PathKey]*APIProjectOptions)
 +		}
 +		b.apiState.projectOptions[configPath] = options
 +	}
@@ -924,7 +1193,23 @@ index 60c59b19a4..cef8669565 100644
  	if apiRequest.CloseFiles != nil {
  		for path := range apiRequest.CloseFiles.Keys() {
  			if entry, ok := b.apiState.openFiles[path]; ok {
-@@ -256,6 +293,17 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -250,14 +287,38 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 		}
+ 	}
+ 
++	// Fork-changed: a file that this request opens keeps no project that the request
++	// closes. It is placed below, in the projects that are left: the next project of a
++	// solution's build has files of the one before, which stayed with its checkers.
++	opens := func(path tspath.PathKey) bool {
++		_, ok := apiRequest.OpenFiles[path]
++		return ok
++	}
+ 	for path, overlay := range b.overlays {
++		if opens(path) {
++			continue
++		}
+ 		if entry := b.findDefaultConfiguredProject(overlay.FileName(), path); entry != nil {
+ 			delete(projectsToClose, entry.Value().configFilePath)
  		}
  	}
  
@@ -941,8 +1226,13 @@ index 60c59b19a4..cef8669565 100644
 +
  	// Projects that are still the default for API-opened files must be retained.
  	for path, file := range b.apiState.openFiles {
++		if opens(path) {
++			continue
++		}
  		if entry := b.findDefaultConfiguredProject(file.fileName, path); entry != nil {
-@@ -275,11 +323,21 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 			delete(projectsToClose, entry.Value().configFilePath)
+ 		}
+@@ -275,17 +336,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	if apiRequest.OpenFiles != nil {
  		var retain collections.Set[tspath.PathKey]
  		ensureInferredProject := false
@@ -968,18 +1258,30 @@ index 60c59b19a4..cef8669565 100644
  				continue
  			}
  			result := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
-@@ -298,6 +356,10 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 			retain.Union(&result.retain)
+ 			if result.project == nil {
+ 				if !b.isSupportedInInferredProject(fileName) {
++					// Fork-added: the client feeds the text of every file of its host. One
++					// that no program takes any more (a .vue file nothing imports) is in no project.
++					if b.isOpenFile(path) {
++						continue
++					}
+ 					return fmt.Errorf("no project found for opened file: %s", fileName)
+ 				}
+ 				ensureInferredProject = true
+@@ -298,6 +374,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	} else if apiRequest.CloseFiles != nil {
  		b.cleanupConfiguredProjects(nil, logger)
  	}
 +
-+	// Fork-added: the API root files again, for the projects the placement
-+	// above loaded: a project whose config was not loaded got no roots before.
-+	b.updateAPIRootFiles(logger)
++	// Fork-added: the API root files again, for the projects this request
++	// opened or the placement above loaded: a project whose config was not
++	// loaded got no roots before.
++	b.loadAPIRequestProjects(apiRequest, logger)
  	seenReconfiguredPrograms := collections.Set[SyntheticProjectID]{}
  	for _, request := range apiRequest.ReconfigurePrograms {
  		if seenReconfiguredPrograms.Has(request.ProgramID) {
-@@ -330,6 +392,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -330,6 +411,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  			request.ModuleResolverFactory,
  			request.ModuleResolverID,
  			b.inferredContentMappers,
@@ -987,7 +1289,7 @@ index 60c59b19a4..cef8669565 100644
  			logger,
  		)
  		createdEntries[i] = entry
-@@ -345,6 +408,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -345,6 +427,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  			request.ModuleResolverFactory,
  			request.ModuleResolverID,
  			b.inferredContentMappers,
@@ -995,7 +1297,17 @@ index 60c59b19a4..cef8669565 100644
  			logger,
  		)
  	}
-@@ -402,7 +466,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
+@@ -368,7 +451,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 	b.createdPrograms = createdPrograms
+ 	for path, fileName := range apiRequest.EnsureFiles {
+ 		b.didRequestFile(fileName, path, false /*configuredProjectsOnly*/, logger)
+-		if b.findDefaultProject(fileName, path) == nil {
++		// Fork-changed: the text of a file that is in no project, as at its placement above.
++		if b.findDefaultProject(fileName, path) == nil && !b.isOpenFile(path) {
+ 			return fmt.Errorf("no project found for opened file: %s", fileName)
+ 		}
+ 	}
+@@ -402,7 +486,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
  }
  
  func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, logger *logging.LogTree) {
@@ -1004,7 +1316,7 @@ index 60c59b19a4..cef8669565 100644
  
  	toPaths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
  		paths := make([]tspath.PathKey, 0, uris.Len())
-@@ -479,9 +543,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
+@@ -479,9 +563,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
  		return true
  	})
  
@@ -1025,7 +1337,7 @@ index 60c59b19a4..cef8669565 100644
  		path := b.toPathKey(fileName)
  		openFileResult := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
  		b.cleanupConfiguredProjects(&openFileResult.retain, logger)
-@@ -1421,11 +1493,13 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
+@@ -1421,11 +1513,13 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
  	moduleResolverFactory ModuleResolverFactory,
  	moduleResolverID uint64,
  	contentMappers []*contentmapper.Mapper,
@@ -1039,7 +1351,7 @@ index 60c59b19a4..cef8669565 100644
  		syntheticProject.CommandLine.Errors = configFileParsingDiagnostics
  		syntheticProject.moduleResolverFactory = moduleResolverFactory
  		syntheticProject.moduleResolverID = moduleResolverID
-@@ -1444,6 +1518,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
+@@ -1444,6 +1538,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
  		currentProject.projectDirectory,
  		b.fs.fs.CaseSensitivity(),
  	)
@@ -1047,7 +1359,7 @@ index 60c59b19a4..cef8669565 100644
  	newCommandLine.Errors = configFileParsingDiagnostics
  	project.ChangeIf(
  		func(p *Project) bool {
-@@ -1452,6 +1527,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
+@@ -1452,6 +1547,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
  				!projectReferencesEqual(p.CommandLine.ProjectReferences(), projectReferences) ||
  				!reflect.DeepEqual(p.CommandLine.Errors, configFileParsingDiagnostics) ||
  				!slices.Equal(p.CommandLine.ContentMappers(), newCommandLine.ContentMappers()) ||
@@ -1055,23 +1367,26 @@ index 60c59b19a4..cef8669565 100644
  				p.moduleResolverID != moduleResolverID
  		},
  		func(p *Project) {
-@@ -1594,6 +1670,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1690,27 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
 +			// Client-supplied effective options (CLI + tsconfig + extends,
-+			// merged by the client host's own parse) replace the disk-parsed
-+			// options; file expansion stays the disk config's. Memoize the
++			// merged by the client host's own parse) and references replace the
++			// disk-parsed ones; file expansion stays the disk config's. Memoize the
 +			// wrap: updateProgram runs once per snapshot, and an unmemoized
-+			// WithCompilerOptions would mint a new CommandLine pointer every
++			// WithClientOptions would mint a new CommandLine pointer every
 +			// time, tripping the pointer-inequality rebuild trigger below on
 +			// every snapshot even when nothing changed.
 +			if options := b.apiState.projectOptions[entry.Value().configFilePath]; options != nil {
 +				if memo := entry.Value().apiOptionsWrap; memo.source == commandLine && memo.options == options {
 +					commandLine = memo.wrapped
 +				} else {
-+					wrapped := commandLine.WithCompilerOptions(options)
++					wrapped := commandLine.WithClientOptions(options.CompilerOptions, options.ProjectReferences, options.ExtraFileExtensions, options.HostExtensions, options.RootExtensions)
 +					entry.Change(func(p *Project) {
++						if p.apiOptionsWrap.options != options {
++							p.apiReferences = newAPIReferences(options.References)
++						}
 +						p.apiOptionsWrap = apiOptionsWrapMemo{source: commandLine, options: options, wrapped: wrapped}
 +					})
 +					commandLine = wrapped
@@ -1080,7 +1395,7 @@ index 60c59b19a4..cef8669565 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1741,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1764,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program
@@ -1151,7 +1466,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..e69e7c9a7e 100644
+index e51e9c79c8..e50a4d4c8d 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1194,7 +1509,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  	CompilerOptions              *core.CompilerOptions
  	ProjectReferences            []*core.ProjectReference
  	ConfigFileParsingDiagnostics []*ast.Diagnostic
-@@ -341,12 +351,23 @@ type APIReconfigureProgramRequest struct {
+@@ -341,12 +351,24 @@ type APIReconfigureProgramRequest struct {
  }
  
  type APISnapshotRequest struct {
@@ -1216,15 +1531,16 @@ index e51e9c79c8..e69e7c9a7e 100644
 +	// regardless of the default-project search's node_modules boundary.
 +	AdditionalFiles map[tspath.RootedFilePath][]tspath.RootedFilePath
 +	// ProjectOptions maps an opened project's config file name to the client's
-+	// effective compiler options (see api.OpenProjectParams). When set, they
-+	// replace the project's disk-parsed options; file expansion still comes
++	// effective compiler options and project references (see
++	// api.OpenProjectParams). When set, they replace the project's disk-parsed
++	// ones; file expansion still comes
 +	// from the disk config. Fork-added: CLI-only flags never reach the on-disk
 +	// tsconfig, so the disk parse alone diverges from the client's program.
-+	ProjectOptions      map[tspath.RootedFilePath]*core.CompilerOptions
++	ProjectOptions      map[tspath.RootedFilePath]*APIProjectOptions
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
-@@ -354,6 +375,11 @@ type APISnapshotRequest struct {
+@@ -354,6 +376,11 @@ type APISnapshotRequest struct {
  	EnsureAllPrograms   bool
  	EnsureFiles         map[tspath.PathKey]tspath.RootedFilePath
  	FileSystem          vfs.FS
@@ -1236,7 +1552,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  	// ReplaceFileSystem indicates a total filesystem replacement. Layers use
  	// per-path file changes instead of invalidating all inherited state.
  	ReplaceFileSystem bool
-@@ -397,6 +423,20 @@ type ResourceRequest struct {
+@@ -397,6 +424,20 @@ type ResourceRequest struct {
  	ProjectTree *ProjectTreeRequest
  	// AutoImports is the document URI for which auto imports should be prepared.
  	AutoImports lsproto.DocumentUri
@@ -1257,7 +1573,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  }
  
  type SnapshotChange struct {
-@@ -476,7 +516,7 @@ func (s *Snapshot) Clone(
+@@ -476,7 +517,7 @@ func (s *Snapshot) Clone(
  		}
  		switch change.reason {
  		case UpdateReasonDidOpenFile:
@@ -1266,7 +1582,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  		case UpdateReasonDidCloseFile:
  			logger.Logf("Reason: DidCloseFile - %v", change.fileChanges.Closed)
  		case UpdateReasonDidChangeCompilerOptionsForInferredProjects:
-@@ -520,6 +560,24 @@ func (s *Snapshot) Clone(
+@@ -520,6 +561,24 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
@@ -1291,7 +1607,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,6 +605,7 @@ func (s *Snapshot) Clone(
+@@ -547,6 +606,7 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1299,7 +1615,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  		store.parseCache,
  		store.contentMappedParseCache,
  		store.extendedConfigCache,
-@@ -559,6 +618,9 @@ func (s *Snapshot) Clone(
+@@ -559,6 +619,9 @@ func (s *Snapshot) Clone(
  	}
  
  	projectCollectionBuilder.DidChangeCustomConfigFileName(logger.Fork("DidChangeCustomConfigFileName"))
@@ -1309,7 +1625,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  	if change.compilerOptionsForInferredProjects != nil && projectCollectionBuilder.inferredProject.Value() != nil {
  		projectCollectionBuilder.updateInferredProject(
  			projectCollectionBuilder.inferredProject.Value().CommandLine.FileNames(),
-@@ -618,8 +680,8 @@ func (s *Snapshot) Clone(
+@@ -618,8 +681,8 @@ func (s *Snapshot) Clone(
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
  	shouldCleanFileCache := change.cleanFileCache ||
@@ -1320,7 +1636,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  		change.fileChanges.Closed.Len() > 0 ||
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanFileCache {
-@@ -658,26 +720,36 @@ func (s *Snapshot) Clone(
+@@ -658,26 +721,36 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1358,7 +1674,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +774,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +775,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms
@@ -1367,7 +1683,7 @@ index e51e9c79c8..e69e7c9a7e 100644
  	for _, project := range newSnapshot.ProjectCollection.Projects() {
  		if project.Program != nil {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..2298bf97c6 100644
+index 6553749c90..c924973580 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -15,7 +15,6 @@ import (
@@ -1378,7 +1694,20 @@ index 6553749c90..2298bf97c6 100644
  )
  
  type FileHandleSource interface {
-@@ -187,6 +186,12 @@ func mergeCachedDirectoryEntries(directoryEntries vfs.Entries, cachedEntries dir
+@@ -183,10 +182,25 @@ func mergeCachedDirectoryEntries(directoryEntries vfs.Entries, cachedEntries dir
+ 			entries.Directories = append(entries.Directories, directoryName)
+ 		}
+ 	}
++	return sortEntries(entries)
++}
++
++// sortEntries puts a listing that was merged from a map in the order the disk is
++// listed in (os.ReadDir): it is the order of the files of a config.
++// Ledger(tsgo-directory-order) — README behavior table row.
++func sortEntries(entries vfs.Entries) vfs.Entries {
++	slices.Sort(entries.Files)
++	slices.Sort(entries.Directories)
+ 	return entries
  }
  
  type snapshotFSBuilder struct {
@@ -1391,7 +1720,7 @@ index 6553749c90..2298bf97c6 100644
  	fs                         LayeredFileSystem
  	cacheFiles                 *dirty.SyncMap[tspath.PathKey, *cachedFile]
  	cacheDirectories           *dirty.Map[tspath.PathKey, dirty.CloneableMap[tspath.PathKey, string]]
-@@ -366,8 +371,8 @@ func (s *snapshotFSBuilder) GetAccessibleEntries(path tspath.RootedDirectoryPath
+@@ -366,8 +380,8 @@ func (s *snapshotFSBuilder) GetAccessibleEntries(path tspath.RootedDirectoryPath
  }
  
  func (s *snapshotFSBuilder) cacheSourceFile(fileName tspath.RootedFilePath, path tspath.PathKey, source FileHandle) FileHandle {
@@ -1402,7 +1731,7 @@ index 6553749c90..2298bf97c6 100644
  	entry, loaded := s.cacheFiles.LoadOrStore(path, file)
  	if entry == nil {
  		return nil
-@@ -420,17 +425,13 @@ func (s *snapshotFSBuilder) reloadEntry(entry *dirty.SyncMapEntry[tspath.PathKey
+@@ -420,17 +434,13 @@ func (s *snapshotFSBuilder) reloadEntry(entry *dirty.SyncMapEntry[tspath.PathKey
  		return nil
  	}
  	// Read file outside the lock to avoid blocking other goroutines.
@@ -1423,7 +1752,7 @@ index 6553749c90..2298bf97c6 100644
  		} else {
  			e.Delete()
  		}
-@@ -450,17 +451,13 @@ func (s *snapshotFSBuilder) reloadEntryIfNeeded(entry *dirty.SyncMapEntry[tspath
+@@ -450,17 +460,13 @@ func (s *snapshotFSBuilder) reloadEntryIfNeeded(entry *dirty.SyncMapEntry[tspath
  	})
  	if fileName != "" {
  		// Read file outside the lock to avoid blocking other goroutines.
@@ -1444,7 +1773,7 @@ index 6553749c90..2298bf97c6 100644
  			} else {
  				e.Delete()
  			}
-@@ -584,18 +581,18 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
+@@ -584,18 +590,18 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
  	if file == nil {
  		return true
  	}
@@ -1466,7 +1795,7 @@ index 6553749c90..2298bf97c6 100644
  			changed = false
  			if !cur.MatchesDiskText() {
  				e.Change(func(file *cachedFile) {
-@@ -604,11 +601,7 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
+@@ -604,11 +610,7 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
  			}
  			return
  		}
@@ -1479,7 +1808,7 @@ index 6553749c90..2298bf97c6 100644
  	})
  	return changed
  }
-@@ -679,7 +672,7 @@ func (s *snapshotFSBuilder) isRelevantFileName(uri lsproto.DocumentUri, contentM
+@@ -679,7 +681,7 @@ func (s *snapshotFSBuilder) isRelevantFileName(uri lsproto.DocumentUri, contentM
  	if contentMapperWatchedFiles != nil && contentMapperWatchedFiles.Has(s.caseSensitivity.PathKey(fileName.AsPath())) {
  		return true
  	}
@@ -1488,7 +1817,7 @@ index 6553749c90..2298bf97c6 100644
  		return true
  	}
  	if fileName.IsDynamic() {
-@@ -789,17 +782,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
+@@ -789,17 +791,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
  }
  
  func (s *snapshotFSBuilder) convertOpenAndCloseToChanges(change FileChangeSummary, previousOpenFiles map[tspath.PathKey]FileHandle, openFiles map[tspath.PathKey]FileHandle) FileChangeSummary {
@@ -1514,7 +1843,7 @@ index 6553749c90..2298bf97c6 100644
  			}
  			s.deleteCacheEntry(entry)
  		}
-@@ -827,8 +824,11 @@ type sourceFS struct {
+@@ -827,8 +833,11 @@ type sourceFS struct {
  	tracking           bool
  	missingDirectories *collections.SyncSet[tspath.PathKey]
  	seenFiles          *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]
@@ -1528,7 +1857,7 @@ index 6553749c90..2298bf97c6 100644
  }
  
  func newSourceFS(tracking bool, source FileSource) *sourceFS {
-@@ -840,6 +840,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
+@@ -840,6 +849,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
  		fs.missingDirectories = &collections.SyncSet[tspath.PathKey]{}
@@ -1536,7 +1865,7 @@ index 6553749c90..2298bf97c6 100644
  	}
  	return fs
  }
-@@ -910,7 +911,9 @@ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.Pa
+@@ -910,7 +920,9 @@ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.Pa
  func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  	exists := fs.source.FS().DirectoryExists(path)
  	if !exists && fs.tracking {
@@ -1631,28 +1960,32 @@ index 7ca6e02444..b13b3bc2eb 100644
  }
  
 diff --git a/tsc/internal/tsoptions/parsedcommandline.go b/tsc/internal/tsoptions/parsedcommandline.go
-index 8a116bf3fc..f8c68feb84 100644
+index 8a116bf3fc..a58ce850f7 100644
 --- a/tsc/internal/tsoptions/parsedcommandline.go
 +++ b/tsc/internal/tsoptions/parsedcommandline.go
-@@ -69,6 +69,9 @@ type ParsedCommandLine struct {
+@@ -69,6 +69,11 @@ type ParsedCommandLine struct {
  
  	literalFileNamesLen         int
  	rootFileNamesForDiagnostics []string
 +	// Ledger(tsgo-extra-file-extensions) — README behavior table row.
 +	// The host's extraFileExtensions this command line was parsed with.
 +	extraFileExtensions []FileExtensionInfo
++	hostExtensions      []string
++	rootExtensions      []string
  	filePaths                   *collections.Set[tspath.PathKey]
  	filePathsOnce               sync.Once
  
-@@ -115,6 +118,7 @@ func (p *ParsedCommandLine) WithFileNames(fileNames []tspath.RootedFilePath) *Pa
+@@ -115,6 +120,9 @@ func (p *ParsedCommandLine) WithFileNames(fileNames []tspath.RootedFilePath) *Pa
  		includeGlobs:                p.includeGlobs,
  		literalFileNamesLen:         p.literalFileNamesLen,
  		rootFileNamesForDiagnostics: p.rootFileNamesForDiagnostics,
 +		extraFileExtensions:         p.extraFileExtensions, // Ledger(tsgo-extra-file-extensions)
++		hostExtensions:              p.hostExtensions,
++		rootExtensions:              p.rootExtensions,
  	}
  }
  
-@@ -569,7 +573,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -569,7 +577,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		p.BaseDirectory(),
  		p.CompilerOptions(),
  		fs,
@@ -1661,7 +1994,7 @@ index 8a116bf3fc..f8c68feb84 100644
  		p.ContentMapperFileMatcher(),
  	)
  	parsedConfig.FileNames = fileNames
-@@ -586,6 +590,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -586,6 +594,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		includeGlobs:                p.includeGlobs,
  		literalFileNamesLen:         literalFileNamesLen,
  		rootFileNamesForDiagnostics: p.rootFileNamesForDiagnostics,

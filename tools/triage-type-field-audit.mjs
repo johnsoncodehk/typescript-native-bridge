@@ -40,11 +40,9 @@
  * recurses into base types and reads .target on each, and those types never
  * passed an adapter method (the leak the issue hit).
  *
- * Out of scope: signature payloads (triage-adv6b-generic-sig) and
- * transport differential (triage-arena-parity). No reliable source-level
- * trigger for SubstitutionType was found (`T[number]` / `T[keyof T]` both
- * produce plain IndexedAccessType), so baseType/substConstraint are audited
- * on any visited type that carries them but have no dedicated site.
+ * Out of scope: signature payloads (triage-editor-requests) and
+ * transport differential (triage-arena-parity). SubstitutionType (`NoInfer<T>`)
+ * is compared by triage-checker-fullwalk.
  *
  * Usage: node tools/triage-type-field-audit.mjs [--simulate-mirror-drop] [--simulate-constraint-drop]
  * Env:   STOCK_TSSERVER_PATH  override stock tsserver.js path (default /tmp/stock-ts-p3/...);
@@ -128,10 +126,22 @@ type R<T> = { [K in keyof T as K extends string ? \`get\${Capitalize<K>}\` : nev
 declare function fr<T>(x: T): R<T>;
 `;
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({
-	compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler' },
-	include: ['a.ts'],
+	compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', allowJs: true },
+	include: ['a.ts', 'j.js'],
 }));
 fs.writeFileSync(path.join(dir, 'a.ts'), src);
+fs.writeFileSync(path.join(dir, 'j.js'), `/** @typedef {{ a: number }} Alias */
+/**
+ * @typedef Properties
+ * @property {string} p
+ */
+/**
+ * @callback Callback
+ * @param {string} s
+ * @returns {number}
+ */
+export {};
+`);
 
 // Site specs: pick the same source node in each side's AST.
 const SITES = [
@@ -186,7 +196,7 @@ function makeStock() {
 	const cfg = tss.readConfigFile(path.join(dir, 'tsconfig.json'), tss.sys.readFile);
 	const parsed = tss.parseJsonConfigFileContent(cfg.config, tss.sys, dir);
 	const program = tss.createProgram(parsed.fileNames, parsed.options);
-	return { ts: tss, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), close() {} };
+	return { ts: tss, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), js: program.getSourceFile(path.join(dir, 'j.js')), close() {} };
 }
 
 function makeTnb() {
@@ -200,7 +210,7 @@ function makeTnb() {
 	host.afterProgramCreate = b => { builder = b; };
 	const watch = tsb.createWatchProgram(host);
 	const program = (builder ?? watch.getProgram()).getProgram();
-	return { ts: tsb, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), close: () => watch.close?.() };
+	return { ts: tsb, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), js: program.getSourceFile(path.join(dir, 'j.js')), close: () => watch.close?.() };
 }
 
 function findNode(ts, sf, spec) {
@@ -231,8 +241,8 @@ function findNode(ts, sf, spec) {
 const AUDITED_FIELDS = new Set([
 	'flags', 'objectFlags', 'value', 'intrinsicName', 'isThisType', 'readonly', 'fixedLength',
 	'symbol', 'aliasSymbol',
-	'target', 'freshType', 'regularType', 'objectType', 'indexType', 'checkType', 'extendsType', 'baseType', 'substConstraint',
-	'type', // stock IndexType/StringMappingType field name — compared against the bridge's `target`
+	'target', 'freshType', 'regularType', 'objectType', 'indexType', 'checkType', 'extendsType', 'baseType',
+	'type', 'root', 'typeParameter', 'constraintType', 'nameType', 'templateType',
 	'types', 'typeParameters', 'outerTypeParameters', 'localTypeParameters', 'aliasTypeArguments',
 	'texts', 'elementFlags', 'labeledElementDeclarations',
 	'minLength', 'combinedFlags', 'hasRestElement',
@@ -248,11 +258,8 @@ const STOCK_INTERNAL_KEYS = new Map(Object.entries({
 	origin: 'union/intersection reduction bookkeeping',
 	mapper: 'instantiation bookkeeping; the instantiated shape is audited field-by-field',
 	combinedMapper: 'instantiation bookkeeping; the instantiated shape is audited field-by-field',
-	root: 'conditional-root back-reference; its payload (checkType/extendsType) is audited directly on the type',
 	node: 'syntax back-reference; declarations cross on symbols, not types',
 	declaration: 'mapped-type source internals',
-	typeParameter: 'mapped-type source internals',
-	constraintType: 'mapped-type constraint cache (@internal); constraint semantics cross via the getConstraint()/getBaseConstraintOfType RPC — cross-checked per site at the indexed-access sites',
 	members: 'structure cache; members cross via getPropertiesOfType/getSignaturesOfType RPC',
 	properties: 'structure cache; members cross via getPropertiesOfType/getSignaturesOfType RPC',
 	callSignatures: 'structure cache; members cross via getPropertiesOfType/getSignaturesOfType RPC',
@@ -325,12 +332,9 @@ function symName(s) {
 	return undefined;
 }
 
-// PseudoBigInt (stock) and real bigint (bridge decodes the wire string) both
-// normalize to a decimal string; everything else compares as-is.
+// A bigint is not the PseudoBigInt that the API promises.
 function normValue(v) {
-	if (typeof v === 'bigint') return `${v}n`;
-	if (v && typeof v === 'object' && typeof v.base10Value === 'string') return `${(v.negative ? '-' : '') + v.base10Value}n`;
-	return v;
+	return typeof v === 'bigint' ? `raw bigint ${v}n` : v;
 }
 
 // Declaration canon for labeledElementDeclarations: stock nodes and bridge
@@ -347,9 +351,8 @@ function canonDecl(d) {
 
 function summarize(v, depth = 1) {
 	if (v === null || v === undefined) return v;
-	if (typeof v !== 'object') return JSON.stringify(normValue(v));
+	if (typeof v !== 'object' || typeof v.base10Value === 'string') return JSON.stringify(normValue(v));
 	if (Array.isArray(v)) return `[${v.map(x => summarize(x, depth)).join(',')}]`;
-	if (typeof v.base10Value === 'string') return summarize(normValue(v));
 	if (typeof v.flags === 'number' && typeof v.id === 'number') {
 		const parts = [`flags=${v.flags}`];
 		if (typeof v.objectFlags === 'number' && v.objectFlags !== 0) parts.push(`objectFlags=${v.objectFlags}`);
@@ -369,6 +372,9 @@ function summarize(v, depth = 1) {
 function conditionalExemption(field, stockVal, s) {
 	if (field === 'target' && (s.objectFlags & OF.Mapped) && !(s.objectFlags & OF.Reference)) {
 		return 'stock links a mapped instantiation to its anonymous source via target+mapper mechanics; tsgo has no Reference-style target handle for mapped types (getTargetOfType covers Reference/Index/StringMapping)';
+	}
+	if (field === 'target' && (s.flags & TF.TypeParameter)) {
+		return 'TypeParameter.target is @internal: the parameter that this one was instantiated from';
 	}
 	if ((field === 'regularType' || field === 'freshType') && stockVal === s && (s.flags & (TF.Enum | TF.EnumLiteral)) && (s.flags & TF.UnionOrIntersection)) {
 		return 'stock attaches a self-referential regular/freshType to the enum union (the union is its own regular form); tsgo models the enum union without the pair, so the bridge leaves the field undefined — reading t.regularType yields undefined, not an equivalent type. Acceptable because the fresh/regular pairing only matters for fresh literal types and an enum union is never fresh — no checker consumer reads the pair on it';
@@ -413,7 +419,7 @@ function auditPair(s, b, pathLabel) {
 	// never a raw id — no matter which RPC delivered the type. Reading the
 	// field here also forces the bridge's lazy resolution, so a raw number
 	// can only be a leak.
-	for (const f of ['target', 'freshType', 'regularType', 'objectType', 'indexType', 'checkType', 'extendsType', 'baseType', 'substConstraint', 'thisType']) {
+	for (const f of ['target', 'freshType', 'regularType', 'objectType', 'indexType', 'checkType', 'extendsType', 'baseType', 'thisType']) {
 		if (typeof b[f] === 'number') failures.push(`${pathLabel}.${f}: raw wire id ${b[f]} exposed as an own property (issue #35 class)`);
 	}
 	for (const f of ['typeParameters', 'outerTypeParameters', 'localTypeParameters', 'aliasTypeArguments']) {
@@ -564,28 +570,21 @@ function auditPair(s, b, pathLabel) {
 		}
 	}
 
-	// Single referenced types. Stock's `type` (IndexType/StringMappingType)
-	// is the same slot the bridge names `target` (proto.go Target).
-	const SINGLE = [
-		['target', 'target'], ['freshType', 'freshType'], ['regularType', 'regularType'],
-		['objectType', 'objectType'], ['indexType', 'indexType'], ['checkType', 'checkType'],
-		['extendsType', 'extendsType'], ['baseType', 'baseType'], ['substConstraint', 'substConstraint'],
-		['thisType', 'thisType'], ['type', 'target'],
-	];
-	for (const [sf, bf] of SINGLE) {
+	// Single referenced types.
+	for (const sf of ['target', 'freshType', 'regularType', 'objectType', 'indexType', 'checkType', 'extendsType', 'baseType', 'thisType', 'type', 'typeParameter', 'constraintType', 'nameType', 'templateType']) {
 		const st = s[sf];
 		if (st === undefined) continue;
 		if (st === s) {
 			// Self-reference (freshable freshType/regularType, generic target):
 			// nothing to recurse into — the bridge must at least carry the field.
-			if (b[bf] === undefined) {
+			if (b[sf] === undefined) {
 				const reason = conditionalExemption(sf, st, s);
 				if (reason) notes.add(`${pathLabel}.${sf}: exempt — ${reason}`);
-				else failures.push(`${pathLabel}.${sf}: stock self-references, tnb=${b[bf]}`);
+				else failures.push(`${pathLabel}.${sf}: stock self-references, tnb=${b[sf]}`);
 			}
 			continue;
 		}
-		const bt = b[bf];
+		const bt = b[sf];
 		if (bt === undefined) {
 			const reason = conditionalExemption(sf, st, s);
 			if (reason) notes.add(`${pathLabel}.${sf}: exempt — ${reason}`);
@@ -595,11 +594,32 @@ function auditPair(s, b, pathLabel) {
 		auditPair(st, bt, `${pathLabel}.${sf}`);
 	}
 
-	// Referenced type arrays. Empty ≡ absent (the bridge always materializes
-	// the slots; stock leaves them undefined). Order is positional...
+	// The conditional type as it was declared.
+	if ((s.root === undefined) !== (b.root === undefined)) failures.push(`${pathLabel}.root: stock=${s.root} tnb=${b.root}`);
+	else if (s.root !== undefined) {
+		for (const f of ['node', 'isDistributive']) {
+			const [sv, bv] = [s.root, b.root].map(r => f === 'node' ? canonDecl(r[f]) : r[f]);
+			if (sv !== bv) failures.push(`${pathLabel}.root.${f}: stock=${sv} tnb=${bv}`);
+		}
+		for (const f of ['checkType', 'extendsType']) auditPair(s.root[f], b.root[f], `${pathLabel}.root.${f}`);
+		if (symName(s.root.aliasSymbol) !== symName(b.root.aliasSymbol)) failures.push(`${pathLabel}.root.aliasSymbol: stock=${symName(s.root.aliasSymbol)} tnb=${symName(b.root.aliasSymbol)}`);
+		for (const f of ['inferTypeParameters', 'outerTypeParameters', 'aliasTypeArguments']) if (s.root[f]?.length !== b.root[f]?.length) failures.push(`${pathLabel}.root.${f}: stock ${s.root[f]?.length} items, tnb ${b.root[f]?.length}`);
+	}
+
+	// What the services put on every type.
+	for (const [name, of] of Object.entries({
+		'isLiteral()': t => t.isLiteral(),
+		'getBaseTypes()': t => t.getBaseTypes()?.length,
+		'typeArguments': t => t.typeArguments?.length,
+	})) if (of(s) !== of(b)) failures.push(`${pathLabel}.${name}: stock=${of(s)} tnb=${of(b)}`);
+
+	// Referenced type arrays: positional, and absent where stock has none.
 	for (const f of ['typeParameters', 'outerTypeParameters', 'localTypeParameters', 'aliasTypeArguments']) {
 		const sa = s[f];
-		if (sa === undefined || sa.length === 0) continue;
+		if (sa === undefined || sa.length === 0) {
+			if (sa === undefined && b[f] !== undefined) failures.push(`${pathLabel}.${f}: stock=undefined tnb=${summarize(b[f], 0)}`);
+			continue;
+		}
 		const ba = b[f] ?? [];
 		if (sa.length !== ba.length) {
 			const reason = ba.length === 0 ? conditionalExemption(f, sa, s) : null;
@@ -752,6 +772,29 @@ for (const spec of SITES) {
 	const ss = stock.checker.typeToString(sT);
 	const bs = tnb.checker.typeToString(bT);
 	if (ss !== bs) notes.add(`${spec.label}: typeToString stock=${JSON.stringify(ss)} tnb=${JSON.stringify(bs)}`);
+}
+
+// The types that a caller makes, and those that a JSDoc tag declares.
+const typedefTag = (side, i) => side.js.statements[0].jsDoc[i].tags[0];
+const OTHER_TYPES = {
+	'made-string-literal': side => side.checker.getStringLiteralType('a"b'),
+	'made-number-literal': side => side.checker.getNumberLiteralType(-1.5),
+	'made-bigint-literal': side => side.checker.getBigIntLiteralType({ negative: true, base10Value: '12' }),
+	'jsdoc-typedef': side => side.checker.getTypeAtLocation(typedefTag(side, 0)),
+	'jsdoc-typedef-properties': side => side.checker.getTypeAtLocation(typedefTag(side, 1)),
+	'jsdoc-callback': side => side.checker.getTypeAtLocation(typedefTag(side, 2)),
+};
+for (const [label, typeOf] of Object.entries(OTHER_TYPES)) {
+	try {
+		auditPair(typeOf(stock), typeOf(tnb), label);
+	} catch (e) {
+		failures.push(`${label} threw: ${e.message}`);
+	}
+}
+for (let i = 0; i < 3; i++) {
+	const tag = typedefTag(tnb, i);
+	const [declaration] = tnb.checker.getSymbolAtLocation(tag.name).declarations;
+	if (declaration !== tag) failures.push(`${tag.name.text}: its symbol is declared by a ${tsb.SyntaxKind[declaration.kind]}, not by the tag`);
 }
 
 tnb.close();

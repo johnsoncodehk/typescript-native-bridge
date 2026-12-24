@@ -4649,20 +4649,6 @@
       "answer": "1d66f1e98fda"
     },
     {
-      "key": "nav:tsc/generic_comments/tsx.vue:1:40:typeDefinition",
-      "file": "tsc/generic_comments/tsx.vue",
-      "line": 1,
-      "offset": 40,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "extra",
-      "seqClass": "ALWAYS",
-      "facts": [
-        "tsc/generic_comments/tsx.vue|1|35"
-      ],
-      "answer": "69e636ba6a18"
-    },
-    {
       "key": "nav:tsc/generic_comments/tsx.vue:2:1:quickinfo",
       "file": "tsc/generic_comments/tsx.vue",
       "line": 2,
