@@ -82,38 +82,24 @@ func arenaCapable(method string) bool {
 	return false
 }
 
-// HandleArenaRequest processes one arena call. The response header is left in
-// the arena at arenaRespOffset for the JS side to decode. When the response
-// does not fit the arena, the result crosses out-of-band as the returned JSON
-// doc (exactly what the JSON transport would have produced); "" means the
-// arena holds the response.
-func (s *Session) HandleArenaRequest(method string) string {
+// HandleArenaRequest runs one arena request; the answer, or the error, is in
+// the arena afterwards.
+func (s *Session) HandleArenaRequest(method string) {
 	a := s.arena
 	if a == nil {
-		return "" // no arena installed: leave kind=0 (client treats as transport error)
+		return // no arena installed: leave kind=0 (client treats as transport error)
 	}
 	a.begin()
 	if !arenaCapable(method) {
 		a.finishError("arena: method not arena-capable: " + method)
-		return ""
+		return
 	}
 	res, err := s.handleArenaRequest(method)
 	if err != nil {
 		a.finishError(err.Error())
-		return ""
+		return
 	}
-	a.encodeResult(res)
-	if a.failed {
-		a.rewindStrings() // the failed encode's interns were never announced
-		doc, merr := json.Marshal(res)
-		if merr != nil {
-			a.begin()
-			a.finishError("arena: json escape failed: " + merr.Error())
-			return ""
-		}
-		return string(doc)
-	}
-	return ""
+	a.answer(res)
 }
 
 // Request record layout (little-endian):
