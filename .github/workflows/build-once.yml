@@ -2,7 +2,7 @@
 name: build-once
 on: { push: { branches: [ci/build-once] } }
 permissions: { contents: read, actions: read }
-env: { BEFORE: '51602127368', AFTER: '51602807159' }
+env: { BEFORE: '51602127368', AFTER: '51607171511' }
 jobs:
   measure:
     runs-on: ubuntu-latest
