@@ -42,6 +42,8 @@ if (process.argv[2] === '--child') {
 		catch (e) {
 			if (e !== done) throw e;
 		}
+		// tsc -b sees an edit by its time stamp: the next one gets a later one than what was written here.
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 		const errors = out.match(/error TS\d+/g) ?? [];
 		const projects = [...out.matchAll(/Project '([^']*)' is (up to|out of) date/g)].map(m => `${path.basename(path.dirname(m[1]))} ${m[2]} date`);
 		return [exit, ...errors, ...projects].join(', ');
