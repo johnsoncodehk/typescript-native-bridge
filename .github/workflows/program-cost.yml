@@ -1,33 +1,41 @@
-# Memory of tsserver after searches of a whole project: TypeScript 6, this build, this build with the syntax trees kept. Never merged.
+# One object for each file of a program: memory and time before and after. Never merged.
 name: program-cost
 on: { push: { branches: [ci/program-cost] } }
 permissions: { contents: read, actions: read }
 env:
-  RUN: '51581918061' # ci/train-15
+  RUN: '51581918061' # ci/train-15: the native part of both builds
 jobs:
   measure:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy: { matrix: { nogc: ['', '1'] } }
-    env: { GH_TOKEN: '${{ github.token }}', NOGC: '${{ matrix.nogc }}' }
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { what: [memory, time] } }
+    env: { GH_TOKEN: '${{ github.token }}', LINT: /tmp/lint }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with: { node-version: 24 }
       - name: The compilers
         run: |
-          mkdir /tmp/now /tmp/s && gh run download $RUN -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/now && cp package.json /tmp/now/
-          cp -r /tmp/now /tmp/keep && node .measure/keep.cjs /tmp/keep/lib
+          mkdir /tmp/base /tmp/new /tmp/s && gh run download $RUN -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/base && cp package.json /tmp/base/ && cp -r /tmp/base/. /tmp/new
+          zcat .measure/before.js.gz > /tmp/base/lib/typescript.js && zcat .measure/after.js.gz > /tmp/new/lib/typescript.js
           (cd /tmp/s && npm init -y >/dev/null && npm i --no-audit --no-fund typescript@6.0.3 | tail -1)
-          mkdir /tmp/tools && cd /tmp/tools && npm init -y >/dev/null && npm i --no-audit --no-fund --legacy-peer-deps typescript@6.0.3 @vue/typescript-plugin@3.4.4 | tail -1
-      - name: vuejs/core
+          mkdir /tmp/tools && cd /tmp/tools && npm init -y >/dev/null && npm i --no-audit --no-fund --legacy-peer-deps typescript@6.0.3 vue-tsc@3.4.4 @vue/typescript-plugin@3.4.4 | tail -1
+          mkdir /tmp/lint && cd /tmp/lint && npm init -y >/dev/null && npm i --legacy-peer-deps eslint@10 @typescript-eslint/eslint-plugin@8 @typescript-eslint/parser@8 typescript@5.9 2>&1 | tail -2
+      - name: The projects
         run: |
           git clone -q --depth 1 -b v3.5.13 https://github.com/vuejs/core /tmp/core && cd /tmp/core && npm i -g pnpm@9 >/dev/null && pnpm install --ignore-scripts --no-frozen-lockfile >/dev/null
           node -e 'const fs=require("fs"),c=JSON.parse(fs.readFileSync("tsconfig.json","utf8"));delete c.compilerOptions.baseUrl;for(const k in c.compilerOptions.paths)c.compilerOptions.paths[k]=c.compilerOptions.paths[k].map(p=>"./"+p);fs.writeFileSync("tsconfig.json",JSON.stringify(c))'
-          cd $GITHUB_WORKSPACE && export NOGC=$NOGC && node .measure/run.cjs 3 /tmp/core 'packages/reactivity/src/ref.ts::isRef' 'unref' 'ShallowRef' -- stock=/tmp/s/node_modules/typescript/lib now=/tmp/now/lib keep=/tmp/keep/lib
-      - name: element-plus
+          git clone -q --depth 1 -b 2.11.8 https://github.com/element-plus/element-plus /tmp/ep && cd /tmp/ep && pnpm install --ignore-scripts --no-frozen-lockfile 2>&1 | tail -1
+      - name: Memory of tsserver
+        if: matrix.what == 'memory'
         run: |
-          git clone -q --depth 1 -b 2.11.8 https://github.com/element-plus/element-plus /tmp/ep && cd /tmp/ep && pnpm install --ignore-scripts --no-frozen-lockfile 2>&1 | tail -3
-          node -e 'const fs=require("fs"),r=f=>JSON.parse(fs.readFileSync(f,"utf8")),b=r("tsconfig.base.json"),w=r("tsconfig.web.json"),o={...b.compilerOptions,...w.compilerOptions};delete o.baseUrl;delete o.composite;delete o.outDir;o.moduleResolution="bundler";o.preserveSymlinks=false;for(const k in o.paths)o.paths[k]=o.paths[k].map(p=>"./"+p);fs.writeFileSync("tsconfig.web.json",JSON.stringify({compilerOptions:o,include:w.include,exclude:w.exclude},null,1));fs.writeFileSync("tsconfig.json",JSON.stringify({files:[],references:[]}))'
-          cp tsconfig.web.json tsconfig.json
-          cd $GITHUB_WORKSPACE && VUE=/tmp/tools node .measure/run.cjs 3 /tmp/ep 'packages/utils/vue/props/runtime.ts::buildProps' 'buildProp' 'definePropType' -- stock=/tmp/s/node_modules/typescript/lib now=/tmp/now/lib keep=/tmp/keep/lib
+          node .measure/run.cjs 3 /tmp/core 'packages/reactivity/src/ref.ts::isRef' 'unref' 'ShallowRef' -- stock=/tmp/s/node_modules/typescript/lib before=/tmp/base/lib after=/tmp/new/lib
+          cd /tmp/ep && node -e 'const fs=require("fs"),r=f=>JSON.parse(fs.readFileSync(f,"utf8")),b=r("tsconfig.base.json"),w=r("tsconfig.web.json"),o={...b.compilerOptions,...w.compilerOptions};delete o.baseUrl;delete o.composite;delete o.outDir;o.moduleResolution="bundler";o.preserveSymlinks=false;for(const k in o.paths)o.paths[k]=o.paths[k].map(p=>"./"+p);fs.writeFileSync("tsconfig.json",JSON.stringify({compilerOptions:o,include:w.include,exclude:w.exclude},null,1))'
+          cd $GITHUB_WORKSPACE && VUE=/tmp/tools node .measure/run.cjs 3 /tmp/ep 'packages/utils/vue/props/runtime.ts::buildProps' 'buildProp' 'definePropType' -- stock=/tmp/s/node_modules/typescript/lib before=/tmp/base/lib after=/tmp/new/lib
+      - name: Time of the command lines
+        if: matrix.what == 'time'
+        run: |
+          node .measure/tsc.cjs 7 /tmp/core before=/tmp/base after=/tmp/new
+          node .measure/noemit.cjs 7 before=/tmp/base after=/tmp/new
+          node .measure/lintrun.cjs 5 /tmp/core before=/tmp/base after=/tmp/new
+          diff /tmp/out-before.txt /tmp/out-after.txt > /tmp/diff.txt && echo 'the same ESLint messages' || { wc -l /tmp/diff.txt; head -60 /tmp/diff.txt; }
