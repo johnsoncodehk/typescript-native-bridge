@@ -1145,7 +1145,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..14d3361fee 100644
+index 60c59b19a4..eb7846cf40 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -19,6 +19,7 @@ import (
@@ -1233,19 +1233,26 @@ index 60c59b19a4..14d3361fee 100644
  	if apiRequest.CloseFiles != nil {
  		for path := range apiRequest.CloseFiles.Keys() {
  			if entry, ok := b.apiState.openFiles[path]; ok {
-@@ -250,14 +289,38 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -250,14 +289,45 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  		}
  	}
  
-+	// Fork-changed: a file that this request opens keeps no project that the request
-+	// closes. It is placed below, in the projects that are left: the next project of a
-+	// solution's build has files of the one before, which stayed with its checkers.
-+	opens := func(path tspath.PathKey) bool {
-+		_, ok := apiRequest.OpenFiles[path]
-+		return ok
++	// Fork-changed: an open file keeps no project that the request closes when another one
++	// has it, or when this request opens it. That one is placed below, in the projects that
++	// are left: the next project of a solution's build has files of the one before, which
++	// stayed with its checkers.
++	hasPlace := func(path tspath.PathKey) (found bool) {
++		if _, found = apiRequest.OpenFiles[path]; !found && len(projectsToClose) > 0 {
++			b.configuredProjects.Range(func(entry *dirty.SyncMapEntry[ConfiguredProjectID, *Project]) bool {
++				_, closes := projectsToClose[entry.Key().PathKey()]
++				found = !closes && entry.Value().containsFile(path)
++				return !found
++			})
++		}
++		return found
 +	}
  	for path, overlay := range b.overlays {
-+		if opens(path) {
++		if hasPlace(path) {
 +			continue
 +		}
  		if entry := b.findDefaultConfiguredProject(overlay.FileName(), path); entry != nil {
@@ -1266,13 +1273,13 @@ index 60c59b19a4..14d3361fee 100644
 +
  	// Projects that are still the default for API-opened files must be retained.
  	for path, file := range b.apiState.openFiles {
-+		if opens(path) {
++		if hasPlace(path) {
 +			continue
 +		}
  		if entry := b.findDefaultConfiguredProject(file.fileName, path); entry != nil {
  			delete(projectsToClose, entry.Value().configFilePath)
  		}
-@@ -275,17 +338,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -275,17 +345,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	if apiRequest.OpenFiles != nil {
  		var retain collections.Set[tspath.PathKey]
  		ensureInferredProject := false
@@ -1309,7 +1316,7 @@ index 60c59b19a4..14d3361fee 100644
  					return fmt.Errorf("no project found for opened file: %s", fileName)
  				}
  				ensureInferredProject = true
-@@ -298,6 +376,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -298,6 +383,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	} else if apiRequest.CloseFiles != nil {
  		b.cleanupConfiguredProjects(nil, logger)
  	}
@@ -1321,7 +1328,7 @@ index 60c59b19a4..14d3361fee 100644
  	seenReconfiguredPrograms := collections.Set[SyntheticProjectID]{}
  	for _, request := range apiRequest.ReconfigurePrograms {
  		if seenReconfiguredPrograms.Has(request.ProgramID) {
-@@ -330,6 +413,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -330,6 +420,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  			request.ModuleResolverFactory,
  			request.ModuleResolverID,
  			b.inferredContentMappers,
@@ -1329,7 +1336,7 @@ index 60c59b19a4..14d3361fee 100644
  			logger,
  		)
  		createdEntries[i] = entry
-@@ -345,6 +429,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -345,6 +436,7 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  			request.ModuleResolverFactory,
  			request.ModuleResolverID,
  			b.inferredContentMappers,
@@ -1337,7 +1344,7 @@ index 60c59b19a4..14d3361fee 100644
  			logger,
  		)
  	}
-@@ -368,7 +453,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -368,7 +460,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	b.createdPrograms = createdPrograms
  	for path, fileName := range apiRequest.EnsureFiles {
  		b.didRequestFile(fileName, path, false /*configuredProjectsOnly*/, logger)
@@ -1347,7 +1354,7 @@ index 60c59b19a4..14d3361fee 100644
  			return fmt.Errorf("no project found for opened file: %s", fileName)
  		}
  	}
-@@ -402,7 +488,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
+@@ -402,7 +495,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
  }
  
  func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, logger *logging.LogTree) {
@@ -1356,7 +1363,7 @@ index 60c59b19a4..14d3361fee 100644
  
  	toPaths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
  		paths := make([]tspath.PathKey, 0, uris.Len())
-@@ -479,9 +565,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
+@@ -479,9 +572,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
  		return true
  	})
  
@@ -1377,7 +1384,7 @@ index 60c59b19a4..14d3361fee 100644
  		path := b.toPathKey(fileName)
  		openFileResult := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
  		b.cleanupConfiguredProjects(&openFileResult.retain, logger)
-@@ -1421,11 +1515,14 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
+@@ -1421,11 +1522,14 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
  	moduleResolverFactory ModuleResolverFactory,
  	moduleResolverID uint64,
  	contentMappers []*contentmapper.Mapper,
@@ -1392,7 +1399,7 @@ index 60c59b19a4..14d3361fee 100644
  		syntheticProject.CommandLine.Errors = configFileParsingDiagnostics
  		syntheticProject.moduleResolverFactory = moduleResolverFactory
  		syntheticProject.moduleResolverID = moduleResolverID
-@@ -1444,6 +1541,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
+@@ -1444,6 +1548,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
  		currentProject.projectDirectory,
  		b.fs.fs.CaseSensitivity(),
  	)
@@ -1400,7 +1407,7 @@ index 60c59b19a4..14d3361fee 100644
  	newCommandLine.Errors = configFileParsingDiagnostics
  	project.ChangeIf(
  		func(p *Project) bool {
-@@ -1452,6 +1550,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
+@@ -1452,6 +1557,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
  				!projectReferencesEqual(p.CommandLine.ProjectReferences(), projectReferences) ||
  				!reflect.DeepEqual(p.CommandLine.Errors, configFileParsingDiagnostics) ||
  				!slices.Equal(p.CommandLine.ContentMappers(), newCommandLine.ContentMappers()) ||
@@ -1408,7 +1415,7 @@ index 60c59b19a4..14d3361fee 100644
  				p.moduleResolverID != moduleResolverID
  		},
  		func(p *Project) {
-@@ -1459,6 +1558,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
+@@ -1459,6 +1565,7 @@ func (b *ProjectCollectionBuilder) updateOrCreateSyntheticProject(
  				logger.Log(fmt.Sprintf("Updating synthetic project config with %d root files", len(rootFileNames)))
  			}
  			p.SetCommandLine(newCommandLine)
@@ -1416,7 +1423,7 @@ index 60c59b19a4..14d3361fee 100644
  			p.moduleResolverFactory = moduleResolverFactory
  			p.moduleResolverID = moduleResolverID
  		},
-@@ -1594,6 +1694,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1701,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
@@ -1441,7 +1448,7 @@ index 60c59b19a4..14d3361fee 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1765,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1772,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program
@@ -1512,7 +1519,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..96083269d9 100644
+index e51e9c79c8..aafe2dfcdf 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1555,7 +1562,7 @@ index e51e9c79c8..96083269d9 100644
  	CompilerOptions              *core.CompilerOptions
  	ProjectReferences            []*core.ProjectReference
  	ConfigFileParsingDiagnostics []*ast.Diagnostic
-@@ -341,12 +351,24 @@ type APIReconfigureProgramRequest struct {
+@@ -341,12 +351,27 @@ type APIReconfigureProgramRequest struct {
  }
  
  type APISnapshotRequest struct {
@@ -1582,11 +1589,14 @@ index e51e9c79c8..96083269d9 100644
 +	// ones; file expansion still comes
 +	// from the disk config. Fork-added: CLI-only flags never reach the on-disk
 +	// tsconfig, so the disk parse alone diverges from the client's program.
-+	ProjectOptions      map[tspath.RootedFilePath]*APIProjectOptions
++	ProjectOptions map[tspath.RootedFilePath]*APIProjectOptions
++	// CompareDisk feeds every difference between the cached files and the disk into the
++	// change feed, those of node_modules too (see SnapshotFS.compareWithDisk).
++	CompareDisk         bool
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
-@@ -354,6 +376,14 @@ type APISnapshotRequest struct {
+@@ -354,6 +379,14 @@ type APISnapshotRequest struct {
  	EnsureAllPrograms   bool
  	EnsureFiles         map[tspath.PathKey]tspath.RootedFilePath
  	FileSystem          vfs.FS
@@ -1601,7 +1611,7 @@ index e51e9c79c8..96083269d9 100644
  	// ReplaceFileSystem indicates a total filesystem replacement. Layers use
  	// per-path file changes instead of invalidating all inherited state.
  	ReplaceFileSystem bool
-@@ -397,6 +427,20 @@ type ResourceRequest struct {
+@@ -397,6 +430,20 @@ type ResourceRequest struct {
  	ProjectTree *ProjectTreeRequest
  	// AutoImports is the document URI for which auto imports should be prepared.
  	AutoImports lsproto.DocumentUri
@@ -1622,7 +1632,7 @@ index e51e9c79c8..96083269d9 100644
  }
  
  type SnapshotChange struct {
-@@ -476,7 +520,7 @@ func (s *Snapshot) Clone(
+@@ -476,7 +523,7 @@ func (s *Snapshot) Clone(
  		}
  		switch change.reason {
  		case UpdateReasonDidOpenFile:
@@ -1631,14 +1641,16 @@ index e51e9c79c8..96083269d9 100644
  		case UpdateReasonDidCloseFile:
  			logger.Logf("Reason: DidCloseFile - %v", change.fileChanges.Closed)
  		case UpdateReasonDidChangeCompilerOptionsForInferredProjects:
-@@ -520,6 +564,20 @@ func (s *Snapshot) Clone(
+@@ -520,6 +567,22 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
 +	// Disk staleness probe: fold on-disk content changes that produced no host
 +	// event into the change feed (see SnapshotFS.detectStaleDiskFiles). A closed
 +	// program that is made again keeps the files that it was made of.
-+	if change.apiRequest == nil || !change.apiRequest.OfFileTable {
++	if change.apiRequest != nil && change.apiRequest.CompareDisk {
++		s.fs.compareWithDisk(baseFS, bundled.LibPath(), &change.fileChanges)
++	} else if change.apiRequest == nil || !change.apiRequest.OfFileTable {
 +		for _, fileName := range s.fs.detectStaleDiskFiles(baseFS, &store.diskTexts, bundled.LibPath()) {
 +			change.fileChanges.Changed.Add(lsconv.FileNameToDocumentURI(fileName))
 +		}
@@ -1652,7 +1664,7 @@ index e51e9c79c8..96083269d9 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,18 +605,23 @@ func (s *Snapshot) Clone(
+@@ -547,18 +610,23 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1676,18 +1688,32 @@ index e51e9c79c8..96083269d9 100644
  	if change.compilerOptionsForInferredProjects != nil && projectCollectionBuilder.inferredProject.Value() != nil {
  		projectCollectionBuilder.updateInferredProject(
  			projectCollectionBuilder.inferredProject.Value().CommandLine.FileNames(),
-@@ -618,8 +681,8 @@ func (s *Snapshot) Clone(
+@@ -615,17 +683,20 @@ func (s *Snapshot) Clone(
+ 		}
+ 	}
+ 
++	// Fork-added: nobody watches the files of a project that the client closed. It has
++	// what is on disk when it is opened again.
++	cleanFileCache := change.cleanFileCache || change.apiRequest != nil && change.apiRequest.CloseProjects.Len() > 0
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
- 	shouldCleanFileCache := change.cleanFileCache ||
+-	shouldCleanFileCache := change.cleanFileCache ||
 -		change.fileChanges.Opened != "" ||
 -		change.fileChanges.Reopened != "" ||
++	shouldCleanFileCache := cleanFileCache ||
 +		change.fileChanges.Opened.Len() > 0 ||
 +		change.fileChanges.Reopened.Len() > 0 ||
  		change.fileChanges.Closed.Len() > 0 ||
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanFileCache {
-@@ -658,26 +721,36 @@ func (s *Snapshot) Clone(
+ 		// The set of seen files can change only if a program was constructed (not cloned) during this snapshot.
+ 		// When cleanFileCache is explicitly set, always attempt cleaning.
+-		if len(projectsWithNewProgramStructure) > 0 || change.cleanFileCache {
++		if len(projectsWithNewProgramStructure) > 0 || cleanFileCache {
+ 			cleanFilesStart := time.Now()
+ 			removedFiles := 0
+ 			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
+@@ -658,26 +729,36 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1725,7 +1751,7 @@ index e51e9c79c8..96083269d9 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +775,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +783,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms

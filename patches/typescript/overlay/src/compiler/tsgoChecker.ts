@@ -4442,6 +4442,11 @@ export function createTsgoProgram(
             programCtx.heldByService = false;
             files.close();
         },
+        /** The language service that made this program has none now. */
+        __tnbServiceClosed: (): void => {
+            programCtx.heldByService = false;
+            files.close();
+        },
         __tnbSyncOverlay: (requestedFileName?: string): void => {
             programCtx.syncHostFiles!(requestedFileName);
         },
