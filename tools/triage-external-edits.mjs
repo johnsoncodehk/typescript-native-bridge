@@ -394,10 +394,9 @@ if (root) {
 send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...opened, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : []), ...(mode === 'saved' ? [{ file: o, fileContent: number, scriptKindName: 'TS' }] : [])] });
 const seen = [await codes()];
 // Polled: the server learns of a change from its own watchers.
-const changed = async () => {
-	const last = seen[seen.length - 1];
-	let now = last;
-	for (let i = 0; i < 40 && now === last; i++) {
+const changed = async (from = seen.slice(-1)) => {
+	let now = from[0];
+	for (let i = 0; i < 40 && from.includes(now); i++) {
 		await new Promise(r => setTimeout(r, 250));
 		now = await codes();
 	}
@@ -450,7 +449,6 @@ else if (mode === 'types' || mode === 'waiting') {
 	fs.mkdirSync(auto, { recursive: true });
 	fs.writeFileSync(path.join(auto, 'index.d.ts'), 'declare const ofTypesPackage: string;\\n');
 	if (mode === 'types') await changed();
-	// Stock learns of both packages from the one watcher that is made to wait.
 	else for (let i = 0; i < 16 && await codes() === seen[0]; i++) await new Promise(r => setTimeout(r, 250));
 	fs.mkdirSync(path.dirname(next));
 	fs.writeFileSync(next, ofTheNext);
@@ -466,7 +464,8 @@ else if (mode === 'late') {
 }
 else if (mode === 'config') fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], noUnusedLocals: true }, include: ['src'] }));
 else fs.writeFileSync(path.join(dir, 'lib', 'o.ts'), "export const o = 'x';\\n");
-await changed();
+// Stock learns of both packages at once, from the one watcher that is made to wait; tsgo may know the first one before.
+await changed(mode === 'waiting' ? [seen[0], '[2322,2304]'] : undefined);
 console.log('stage ' + mode + ': [' + seen.join(',') + ']');
 srv.kill();
 process.exit(0);
