@@ -82,6 +82,8 @@ export type TnbBridgeProcessState = {
     diskStampByFile?: Map<string, DiskStamp>;
     /** Counts the moves of those stamps. */
     diskStampMoves?: number;
+    /** When the first copy of the bridge was loaded. */
+    startMs?: number;
     /** Solution-build (tsc -b / vue-tsc -b) active-project tracker. The build
      * orchestrator finishes each project completely before the next program is
      * created, so the previously opened tsgo project can be closed when the

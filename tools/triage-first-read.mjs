@@ -10,6 +10,9 @@
  *
  * Phase `requests`: after a project opened, a hover, a completion and a quick
  * fix need no new snapshot; an edit needs one, for the question that follows.
+ * A search reads every file, and TypeScript 7 does not read them again to say
+ * that nobody has written them: not for the first search, nor for one after the
+ * syntax trees were given up.
  * Phase `between`: a file of the project and one of a package that are written
  * between the two reads are answered with the text that is on disk.
  *
@@ -84,7 +87,8 @@ function check(name, got, want) {
 
 try {
 	await session({}, async send => {
-		const snapshots = () => fs.readFileSync(trace, 'utf8').split('\n').filter(line => line.includes(' ENTER ') && line.endsWith(` ${SNAPSHOT}`)).length;
+		const requests = method => fs.readFileSync(trace, 'utf8').split('\n').filter(line => line.includes(' ENTER ') && line.endsWith(` ${method}`)).length;
+		const snapshots = () => requests(SNAPSHOT);
 		let before = snapshots();
 		if (!before) throw new Error('the trace has no snapshot request for the project');
 		const step = async (name, want, ask) => {
@@ -98,6 +102,12 @@ try {
 		await send('updateOpen', { openFiles: [], closedFiles: [], changedFiles: [{ fileName: main, textChanges: [{ start: { line: 6, offset: 1 }, end: { line: 6, offset: 1 }, newText: 'dep;' }] }] });
 		await step('a hover after an edit', [1, '(alias) const dep: "old"'], () => hover(send, 6));
 		await step('the next hover', [0, '(alias) const pack: "old"'], () => hover(send, 4));
+		const compared = requests('getFilesChangedOnDisk');
+		const search = async () => (await send('navto', { searchValue: 'other', file: main })).body.some(item => path.basename(item.file) === 'other.ts');
+		await step('a search', [0, true], search);
+		await new Promise(resolve => setTimeout(resolve, 5500));
+		await step('a search 5.5 s later', [0, true], search);
+		check('requests: files that TypeScript 7 read again for the searches', requests('getFilesChangedOnDisk') - compared, 0);
 	});
 	await session({ NODE_OPTIONS: `--require ${JSON.stringify(preload)}` }, async send => {
 		check('between: a file of the project', await hover(send, 3), '(alias) const dep: "new"');

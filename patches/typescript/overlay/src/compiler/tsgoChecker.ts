@@ -789,9 +789,9 @@ function noteTree(file: SharedLightStub): void {
 /** The trees that files gave up, by their top-level nodes. Every node holds its parents, so a tree is there while anybody
  * has a node of it, and the file gets that very tree back. */
 const _givenUpTrees = new WeakMap<object, any>();
-/** What others wrote on the file stays: its text (Volar), and any field that is not one of the tree. */
+/** Its text stays: it is a small part, and the next search needs it. What others wrote on the file stays too: a text (Volar), and any field that is not one of the tree. */
 function giveUpTree(file: any): void {
-    const tree: any = { end: file.end, __tnbText: file.__tnbText }, written = isWritten(file) ? file.text : undefined;
+    const tree: any = { end: file.end }, written = isWritten(file) ? file.text : undefined;
     for (const field of treeFields) {
         if (!ts.hasProperty(file, field)) continue;
         tree[field] = file[field];
@@ -804,7 +804,6 @@ function giveUpTree(file: any): void {
     Object.setPrototypeOf(file, SharedLightStub.prototype);
     file.__tnbParsed = false;
     file.__tnbWrittenText = written;
-    if (!file.__tnbReplaced) file.__tnbText = undefined; // as before anybody read it
     file.__tnbTree = new WeakRef(tree);
 }
 function takeTreeBack(file: any): void {
@@ -1317,11 +1316,15 @@ const _diskStampByFile: Map<string, DiskStamp> = tnbBridgeProcessState().diskSta
  * few milliseconds, and some keep whole seconds or every second one only: a
  * write shortly before the read has the stamp of one shortly after it. */
 const stampShowsWrites = ({ mtimeMs, readMs }: Pick<DiskStamp, "mtimeMs" | "readMs">): boolean => mtimeMs < readMs - (mtimeMs % 1000 ? 50 : 2000);
-/** The text on disk, while nobody has written it since a program was made with it. (A file that was moved here keeps its modification time.) */
-function unwrittenDiskText({ fileName, __tnbMadeMs: readMs }: SharedLightStub): string | undefined {
-    const st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
-    return st && stampShowsWrites({ mtimeMs: Math.max(st.mtimeMs, st.ctimeMs), readMs }) ? readDiskText(fileName) : undefined;
+/** Whether nobody has written the file since then. (One that was moved here keeps its modification time.) */
+const unwrittenSince = (st: import("fs").Stats, readMs: number): boolean => stampShowsWrites({ mtimeMs: Math.max(st.mtimeMs, st.ctimeMs), readMs });
+/** The text on disk, while nobody has written it since a program was made with it. */
+function unwrittenDiskText({ fileName, __tnbMadeMs }: SharedLightStub): string | undefined {
+    const text = readDiskText(fileName), st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
+    return st && unwrittenSince(st, __tnbMadeMs) ? text : undefined;
 }
+/** Go has read no file before. */
+const _bridgeStartMs = tnbBridgeProcessState().startMs ??= Date.now();
 /** The stamp of a file that is not there: a program looks for the config of every reference. */
 const MISSING_DISK_STAMP = "";
 
@@ -1341,8 +1344,9 @@ function diskStamp(st: import("fs").Stats): string {
  * host or the disk would not do: it gives an extra-extension file's raw source (the .vue SFC, not its virtual TS), the empty
  * file that an in-progress save leaves (issue #88), or what somebody wrote since. Answered without Go while the bridge knows
  * that text: the synced overlay when one rides the file, otherwise disk while the file's stamp shows that nobody wrote it
- * since Go read it. Past that — a moved stamp, a file written shortly before the read, a file of a language service, which
- * has no stamp — Go compares, and its own copy of this one file decides.
+ * since Go read it. A file of a language service has no stamp; most of them nobody has written since the bridge started, and
+ * a search reads them all. Past that — a moved stamp, a file written shortly before the read — Go compares, and its own copy
+ * of this one file decides.
  */
 function textInGo(configFilePath: string, fileName: string, reader?: FileProgram): string | undefined {
     const sent = _syncedOverlayContentByFile.get(fileName);
@@ -1350,11 +1354,8 @@ function textInGo(configFilePath: string, fileName: string, reader?: FileProgram
     const onDisk = readDiskText(fileName);
     if (onDisk !== undefined) {
         if (isBundledLibPath(fileName)) return onDisk;
-        const stamp = _diskStampByFile.get(fileName);
-        if (stamp && stampShowsWrites(stamp)) {
-            const st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
-            if (st && diskStamp(st) === stamp.stamp) return onDisk;
-        }
+        const stamp = _diskStampByFile.get(fileName), st = nodeFs().statSync(fileName, { throwIfNoEntry: false });
+        if (st && (stamp ? stampShowsWrites(stamp) && diskStamp(st) === stamp.stamp : unwrittenSince(st, _bridgeStartMs))) return onDisk;
         if (!filesChangedOnDisk([fileName]).length) return onDisk;
         reader?.noteWritten(fileName);
     }
