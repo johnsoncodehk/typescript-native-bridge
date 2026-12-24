@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 122;
+const TOTAL = 123;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -143,6 +143,7 @@ const groups = [
 			'triage-f2hl-export-star',
 			'triage-geterr-5823',
 			'triage-defineprops-refs',
+			'triage-program-members', // ~5s (every member of the program object vs stock)
 			'triage-program-info',
 			'triage-ghost-close',
 			'triage-tsserver-in-host', // ~2s (issue #133)
