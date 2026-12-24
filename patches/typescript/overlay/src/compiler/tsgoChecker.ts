@@ -17,6 +17,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 
 import * as ts from "./_namespaces/ts.js";
+import * as performance from "./_namespaces/ts.performance.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
 import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
@@ -4710,6 +4711,27 @@ function releaseReferences(oldProgram: Program | undefined, host: ts.CompilerHos
     });
 }
 
+let timing = false;
+/**
+ * Takes the time of a phase for `tsc --diagnostics`, under stock's name. A phase that another one enters is part of that one.
+ * @internal
+ */
+export function timed<A extends any[], R>(phase: "Program" | "Check" | "Emit", run: (...args: A) => R): (...args: A) => R {
+    return (...args) => {
+        if (timing) return run(...args);
+        timing = true;
+        performance.mark("before" + phase);
+        try {
+            return run(...args);
+        }
+        finally {
+            timing = false;
+            performance.mark("after" + phase);
+            performance.measure(phase, "before" + phase, "after" + phase);
+        }
+    };
+}
+
 /** @internal */
 export function createTsgoProgram(
     rootNames: readonly string[],
@@ -6542,9 +6564,7 @@ export function createTsgoProgram(
         },
         typesPackageExists: (packageName: string) => packagesMap().has(ts.getTypesPackageName(packageName)),
         packageBundlesTypes: (packageName: string) => !!packagesMap().get(packageName),
-        // Stock delegates the counters to the checker; so does the thin
-        // program — the tsgo checker adapter owns the (currently zero) values.
-        // tsc --diagnostics reads them off the program.
+        // As stock; tsc --diagnostics reads them off the program.
         getNodeCount: () => checker.getNodeCount(),
         getIdentifierCount: () => checker.getIdentifierCount(),
         getSymbolCount: () => checker.getSymbolCount(),
@@ -6643,6 +6663,9 @@ export function createTsgoProgram(
 
     registerProgramContext(thinProgram, programCtx);
     programCtx.thinProgram = thinProgram;
+
+    for (const member of ["getSemanticDiagnostics", "getBindAndCheckDiagnostics"]) thinProgram[member] = timed("Check", thinProgram[member]);
+    for (const member of ["emit", "emitBuildInfo"]) thinProgram[member] = timed("Emit", thinProgram[member]);
 
     // Stock BuilderProgram.getProgram/getProgramOrUndefined return the current
     // program (undefined after release); the thin program IS that program and
@@ -9458,13 +9481,13 @@ export function createTsgoChecker(program: any): any {
             return project.checker.resolveName(name, meaning >>> 0, tsgoPlaceOf(location), excludeGlobals);
         },
 
-        // ── Counts (for getProgramDiagnostics etc.) ──
-        getNodeCount: () => 0,
-        getIdentifierCount: () => 0,
-        getSymbolCount: () => 0,
-        getTypeCount: () => 0,
-        getInstantiationCount: () => 0,
-        getRelationCacheSizes: () => ({ assignable: 0, identity: 0, subtype: 0, strictSubtype: 0 }),
+        // ── Counts (tsc --diagnostics) ──
+        getNodeCount: () => ensureProject().program.getStatistics().nodeCount,
+        getIdentifierCount: () => ensureProject().program.getStatistics().identifierCount,
+        getSymbolCount: () => ensureProject().program.getStatistics().symbolCount,
+        getTypeCount: () => ensureProject().program.getStatistics().typeCount,
+        getInstantiationCount: () => ensureProject().program.getStatistics().instantiationCount,
+        getRelationCacheSizes: () => ensureProject().program.getStatistics().relationCacheSizes,
 
         // Stock TypeChecker: callback receives the checker proxy (see checker.ts).
         // Vue references → getQuickInfoAtPosition → SymbolDisplay uses this API.
