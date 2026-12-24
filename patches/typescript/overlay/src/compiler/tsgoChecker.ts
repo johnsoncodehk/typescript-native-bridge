@@ -20,7 +20,7 @@ import * as ts from "./_namespaces/ts.js";
 import * as performance from "./_namespaces/ts.performance.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { CheckFlags, ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
