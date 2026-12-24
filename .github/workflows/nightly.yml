@@ -595,6 +595,8 @@ jobs:
             getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
             fileExists: f => f.endsWith('component.vue') || ts.sys.fileExists(f),
             readFile: f => f.endsWith('component.vue') ? vueTs : ts.sys.readFile(f),
+            // As Volar's host: without it the import is TS2307, in stock too.
+            resolveModuleNameLiterals: (names, from) => names.map(n => ({ resolvedModule: { resolvedFileName: from.replace(/[^/]*$/, '') + n.text.slice(2), extension: '.ts', isExternalLibraryImport: false } })),
             readDirectory: ts.sys.readDirectory, directoryExists: ts.sys.directoryExists, getDirectories: ts.sys.getDirectories,
             useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
             getNewLine: () => '\n',
