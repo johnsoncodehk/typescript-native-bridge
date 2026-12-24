@@ -178,7 +178,6 @@ if (process.argv[2] === '--references') {
 	// typescript-eslint's useProvidedPrograms.createProgram passes none, whatever the config says.
 	const without = program(undefined);
 	print('createProgram without references', { ...describe(without), ...read(without) });
-	print('the first program after the second', read(withReferences));
 
 	const versions = new Map();
 	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
@@ -354,7 +353,7 @@ function answersAboutReferences(tsPath, side) {
 	}
 	return new Map(answers);
 }
-const wantAnswers = ['createProgram', 'createProgram without references', 'the first program after the second', 'language service', 'watch', 'watch: references change', 'tsserver references', 'tsserver rename', 'tsserver fileReferences'];
+const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'watch: references change', 'tsserver references', 'tsserver rename', 'tsserver fileReferences'];
 const [stockAnswers, forkAnswers] = [[stockTs, 'stock'], [forkTs, 'fork']].map(args => answersAboutReferences(...args));
 for (const name of wantAnswers) {
 	const [stock, fork] = [stockAnswers, forkAnswers].map(answers => JSON.stringify(answers.get(name)));

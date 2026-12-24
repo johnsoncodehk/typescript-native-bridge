@@ -5223,7 +5223,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         const path = toPath(fileName);
         if (byPath.has(path)) return byPath.get(path);
         byPath.set(path, undefined);
-        configFileNames.push(resolveHostFileName(fileName, host));
+        configFileNames.push(fileName);
         const compilerHost = host ??= ts.createCompilerHost(options);
         let commandLine: ts.ParsedCommandLine | undefined;
         if (compilerHost.getParsedCommandLine) {
@@ -5235,6 +5235,7 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         }
         if (!commandLine) return undefined;
         const sourceFile = ts.Debug.checkDefined(commandLine.options.configFile);
+        configFileNames.push(...sourceFile.extendedSourceFiles ?? []);
         sourceFile.fileName = sourceFile.originalFileName = fileName;
         sourceFile.path = sourceFile.resolvedPath = path;
         const resolved: ts.ResolvedProjectReference = { commandLine, sourceFile };
@@ -5308,8 +5309,10 @@ export function createTsgoProgram(
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
     const references = resolveProjectReferences(projectReferences, options, host, oldProgram);
-    // tsgo reads the referenced configs from disk, whatever the host is.
-    for (const f of restampDiskFiles(references.configFileNames, programCtx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() })) {
+    // tsgo reads the config, what it extends and the referenced ones from disk, whatever the host
+    // is. Its own probe (detectStaleDiskFiles) does not see them once its cache was cleaned.
+    const configFileNames = [configFilePath, ...options.configFile?.extendedSourceFiles ?? [], ...references.configFileNames];
+    for (const f of restampDiskFiles(configFileNames.map(f => resolveHostFileName(f, host)), programCtx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() })) {
         tnbNoteExternalFileChange(f);
     }
     // The previous generation's files are stamped before the drain so a moved
