@@ -25,7 +25,8 @@ actually use:
   `.vue`) — tsgo's LSP doesn't support that plugin model.
 
 TNB keeps the **classic package surface** and puts the v7 engine (tsgo 7.x) behind it
-in-process — so one `typescript` override accelerates all of them at once.
+in-process — so one `typescript` override moves all of them to it at once. Checking gets
+faster; type-aware ESLint gets slower (see [Performance](#performance)).
 
 ---
 
@@ -169,7 +170,7 @@ the [differences from tsgo](#behavior-and-differences-from-tsgo)).
 | `svelte-check` | ✅ | fixture project: output identical to stock (incl. `svelteHTML` ambient shims) |
 | `glint` | ✅ | fixture project: same error set as stock (transformed `.gts` virtual files) |
 | `mdx-tsc` | ✅ | fixture project: diagnostic output identical to stock (Volar `runTsc`, errors mapped to MDX source spans) |
-| ESLint + typescript-eslint (type-aware rules) | ✅ | 1,000-file type-aware corpus: lint output byte-identical to stock |
+| ESLint + typescript-eslint (type-aware rules) | ✅ | 1,000-file type-aware corpus: lint output byte-identical to stock; vuejs/core with every type-aware rule: 28 of 12,461 messages differ, where TypeScript 7 finds another type, and 70 have a type written in another way. [Slower than stock](#performance) |
 | `tsserver` + `@vue/typescript-plugin` | ✅ | the volar language-tools test suite passes |
 | `tsslint` | ✅ | runs as the volar repo's own linter |
 
@@ -213,14 +214,26 @@ again since the move to TypeScript 7.1. Your repo will differ — measure:
 | Workload | Stock `typescript` | TNB | |
 |---|---|---|---|
 | `vue-tsc -b` full check (elk.zone, ~2,000 files) | 9.7s | **3.2s** | ~3× |
-| type-aware ESLint, single-run (1,000 plain-TS files, one program) | 2.3s | 2.4s | +1.5% |
-| same, 3,000 files | 6.9s | 6.8s | ~parity |
-| JS heap peak (1,000-file ESLint fixture) | 769MB | 631MB | −18% |
 | peak RSS, whole-process (vue-tsc -b; TNB's includes the in-process Go checker) | 1.8GB | 3.3GB | ~1.9× — structural |
 
-**The rule is simple: wherever the time is in the checker, TNB is faster.** The
-question for any workload is how much of its time that phase is — and how much of
-it pays the JS↔Go boundary instead.
+**Type-aware ESLint is slower than with stock.** Measured in December 2026 on
+vuejs/core v3.5.48 (442 files, one run, Linux with 4 cores) with ESLint 9.27.0 and
+typescript-eslint 8.56.1; median of 7 runs:
+
+| Rules | | TypeScript 6.0.3 | `6.0.3-tsgo.7.1.2.bridge.2` | the version after it |
+|---|---|---|---|---|
+| `recommended-type-checked` | time | 29.4s | 44.9s (+53%) | 41.1s (+40%) |
+| | memory of the process | 2.2GB | 2.6GB | 2.3GB |
+| every type-aware rule | time | 37.0s | 73.2s (+99%) | 62.5s (+69%) |
+| | memory of the process | 2.3GB | 2.9GB | 2.6GB |
+
+A rule asks about one expression at a time, and each question goes from JavaScript to Go
+and back: 2.2 million questions with the recommended rules. `no-misused-promises` alone
+takes 10 of the 13 seconds that the recommended rules take longer. ESLint without type
+information is not affected.
+
+**The rule is simple: where one request has a whole program or file checked, TNB is
+faster; where a tool asks about every expression by itself, it is slower.**
 
 **`vue-tsc -b` (checker-dominated — the big win):** the whole-program semantic
 pass drops from ~5.5s (JS checker) to ~1.5s (Go checker), and most of stock's
@@ -238,14 +251,6 @@ p50 quickinfo **0.16ms**, completionInfo **0.23ms**, references **1.5ms** (p95
 7.4 / 9.0 / 48ms — means are tail-dominated). Per-request byte figures in older
 revisions of this section described the bridge-internal JS↔Go channel, not the
 editor-facing tsserver wire.
-
-**The carve-out — single-run type-aware ESLint is the workload with the least to
-gain.** Its time is in parsing, AST conversion and rule execution (work both
-sides pay), and its type-aware queries arrive as tens of thousands of tiny calls
-(~44K checker RPCs per 1,000 files after the bridge's per-generation memoizing)
-that measure the JS↔Go boundary, not the engine. TNB lands within ~2% of stock
-at both sizes — parity, not a win; peak JS heap stays at or below stock. The
-memory wins live on the long-session editor path (see release notes).
 
 ---
 
@@ -296,7 +301,7 @@ every mark has a row here and every row a mark:
 | `tsgo-instsymbol-active-guard` — bridge-only guard (no tsgo behavior change): getTypeOfInstantiatedSymbol/getWriteTypeOfInstantiatedSymbol dispatch by flags when cross-checker reuse yields a nil target or a cyclic instantiation chain; the guards never fire on stock-shaped data | Per-checker valueSymbolLinks go empty/cyclic only when the bridge reuses a SymbolHandle across checkers | — | — |
 | `tsgo-ctx-initializer-nil-guard` — bridge-only guard (no tsgo behavior change): getContextualType returns nil for a parentless node instead of nil-dereferencing; parsed trees always parent non-root nodes, so only the bridge's GetContextualType RPC can supply one | The bridge runs stock-derived callers that can pass synthetic/parentless nodes | — | — |
 | `tsgo-extra-file-extensions` — extraFileExtensions resolution surface (stock parity): host-registered extensions (e.g. `.vue`) are threaded through program loading, triple-slash/type-reference/module resolution, string-completion extension search, parse script-kind inference, and the checked-file completion path; an import reaches a file of such an extension only where the host's own module resolution takes it there (Volar's and svelte-check's do, typescript-eslint's does not), also when no root file has the extension: a project names the files it found and did not take for their extension, one of each, and the host is asked about them; a root file or a `/// <reference path>` has such an extension only with `allowNonTsExtensions`, or where the compiler has it for its own (vue-tsc), and is TS6054 otherwise; and `allowArbitraryExtensions` is inferred for those hosts when unset; typeRoot resolutions carry stock's PackageId; an extra-extension source emits its declaration as stock's `Button.vue.d.ts`, not tsgo's import-lookup form `Button.vue.d.vue.ts`, and the output names a project reference redirects to (and module specifiers point at) are those emitted files | Volar/svelte-check-style language plugins register extraFileExtensions; stock resolves the registered host file and completes inside it, tsgo previously ignored the option (nil everywhere) and misclassified/resolved these files, vue-tsc declaration builds wrote unimportable `.d.vue.ts` names (issue #63), and tsgo's ChangeExtension returned a `.vue` source path unchanged as its own declaration, so `vue-tsc -b` redirected an import of a referenced project's `Comp.vue` to itself and reported TS6305 (issue #86; runTsc patches stock's changeExtension to `Comp.vue.d.ts`) — pristine tsgo rejects a non-script root (TS6054) and never emits one, so that name is reachable only through this surface, not an upstream emit bug | upstream issue pending | When upstream implements the extraFileExtensions surface |
-| `tsgo-checker-pool-strides` — whole-program diagnostics assign files to checkers by index stride (i % groups), each group's query checker leased in one step per pool (one pass leasing at a time, whatever the request's checker lifetime) and released after RunAndWait, instead of goroutine-scheduled queue pickup | Checker-local lazy state (merged-global heritage resolution, report dedup) made per-file blame appear/disappear across identical runs (issue #42), and small programs riding a single dedicated checker deterministically dropped merged-global TS2430 blame sites that both stock tsc and the strided pool report (issues #42/#51) | upstream issue pending | When tsgo's whole-program pass is run-stable by construction |
+| `tsgo-checker-pool-groups` — whole-program diagnostics give each run of neighbouring files, all of about the same weight, to one checker (at most four, as in `tsc`), each group's query checker leased in one step per pool (one pass leasing at a time, whatever the request's checker lifetime) and released after all groups have finished, instead of goroutine-scheduled queue pickup | What a checker reports depends on the files that it saw before (merged-global heritage resolution, report dedup), so per-file blame appeared and disappeared across identical runs (issues #42/#51). `tsc` puts files together by their imports, which took 1 % to 21 % more CPU time in eleven projects. The rare error that depends on the order can therefore differ from `tsc`'s, as it does between two values of `--checkers`: 1 of 12,920 lines in webpack with every strict flag (TS6196), none in six other projects | upstream issue pending | When tsgo's whole-program pass is run-stable by construction |
 | `tsgo-ls-stock-display-parts` — bridge-only (no tsgo behavior change): the quickinfo display worker takes its display-parts writer from the caller, and the bridge passes a stock-shaped one — line breaks and indentation as their own parts, a signature's trailing semicolon deferred until something follows it, stock's part kinds (`functionName`, `enumMemberName`, spaces split from keywords and punctuation; a name Strada's builder leaves without a symbol takes the kind of its position — a method signature's or an accessor's name `text`, every identifier of a parameter name `parameterName`; a module-local export, which a completion entry is, written as its local symbol, `text`; quickinfo of a type with no symbol without documentation), printed with tsgo's hover's verbosity context (its truncation budget) and without the source comments a reused type node carries, as tsgo's own hover prints; signature help's parts, quickinfo's no-symbol type path, and the checker's writeType / writeSignature / writeSymbol (which completion details' symbol display calls) print through the same writer; tsgo's own hover and Visual Studio paths keep their writers | The classified writer the bridge used is Visual Studio's single-line label writer: tsserver quickinfo showed `function fn(n: number): Box;` and `type A = { a: string; }` where stock (and tsgo's own hover) show no semicolon and a multi-line literal; signature help's return type came as `text:Box`, quickinfo on a symbol-less node (`anyv.foo`, a tuple label) as one text part, and completion details had a signature as one text part and a namespace member without its qualifier (`function f` for `NsF.f`); an object literal method in a type read `propertyName`, a destructured or tuple-expanded parameter `propertyName`/`localName`, an exported declaration's name in its own file `functionName`/`className` where stock writes `text`; quickinfo on a symbol-less type (`anyv.foo`) had `documentation: []` where stock has none; and the classified path built types with the node builder's default budget and kept comments, so a 30-member object read `... 20 more ...` where tsgo's hover lists every member, and a member's `// comment` appeared inside the type | — | — |
 | `tsgo-autoimport-kind-alias` — auto-import createExport presents the export-map entry's ScriptElementKind as alias (the entry's own kind) instead of the target symbol's kind; `export = f` has no name of its own and keeps the kind of `f` | Auto-import entries showed the target's kind (e.g. class) where stock shows alias; kind drives the completion icon editors render | upstream issue pending | When upstream fixes the export-map entry kind |
 | `tsgo-autoimport-inprogram-gate` — auto-import search only surfaces a package's modules when the package is a package.json-listed dependency or the program has the file that declares the module | Without the gate, a dependency's exports-subpath modules (never in the program, never provider-covered) leaked in as auto-import candidates stock never offers | upstream issue pending | When upstream implements stock's coverage split |
@@ -332,6 +337,7 @@ the two (not a TNB change; the check expects exactly this difference):
 | `ts7-signature-help-in-jsx-tag` — in the tag of a JSX element that is inside the arguments of a call, signature help shows that call: `map(…)` at `<Row` in `rows.map(r => <Row r={r} />)` | The component: `Row(props: …)`; nothing for an element without a type | `tsc --lsp --stdio`, `textDocument/signatureHelp` with `triggerKind: 1` |
 | `ts7-hover-text` — the hover of an imported name says what was exported: `(alias) function add(a: number): number`, and for a default export without a name `(alias) class default`, `(alias) constructor default(): Abs`. The hover of a called variable is its signature: `const c: (x: string) => number` | The name in the importing file and a second line: `(alias) add(a: number): number` / `import add`, `(alias) new Abs(): Abs` / `import Abs`. The type's name before the signature: `const c: Callable` / `(x: string) => number` | `tsc --lsp --stdio`, `textDocument/hover` |
 | `ts7-auto-import-re-exports` — an auto-import is offered from every file that exports the name: for `./origin` and an `index.ts` with `export * from './origin'` the completion list has two entries | One entry, from one of these files | `tsc --lsp --stdio`, `textDocument/completion`: the same entries |
+| `ts7-autoimport-exports` — completions also offer what a package names only in its `exports` when the project sets `moduleResolution: node10` or `resolvePackageJsonExports: false`. The details of such an entry add the import, and show no type or documentation. With `resolvePackageJsonExports: false` the import of a subpath that is no file of the package is then an error (TS2307) | Not offered | `tsc --lsp --stdio`, `textDocument/completion` and `completionItem/resolve` |
 | `ts7-import-fix-list` — the quick fix that adds a missing import also offers a package that another file of the project imports but `package.json` does not list, and `fs` after `node:fs` in a project that writes `node:`; `node:path` comes before `path`. It does not offer a file of a package that only the package itself imports, nor the properties of `export = { a, b }`, nor the source of another package by its path, nor a default export by the name of its file when the exported value has a name: for `const store = …; export default store` in `useStore.ts` there is a fix at `store` and none at `useStore`. (A default export without a name, such as `export default { … }`, is found by the name of its file. The completion list was always like this: it has `store`, not `useStore`.) | The package that is not listed and the second form are not offered, `path` comes first, and the other four are offered | `tsc --lsp --stdio`, `textDocument/codeAction` at the error |
 | `ts7-shared-file-project` — a file that no `tsconfig.json` lists and that two projects import stays in the project that it was opened in for as long as it is open: open a file of `a` and `shared/s.ts`, close the one of `a`, open one of `b`, and `s.ts` is still checked with the options of `a` | It goes over to `b` | `tsc --lsp --stdio`, `textDocument/diagnostic` for `s.ts` after these steps |
 | `ts7-build-other-inputs` — `tsc -b` (also with `--watch`) builds a project again when a file changed that it only imports: a source file outside of `include`, a declaration file or the `package.json` of a package. With `incremental` or `composite`, except for the `package.json` | The project is "up to date", also when it now has errors, until a file that its config lists changes | `tsc -b --verbose` after an edit of such a file: "is out of date because output … is older than input …" |
@@ -452,7 +458,7 @@ stock 6.0.3's API in front of TypeScript 7.1.2's checker), but keeps the classic
 API and its own LSP instead — see [Why not just use TypeScript 7?](#why-not-just-use-typescript-7-tsgo)
 
 **How much faster is it?** See [Performance](#performance) — biggest on `vue-tsc`-style
-full-program workloads. Measure on your own repo.
+full-program workloads; type-aware ESLint is slower. Measure on your own repo.
 
 ---
 
