@@ -7,9 +7,9 @@
 # The harness lock lives at <toolsDir>/../.tnb-harness.lock, so the copy at
 # /tmp/tnb-<label> keeps one job's witnesses under one lock. vendor/ lib/
 # native/ are symlinked into it for tools that boot the bridge in-process
-# (they resolve the repo from import.meta.dirname/..); README.md + patches/
-# too — the ledger gate reads them for the patch<->README reconciliation;
-# bin/ too — triage-nuxtui-exportstar shells out to repoRoot/bin/tsc.
+# (they resolve the repo from import.meta.dirname/..); patches/ too, whose Go
+# files triage-checker-fullwalk reads; bin/ too — triage-nuxtui-exportstar
+# shells out to repoRoot/bin/tsc.
 set -uo pipefail
 label=$1
 shift
@@ -20,7 +20,7 @@ log=/tmp/tnb-$label.log
 rm -rf "$dir"
 mkdir -p "$dir"
 cp -R "$repo/tools" "$dir/tools"
-for p in vendor lib native README.md patches bin; do ln -sfn "$repo/$p" "$dir/$p"; done
+for p in vendor lib native patches bin; do ln -sfn "$repo/$p" "$dir/$p"; done
 # Stock comparisons run stock over TNB's lib files (stock-with-tnb-libs.mjs).
 if [[ -n "${STOCK_TSSERVER_PATH:-}" ]]; then
 	STOCK_TSSERVER_PATH=$(node "$repo/tools/stock-with-tnb-libs.mjs" "$STOCK_TSSERVER_PATH") || exit 1

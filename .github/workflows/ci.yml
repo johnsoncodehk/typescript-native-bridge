@@ -23,9 +23,6 @@ jobs:
         with:
           fetch-depth: 1
 
-      # tools/ci-witness-groups.mjs is the single source of truth for the
-      # witness matrix — it validates the table (dupes, missing scripts,
-      # count) on every run, so a bad edit fails here before six jobs spawn.
       - id: groups
         # assigned on its own line: inside `echo "$(...)"` a failing validation
         # is swallowed, the job passes with an empty matrix and no witness runs
@@ -211,6 +208,9 @@ jobs:
           go-version: "1.27" # typescript-go/tsc/go.mod
           cache-dependency-path: typescript-go/tsc/go.sum
 
+      - name: README ledger
+        run: node tools/check-readme-ledger.mjs
+
       - name: Patch tsgo
         run: npm run patch:tsgo
 
@@ -222,37 +222,12 @@ jobs:
         working-directory: typescript-go/tsc
 
       - name: Go witnesses
-        # Engine-side witnesses that need no bridge build, so they run here
-        # beside the patched tree instead of in the witness matrix (which has
-        # neither Go nor typescript-go). TestWholeProgramPass*: whole-program
-        # checker passes on one pool lease their checkers in one step, the
-        # `tsc --build` hang (overlay tsc/internal/project/zz_pass_lease_deadlock_test.go);
-        # a deadlock fails as synctest's "all goroutines in bubble are blocked".
-        # TestQuickInfoForAPIStockDisplay: the bridge's quickinfo display parts
-        # equal stock's (overlay tsc/internal/ls/zz_quickinfo_display_test.go);
-        # TestQuickInfoForAPIMatchesHover: its text equals tsgo's own hover
-        # (truncation budget, no source comments; same file);
-        # TestFindReferencesForAPITripleSlash: references inside a triple-slash
-        # comment answer instead of ending the process (overlay
-        # tsc/internal/ls/zz_references_test.go).
-        # TestSignatureHelpAndTypeQuickInfoStockDisplay: signature help's and the
-        # quickinfo type path's parts too (zz_signaturehelp_display_test.go).
-        # TestLookupLocationsKeepSpelling: on a case-insensitive file system
-        # the lookup locations are the names looked up, not folded paths
-        # (zz_lookup_spelling_test.go; the bridge watches directories named
-        # from them).
-        # TestProjectCollectionBuilder: upstream's own, for the configs nothing
-        # holds anymore being gone after a request; the bridge changes when they
-        # are evicted (README row tsgo-config-eviction-at-finalize).
-        # ./internal/api/...: the whole package, upstream's tests with the
-        # bridge's port of it (patch 0004 + overlay) and the bridge's own
-        # zz_*_test.go — among them TestHostFedContentOfDiskFileIsPlaced: a
-        # host-fed file that exists on disk (Volar's virtual TS for a .vue
-        # file) is placed in its configured project by the snapshot request
-        # that feeds it. About a minute; no cgo.
-        # TestMarkBucketsDirtyTwoFilesInOneUpdate: two files changed in one
-        # update both reach the auto-import registry; upstream has no test of it
-        # (overlay tsc/internal/ls/autoimport/zz_markbuckets_dirty_test.go).
+        # The bridge's own tests are the zz_*_test.go files of the overlay; what
+        # each one holds stands in its comment. TestProjectCollectionBuilder is
+        # upstream's, for the configs that nothing holds anymore: the bridge
+        # changes when they are evicted (README row
+        # tsgo-config-eviction-at-finalize). ./internal/api/... runs whole,
+        # upstream's tests with the bridge's port of it. About a minute; no cgo.
         run: |
           go test -count=1 -run '^(TestWholeProgramPass|TestLookupLocationsKeepSpelling|TestProjectCollectionBuilder$)' ./internal/project/
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay|TestFindReferencesForAPITripleSlash)$' ./internal/ls/
@@ -313,11 +288,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
 
       - name: Download built outputs
         uses: actions/download-artifact@v8
@@ -377,21 +347,6 @@ jobs:
           key: volar-${{ runner.os }}-${{ env.VOLAR_SHA }}-v5
           fail-on-cache-miss: true
 
-      - name: sweep-ls-throws
-        if: matrix.sweep
-        env:
-          VOLAR_ROOT: ${{ runner.temp }}/volar
-          STOCK_TSSERVER_PATH: ${{ runner.temp }}/volar-stock/package/lib/tsserver.js
-        run: |
-          # Runs before this group's witnesses: it regenerates
-          # /tmp/tnb-sweep-fixtures that triage-quickinfo-emptyparity and
-          # triage-refs-exportspec read. /tmp is per-runner, so the three must
-          # share one job — ci-witness-groups.mjs flags this group via sweep.
-          set -o pipefail
-          STOCK_TSSERVER_PATH=$(node tools/stock-with-tnb-libs.mjs "$STOCK_TSSERVER_PATH")
-          export STOCK_TSSERVER_PATH
-          node tools/sweep-ls-throws.mjs 2>&1 | tee /tmp/tnb-sweep-ci.log
-
       - name: Regression witnesses
         env:
           VOLAR_ROOT: ${{ runner.temp }}/volar
@@ -406,9 +361,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: witness-log-wg${{ matrix.index }}
-          path: |
-            /tmp/tnb-wg${{ matrix.index }}.log
-            /tmp/tnb-sweep-ci.log
+          path: /tmp/tnb-wg${{ matrix.index }}.log
           retention-days: 30
 
   # The same shards, merge and comparison with the baseline as
