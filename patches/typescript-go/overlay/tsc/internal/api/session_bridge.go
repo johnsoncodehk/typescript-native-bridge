@@ -1865,6 +1865,23 @@ func (s *Session) handleGetFilesChangedOnDisk(ctx context.Context, params *GetFi
 	return changed, nil
 }
 
+// handleStartTracing starts the trace of `tsc --generateTrace`, for the programs
+// created after it.
+func (s *Session) handleStartTracing(params *StartTracingParams) (any, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: startTracing requires an LSP-connected API session", ErrClientError)
+	}
+	traceDir := tspath.ToRootedDirectoryPath(params.TraceDir, s.GetCurrentDirectory())
+	return nil, s.projectSession.StartAPITracing(traceDir, params.Name, params.ConfigFilePath)
+}
+
+func (s *Session) handleStopTracing() (any, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: stopTracing requires an LSP-connected API session", ErrClientError)
+	}
+	return nil, s.projectSession.StopAPITracing()
+}
+
 // handleGetMissingFilePaths returns the paths referenced during program
 // creation but not found on disk; the JS watch layer installs watchers on
 // them (stock updateMissingFilePathsWatch).
@@ -2859,6 +2876,10 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
 	case string(MethodGetFilesChangedOnDisk):
 		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
+	case string(MethodStartTracing):
+		return s.handleStartTracing(parsed.(*StartTracingParams))
+	case string(MethodStopTracing):
+		return s.handleStopTracing()
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetDuplicatePackageFiles):

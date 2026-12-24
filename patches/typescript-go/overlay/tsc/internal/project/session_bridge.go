@@ -4,7 +4,10 @@ package project
 // carries only edits to upstream code.
 
 import (
+	"sync/atomic"
+
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/tracing"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
@@ -71,4 +74,36 @@ func (s *Session) EnqueueOpenFiles(changes []FileChange) {
 	s.pendingFileChangesMu.Lock()
 	s.pendingFileChanges = append(s.pendingFileChanges, changes...)
 	s.pendingFileChangesMu.Unlock()
+}
+
+// apiTracing is what an API client that is `tsc --generateTrace` has started.
+type apiTracing struct {
+	current atomic.Pointer[tracing.Tracing]
+	// legend lists the files of the earlier projects of `tsc -b`. It is not the
+	// tracings themselves: they hold every type of their checkers.
+	legend []tracing.TraceRecord
+}
+
+// StartAPITracing records the programs created from now on, and their
+// checkers, until StopAPITracing. Tracings with a name share the directory.
+func (s *Session) StartAPITracing(traceDir tspath.RootedDirectoryPath, name string, configFilePath string) error {
+	if name == "" {
+		s.apiTracing.legend = nil
+	}
+	tr, err := tracing.StartNextTracing(s.fs.host, traceDir, name, configFilePath, s.apiTracing.legend)
+	if err == nil {
+		s.apiTracing.current.Store(tr)
+	}
+	return err
+}
+
+// StopAPITracing writes the files. No checker may work meanwhile.
+func (s *Session) StopAPITracing() error {
+	tr := s.apiTracing.current.Swap(nil)
+	if tr == nil {
+		return nil
+	}
+	err := tr.StopTracing()
+	s.apiTracing.legend = tr.Legend()
+	return err
 }

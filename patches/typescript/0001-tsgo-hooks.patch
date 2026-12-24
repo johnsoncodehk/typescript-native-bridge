@@ -410,6 +410,61 @@ index c17cc4ef9c..4ed0106a5d 100644
  
      return {
          options,
+diff --git a/src/compiler/executeCommandLine.ts b/src/compiler/executeCommandLine.ts
+index a43020c735..1d78eb7713 100644
+--- a/src/compiler/executeCommandLine.ts
++++ b/src/compiler/executeCommandLine.ts
+@@ -34,7 +34,6 @@ import {
+     DiagnosticMessage,
+     DiagnosticReporter,
+     Diagnostics,
+-    dumpTracingLegend,
+     EmitAndSemanticDiagnosticsBuilderProgram,
+     emitFilesAndReportErrorsAndGetExitStatus,
+     ExitStatus,
+@@ -72,14 +71,14 @@ import {
+     SolutionBuilderHostBase,
+     SourceFile,
+     startsWith,
+-    startTracing,
++    startTsgoTracing,
++    stopTsgoTracing,
+     supportedJSExtensionsFlat,
+     supportedTSExtensionsFlat,
+     sys,
+     System,
+     toPath,
+     toSorted,
+-    tracing,
+     tscBuildOption,
+     validateLocaleAndSetLanguage,
+     version,
+@@ -895,7 +894,6 @@ function performBuild(
+     const builder = createSolutionBuilder(buildHost, projects, buildOptions);
+     const exitStatus = buildOptions.clean ? builder.clean() : builder.build();
+     reportSolutionBuilderTimes(builder, solutionPerformance);
+-    dumpTracingLegend(); // Will no-op if there hasn't been any tracing
+     return sys.exit(exitStatus);
+ }
+ 
+@@ -1149,7 +1147,7 @@ function enableStatisticsAndTracing(system: System, compilerOptions: CompilerOpt
+     }
+ 
+     if (canTrace(system, compilerOptions)) {
+-        startTracing(isBuildMode ? "build" : "project", compilerOptions.generateTrace!, compilerOptions.configFilePath);
++        startTsgoTracing(isBuildMode, compilerOptions.generateTrace!, compilerOptions.configFilePath);
+     }
+ }
+ 
+@@ -1161,7 +1159,7 @@ function reportStatistics(sys: System, program: Program, solutionPerformance: So
+     const compilerOptions = program.getCompilerOptions();
+ 
+     if (canTrace(sys, compilerOptions)) {
+-        tracing?.stopTracing();
++        stopTsgoTracing();
+     }
+ 
+     let statistics: Statistic[];
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts
