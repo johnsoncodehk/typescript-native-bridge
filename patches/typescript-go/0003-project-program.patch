@@ -112,31 +112,10 @@ index d79eb9c3c2..e55cd06761 100644
  				missingFiles.Add(path)
  				continue
 diff --git a/tsc/internal/compiler/program.go b/tsc/internal/compiler/program.go
-index 350b461de2..8c257d374a 100644
+index 350b461de2..54e0481c0b 100644
 --- a/tsc/internal/compiler/program.go
 +++ b/tsc/internal/compiler/program.go
-@@ -146,6 +146,20 @@ type Program struct {
- 	// Cached map of package names to whether they bundle types
- 	packagesMapOnce sync.Once
- 	packagesMap     map[string]bool
-+
-+	// resolvedPropertiesCache is shared across checker lifetimes so a union or
-+	// intersection type's member list materialized by one checker (diagnostics)
-+	// is reused by another (API), instead of being recomputed once per lifetime.
-+	resolvedPropertiesCache *checker.ResolvedPropertiesCache
-+}
-+
-+// GetResolvedPropertiesCache implements the checker.resolvedPropertiesCacheProvider
-+// interface, exposing the program-level union/intersection member-list memo.
-+func (p *Program) GetResolvedPropertiesCache() *checker.ResolvedPropertiesCache {
-+	if p.resolvedPropertiesCache == nil {
-+		p.resolvedPropertiesCache = &checker.ResolvedPropertiesCache{}
-+	}
-+	return p.resolvedPropertiesCache
- }
- 
- // FileExists implements checker.Program.
-@@ -285,7 +299,8 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
+@@ -285,7 +285,8 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
  	// Still, without the failed lookup reporting that only the loader does, this isn't terribly complicated
  
  	fileName := origin.FileName().Directory().ResolveFile(ref.FileName)
@@ -146,7 +125,7 @@ index 350b461de2..8c257d374a 100644
  	supportedExtensions := tsoptions.GetSupportedExtensionsWithJsonIfResolveJsonModule(p.Options(), supportedExtensionsBase)
  	allowNonTsExtensions := p.Options().AllowNonTsExtensions.IsTrue()
  	if fileName.HasExtension() {
-@@ -836,27 +851,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
+@@ -836,27 +837,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
  			diagnostics[fileIndex] = collect(ctx, c, file)
  		})
  	} else {

@@ -152,11 +152,11 @@ function loadBaselineDiffPositions() {
 
 function dedupPositions(text, positions, keepLineCols) {
 	const seen = new Set();
-	return positions.filter((pos) => {
+	return positions.flatMap((pos) => {
 		const id = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(text.slice(pos.off, pos.off + 64))?.[0] ?? '';
-		const keep = !seen.has(id) || (keepLineCols?.has(`${pos.line}:${pos.offset}`) ?? false);
+		const first = !seen.has(id);
 		seen.add(id);
-		return keep;
+		return first || keepLineCols?.has(`${pos.line}:${pos.offset}`) ? [{ ...pos, first }] : [];
 	});
 }
 
@@ -944,6 +944,9 @@ const payload = {
 	skip,
 	skipReasons,
 	compareKeys: compareKeys.length,
+	// What the corpus alone asks for, without the positions kept for the
+	// baseline: it stays the same when a divergence leaves the baseline.
+	corpusUnits: entries.reduce((n, e) => n + 1 + e.positions.filter((p) => p.first).length * NAV_CMDS.length, 0),
 	dedupeRescued,
 	files: fileTable,
 	positionsSum: fileTable.reduce((s, r) => s + r.positions, 0),

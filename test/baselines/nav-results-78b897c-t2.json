@@ -1,13 +1,6 @@
 {
-  "summaryLine": "SUMMARY total=43866 match=42215 diff=1647 docdiff=2 diagmsg=2 skip=0",
-  "total": 43866,
-  "match": 42215,
-  "diff": 1647,
-  "docdiff": 2,
-  "diagmsg": 2,
-  "skip": 0,
-  "compareKeys": 43866,
   "typescript7": "7.1.2",
+  "corpusUnits": 43226,
   "diffs": [
     {
       "key": "nav:component-meta/#4577/main.vue:3:16:quickinfo",
