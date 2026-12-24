@@ -126,10 +126,22 @@ type R<T> = { [K in keyof T as K extends string ? \`get\${Capitalize<K>}\` : nev
 declare function fr<T>(x: T): R<T>;
 `;
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({
-	compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler' },
-	include: ['a.ts'],
+	compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', allowJs: true },
+	include: ['a.ts', 'j.js'],
 }));
 fs.writeFileSync(path.join(dir, 'a.ts'), src);
+fs.writeFileSync(path.join(dir, 'j.js'), `/** @typedef {{ a: number }} Alias */
+/**
+ * @typedef Properties
+ * @property {string} p
+ */
+/**
+ * @callback Callback
+ * @param {string} s
+ * @returns {number}
+ */
+export {};
+`);
 
 // Site specs: pick the same source node in each side's AST.
 const SITES = [
@@ -184,7 +196,7 @@ function makeStock() {
 	const cfg = tss.readConfigFile(path.join(dir, 'tsconfig.json'), tss.sys.readFile);
 	const parsed = tss.parseJsonConfigFileContent(cfg.config, tss.sys, dir);
 	const program = tss.createProgram(parsed.fileNames, parsed.options);
-	return { ts: tss, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), close() {} };
+	return { ts: tss, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), js: program.getSourceFile(path.join(dir, 'j.js')), close() {} };
 }
 
 function makeTnb() {
@@ -198,7 +210,7 @@ function makeTnb() {
 	host.afterProgramCreate = b => { builder = b; };
 	const watch = tsb.createWatchProgram(host);
 	const program = (builder ?? watch.getProgram()).getProgram();
-	return { ts: tsb, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), close: () => watch.close?.() };
+	return { ts: tsb, checker: program.getTypeChecker(), sf: program.getSourceFile(path.join(dir, 'a.ts')), js: program.getSourceFile(path.join(dir, 'j.js')), close: () => watch.close?.() };
 }
 
 function findNode(ts, sf, spec) {
@@ -760,6 +772,29 @@ for (const spec of SITES) {
 	const ss = stock.checker.typeToString(sT);
 	const bs = tnb.checker.typeToString(bT);
 	if (ss !== bs) notes.add(`${spec.label}: typeToString stock=${JSON.stringify(ss)} tnb=${JSON.stringify(bs)}`);
+}
+
+// The types that a caller makes, and those that a JSDoc tag declares.
+const typedefTag = (side, i) => side.js.statements[0].jsDoc[i].tags[0];
+const OTHER_TYPES = {
+	'made-string-literal': side => side.checker.getStringLiteralType('a"b'),
+	'made-number-literal': side => side.checker.getNumberLiteralType(-1.5),
+	'made-bigint-literal': side => side.checker.getBigIntLiteralType({ negative: true, base10Value: '12' }),
+	'jsdoc-typedef': side => side.checker.getTypeAtLocation(typedefTag(side, 0)),
+	'jsdoc-typedef-properties': side => side.checker.getTypeAtLocation(typedefTag(side, 1)),
+	'jsdoc-callback': side => side.checker.getTypeAtLocation(typedefTag(side, 2)),
+};
+for (const [label, typeOf] of Object.entries(OTHER_TYPES)) {
+	try {
+		auditPair(typeOf(stock), typeOf(tnb), label);
+	} catch (e) {
+		failures.push(`${label} threw: ${e.message}`);
+	}
+}
+for (let i = 0; i < 3; i++) {
+	const tag = typedefTag(tnb, i);
+	const [declaration] = tnb.checker.getSymbolAtLocation(tag.name).declarations;
+	if (declaration !== tag) failures.push(`${tag.name.text}: its symbol is declared by a ${tsb.SyntaxKind[declaration.kind]}, not by the tag`);
 }
 
 tnb.close();

@@ -3289,7 +3289,7 @@ function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind)
     let found: any;
     const visit = (node: any): boolean => {
         if (node.pos > start || node.end < end) return false;
-        if (node.kind === kind && node.end === end && ts.getTokenPosOfNode(node, sf) === start) {
+        if (sameDeclarationKind(node.kind, kind) && node.end === end && ts.getTokenPosOfNode(node, sf) === start) {
             found = node;
             return true;
         }
@@ -3354,6 +3354,11 @@ function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | un
         }
     }
     return undefined;
+}
+/** `@typedef` and `@callback` declare a type: the host's parser has the tag for it, TypeScript 7's makes a type alias with the same text. */
+function sameDeclarationKind(hostKind: SyntaxKind, tsgoKind: SyntaxKind): boolean {
+    return hostKind === tsgoKind
+        || tsgoKind === SyntaxKind.TypeAliasDeclaration && (hostKind === SyntaxKind.JSDocTypedefTag || hostKind === SyntaxKind.JSDocCallbackTag);
 }
 /**
  * The host's node for a node of Go's tree. The two parsers make the same nodes from the
@@ -7117,7 +7122,7 @@ export function createTsgoChecker(program: any): any {
         if (!node || nodeTest && !nodeTest(node)) return undefined;
         const fileName = ts.getSourceFileOfNode(node)?.fileName;
         const sf = fileName && getTsgoSourceFile(fileName);
-        return node.kind === SyntaxKind.SourceFile ? sf : sf?.nodeWithSpan(node.pos, node.end, node.kind);
+        return node.kind === SyntaxKind.SourceFile ? sf : sf?.nodeWithSpan(node.pos, node.end, ts.isJSDocTypeAlias(node) ? SyntaxKind.TypeAliasDeclaration : node.kind);
     }
 
     /** Where a node of the host's is in Go's tree, for a question about a scope: the nearest node around it that is in both. */
