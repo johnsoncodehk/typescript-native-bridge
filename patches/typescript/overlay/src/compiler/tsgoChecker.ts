@@ -3107,8 +3107,9 @@ function rollUpUnusedBindingPatternDiagnostic(d: any, program: any): void {
     const list = varDecl?.parent;
     if (varDecl?.kind !== SyntaxKind.VariableDeclaration || list?.kind !== SyntaxKind.VariableDeclarationList) return;
     if (list.declarations?.length !== 1) return;
-    d.start = pattern.getStart(sf);
-    d.length = pattern.getEnd() - d.start;
+    // The compiler command's nodes have none of the methods that the services add.
+    d.start = ts.getTokenPosOfNode(pattern, sf);
+    d.length = pattern.end - d.start;
 }
 function mapTsgoDiagnostics(program: any, raw: readonly any[] | undefined, getSourceFile: (fileName: string) => any): readonly any[] {
     if (!raw?.length) return [];
