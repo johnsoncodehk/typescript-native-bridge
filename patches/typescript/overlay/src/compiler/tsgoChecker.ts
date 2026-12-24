@@ -20,7 +20,7 @@ import * as ts from "./_namespaces/ts.js";
 import * as performance from "./_namespaces/ts.performance.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, EmitOnly, type CancellationToken, type Diagnostic, type DiagnosticWithLocation, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, ensureScriptKind } from "./utilities.js";
@@ -5740,8 +5740,8 @@ export function createTsgoProgram(
             const file = targetSourceFile?.fileName ? tsgoFileArg(targetSourceFile.fileName) : undefined;
             const res = ownProject().program?.emitToHost?.({
                 file,
-                // 0..2 are All/Js/Dts there; a forced declaration emit is forceDtsEmit.
-                emitOnly: emitOnly === EmitOnly.Js ? 1 : emitOnly ? 2 : undefined,
+                // tsgo has All before stock's three; a forced declaration emit is forceDtsEmit.
+                emitOnly: emitOnly === true ? EmitOnly.Dts + 1 : typeof emitOnly === "number" ? emitOnly + 1 : undefined,
                 forceDtsEmit: !!forceDtsEmit,
                 // A builder writes the build info afterwards; in build mode tsgo serializes it.
                 forBuildInfo: !!options.tscBuild && !!skipBuildInfo,
@@ -5769,13 +5769,15 @@ export function createTsgoProgram(
                 // declaration signatures on it, and @volar/typescript maps a
                 // plugin file's source maps back to its source through it.
                 const sourceFiles = [thinProgram.getSourceFileByPath(canonicalSourceFilePath(wireFileNameToHost(o.sourceFile)))];
-                // Builder wrappers mutate data (data.skippedDtsWrite on the
-                // dts-unchanged skip path in builder.ts), so a data object
-                // must always ride along — stock emitter threads one too.
-                if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, {})) {
+                const data: WriteFileCallbackData = {
+                    sourceMapUrlPos: o.sourceMapUrlPos,
+                    diagnostics: o.diagnostics && mapTsgoDiagnostics(thinProgram, o.diagnostics, getDiagnosticSourceFile) as DiagnosticWithLocation[],
+                };
+                if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, data)) {
                     filesNotWritten.add(o.sourceFile);
                 }
-                emittedFiles?.push(outFileName);
+                // A builder says here that it did not write a declaration file with the same text.
+                if (!data.skippedDtsWrite) emittedFiles?.push(outFileName);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? false,

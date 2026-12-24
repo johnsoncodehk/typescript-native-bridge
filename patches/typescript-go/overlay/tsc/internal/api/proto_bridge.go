@@ -549,7 +549,7 @@ type EmitToHostParams struct {
 	Snapshot SnapshotID          `json:"snapshot"`
 	Project  project.Handle      `json:"project"`
 	File     *DocumentIdentifier `json:"file,omitempty"`
-	// EmitOnly maps to compiler.EmitOnly (0=All, 1=Js, 2=Dts). nil = All.
+	// EmitOnly maps to compiler.EmitOnly (0=All, 1=Js, 2=Dts, 3=BuilderSignature). nil = All.
 	// Forced declaration emit is ForceDtsEmit.
 	EmitOnly     *int `json:"emitOnly,omitempty"`
 	ForceDtsEmit bool `json:"forceDtsEmit,omitempty"`
@@ -570,6 +570,10 @@ type EmitToHostOutputFile struct {
 	// SourceFile is the file the output was emitted from: stock's writeFile
 	// names it, and hosts (the builder, @volar/typescript) act on it.
 	SourceFile string `json:"sourceFile"`
+	// SourceMapUrlPos (in UTF-16 code units) and Diagnostics are what stock's writeFile gets as data: a builder's
+	// signature of a declaration file leaves out the comment that names the map, and takes in the errors.
+	SourceMapUrlPos *int                  `json:"sourceMapUrlPos,omitempty"`
+	Diagnostics     []*DiagnosticResponse `json:"diagnostics,omitempty"`
 }
 
 // EmitToHostResponse is the API response for the emit method.
