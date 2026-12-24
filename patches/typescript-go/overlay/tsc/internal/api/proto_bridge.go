@@ -645,6 +645,7 @@ type TnbCompletionDataResponse struct {
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
 	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
+	MethodGetSourceFileVersions                               Method = "getSourceFileVersions"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
@@ -754,6 +755,7 @@ func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
 		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
+		MethodGetSourceFileVersions:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
