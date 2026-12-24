@@ -4,9 +4,11 @@ package checker
 // carries only edits to upstream code.
 
 import (
+	"context"
 	"slices"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 )
 
 // ThisType returns the polymorphic this-type of a class/interface or tuple
@@ -50,5 +52,47 @@ func (c *Checker) recordFoundGlobals(links *SourceFileLinks) func() {
 				links.foundGlobals = append(links.foundGlobals, diagnostic)
 			}
 		}
+	}
+}
+
+// recordDiscarded keeps an error that was found while a type was printed for the
+// message of an error that was itself found while a type was printed. Its own
+// message says "?" for every type, so TypeScript 7 does not report it.
+func (c *Checker) recordDiscarded(diagnostic *ast.Diagnostic) {
+	if file := diagnostic.File(); file != nil {
+		if c.discardedDiagnostics == nil {
+			c.discardedDiagnostics = make(map[*ast.SourceFile][]*ast.Diagnostic)
+		}
+		c.discardedDiagnostics[file] = append(c.discardedDiagnostics[file], diagnostic)
+	}
+}
+
+// recoverDiscarded reports the discarded errors of a checked file that its check
+// did not find again. It does not when the type they were found for is cached by
+// then. A new checker has nothing cached, so a file has at least every error that
+// TypeScript 7 finds when a new checker checks it, whatever this one saw before.
+// An error that the new checker discards itself stays unreported, as in tsc.
+//
+// Ledger(tsgo-errors-while-printing) — README behavior table row.
+func (c *Checker) recoverDiscarded(ctx context.Context, file *ast.SourceFile) {
+	discarded := c.discardedDiagnostics[file]
+	if len(discarded) == 0 || c.wasCanceled {
+		return
+	}
+	delete(c.discardedDiagnostics, file)
+	isIn := func(list []*ast.Diagnostic) func(*ast.Diagnostic) bool {
+		return func(a *ast.Diagnostic) bool {
+			return slices.ContainsFunc(list, func(b *ast.Diagnostic) bool { return a.Loc() == b.Loc() && a.Code() == b.Code() })
+		}
+	}
+	lost := slices.DeleteFunc(discarded, isIn(c.diagnostics.GetDiagnosticsForFile(file)))
+	if len(lost) == 0 {
+		return
+	}
+	other, _ := NewChecker(c.program, nil)
+	other.checkSourceFile(ctx, file, false /*checkUnused*/)
+	c.wasCanceled = other.wasCanceled
+	for _, diagnostic := range core.Filter(other.diagnostics.GetDiagnosticsForFile(file), isIn(lost)) {
+		c.diagnostics.Add(diagnostic)
 	}
 }
