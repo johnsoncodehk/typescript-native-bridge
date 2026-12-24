@@ -3,8 +3,9 @@
  * Lazy accessor retry contract (review issue C).
  *
  * convertTypeWireShape lays lazy accessors (NESTED_TYPE_SINGLE,
- * NESTED_TYPE_ARRAY, aliasSymbol, Substitution constraint) that RPC through
- * the object registry on first read and memoize the result. Each used to
+ * NESTED_TYPE_ARRAY, Substitution constraint) that RPC through
+ * the object registry on first read and memoize the result; aliasSymbol and
+ * exportSymbol are read from the client's table. Each used to
  * `catch { resolved = undefined }` and memoize that — a transient registry
  * failure (snapshot rotation, disposed project) then pinned a permanent
  * wrong value for the rest of the session. The fix: a failed RPC must not
@@ -13,12 +14,12 @@
  * This witness forces the failure: the registry method under test is
  * wrapped to throw on its first call and delegate afterwards. It then
  * asserts the transient contract — first read undefined, accessor still
- * live (not memoized), second read resolves, third read is the memoized
- * success — plus exactly one re-RPC (the retry) for the method.
+ * live (not memoized), second read resolves, third read gives the same
+ * object and sends no request.
  *
  * Box<string>'s `.target` exercises the NESTED_TYPE_SINGLE path,
  * Pair<string>'s `aliasTypeArguments` the NESTED_TYPE_ARRAY path, and its
- * `aliasSymbol` the fetchSymbol path. `exportSymbol` (convertSymbolWireShape)
+ * `aliasSymbol` the fetchSymbol path. `exportSymbol` (patchSymbolProto)
  * is covered by crafting a wire symbol whose payload carries an exportSymbol
  * reference — tsgo sets that field on module-scope exported locals, which
  * the overlay adapter otherwise resolves before callers see them (S′). The Substitution-type `constraint` alias has no reliable
@@ -27,8 +28,8 @@
  *
  * A second exportSymbol scenario covers the light-first upgrade contract
  * (README known issue #2): a symbol created from a LIGHT payload must still
- * get the accessor when a later FULL payload for the same id re-applies the
- * exportSymbol handle — the WeakSet gate must not block the re-install.
+ * answer its export symbol when a later FULL payload for the same id brings
+ * the exportSymbol handle.
  *
  * Usage: node tools/triage-lazy-accessor-retry.mjs
  */
@@ -90,6 +91,17 @@ const override = (obj, name, make) => {
 	const orig = obj[name];
 	Object.defineProperty(obj, name, { configurable: true, writable: true, value: make(orig) });
 };
+/** The value of a repeated read; it must not send a request. */
+function readAgain(label, client, read) {
+	let requests = 0;
+	const { apiRequest } = client;
+	override(client, 'apiRequest', orig => function (...args) { requests++; return orig.apply(this, args); });
+	try { return read(); }
+	finally {
+		override(client, 'apiRequest', () => apiRequest);
+		if (requests) failures.push(`${label}: a repeated read sent ${requests} requests`);
+	}
+}
 const patchedRegistries = new WeakSet();
 const methodCalls = new Map();
 function patchRegistry(reg) {
@@ -126,10 +138,9 @@ function patchRegistry(reg) {
 // ── Scenario ─────────────────────────────────────────────────────────────
 // Reads `prop` three times on a fresh type: the first read hits the injected
 // failure (must return undefined WITHOUT memoizing — the accessor stays
-// live), the second must retry and resolve, the third is the memoized win.
-// `isResolved` asserts the resolved value shape; `callsAfter` is the method
-// call count the whole sequence must have produced (1 throw + 1 retry).
-function scenario(label, type, prop, method, isResolved, callsAfter) {
+// live), the second must retry and resolve, the third is the same object.
+// `isResolved` asserts the resolved value shape.
+function scenario(label, type, prop, method, isResolved) {
 	if (!type) throw new Error(`${label}: no type`);
 	const reg = type.objectRegistry;
 	if (!reg) throw new Error(`${label}: no objectRegistry`);
@@ -137,11 +148,11 @@ function scenario(label, type, prop, method, isResolved, callsAfter) {
 	const first = type[prop];
 	const descAfterFirst = Object.getOwnPropertyDescriptor(type, prop);
 	const second = type[prop];
-	const third = type[prop];
+	const third = readAgain(label, reg.client, () => type[prop]);
 	if (first !== undefined) {
 		failures.push(`${label}: first read after injected failure expected undefined, got ${Array.isArray(first) ? `array[${first.length}]` : JSON.stringify(first)}`);
 	}
-	if (!descAfterFirst || typeof descAfterFirst.get !== 'function') {
+	if (descAfterFirst && typeof descAfterFirst.get !== 'function') {
 		failures.push(`${label}: accessor was memoized by the failed read — must stay live so the next read retries`);
 	}
 	if (!isResolved(second)) {
@@ -150,23 +161,18 @@ function scenario(label, type, prop, method, isResolved, callsAfter) {
 	if (second !== third) {
 		failures.push(`${label}: third read must return the memoized success (identity) — success path no longer retries`);
 	}
-	const calls = methodCalls.get(method) ?? 0;
-	if (calls !== callsAfter) {
-		failures.push(`${label}: expected exactly ${callsAfter} ${method} RPC calls (1 injected throw + 1 retry), saw ${calls}`);
-	}
 }
 
 const isTypeObject = v => !!v && typeof v === 'object' && typeof v.flags === 'number';
 const isTypeArray = v => Array.isArray(v) && v.length >= 1 && v.every(isTypeObject);
 const isSymbolObject = v => !!v && typeof v === 'object' && typeof v.flags === 'number' && typeof v.getName === 'function';
 
-scenario('box.target (NESTED_TYPE_SINGLE)', declType('box'), 'target', 'getTargetOfType', isTypeObject, 2);
-scenario('pair.aliasTypeArguments (NESTED_TYPE_ARRAY)', declType('pair'), 'aliasTypeArguments', 'getAliasTypeArgumentsOfType', isTypeArray, 2);
-scenario('pair.aliasSymbol (fetchSymbol)', declType('pair'), 'aliasSymbol', 'getAliasSymbolOfType', isSymbolObject, 2);
+scenario('box.target (NESTED_TYPE_SINGLE)', declType('box'), 'target', 'getTargetOfType', isTypeObject);
+scenario('pair.aliasTypeArguments (NESTED_TYPE_ARRAY)', declType('pair'), 'aliasTypeArguments', 'getAliasTypeArgumentsOfType', isTypeArray);
+scenario('pair.aliasSymbol (fetchSymbol)', declType('pair'), 'aliasSymbol', 'getAliasSymbolOfType', isSymbolObject);
 
 // ── exportSymbol scenario ─────────────────────────────────────────────────
-// convertSymbolWireShape installs the exportSymbol accessor on wire symbols
-// whose payload carries an exportSymbol reference (tsgo sets it on a
+// The exportSymbol accessor answers for wire symbols whose payload carries an exportSymbol reference (tsgo sets it on a
 // module-scope exported declaration's local symbol, e.g. `export const x`).
 // The overlay adapter refines scope symbols before callers see them (S′
 // resolves the reference), so the raw wire symbol is read straight from the
@@ -210,11 +216,11 @@ else {
     const first = sym.exportSymbol;
     const descAfterFirst = Object.getOwnPropertyDescriptor(sym, 'exportSymbol');
     const second = sym.exportSymbol;
-    const third = sym.exportSymbol;
+    const third = readAgain('exportSymbol', projectReg.client, () => sym.exportSymbol);
     if (first !== undefined) {
         failures.push(`exportSymbol: first read after injected failure expected undefined, got ${JSON.stringify(first)}`);
     }
-    if (!descAfterFirst || typeof descAfterFirst.get !== 'function') {
+    if (descAfterFirst && typeof descAfterFirst.get !== 'function') {
         failures.push('exportSymbol: accessor was memoized by the failed read — must stay live so the next read retries');
     }
     if (!isSymbolObject(second)) {
@@ -222,9 +228,6 @@ else {
     }
     if (second !== third) {
         failures.push('exportSymbol: third read must return the memoized success (identity) — success path no longer retries');
-    }
-    if (calls !== 2) {
-        failures.push(`exportSymbol: expected exactly 2 getExportSymbol calls (1 injected throw + 1 retry), saw ${calls}`);
     }
 }
 
@@ -248,30 +251,19 @@ else {
     if (upgraded !== light) {
         failures.push('light-first upgrade: getOrCreateSymbol must return the same instance for the same id');
     }
-    const descAfter = Object.getOwnPropertyDescriptor(upgraded, 'exportSymbol');
     if (descBefore) {
         failures.push('light-first upgrade: the light payload unexpectedly installed an exportSymbol property (fixture/transport changed)');
     }
-    if (!descAfter || typeof descAfter.get !== 'function') {
-        failures.push('light-first upgrade: the full payload re-apply did not install the exportSymbol accessor');
+    const first = upgraded.exportSymbol;
+    const second = readAgain('light-first upgrade', projectReg.client, () => upgraded.exportSymbol);
+    if (first !== second) {
+        failures.push('light-first upgrade: a repeated read gives another symbol');
     }
-    else {
-        let calls = 0;
-        override(upgraded, 'getExportSymbol', orig => function (...args) { calls++; return orig.apply(this, args); });
-        const first = upgraded.exportSymbol;
-        const second = upgraded.exportSymbol;
-        if (first !== second) {
-            failures.push('light-first upgrade: a successful read must memoize (identity on repeat)');
-        }
-        if (!isSymbolObject(first)) {
-            failures.push(`light-first upgrade: expected a resolved export Symbol, got ${typeof first}`);
-        }
-        else if (first.name !== 'exportedSym') {
-            failures.push(`light-first upgrade: resolved export symbol name ${first.name}, expected exportedSym`);
-        }
-        if (calls !== 1) {
-            failures.push(`light-first upgrade: expected exactly 1 getExportSymbol call, saw ${calls}`);
-        }
+    if (!isSymbolObject(first)) {
+        failures.push(`light-first upgrade: expected a resolved export Symbol, got ${typeof first}`);
+    }
+    else if (first.name !== 'exportedSym') {
+        failures.push(`light-first upgrade: resolved export symbol name ${first.name}, expected exportedSym`);
     }
 }
 
