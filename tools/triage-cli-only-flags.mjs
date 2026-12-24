@@ -8,6 +8,11 @@
  * The bridge now sends the host's effective compiler options on updateSnapshot
  * (openProject entries) and Go builds the program from them.
  *
+ * The flags of `tsc -b` count for the referenced projects too, whose configs
+ * tsgo read from disk without them: with --noEmit it did not say that a
+ * referenced project may not disable emit (TS6310) and reported their outputs as
+ * not built (TS6305) at every import instead.
+ *
  * Each case runs one fixture through stock tsc and the fork's tsc — without
  * the CLI flags (baseline) and with them — and asserts (a) stock's diagnostic
  * set moves between baseline and flagged runs exactly as expected (vacuity
@@ -37,8 +42,23 @@ if (!fs.existsSync(stockTsc)) {
 	process.exit(1);
 }
 
-/** name → { tsconfig, files: { rel: text }, args, baselineCodes, flaggedCodes } */
+const composite = references => ({ compilerOptions: { composite: true, strict: true, types: [], lib: ['es5'], rootDir: '.', outDir: 'out' }, include: ['*.ts'], references });
+const solution = {
+	tsconfig: composite([{ path: './middle' }]),
+	files: {
+		'base/tsconfig.json': JSON.stringify(composite([])),
+		'base/base.ts': 'export const base = 1;\n',
+		'middle/tsconfig.json': JSON.stringify(composite([{ path: '../base' }])),
+		'middle/middle.ts': 'import { base } from "../base/base";\nexport const middle: number = base;\n',
+		'top.ts': 'import { middle } from "./middle/middle";\nexport const top: number = middle;\n',
+	},
+	build: true,
+	baselineCodes: [],
+};
+
+/** name → { tsconfig, files: { rel: text }, args, baselineCodes, flaggedCodes, build: `-b` instead of `-p` } */
 const cases = [
+	{ name: 'build-noEmit', ...solution, args: ['--noEmit'], flaggedCodes: ['TS6310'] },
 	{
 		name: 'strict-on-over-false',
 		tsconfig: { compilerOptions: { strict: false, noEmit: true }, include: ['src'] },
@@ -83,8 +103,9 @@ const cases = [
 	},
 ];
 
-function run(tscJs, cwd, args) {
-	const r = spawnSync(process.execPath, [tscJs, '-p', 'tsconfig.json', ...args], { cwd, encoding: 'utf8' });
+function run(tscJs, cwd, args, build) {
+	for (const project of ['', 'middle', 'base']) fs.rmSync(path.join(cwd, project, 'out'), { recursive: true, force: true });
+	const r = spawnSync(process.execPath, [tscJs, build ? '-b' : '-p', 'tsconfig.json', ...args], { cwd, encoding: 'utf8' });
 	// Diagnostics print to stdout; normalize to relative, forward-slash paths.
 	return (r.stdout ?? '').replaceAll(cwd.replaceAll('\\', '/'), '.').replaceAll('\\', '/');
 }
@@ -98,14 +119,15 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-cli-flags-'));
 let failed = 0;
 for (const c of cases) {
 	const dir = path.join(root, c.name);
-	fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
-	fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify(c.tsconfig, null, 2));
-	for (const [rel, text] of Object.entries(c.files)) fs.writeFileSync(path.join(dir, rel), text);
+	for (const [rel, text] of Object.entries({ 'tsconfig.json': JSON.stringify(c.tsconfig, null, 2), ...c.files })) {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), text);
+	}
 
-	const stockBaseline = codesOf(run(stockTsc, dir, []));
-	const stockFlagged = headersOf(run(stockTsc, dir, c.args));
+	const stockBaseline = codesOf(run(stockTsc, dir, [], c.build));
+	const stockFlagged = headersOf(run(stockTsc, dir, c.args, c.build));
 	const stockFlaggedCodes = codesOf(stockFlagged);
-	const forkFlagged = headersOf(run(forkTsc, dir, c.args));
+	const forkFlagged = headersOf(run(forkTsc, dir, c.args, c.build));
 
 	const expect = (label, actual, wanted) =>
 		wanted.every(code => actual.includes(code)) && actual.length === wanted.length;

@@ -38,6 +38,14 @@ type OpenProjectParams struct {
 	RootExtensions []string `json:"rootExtensions,omitempty"`
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`
+	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
+	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each.
+	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
+}
+
+type ReferencedProjectParams struct {
+	File            DocumentIdentifier    `json:"file"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -600,6 +608,12 @@ type EmitToHostResponse struct {
 	OutputFiles  []*EmitToHostOutputFile `json:"outputFiles,omitempty"`
 }
 
+// GetTextVersionParams are parameters for the getTextVersion method: the text of
+// a file as the host reads it.
+type GetTextVersionParams struct {
+	Text string `json:"text"`
+}
+
 // EmitBuildInfoParams are parameters for the emitBuildInfo method. The response
 // is an EmitToHostResponse whose outputFiles carry the serialized .tsbuildinfo for
 // the JS host to write.
@@ -742,6 +756,7 @@ const (
 	MethodGetDiagnosticsBatch                                 Method = "getDiagnosticsBatch"
 	MethodGetFileProgramDiagnostics                           Method = "getFileProgramDiagnostics"
 	MethodEmitBuildInfo                                       Method = "emitBuildInfo"
+	MethodGetTextVersion                                      Method = "getTextVersion"
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
 	MethodEmitToHost                                          Method = "emitToHost"
@@ -851,6 +866,7 @@ func init() {
 		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodGetFileProgramDiagnostics:                           unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodEmitBuildInfo:                                       unmarshallerFor[EmitBuildInfoParams],
+		MethodGetTextVersion:                                      unmarshallerFor[GetTextVersionParams],
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],
 		MethodEmitToHost:                                          unmarshallerFor[EmitToHostParams],

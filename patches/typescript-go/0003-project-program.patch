@@ -627,7 +627,7 @@ index 3033f1c8bd..86fc09fb95 100644
  		globalDiagCheckerCount: make([]int, opts.MaxCheckers),
  	}
 diff --git a/tsc/internal/project/compilerhost.go b/tsc/internal/project/compilerhost.go
-index eed2faa087..91106131f0 100644
+index eed2faa087..8c85bdf185 100644
 --- a/tsc/internal/project/compilerhost.go
 +++ b/tsc/internal/project/compilerhost.go
 @@ -7,6 +7,7 @@ import (
@@ -638,7 +638,40 @@ index eed2faa087..91106131f0 100644
  	"github.com/microsoft/TypeScript/tsc/internal/diagnostics"
  	"github.com/microsoft/TypeScript/tsc/internal/locale"
  	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
-@@ -95,7 +96,21 @@ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePat
+@@ -24,6 +25,7 @@ type compilerHost struct {
+ 
+ 	sourceFS           *sourceFS
+ 	configFileRegistry *ConfigFileRegistry
++	apiReferences      *apiReferences
+ 
+ 	project              *Project
+ 	builder              *ProjectCollectionBuilder
+@@ -41,7 +43,8 @@ func newCompilerHost(
+ 		configFilePath: project.configFilePath,
+ 		sessionOptions: builder.sessionOptions,
+ 
+-		sourceFS: newSourceFS(true, builder.fs),
++		sourceFS:      newSourceFS(true, builder.fs),
++		apiReferences: project.apiReferences,
+ 
+ 		project: project,
+ 		builder: builder,
+@@ -82,11 +85,12 @@ func (c *compilerHost) FS() vfs.FS {
+ // GetResolvedProjectReference implements compiler.CompilerHost.
+ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePath, path tspath.PathKey) *tsoptions.ParsedCommandLine {
+ 	if c.builder == nil {
+-		return c.configFileRegistry.GetConfig(path)
++		return c.apiReferences.commandLineOf(path, c.configFileRegistry.GetConfig(path))
+ 	} else {
+ 		// acquireConfigForProject will bypass sourceFS, so track the file here.
+ 		c.sourceFS.Track(fileName)
+-		return c.builder.configFileRegistryBuilder.acquireConfigForProject(fileName, path, c.project, c.logger)
++		commandLine := c.builder.configFileRegistryBuilder.acquireConfigForProject(fileName, path, c.project, c.logger)
++		return c.apiReferences.commandLineOf(path, commandLine)
+ 	}
+ }
+ 
+@@ -95,7 +99,21 @@ func (c *compilerHost) GetResolvedProjectReference(fileName tspath.RootedFilePat
  func (c *compilerHost) GetSourceFile(opts ast.SourceFileParseOptions) *ast.SourceFile {
  	c.ensureAlive()
  	if fh := c.sourceFS.GetFileByPath(opts.FileName, opts.PathKey); fh != nil {
@@ -866,10 +899,10 @@ index 8cbe0622fc..d81ce944ed 100644
  		assert.Assert(t, result.Changed.Has(testURI1), "close then open should mark as changed")
  		// Should have the new content
 diff --git a/tsc/internal/project/project.go b/tsc/internal/project/project.go
-index 393e6eda39..ce17922872 100644
+index 393e6eda39..62c56f4f74 100644
 --- a/tsc/internal/project/project.go
 +++ b/tsc/internal/project/project.go
-@@ -195,6 +195,17 @@ type Project struct {
+@@ -195,6 +195,19 @@ type Project struct {
  	installedTypingsInfo *ata.TypingsInfo
  	// typingsFiles are the root files added by the typings installer.
  	typingsFiles []tspath.RootedFilePath
@@ -884,19 +917,22 @@ index 393e6eda39..ce17922872 100644
 +	// updateProgram — an unmemoized wrap would force a program rebuild on
 +	// every snapshot.
 +	apiOptionsWrap apiOptionsWrapMemo
++	// apiReferences goes with apiOptionsWrap.options.
++	apiReferences *apiReferences
  }
  
  var _ ls.Project = (*Project)(nil)
-@@ -450,6 +461,8 @@ func (p *Project) Clone() *Project {
+@@ -450,6 +463,9 @@ func (p *Project) Clone() *Project {
  
  		installedTypingsInfo: p.installedTypingsInfo,
  		typingsFiles:         p.typingsFiles,
 +		apiRootFiles:         p.apiRootFiles,
 +		apiOptionsWrap:       p.apiOptionsWrap,
++		apiReferences:        p.apiReferences,
  	}
  }
  
-@@ -469,25 +482,30 @@ func (p *Project) SetCommandLine(commandLine *tsoptions.ParsedCommandLine) {
+@@ -469,25 +485,30 @@ func (p *Project) SetCommandLine(commandLine *tsoptions.ParsedCommandLine) {
  	p.dirtyFilePath = ""
  }
  
@@ -937,7 +973,7 @@ index 393e6eda39..ce17922872 100644
  
  			p.commandLineWithTypingsFiles = p.CommandLine.WithFileNames(newRootNames)
  		}
-@@ -594,6 +612,9 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
+@@ -594,6 +615,9 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
  		var typingsLocation tspath.RootedDirectoryPath
  		if p.GetTypeAcquisition().Enable.IsTrue() {
  			typingsLocation = p.host.sessionOptions.TypingsLocation
@@ -947,6 +983,36 @@ index 393e6eda39..ce17922872 100644
  		}
  		newProgram, err = compiler.NewProgram(
  			programCtx,
+diff --git a/tsc/internal/project/project_test.go b/tsc/internal/project/project_test.go
+index b81481c068..0a5c4268f5 100644
+--- a/tsc/internal/project/project_test.go
++++ b/tsc/internal/project/project_test.go
+@@ -673,16 +673,23 @@ func TestPushDiagnostics(t *testing.T) {
+ 			file := program.GetSourceFile("/src/index.ts")
+ 			diags := program.GetSemanticDiagnostics(core.WithCheckerLifetime(projecttestutil.WithRequestID(context.Background()), core.CheckerLifetimeDiagnostics), file)
+ 			assert.Assert(t, len(diags) > 0)
++			// Fork-changed (Ledger(tsgo-errors-without-file)): the error without a file that the
++			// check of this file finds is one of its diagnostics, each time.
++			withoutFile := 0
+ 			for _, diag := range diags {
+-				assert.Equal(t, diag.File(), file)
++				if diag.File() == nil {
++					withoutFile++
++				} else {
++					assert.Equal(t, diag.File(), file)
++				}
+ 			}
++			assert.Equal(t, withoutFile, 1)
+ 
+ 			report, err := ls.ProvideDiagnostics(core.WithCheckerLifetime(projecttestutil.WithRequestID(context.Background()), core.CheckerLifetimeDiagnostics), lsproto.DocumentUri("file:///src/index.ts"))
+ 			assert.NilError(t, err)
+ 			assert.Assert(t, report.FullDocumentDiagnosticReport != nil)
+ 			hasSourceDiag := false
+ 			for _, diag := range report.FullDocumentDiagnosticReport.Items {
+-				assert.Assert(t, !strings.Contains(diag.Message.AsString(), "Cannot find global"), "global diagnostic should only be published on tsconfig.json")
+ 				if diag.Code != nil && diag.Code.Integer != nil && *diag.Code.Integer == 2550 {
+ 					hasSourceDiag = true
+ 				}
 diff --git a/tsc/internal/project/projectcollection.go b/tsc/internal/project/projectcollection.go
 index 609985e2c8..c9f08d13b5 100644
 --- a/tsc/internal/project/projectcollection.go
@@ -1006,7 +1072,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..702b487755 100644
+index 60c59b19a4..a32fefa024 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
@@ -1076,7 +1142,23 @@ index 60c59b19a4..702b487755 100644
  	if apiRequest.CloseFiles != nil {
  		for path := range apiRequest.CloseFiles.Keys() {
  			if entry, ok := b.apiState.openFiles[path]; ok {
-@@ -256,6 +293,17 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -250,14 +287,38 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 		}
+ 	}
+ 
++	// Fork-changed: a file that this request opens keeps no project that the request
++	// closes. It is placed below, in the projects that are left: the next project of a
++	// solution's build has files of the one before, which stayed with its checkers.
++	opens := func(path tspath.PathKey) bool {
++		_, ok := apiRequest.OpenFiles[path]
++		return ok
++	}
+ 	for path, overlay := range b.overlays {
++		if opens(path) {
++			continue
++		}
+ 		if entry := b.findDefaultConfiguredProject(overlay.FileName(), path); entry != nil {
+ 			delete(projectsToClose, entry.Value().configFilePath)
  		}
  	}
  
@@ -1093,8 +1175,13 @@ index 60c59b19a4..702b487755 100644
 +
  	// Projects that are still the default for API-opened files must be retained.
  	for path, file := range b.apiState.openFiles {
++		if opens(path) {
++			continue
++		}
  		if entry := b.findDefaultConfiguredProject(file.fileName, path); entry != nil {
-@@ -275,17 +323,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 			delete(projectsToClose, entry.Value().configFilePath)
+ 		}
+@@ -275,17 +336,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	if apiRequest.OpenFiles != nil {
  		var retain collections.Set[tspath.PathKey]
  		ensureInferredProject := false
@@ -1131,7 +1218,7 @@ index 60c59b19a4..702b487755 100644
  					return fmt.Errorf("no project found for opened file: %s", fileName)
  				}
  				ensureInferredProject = true
-@@ -298,6 +361,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -298,6 +374,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	} else if apiRequest.CloseFiles != nil {
  		b.cleanupConfiguredProjects(nil, logger)
  	}
@@ -1143,7 +1230,7 @@ index 60c59b19a4..702b487755 100644
  	seenReconfiguredPrograms := collections.Set[SyntheticProjectID]{}
  	for _, request := range apiRequest.ReconfigurePrograms {
  		if seenReconfiguredPrograms.Has(request.ProgramID) {
-@@ -368,7 +436,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -368,7 +449,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	b.createdPrograms = createdPrograms
  	for path, fileName := range apiRequest.EnsureFiles {
  		b.didRequestFile(fileName, path, false /*configuredProjectsOnly*/, logger)
@@ -1153,7 +1240,7 @@ index 60c59b19a4..702b487755 100644
  			return fmt.Errorf("no project found for opened file: %s", fileName)
  		}
  	}
-@@ -402,7 +471,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
+@@ -402,7 +484,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
  }
  
  func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, logger *logging.LogTree) {
@@ -1162,7 +1249,7 @@ index 60c59b19a4..702b487755 100644
  
  	toPaths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
  		paths := make([]tspath.PathKey, 0, uris.Len())
-@@ -479,9 +548,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
+@@ -479,9 +561,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
  		return true
  	})
  
@@ -1183,7 +1270,7 @@ index 60c59b19a4..702b487755 100644
  		path := b.toPathKey(fileName)
  		openFileResult := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
  		b.cleanupConfiguredProjects(&openFileResult.retain, logger)
-@@ -1594,6 +1671,24 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1684,27 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
@@ -1200,6 +1287,9 @@ index 60c59b19a4..702b487755 100644
 +				} else {
 +					wrapped := commandLine.WithClientOptions(options.CompilerOptions, options.ProjectReferences, options.ExtraFileExtensions, options.HostExtensions, options.RootExtensions)
 +					entry.Change(func(p *Project) {
++						if p.apiOptionsWrap.options != options {
++							p.apiReferences = newAPIReferences(options.References)
++						}
 +						p.apiOptionsWrap = apiOptionsWrapMemo{source: commandLine, options: options, wrapped: wrapped}
 +					})
 +					commandLine = wrapped
@@ -1208,7 +1298,7 @@ index 60c59b19a4..702b487755 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1742,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1758,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program

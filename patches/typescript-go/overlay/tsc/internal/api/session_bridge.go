@@ -1405,6 +1405,13 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 	}, nil
 }
 
+// handleGetTextVersion answers the version that a .tsbuildinfo has for a file with
+// this text, so that the JS solution builder can see that a file with a newer time
+// has not changed.
+func (s *Session) handleGetTextVersion(params *GetTextVersionParams) (string, error) {
+	return incremental.ComputeHash(params.Text, false), nil
+}
+
 // handleEmitBuildInfo serializes the project's incremental build state to
 // .tsbuildinfo content and returns it for the JS host to write — mirroring
 // handleEmit's contract (host owns file I/O). It reuses the execute/incremental
@@ -1564,6 +1571,15 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
+		var references map[tspath.PathKey]*core.CompilerOptions
+		if len(p.ReferencedProjects) > 0 {
+			references = make(map[tspath.PathKey]*core.CompilerOptions, len(p.ReferencedProjects))
+			for _, reference := range p.ReferencedProjects {
+				fileName := reference.File.ToFileName(s.currentDirectory())
+				reference.CompilerOptions.ConfigFilePath = fileName
+				references[s.pathKey(fileName)] = reference.CompilerOptions
+			}
+		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
 			CompilerOptions:     p.CompilerOptions,
 			ProjectReferences:   p.ProjectReferences,
@@ -1571,6 +1587,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			HostExtensions:      p.ImportedExtensions,
 			RootExtensions:      p.RootExtensions,
 			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
+			References:          references,
 		}
 	}
 	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
@@ -3056,6 +3073,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetFileProgramDiagnostics(ctx, parsed.(*GetProjectDiagnosticsParams))
 	case string(MethodEmitBuildInfo):
 		return s.handleEmitBuildInfo(ctx, parsed.(*EmitBuildInfoParams))
+	case string(MethodGetTextVersion):
+		return s.handleGetTextVersion(parsed.(*GetTextVersionParams))
 	case string(MethodGetErrorType):
 		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetErrorType)
 	case string(MethodGetOptionalType):
