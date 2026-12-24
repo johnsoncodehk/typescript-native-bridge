@@ -158,6 +158,16 @@ if (process.argv[2] === '--references') {
 		});
 		return { ...answer, seen };
 	};
+	// What the program reads of the referenced project, and what follows from it.
+	const read = program => {
+		const main = program.getSourceFile(path.join(dir, 'app/src/main.ts'));
+		const checker = program.getTypeChecker();
+		return {
+			files: relFiles(dir, program.getSourceFiles().map(sf => sf.fileName)).filter(f => !f.startsWith('..')).sort(),
+			hello: checker.typeToString(checker.getTypeAtLocation(main.statements[1].expression)),
+			errors: ts.getPreEmitDiagnostics(program).map(d => `TS${d.code}`).sort(),
+		};
+	};
 	const write = (file, change) => {
 		const config = JSON.parse(ts.sys.readFile(file));
 		change(config);
@@ -166,8 +176,12 @@ if (process.argv[2] === '--references') {
 	const print = (name, answer) => console.log(JSON.stringify([name, answer]));
 	const cfg = parse(appConfig);
 
-	print('createProgram', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences: cfg.projectReferences })));
-	print('createProgram without references', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options })));
+	const program = projectReferences => ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences, host: ts.createCompilerHost(cfg.options, /*setParentNodes*/ true) });
+	const withReferences = program(cfg.projectReferences);
+	print('createProgram', { ...describe(withReferences), ...read(withReferences) });
+	// typescript-eslint's useProvidedPrograms.createProgram passes none, whatever the config says.
+	const without = program(undefined);
+	print('createProgram without references', { ...describe(without), ...read(without) });
 
 	const versions = new Map();
 	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
@@ -213,10 +227,20 @@ if (process.argv[2] === '--references') {
 	const answer = { programsOfFiveCalls: kept.size, watchers: watchers() };
 	write(sharedConfig, config => config.include = ['src']);
 	touch(sharedConfig);
-	answer.afterChange = !kept.has(current()) && describe(current());
+	answer.afterChange = !kept.has(current()) && { ...describe(current()), ...read(current()) };
 	write(appConfig, config => config.references = []);
 	touch(appConfig);
-	print('watch', { ...answer, afterRemoval: describe(current()), watchersAfterRemoval: watchers() });
+	print('watch', { ...answer, afterRemoval: { ...describe(current()), ...read(current()) }, watchersAfterRemoval: watchers() });
+	const edits = {
+		'the missing reference alone': [appConfig, config => config.references = [{ path: '../missing' }]],
+		'both references again': [appConfig, config => config.references = [{ path: '../shared' }, { path: '../missing' }]],
+		'the referenced project is not composite': [sharedConfig, config => config.compilerOptions.composite = false],
+	};
+	print('watch: references change', Object.entries(edits).map(([name, [file, change]]) => {
+		write(file, change);
+		touch(file);
+		return { name, ...read(current()) };
+	}));
 	watch.close();
 	process.exit(0);
 }
@@ -342,7 +366,7 @@ function answersAboutReferences(tsPath, side) {
 	}
 	return new Map(answers);
 }
-const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'tsserver references', 'tsserver rename', 'tsserver fileReferences', 'tsserver getCodeFixes'];
+const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'watch: references change', 'tsserver references', 'tsserver rename', 'tsserver fileReferences', 'tsserver getCodeFixes'];
 const [stockAnswers, forkAnswers] = [[stockTs, 'stock'], [forkTs, 'fork']].map(args => answersAboutReferences(...args));
 for (const name of wantAnswers) {
 	const [stock, fork] = [stockAnswers, forkAnswers].map(answers => JSON.stringify(answers.get(name)));

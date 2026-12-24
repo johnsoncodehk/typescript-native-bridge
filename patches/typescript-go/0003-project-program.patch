@@ -112,7 +112,7 @@ index d79eb9c3c2..e55cd06761 100644
  				missingFiles.Add(path)
  				continue
 diff --git a/tsc/internal/compiler/program.go b/tsc/internal/compiler/program.go
-index 350b461de2..e464788d91 100644
+index 350b461de2..137bb94c79 100644
 --- a/tsc/internal/compiler/program.go
 +++ b/tsc/internal/compiler/program.go
 @@ -285,7 +285,8 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
@@ -125,7 +125,18 @@ index 350b461de2..e464788d91 100644
  	supportedExtensions := tsoptions.GetSupportedExtensionsWithJsonIfResolveJsonModule(p.Options(), supportedExtensionsBase)
  	allowNonTsExtensions := p.Options().AllowNonTsExtensions.IsTrue()
  	if fileName.HasExtension() {
-@@ -836,27 +837,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
+@@ -694,7 +695,10 @@ func (p *Program) GetTypeChecker(ctx context.Context) (*checker.Checker, func())
+ func (p *Program) ForEachCheckerParallel(cb func(idx int, c *checker.Checker)) {
+ 	if p.compilerCheckerPool != nil {
+ 		p.compilerCheckerPool.forEachCheckerParallel(cb)
++		return
+ 	}
++	// Ledger(tsgo-program-counts) — README behavior table row.
++	p.checkerPool.(passCheckerPool).ForEachChecker(cb)
+ }
+ 
+ // Return a checker for the given file. We may have multiple checkers in concurrent scenarios and this
+@@ -836,27 +840,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
  			diagnostics[fileIndex] = collect(ctx, c, file)
  		})
  	} else {
@@ -206,7 +217,7 @@ index 350b461de2..e464788d91 100644
  	}
  	return diagnostics
  }
-@@ -966,7 +1006,7 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
+@@ -966,7 +1009,7 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
  // file's cached diagnostics and leaves noEmit filtering to the builder.
  func (p *Program) GetSemanticDiagnosticsForIncremental(ctx context.Context, sourceFiles []*ast.SourceFile) map[*ast.SourceFile][]*ast.Diagnostic {
  	allDiags := p.collectCheckerDiagnosticsFromFiles(ctx, sourceFiles, func(ctx context.Context, c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
@@ -215,7 +226,7 @@ index 350b461de2..e464788d91 100644
  	})
  	result := make(map[*ast.SourceFile][]*ast.Diagnostic, len(sourceFiles))
  	for i, diags := range allDiags {
-@@ -1666,9 +1706,9 @@ func (p *Program) GetGlobalDiagnostics(ctx context.Context) []*ast.Diagnostic {
+@@ -1666,9 +1709,9 @@ func (p *Program) GetGlobalDiagnostics(ctx context.Context) []*ast.Diagnostic {
  		}
  		return p.compilerCheckerPool.GetGlobalDiagnostics()
  	}
@@ -228,7 +239,7 @@ index 350b461de2..e464788d91 100644
  }
  
  func (p *Program) GetDeclarationDiagnostics(ctx context.Context, sourceFile *ast.SourceFile) []*ast.Diagnostic {
-@@ -1686,7 +1726,7 @@ func FilterNoEmitSemanticDiagnostics(diagnostics []*ast.Diagnostic, options *cor
+@@ -1686,7 +1729,7 @@ func FilterNoEmitSemanticDiagnostics(diagnostics []*ast.Diagnostic, options *cor
  
  func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *checker.Checker, sourceFile *ast.SourceFile) []*ast.Diagnostic {
  	return core.Concatenate(
@@ -237,7 +248,7 @@ index 350b461de2..e464788d91 100644
  		p.GetIncludeProcessorDiagnostics(sourceFile),
  	)
  }
-@@ -1694,33 +1734,16 @@ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *chec
+@@ -1694,33 +1737,16 @@ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *chec
  // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file using a
  // caller-provided checker, including bind diagnostics, checker diagnostics, and handling
  // of @ts-ignore/@ts-expect-error directives.
@@ -635,9 +646,18 @@ index 341fdbf953..ba2c019f81 100644
  
  func (f FileChangeSummary) HasExcessiveWatchEvents() bool {
 diff --git a/tsc/internal/project/overlayfs.go b/tsc/internal/project/overlayfs.go
-index e11d058fc5..e7ab6b1b86 100644
+index e11d058fc5..ee87247e70 100644
 --- a/tsc/internal/project/overlayfs.go
 +++ b/tsc/internal/project/overlayfs.go
+@@ -344,7 +344,7 @@ func (fs *overlayFS) GetAccessibleEntries(directoryName tspath.RootedDirectoryPa
+ 			entries.Directories = append(entries.Directories, childName)
+ 		}
+ 	}
+-	return entries
++	return sortEntries(entries) // Ledger(tsgo-directory-order)
+ }
+ 
+ func (fs *overlayFS) Stat(path tspath.RootedPath) vfs.FileInfo {
 @@ -511,15 +511,20 @@ func (fs *overlayFS) processChanges(changes []FileChange) (FileChangeSummary, ma
  		}
  
@@ -712,7 +732,7 @@ index 8cbe0622fc..d81ce944ed 100644
  		assert.Assert(t, result.Changed.Has(testURI1), "close then open should mark as changed")
  		// Should have the new content
 diff --git a/tsc/internal/project/project.go b/tsc/internal/project/project.go
-index 393e6eda39..4d8df61f7f 100644
+index 393e6eda39..2fb0ec0f6a 100644
 --- a/tsc/internal/project/project.go
 +++ b/tsc/internal/project/project.go
 @@ -195,6 +195,17 @@ type Project struct {
@@ -725,8 +745,8 @@ index 393e6eda39..4d8df61f7f 100644
 +	// script file list — not the tsconfig — defines the program root set.
 +	// Kept sorted for deterministic comparison.
 +	apiRootFiles []tspath.RootedFilePath
-+	// apiOptionsWrap memoizes the WithCompilerOptions wrap of the registry
-+	// command line with the client's effective options (fork-added). See
++	// apiOptionsWrap memoizes the WithClientOptions wrap of the registry
++	// command line with the client's effective options and references (fork-added). See
 +	// updateProgram — an unmemoized wrap would force a program rebuild on
 +	// every snapshot.
 +	apiOptionsWrap apiOptionsWrapMemo
@@ -784,7 +804,7 @@ index 393e6eda39..4d8df61f7f 100644
  			p.commandLineWithTypingsFiles = p.CommandLine.WithFileNames(newRootNames)
  		}
 diff --git a/tsc/internal/project/projectcollection.go b/tsc/internal/project/projectcollection.go
-index 609985e2c8..c6629079a0 100644
+index 609985e2c8..c9f08d13b5 100644
 --- a/tsc/internal/project/projectcollection.go
 +++ b/tsc/internal/project/projectcollection.go
 @@ -54,17 +54,50 @@ type APIState struct {
@@ -794,13 +814,13 @@ index 609985e2c8..c6629079a0 100644
 +	// additionalFiles is the set of API-supplied extra program roots, keyed by
 +	// config file path. Entries persist while the project stays API-open.
 +	additionalFiles map[tspath.PathKey][]tspath.RootedFilePath
-+	// projectOptions is the set of API-supplied effective compiler options,
-+	// keyed by config file path. Entries persist while the project stays
-+	// API-open and replace the project's disk-parsed options (fork-added:
++	// projectOptions is the set of API-supplied effective compiler options
++	// and project references, keyed by config file path. Entries persist while the project stays
++	// API-open and replace the project's disk-parsed ones (fork-added:
 +	// CLI-only flags never reach the on-disk tsconfig). Pointers are kept
 +	// stable across snapshots (see HandleAPIRequest's DeepEqual dedup) so
 +	// updateProgram's wrap memo can key on them.
-+	projectOptions map[tspath.PathKey]*core.CompilerOptions
++	projectOptions map[tspath.PathKey]*APIProjectOptions
  }
  
  func (s APIState) clone() APIState {
@@ -842,7 +862,7 @@ index 609985e2c8..c6629079a0 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..8abacf11dd 100644
+index 60c59b19a4..5854d30d50 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
@@ -899,12 +919,12 @@ index 60c59b19a4..8abacf11dd 100644
 +		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 +			continue
 +		}
-+		options = resolveWireOptionPaths(options, configFileName)
++		resolveWireOptionPaths(options.CompilerOptions, configFileName)
 +		if existing, ok := b.apiState.projectOptions[configPath]; ok && reflect.DeepEqual(existing, options) {
 +			continue
 +		}
 +		if b.apiState.projectOptions == nil {
-+			b.apiState.projectOptions = make(map[tspath.PathKey]*core.CompilerOptions)
++			b.apiState.projectOptions = make(map[tspath.PathKey]*APIProjectOptions)
 +		}
 +		b.apiState.projectOptions[configPath] = options
 +	}
@@ -1002,17 +1022,17 @@ index 60c59b19a4..8abacf11dd 100644
  				return
  			}
 +			// Client-supplied effective options (CLI + tsconfig + extends,
-+			// merged by the client host's own parse) replace the disk-parsed
-+			// options; file expansion stays the disk config's. Memoize the
++			// merged by the client host's own parse) and references replace the
++			// disk-parsed ones; file expansion stays the disk config's. Memoize the
 +			// wrap: updateProgram runs once per snapshot, and an unmemoized
-+			// WithCompilerOptions would mint a new CommandLine pointer every
++			// WithClientOptions would mint a new CommandLine pointer every
 +			// time, tripping the pointer-inequality rebuild trigger below on
 +			// every snapshot even when nothing changed.
 +			if options := b.apiState.projectOptions[entry.Value().configFilePath]; options != nil {
 +				if memo := entry.Value().apiOptionsWrap; memo.source == commandLine && memo.options == options {
 +					commandLine = memo.wrapped
 +				} else {
-+					wrapped := commandLine.WithCompilerOptions(options)
++					wrapped := commandLine.WithClientOptions(options.CompilerOptions, options.ProjectReferences)
 +					entry.Change(func(p *Project) {
 +						p.apiOptionsWrap = apiOptionsWrapMemo{source: commandLine, options: options, wrapped: wrapped}
 +					})
@@ -1093,7 +1113,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..7c13e8a557 100644
+index e51e9c79c8..e777eb0e08 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1104,7 +1124,7 @@ index e51e9c79c8..7c13e8a557 100644
  	"github.com/microsoft/TypeScript/tsc/internal/collections"
  	"github.com/microsoft/TypeScript/tsc/internal/contentmapper"
  	"github.com/microsoft/TypeScript/tsc/internal/core"
-@@ -341,12 +342,23 @@ type APIReconfigureProgramRequest struct {
+@@ -341,12 +342,24 @@ type APIReconfigureProgramRequest struct {
  }
  
  type APISnapshotRequest struct {
@@ -1126,15 +1146,16 @@ index e51e9c79c8..7c13e8a557 100644
 +	// regardless of the default-project search's node_modules boundary.
 +	AdditionalFiles map[tspath.RootedFilePath][]tspath.RootedFilePath
 +	// ProjectOptions maps an opened project's config file name to the client's
-+	// effective compiler options (see api.OpenProjectParams). When set, they
-+	// replace the project's disk-parsed options; file expansion still comes
++	// effective compiler options and project references (see
++	// api.OpenProjectParams). When set, they replace the project's disk-parsed
++	// ones; file expansion still comes
 +	// from the disk config. Fork-added: CLI-only flags never reach the on-disk
 +	// tsconfig, so the disk parse alone diverges from the client's program.
-+	ProjectOptions      map[tspath.RootedFilePath]*core.CompilerOptions
++	ProjectOptions      map[tspath.RootedFilePath]*APIProjectOptions
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
-@@ -397,6 +409,15 @@ type ResourceRequest struct {
+@@ -397,6 +410,15 @@ type ResourceRequest struct {
  	ProjectTree *ProjectTreeRequest
  	// AutoImports is the document URI for which auto imports should be prepared.
  	AutoImports lsproto.DocumentUri
@@ -1150,7 +1171,7 @@ index e51e9c79c8..7c13e8a557 100644
  }
  
  type SnapshotChange struct {
-@@ -476,7 +497,7 @@ func (s *Snapshot) Clone(
+@@ -476,7 +498,7 @@ func (s *Snapshot) Clone(
  		}
  		switch change.reason {
  		case UpdateReasonDidOpenFile:
@@ -1159,7 +1180,7 @@ index e51e9c79c8..7c13e8a557 100644
  		case UpdateReasonDidCloseFile:
  			logger.Logf("Reason: DidCloseFile - %v", change.fileChanges.Closed)
  		case UpdateReasonDidChangeCompilerOptionsForInferredProjects:
-@@ -520,6 +541,18 @@ func (s *Snapshot) Clone(
+@@ -520,6 +542,18 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
@@ -1178,7 +1199,7 @@ index e51e9c79c8..7c13e8a557 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,6 +580,7 @@ func (s *Snapshot) Clone(
+@@ -547,6 +581,7 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1186,7 +1207,7 @@ index e51e9c79c8..7c13e8a557 100644
  		store.parseCache,
  		store.contentMappedParseCache,
  		store.extendedConfigCache,
-@@ -618,8 +652,8 @@ func (s *Snapshot) Clone(
+@@ -618,8 +653,8 @@ func (s *Snapshot) Clone(
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
  	shouldCleanFileCache := change.cleanFileCache ||
@@ -1197,7 +1218,7 @@ index e51e9c79c8..7c13e8a557 100644
  		change.fileChanges.Closed.Len() > 0 ||
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanFileCache {
-@@ -660,24 +694,33 @@ func (s *Snapshot) Clone(
+@@ -660,24 +695,33 @@ func (s *Snapshot) Clone(
  	}
  	var prepareAutoImports tspath.PathKey
  	var prepareAutoImportsFileName tspath.RootedFilePath
@@ -1233,10 +1254,26 @@ index e51e9c79c8..7c13e8a557 100644
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..7cc4e5de38 100644
+index 6553749c90..e4a818b663 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
-@@ -789,17 +789,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
+@@ -183,6 +183,15 @@ func mergeCachedDirectoryEntries(directoryEntries vfs.Entries, cachedEntries dir
+ 			entries.Directories = append(entries.Directories, directoryName)
+ 		}
+ 	}
++	return sortEntries(entries)
++}
++
++// sortEntries puts a listing that was merged from a map in the order the disk is
++// listed in (os.ReadDir): it is the order of the files of a config.
++// Ledger(tsgo-directory-order) — README behavior table row.
++func sortEntries(entries vfs.Entries) vfs.Entries {
++	slices.Sort(entries.Files)
++	slices.Sort(entries.Directories)
+ 	return entries
+ }
+ 
+@@ -789,17 +798,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
  }
  
  func (s *snapshotFSBuilder) convertOpenAndCloseToChanges(change FileChangeSummary, previousOpenFiles map[tspath.PathKey]FileHandle, openFiles map[tspath.PathKey]FileHandle) FileChangeSummary {
@@ -1262,7 +1299,7 @@ index 6553749c90..7cc4e5de38 100644
  			}
  			s.deleteCacheEntry(entry)
  		}
-@@ -827,8 +831,11 @@ type sourceFS struct {
+@@ -827,8 +840,11 @@ type sourceFS struct {
  	tracking           bool
  	missingDirectories *collections.SyncSet[tspath.PathKey]
  	seenFiles          *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]
@@ -1276,7 +1313,7 @@ index 6553749c90..7cc4e5de38 100644
  }
  
  func newSourceFS(tracking bool, source FileSource) *sourceFS {
-@@ -840,6 +847,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
+@@ -840,6 +856,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
  		fs.missingDirectories = &collections.SyncSet[tspath.PathKey]{}
@@ -1284,7 +1321,7 @@ index 6553749c90..7cc4e5de38 100644
  	}
  	return fs
  }
-@@ -910,7 +918,9 @@ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.Pa
+@@ -910,7 +927,9 @@ func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.Pa
  func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  	exists := fs.source.FS().DirectoryExists(path)
  	if !exists && fs.tracking {

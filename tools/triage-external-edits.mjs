@@ -25,11 +25,14 @@
  *               file of another directory rewritten, replaced by one with an
  *               older time, and deleted, and a package whose package.json
  *               names other types, with no edit in between (stock's closed
- *               file and package.json watchers).
+ *               file and package.json watchers). And a config that changes
+ *               lists its files in the same order as before, whichever of
+ *               them are open.
  *   - tscwatch: plain `tsc -w` — content edit must clear the error, file add
  *               must surface the new file's error, file delete must surface
  *               the importer's TS2307 (Go keeps serving its frozen read of a
- *               deleted file unless told), output text stock-equal.
+ *               deleted file unless told), a config that then excludes a file
+ *               must drop that file's error, output text stock-equal.
  *   - stablecache: external rewrite of a node_modules .d.ts under a
  *               constant-version host must re-materialize the host AST on the
  *               JS side (stock does; the bridge's disk stamp must evict its
@@ -315,8 +318,17 @@ if (mode === 'found') {
 	fs.writeFileSync(path.join(pkg, 'one.d.ts'), 'export declare const p: number;\\n');
 	fs.writeFileSync(path.join(pkg, 'two.d.ts'), 'export declare const p: string;\\n');
 }
-const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : imported;
+const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : mode === 'config' ? 'const unused = 1;\\nexport {};\\n' : imported;
 fs.writeFileSync(main, initial);
+const opened = [];
+if (mode === 'config') {
+	fs.mkdirSync(path.join(app, 'src', 'open'));
+	for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'open/i', 'open/j', 'open/k', 'open/l', 'open/m', 'open/n']) {
+		const file = path.join(app, 'src', name + '.ts');
+		fs.writeFileSync(file, 'export {};\\n');
+		if (/[cf]$|open/.test(name)) opened.unshift({ file, fileContent: 'export {};\\n', scriptKindName: 'TS' });
+	}
+}
 fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ['src'] }));
 
 const srv = spawn('node', [process.argv[2], '--disableAutomaticTypingAcquisition'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
@@ -335,11 +347,12 @@ const send = (command, args) => new Promise((res) => {
 	const s = ++seq; pending.set(s, res);
 	srv.stdin.write(JSON.stringify({ seq: s, type: 'request', command, arguments: args }) + '\\n');
 });
-const codes = async () => JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => mode === 'found' ? d.start.line + ':' + d.code : d.code));
+const files = async () => (await send('projectInfo', { file: main, needFileNameList: true })).body.fileNames.map(f => path.basename(f)).filter(f => !/^lib\\.|json$/.test(f)).map(f => f.replace('.ts', '')).join(' ');
+const codes = async () => (mode === 'config' ? await files() + ' ' : '') + JSON.stringify(((await send('semanticDiagnosticsSync', { file: main })).body ?? []).map(d => mode === 'found' ? d.start.line + ':' + d.code : d.code));
 
 const other = path.join(app, 'src', 'other.ts');
 fs.writeFileSync(other, 'export const k = 1;\\n');
-send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : [])] });
+send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...opened, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : [])] });
 const seen = [await codes()];
 // Polled: the server learns of a change from its own watchers.
 const changed = async () => {
@@ -376,6 +389,7 @@ else if (mode.startsWith('pkg')) {
 	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"index.d.ts"}');
 	fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare const o: string;\\n');
 }
+else if (mode === 'config') fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], noUnusedLocals: true }, include: ['src'] }));
 else fs.writeFileSync(path.join(dir, 'lib', 'o.ts'), "export const o = 'x';\\n");
 await changed();
 console.log('stage ' + mode + ': [' + seen.join(',') + ']');
@@ -383,13 +397,13 @@ srv.kill();
 process.exit(0);
 `;
 
-const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit', 'pkgedit2', 'found'];
+const TSSLOOKUP_MODES = ['outside', 'pkg', 'edit', 'pkgedit2', 'found', 'config'];
 
 function runTsslookupCase() {
 	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
 	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
-	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]' };
+	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]' };
 	for (const mode of TSSLOOKUP_MODES) {
 		const stage = (out) => out.match(/stage [\w-]+: (.*)/)?.[1];
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'tsserver.js'), mode], scratchRoot);
@@ -401,7 +415,7 @@ function runTsslookupCase() {
 			return fail('tsslookup', `${mode}: mismatch vs stock:\n  tnb:   ${stage(outTnb)}\n  stock: ${stage(outStock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted and a package.json naming other types reach the next request, stock-identical)');
+	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted and a package.json naming other types reach the next request, and the files of a config that changed keep their order, stock-identical)');
 	return true;
 }
 
@@ -446,6 +460,12 @@ function tscWatchOnce(tscPath) {
 					fs.rmSync(path.join(dir, 'a.ts'));
 				}
 				else if (blockCount === 4) {
+					// config edit: added.ts and its error go. After the deletion,
+					// which cleans Go's cache of the files no program read.
+					fs.writeFileSync(path.join(dir, 'tsconfig.json'),
+						'{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"],"exclude":["added.ts"]}\n');
+				}
+				else if (blockCount === 5) {
 					clearTimeout(deadline);
 					proc.kill('SIGKILL');
 					resolve({ out });
@@ -468,7 +488,7 @@ async function runTscwatchCase() {
 	const a = norm(outTnb.out), b = norm(outStock.out);
 	const count = (s) => [...s.matchAll(/Found (\d+) errors?\./g)].map(m => +m[1]);
 	const tnbCounts = count(a), stockCounts = count(b);
-	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1, 2])) {
+	if (JSON.stringify(stockCounts) !== JSON.stringify([1, 0, 1, 2, 1])) {
 		return fail('tscwatch', `stock control diverged from issue table: ${JSON.stringify(stockCounts)}\n${b}`);
 	}
 	if (JSON.stringify(tnbCounts) !== JSON.stringify(stockCounts)) {
@@ -478,7 +498,7 @@ async function runTscwatchCase() {
 	if (JSON.stringify(diagLines(a)) !== JSON.stringify(diagLines(b))) {
 		return fail('tscwatch', `diagnostic lines mismatch vs stock:\n--- tnb ---\n${a}\n--- stock ---\n${b}`);
 	}
-	console.log('[tscwatch] ok (error counts 1→0→1→2, diagnostic lines stock-identical)');
+	console.log('[tscwatch] ok (error counts 1→0→1→2→1, diagnostic lines stock-identical)');
 	return true;
 }
 
