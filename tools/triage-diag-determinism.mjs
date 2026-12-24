@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Determinism witnesses for whole-program diagnostics grouping.
+ * Witnesses for how whole-program diagnostics share out the files.
  *
  * Scenario "stride5" — issue #51 (residual of #42): the whole-program
- * diagnostics stride pass released each group's checker at group end, and
+ * diagnostics pass released each group's checker at group end, and
  * the pool prefers an existing idle slot — so a fast group plus a goroutine
  * startup skew let one warm checker serve two groups. Checker-local lazy
  * state (`interfaceChecked` on merged globals) then carried across groups:
@@ -12,7 +12,7 @@
  * runs; 1 of 2 sites here, 3 of 4 on the original #42 fixture). The fix
  * defers all group releases until after `wg.RunAndWait()`, so no slot goes
  * idle mid-pass and group↔slot pairing is 1:1 by construction. 5 checkable
- * files puts the two `Window`-declaring files in different stride groups.
+ * files puts the two `Window`-declaring files in different groups.
  * 4 runs at natural scheduling + 12 with GOMAXPROCS=1 in the spawn env —
  * serializing the group goroutines opens the release-before-lease window on
  * nearly every pre-fix run, so teeth do not depend on winning a ~1/300
@@ -24,9 +24,8 @@
  * only one of the two augmentation sites — deterministic but wrong: stock
  * tsc and pristine tsgo CLI both report both sites (the internal compiler
  * pool sizes itself to min(4, files) checkers and strides files across
- * them). The dedicated path is gone; the stride pass degenerates to one
- * group per file below the group count, matching the internal pool's
- * grouping at every program size.
+ * them). The dedicated path is gone; the two files are in different
+ * groups, as in the internal pool.
  *
  * Both scenarios run `lib/_tsc.js --noEmit` on a self-contained fixture in
  * fresh processes and require byte-identical error output equal to exactly
@@ -41,6 +40,12 @@
  * different type parameters), which every engine reports at each declaration
  * under the same per-symbol, checker-local gate (typeParametersChecked); the
  * Window augmentations stay so the TS2430 rule is pinned too (zero sites).
+ *
+ * Scenario "neighbours": four folders, each with a type of 1,000 members that
+ * its files use. Every checker works out for itself the types that its files
+ * use, so the files of one folder have to go to one checker: dealt out in turn,
+ * each of the four checkers made the types of all four folders (20,980 types;
+ * stock with its one checker 5,296), and Element Plus took 25 % more CPU time.
  *
  * Exit: 0 = PASS, 1 = FAIL.
  */
@@ -129,3 +134,21 @@ function runScenario(name, padNames) {
 
 runScenario('stride5', ['c', 'd', 'e']);
 runScenario('small2', []);
+
+{
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-diag-determinism-neighbours-')), digit = '${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}';
+	for (const folder of ['a', 'b', 'c', 'd']) {
+		fs.mkdirSync(path.join(dir, folder));
+		fs.writeFileSync(path.join(dir, folder, 'types.ts'), `type Key = \`k${digit}${digit}${digit}\`;\nexport type Any = { [K in Key]: { is: K } }[Key];\n`);
+		for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(dir, folder, `use${i}.ts`), `import type { Any } from './types';\nexport const value: Any = { is: 'k00${i}' };\n`);
+	}
+	fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, skipLibCheck: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2022', types: [] } }));
+	const { stdout } = spawnSync(process.execPath, [path.join(repoRoot, 'lib', '_tsc.js'), '-p', '.', '--extendedDiagnostics'], { cwd: dir, encoding: 'utf8' });
+	const types = Number(/^Types:\s+(\d+)$/m.exec(stdout)?.[1]);
+	// The types of every folder at least once, and far from once in each checker.
+	if (stdout.includes('error TS') || !(types > 4000 && types < 10000)) {
+		console.error(`FAIL[neighbours]: ${types} types\n${stdout}`);
+		process.exit(1);
+	}
+	console.log(`PASS[neighbours]: ${types} types`);
+}

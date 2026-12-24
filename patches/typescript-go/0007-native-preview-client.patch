@@ -55,7 +55,7 @@ index ab3630c486..1c1d189469
                          transformAsyncSource(source, fileName, /*attachGenerators*/ true),
                      ].join("\n")
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..2528981615 100644
+index ace52ce7ef..3b151c4da2 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -426,8 +426,8 @@ index ace52ce7ef..2528981615 100644
 +        return data ?? [];
 +    }
 +
-+    /** Files of packages that are installed twice with the same version, and the file of the first copy, which the program has for each. */
-+    async getDuplicatePackageFiles(): Promise<readonly { fileName: string; target: string; }[]> {
++    /** Files of packages that are installed twice with the same version, the file of the first copy, which the program has for each, and their places among the program's files. */
++    async getDuplicatePackageFiles(): Promise<readonly { fileName: string; target: string; index: number; }[]> {
 +        const data = await this.client.apiRequest("getDuplicatePackageFiles", {
 +            snapshot: this.snapshotId,
 +            project: this.project.handle,
