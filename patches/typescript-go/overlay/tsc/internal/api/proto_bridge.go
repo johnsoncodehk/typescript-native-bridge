@@ -117,6 +117,14 @@ type GetFilesChangedOnDiskParams struct {
 	Files []DocumentIdentifier `json:"files"`
 }
 
+// StartTracingParams are parameters for the startTracing method: the directory,
+// a part of the files' names where several projects write to it, and the config.
+type StartTracingParams struct {
+	TraceDir       string `json:"traceDir"`
+	Name           string `json:"name,omitempty"`
+	ConfigFilePath string `json:"configFilePath,omitempty"`
+}
+
 // GetLookupLocationsParams are parameters for the getLookupLocations method.
 // Known is the Key of the caller's last answer: when the locations still hash
 // to it, the response carries the key alone.
@@ -646,6 +654,8 @@ type TnbCompletionDataResponse struct {
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
 	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
+	MethodStartTracing                                        Method = "startTracing"
+	MethodStopTracing                                         Method = "stopTracing"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
@@ -755,6 +765,8 @@ func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
 		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
+		MethodStartTracing:                                        unmarshallerFor[StartTracingParams],
+		MethodStopTracing:                                         noParams,
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
