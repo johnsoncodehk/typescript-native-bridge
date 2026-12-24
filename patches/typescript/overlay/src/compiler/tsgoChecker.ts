@@ -377,11 +377,10 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  * diagnostics prefetch — rides beside the changes.
  */
 function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): TsgoSync.Snapshot {
-    const { openProject, openFiles, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
+    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
     const changes = {
         openProjects: [openProject.fileName],
         projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions }],
-        ...(openFiles?.length ? { openFiles } : {}),
         ...(additionalFiles?.length ? { additionalFiles } : {}),
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
@@ -963,11 +962,13 @@ type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
- * replace, open refs are a set, extras/additional roots are sticky), so
- * re-sending an identical steady half changes nothing. */
+ * replace, extras/additional roots are sticky), so re-sending an identical
+ * steady half changes nothing. The host's files are the roots here; only a file
+ * whose host text is not the disk's is open in Go, with that text
+ * (openFilesWithContent): Go searches the project of every open file on every
+ * update, and loads the projects it finds. */
 type SteadySyncParams = {
     openProject: OpenProjectParam;
-    openFiles?: string[];
     extraFileExtensions?: any[];
     additionalFiles?: string[];
 };
@@ -982,10 +983,9 @@ type SyncDelta = {
     prefetchDiagnostics?: boolean;
 };
 
-function steadySyncParams({ configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect, extraFileExtensions, roots }: TnbProgramContext["overlayHostCtx"], openFiles: string[]): SteadySyncParams {
+function steadySyncParams({ configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect, extraFileExtensions, roots }: TnbProgramContext["overlayHostCtx"]): SteadySyncParams {
     return {
         openProject: openProjectParam(configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect),
-        ...(openFiles.length > 0 ? { openFiles } : {}),
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
         ...(roots?.length ? { additionalFiles: roots } : {}),
     };
@@ -999,20 +999,19 @@ function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean
     const names = (x: readonly string[] | undefined, y: readonly string[] | undefined): boolean =>
         x === y || (!!x && !!y && x.length === y.length && x.every((v, i) => v === y[i]));
     return JSON.stringify(a.openProject) === JSON.stringify(b.openProject)
-        && names(a.openFiles, b.openFiles)
         && names(a.additionalFiles, b.additionalFiles)
         && JSON.stringify(a.extraFileExtensions) === JSON.stringify(b.extraFileExtensions);
 }
 
-/** Open client tabs mirrored to the per-process tsgo session. tsgo OpenFiles
- * is additive-only (ref-counted, session.go): a tab closed in the editor
- * stays API-open — an extra program root with its overlay content — until
- * released via closeFiles, so its exports keep surfacing in auto-import
- * completions (volar ghost "Foo" after the tab closed). */
+/** The client's open tabs at the last sync. tsgo's open files are additive-only
+ * (ref-counted, session.go): a tab closed in the editor whose text tsgo holds
+ * stays open there — with that text, and an extra program root — until released
+ * via closeFiles, so its exports keep surfacing in auto-import completions
+ * (volar ghost "Foo" after the tab closed). */
 const _sessionSentOpenTabs = new Set<string>();
 
 /**
- * The tabs the client closed since the last sync, for that sync's closeFiles;
+ * The tabs the client closed since the last sync whose text tsgo holds, for that sync's closeFiles;
  * from here on Go reads them from disk. Every sync asks: an edit can reach Go
  * with a request that keeps the program, so a program rebuild alone does not
  * see each tab that was sent. The tracker is session-wide (the bridge session
@@ -1027,7 +1026,7 @@ function releaseClosedTabs(syncHost: any): string[] {
         const info = tabRegistry.getScriptInfoForPath(p);
         if (info?.isScriptOpen?.() && info.fileName) openTabs.add(resolveHostFileName(info.fileName, syncHost));
     });
-    const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f));
+    const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f) && _syncedOverlayContentByFile.has(f));
     _sessionSentOpenTabs.clear();
     for (const f of openTabs) _sessionSentOpenTabs.add(f);
     // Go drops these overlays with the close — the synced-content memo
@@ -1706,9 +1705,6 @@ interface HostFilePlan {
 	fileChanges: DiskFileChanges | undefined;
 	/** The texts of openFilesWithContent. */
 	sentTexts: ReadonlyMap<string, HostText>;
-	/** Names the host has no file for, such as a root deleted a moment ago. Go
-	 * refuses to open one, and with it the whole update. */
-	missing: ReadonlySet<string>;
 }
 
 /**
@@ -1725,11 +1721,9 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 	const sentTexts = new Map<string, HostText>();
 	const readAgain = new Set([...signals.changed, ...closeFiles]);
 	const stampPass = ctx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() };
-	const missing = new Set<string>();
 	const heldAndChanged = [...signals.changed].filter(f => _syncedOverlayContentByFile.has(f));
 	for (const f of heldAndChanged.length ? new Set([...files, ...heldAndChanged]) : files) {
 		const info = host?.projectService?.getScriptInfoForPath(canonicalSourceFilePath(f));
-		if (host?.projectService && !info) missing.add(f);
 		if (!hostTextMayDiffer(host, f, info, signals.changed.has(f))) continue;
 		// Go keeps a file that it holds a text for. One that the host neither names nor finds is
 		// deleted, whatever text the host still has of it. (A tsserver project "finds" every file it
@@ -1737,7 +1731,6 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 		const deleted = _syncedOverlayContentByFile.has(f) && !ctx.hostFiles.has(f)
 			&& (host?.directoryStructureHost ?? host)?.fileExists?.(f) === false;
 		const content = deleted ? undefined : getHostScriptContent(ctx, f);
-		if (!content) missing.add(f);
 		const { entry, own, close } = planOverlayPush(f, content);
 		if (own) {
 			ctx.ownTextFiles.add(f);
@@ -1761,7 +1754,7 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 		if (!states) _diskTextStatesByHost.set(host, states = new Map());
 		states.set(f, state);
 	}
-	return { openFilesWithContent, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts, missing };
+	return { openFilesWithContent, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
 }
 
 /** overlay.sync trace line for a send batch (witness + perf A/B read this). */
@@ -1812,7 +1805,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 		...(delta.prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
 	});
 	for (const f of content) commitSyncedOverlay(f);
-	trackBuildProjectSnapshot(configFilePath, snapshot, [...(steady.openFiles ?? []), ...content.map(f => f.fileName)]);
+	trackBuildProjectSnapshot(configFilePath, snapshot, content.map(f => f.fileName));
 	// Every send opens this config, so a missing project is a broken
 	// invariant, not a state to carry on from.
 	const project = snapshot.getConfiguredProject(configFilePath);
@@ -1950,16 +1943,12 @@ function traceMissing(method: string): void {
         // ignore tracing IO errors
     }
 }
-/** Collect absolute paths for all open LS files — incl. client-only roots not in getScriptFileNames. */
+/** The host's root files as absolute paths: its script files, and the client's open tabs that no project has yet. */
 function collectTsgoOpenFileNames(syncHost: any, extra?: Iterable<string>): string[] {
     const names = new Set<string>();
     const add = (fn: string) => {
         if (typeof fn === "string" && fn.length) names.add(resolveHostFileNameMemoized(fn, syncHost));
     };
-    // Extra (query-requested) names go LAST: hoisting them first makes the
-    // collected order depend on the query target, which alternates the
-    // steady openFiles between sibling queries and re-fires an empty
-    // updateSnapshot on every other request (see syncSnapshot).
     const scriptNames = syncHost?.getScriptFileNames?.();
     if (scriptNames) {
         for (const fn of scriptNames) add(fn);
@@ -4267,7 +4256,7 @@ export function createTsgoProgram(
     // Host-computed root set (rootNames + LS getScriptFileNames) — tsgo's
     // config expansion may miss entries (injected shim d.ts, readDirectory
     // overrides); Go adds them as program roots (deduped by containment).
-    programCtx.overlayHostCtx.roots = [...names].filter(n => !isBundledLibPath(n));
+    programCtx.overlayHostCtx.roots = [...programCtx.hostFiles].filter(n => !isBundledLibPath(n));
     // Mirror Volar proxyCreateProgram: extra extensions require allowArbitraryExtensions
     // for module resolution / auto-import in .vue virtual TS.
     if (extraExtensions.imported.length) options.allowArbitraryExtensions = true;
@@ -6298,7 +6287,7 @@ export function createTsgoChecker(program: any): any {
         if (sameContent) return;
         if (closeFiles) {
             for (const f of closeFiles) forgetSyncedOverlay(f);
-            sendToTsgo(collectTsgoOpenFileNames(hostForOverlaySyncLocal()), { closeFiles });
+            sendToTsgo({ closeFiles });
         }
         else {
             pushHostOverlayToTsgo(/*requestedFileName*/ undefined, [...hostTextsOf(own.names).keys()]);
@@ -6354,8 +6343,6 @@ export function createTsgoChecker(program: any): any {
         ensureBridgeSession();
         bridgeAddon = _bridgeAddon; sync = _sync; bridgeFns = _bridgeFns;
 
-        const syncHost = hostForOverlaySyncLocal();
-        const openFiles = syncHost ? collectTsgoOpenFileNames(syncHost) : [];
         // Build mode: close the previous solution-build project in the same
         // updateSnapshot call that opens this one (see beginBuildProject).
         const buildClose = (options as any).tscBuild
@@ -6369,7 +6356,7 @@ export function createTsgoChecker(program: any): any {
         // then joins the in-flight pass (Go-side singleflight). Never set for
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
-        const steady = steadySyncParams(programCtx!.overlayHostCtx, openFiles.filter(f => !hostFiles.missing.has(f)));
+        const steady = steadySyncParams(programCtx!.overlayHostCtx);
         const closeFiles = [...hostFiles.closeFiles, ...buildClose.closeParams?.closeFiles ?? []];
         const synced = syncSnapshot(configFilePath!, steady, {
             ...buildClose.closeParams,
@@ -6559,11 +6546,10 @@ export function createTsgoChecker(program: any): any {
         const syncHost = hostForOverlaySyncLocal();
         if (!syncHost) return;
 
-        const openFiles = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
-        const hostFiles = planHostFiles(programCtx, new Set([...openFiles, ...programCtx.ownTextFiles, ...alsoTexts ?? []]), drainExternalFileChanges());
+        const names = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
+        const hostFiles = planHostFiles(programCtx, new Set([...names, ...programCtx.ownTextFiles, ...alsoTexts ?? []]), drainExternalFileChanges());
         const { openFilesWithContent, closeFiles, fileChanges } = hostFiles;
-        if (!openFiles.length && !openFilesWithContent.length && !fileChanges && !closeFiles.length) return;
-        if (!sendToTsgo(openFiles.filter(f => !hostFiles.missing.has(f)), hostFiles)) return;
+        if (!sendToTsgo(hostFiles)) return;
         for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...fileChanges?.changed ?? [], ...fileChanges?.deleted ?? [], ...closeFiles]) {
             // The Go snapshot advanced; the JS-side host SourceFile caches for
             // this file are now stale (sfCache keys on a constant host version),
@@ -6586,9 +6572,9 @@ export function createTsgoChecker(program: any): any {
     }
 
     /** This program's inputs, and `delta`. Whether that made a new snapshot. */
-    function sendToTsgo(openFiles: string[], delta: SyncDelta): boolean {
+    function sendToTsgo(delta: SyncDelta): boolean {
         const ctx = programCtx!.overlayHostCtx;
-        const { project: refreshed, snapshot } = syncSnapshot(ctx.configFilePath, steadySyncParams(ctx, openFiles), delta);
+        const { project: refreshed, snapshot } = syncSnapshot(ctx.configFilePath, steadySyncParams(ctx), delta);
         if (snapshot) project = refreshed;
         noteOwnContent();
         if (!snapshot) return false;

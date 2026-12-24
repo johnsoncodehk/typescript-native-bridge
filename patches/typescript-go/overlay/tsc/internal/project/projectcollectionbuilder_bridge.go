@@ -58,14 +58,12 @@ func resolveWireOptionPaths(options *core.CompilerOptions, configFileName tspath
 }
 
 // loadAPIRequestProjects builds the programs of the projects the request opens,
-// with their extra roots: the files that come with a project are found in its
-// program. The search for the project of a file starts at the nearest
-// tsconfig.json, so it does not reach a config of another name or directory
-// (`tsc -p tsconfig.app.json`), or loads a second project that has the file too.
+// then the extra roots of every API-opened project: which files are extra, and
+// the files that come with a project, are found in its program. The search for
+// the project of a file starts at the nearest tsconfig.json, so it does not
+// reach a config of another name or directory (`tsc -p tsconfig.app.json`), or
+// loads a second project that has the file too.
 func (b *ProjectCollectionBuilder) loadAPIRequestProjects(apiRequest *APISnapshotRequest, logger *logging.LogTree) {
-	if apiRequest.OpenProjects == nil {
-		return
-	}
 	for configFileName := range apiRequest.OpenProjects.Keys() {
 		if entry, ok := b.configuredProjects.Load(ConfiguredProjectIDFromPathKey(b.toPathKey(configFileName))); ok {
 			b.updateProgram(entry, logger)
