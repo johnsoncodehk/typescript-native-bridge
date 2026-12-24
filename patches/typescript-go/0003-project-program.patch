@@ -606,7 +606,7 @@ index a47efe2d15..05e710c652 100644
  	return pathWithoutExtension.AppendSuffix(path.DeclarationEmitExtension())
  }
 diff --git a/tsc/internal/project/checkerpool.go b/tsc/internal/project/checkerpool.go
-index 3033f1c8bd..86fc09fb95 100644
+index 3033f1c8bd..e36825034b 100644
 --- a/tsc/internal/project/checkerpool.go
 +++ b/tsc/internal/project/checkerpool.go
 @@ -72,6 +72,8 @@ type checkerPool struct {
@@ -626,6 +626,33 @@ index 3033f1c8bd..86fc09fb95 100644
  		log:                    log,
  		globalDiagCheckerCount: make([]int, opts.MaxCheckers),
  	}
+@@ -204,7 +207,7 @@ func (p *checkerPool) getDiagnosticsChecker(ctx context.Context, requestID strin
+ 
+ 	if p.checkers[diagIndex] == nil {
+ 		p.log("checkerpool: Creating diagnostics checker")
+-		c, _ := checker.NewChecker(p.program, nil)
++		c, _ := checker.NewChecker(p.program, p.newTracer())
+ 		p.checkers[diagIndex] = c
+ 	}
+ 
+@@ -278,7 +281,7 @@ func (p *checkerPool) findOrCreateQueryCheckerLocked() (*checker.Checker, int) {
+ 	for i := 1; i < len(p.checkers); i++ {
+ 		if p.checkers[i] == nil {
+ 			p.log(fmt.Sprintf("checkerpool: Creating query checker %d", i))
+-			c, _ := checker.NewChecker(p.program, nil)
++			c, _ := checker.NewChecker(p.program, p.newTracer())
+ 			p.checkers[i] = c
+ 			return c, i
+ 		}
+@@ -292,7 +295,7 @@ func (p *checkerPool) getPersistentChecker() (*checker.Checker, func()) {
+ 
+ 	if p.persistentChecker == nil {
+ 		p.log("checkerpool: Creating persistent checker")
+-		c, _ := checker.NewChecker(p.program, nil)
++		c, _ := checker.NewChecker(p.program, p.newTracer())
+ 		p.persistentChecker = c
+ 	}
+ 
 diff --git a/tsc/internal/project/compilerhost.go b/tsc/internal/project/compilerhost.go
 index eed2faa087..8c85bdf185 100644
 --- a/tsc/internal/project/compilerhost.go
@@ -899,7 +926,7 @@ index 8cbe0622fc..d81ce944ed 100644
  		assert.Assert(t, result.Changed.Has(testURI1), "close then open should mark as changed")
  		// Should have the new content
 diff --git a/tsc/internal/project/project.go b/tsc/internal/project/project.go
-index 393e6eda39..62c56f4f74 100644
+index 393e6eda39..735c1c405b 100644
 --- a/tsc/internal/project/project.go
 +++ b/tsc/internal/project/project.go
 @@ -195,6 +195,19 @@ type Project struct {
@@ -983,6 +1010,14 @@ index 393e6eda39..62c56f4f74 100644
  		}
  		newProgram, err = compiler.NewProgram(
  			programCtx,
+@@ -604,6 +628,7 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
+ 				TypingsLocation:             typingsLocation,
+ 				CreateCheckerPool:           createCheckerPool,
+ 				CreateModuleResolver:        createModuleResolver,
++				Tracing:                     p.host.builder.apiTracing,
+ 			},
+ 		)
+ 	}
 diff --git a/tsc/internal/project/project_test.go b/tsc/internal/project/project_test.go
 index b81481c068..0a5c4268f5 100644
 --- a/tsc/internal/project/project_test.go
@@ -1072,10 +1107,28 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..66b468e21c 100644
+index 60c59b19a4..a687b3bda9 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
-@@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
+@@ -19,6 +19,7 @@ import (
+ 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project/dirty"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
++	"github.com/microsoft/TypeScript/tsc/internal/tracing"
+ 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
+ 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+ )
+@@ -61,7 +62,8 @@ type ProjectCollectionBuilder struct {
+ 	inferredProject     *dirty.Box[*Project]
+ 	createdPrograms     []*Project
+ 
+-	apiState APIState
++	apiState   APIState
++	apiTracing *tracing.Tracing
+ }
+ 
+ func newProjectCollectionBuilder(
+@@ -77,6 +79,7 @@ func newProjectCollectionBuilder(
  	inferredContentMapperExtensions []string,
  	sessionOptions *SessionOptions,
  	customConfigFileName string,
@@ -1083,7 +1136,7 @@ index 60c59b19a4..66b468e21c 100644
  	parseCache *ParseCache,
  	contentMappedParseCache *ContentMappedParseCache,
  	extendedConfigCache *ExtendedConfigCache,
-@@ -97,7 +98,7 @@ func newProjectCollectionBuilder(
+@@ -97,7 +100,7 @@ func newProjectCollectionBuilder(
  		extendedConfigCache:                extendedConfigCache,
  		contentMapperHost:                  contentMapperHost,
  		base:                               oldProjectCollection,
@@ -1092,7 +1145,7 @@ index 60c59b19a4..66b468e21c 100644
  		newSnapshotID:                      newSnapshotID,
  		openFilesChanged:                   !openFiles.Equals(&oldProjectCollection.openFiles),
  		configuredProjects:                 dirty.NewSyncMap(oldProjectCollection.configuredProjects),
-@@ -201,6 +202,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -201,6 +204,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  				b.apiState.openProjects[projectPath] = count - 1
  			} else if count == 1 {
  				delete(b.apiState.openProjects, projectPath)
@@ -1101,7 +1154,7 @@ index 60c59b19a4..66b468e21c 100644
  				if projectsToClose == nil {
  					projectsToClose = make(map[tspath.PathKey]struct{})
  				}
-@@ -225,6 +228,40 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -225,6 +230,40 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  		}
  	}
  
@@ -1142,7 +1195,7 @@ index 60c59b19a4..66b468e21c 100644
  	if apiRequest.CloseFiles != nil {
  		for path := range apiRequest.CloseFiles.Keys() {
  			if entry, ok := b.apiState.openFiles[path]; ok {
-@@ -250,14 +287,45 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -250,14 +289,45 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  		}
  	}
  
@@ -1188,7 +1241,7 @@ index 60c59b19a4..66b468e21c 100644
  		if entry := b.findDefaultConfiguredProject(file.fileName, path); entry != nil {
  			delete(projectsToClose, entry.Value().configFilePath)
  		}
-@@ -275,17 +343,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -275,17 +345,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	if apiRequest.OpenFiles != nil {
  		var retain collections.Set[tspath.PathKey]
  		ensureInferredProject := false
@@ -1225,7 +1278,7 @@ index 60c59b19a4..66b468e21c 100644
  					return fmt.Errorf("no project found for opened file: %s", fileName)
  				}
  				ensureInferredProject = true
-@@ -298,6 +381,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -298,6 +383,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	} else if apiRequest.CloseFiles != nil {
  		b.cleanupConfiguredProjects(nil, logger)
  	}
@@ -1237,7 +1290,7 @@ index 60c59b19a4..66b468e21c 100644
  	seenReconfiguredPrograms := collections.Set[SyntheticProjectID]{}
  	for _, request := range apiRequest.ReconfigurePrograms {
  		if seenReconfiguredPrograms.Has(request.ProgramID) {
-@@ -368,7 +456,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -368,7 +458,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	b.createdPrograms = createdPrograms
  	for path, fileName := range apiRequest.EnsureFiles {
  		b.didRequestFile(fileName, path, false /*configuredProjectsOnly*/, logger)
@@ -1247,7 +1300,7 @@ index 60c59b19a4..66b468e21c 100644
  			return fmt.Errorf("no project found for opened file: %s", fileName)
  		}
  	}
-@@ -402,7 +491,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
+@@ -402,7 +493,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
  }
  
  func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, logger *logging.LogTree) {
@@ -1256,7 +1309,7 @@ index 60c59b19a4..66b468e21c 100644
  
  	toPaths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
  		paths := make([]tspath.PathKey, 0, uris.Len())
-@@ -479,9 +568,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
+@@ -479,9 +570,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
  		return true
  	})
  
@@ -1277,7 +1330,7 @@ index 60c59b19a4..66b468e21c 100644
  		path := b.toPathKey(fileName)
  		openFileResult := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
  		b.cleanupConfiguredProjects(&openFileResult.retain, logger)
-@@ -1594,6 +1691,27 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1693,27 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
@@ -1305,7 +1358,7 @@ index 60c59b19a4..66b468e21c 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1765,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1767,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program
@@ -1376,7 +1429,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..cd01275afd 100644
+index e51e9c79c8..1f01f464a2 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1462,7 +1515,7 @@ index e51e9c79c8..cd01275afd 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,6 +581,7 @@ func (s *Snapshot) Clone(
+@@ -547,12 +581,14 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1470,7 +1523,14 @@ index e51e9c79c8..cd01275afd 100644
  		store.parseCache,
  		store.contentMappedParseCache,
  		store.extendedConfigCache,
-@@ -615,17 +650,20 @@ func (s *Snapshot) Clone(
+ 		store.contentMapperHost,
+ 		client,
+ 	)
++	projectCollectionBuilder.apiTracing = store.apiTracing.current.Load()
+ 
+ 	if len(change.ataChanges) != 0 {
+ 		projectCollectionBuilder.DidUpdateATAState(change.ataChanges, logger.Fork("DidUpdateATAState"))
+@@ -615,17 +651,20 @@ func (s *Snapshot) Clone(
  		}
  	}
  
@@ -1495,7 +1555,7 @@ index e51e9c79c8..cd01275afd 100644
  			cleanFilesStart := time.Now()
  			removedFiles := 0
  			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
-@@ -660,24 +698,33 @@ func (s *Snapshot) Clone(
+@@ -660,24 +699,33 @@ func (s *Snapshot) Clone(
  	}
  	var prepareAutoImports tspath.PathKey
  	var prepareAutoImportsFileName tspath.RootedFilePath
@@ -1610,7 +1670,7 @@ index 6553749c90..e4a818b663 100644
  	return exists
  }
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..d2f7e2df91 100644
+index 7ca6e02444..6943ad2aa8 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -5,6 +5,7 @@ import (
@@ -1629,7 +1689,7 @@ index 7ca6e02444..d2f7e2df91 100644
  	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
-@@ -29,6 +31,20 @@ type SnapshotHost struct {
+@@ -29,6 +31,22 @@ type SnapshotHost struct {
  	contentMapperHost       contentmapper.Host
  
  	snapshotID atomic.Uint64
@@ -1640,6 +1700,8 @@ index 7ca6e02444..d2f7e2df91 100644
 +	// snapshotUpdateMu — including the scheduled-update and idle-clean timer
 +	// goroutines, which run beside API requests.
 +	apiExtraFileExtensions atomic.Pointer[[]tsoptions.FileExtensionInfo]
++	// apiTracing records the programs created from now on (session_bridge.go).
++	apiTracing apiTracing
 +	// diskContentMtimes records the last-validated mtime per cached disk file
 +	// for the snapshot-build staleness probe: a disk write that produces no
 +	// host event (plain fs write from a CLI tool or an editor outside the
@@ -1650,7 +1712,7 @@ index 7ca6e02444..d2f7e2df91 100644
  }
  
  type SourceFileLease struct {
-@@ -141,6 +157,17 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
+@@ -141,6 +159,17 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
  // CloneSnapshotWithAutoImports derives a snapshot with auto-import preparation without
  // adopting the clone in the background.
  func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, logger logging.Logger) *Snapshot {
@@ -1668,7 +1730,7 @@ index 7ca6e02444..d2f7e2df91 100644
  	change := SnapshotChange{
  		reason:             UpdateReasonRequestedLanguageServiceWithAutoImports,
  		fs:                 baseSnapshot.fs.fs,
-@@ -148,6 +175,8 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
+@@ -148,6 +177,8 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
  		ResourceRequest:    baseSnapshot.resourceRequestForDocument(uri),
  	}
  	change.AutoImports = uri
@@ -1677,6 +1739,54 @@ index 7ca6e02444..d2f7e2df91 100644
  	return baseSnapshot.Clone(ctx, change, baseSnapshot.overlays(), logger, nil)
  }
  
+diff --git a/tsc/internal/tracing/tracing.go b/tsc/internal/tracing/tracing.go
+index 30123e2715..8f52489877 100644
+--- a/tsc/internal/tracing/tracing.go
++++ b/tsc/internal/tracing/tracing.go
+@@ -93,8 +93,6 @@ type traceEvent struct {
+ // duration crosses a 10ms sampling boundary.
+ const sampleInterval = 10 * time.Millisecond
+ 
+-const traceFileName = "trace.json"
+-
+ const (
+ 	mainThreadID           = 1
+ 	firstSyntheticThreadID = 2
+@@ -112,6 +110,7 @@ const flushThreshold = 256 * 1024
+ // Tracing manages the overall tracing session including all checkers
+ type Tracing struct {
+ 	fs               vfs.FS
++	name             string // part of the names of the files
+ 	traceDir         tspath.RootedDirectoryPath
+ 	tracePath        tspath.RootedFilePath
+ 	configFilePath   string
+@@ -150,10 +149,16 @@ const (
+ // When deterministic is true, timestamps use a monotonic counter instead of
+ // real wall-clock time, producing stable output for test baselines.
+ func StartTracing(fs vfs.FS, traceDir tspath.RootedDirectoryPath, configFilePath string, deterministic bool) (*Tracing, error) {
++	return StartNamedTracing(fs, traceDir, "", configFilePath, deterministic)
++}
++
++// StartNamedTracing is StartTracing with a name in the names of the files.
++func StartNamedTracing(fs vfs.FS, traceDir tspath.RootedDirectoryPath, name string, configFilePath string, deterministic bool) (*Tracing, error) {
+ 	tr := &Tracing{
+ 		fs:             fs,
++		name:           name,
+ 		traceDir:       traceDir,
+-		tracePath:      traceDir.ResolveFile(traceFileName),
++		tracePath:      traceDir.ResolveFile("trace" + name + ".json"),
+ 		configFilePath: configFilePath,
+ 		legend:         []TraceRecord{},
+ 		tracers:        []*typeTracer{},
+@@ -421,7 +426,7 @@ func (tr *Tracing) NewTypeTracer(checkerIndex int) Tracer {
+ 	tr.mu.Lock()
+ 	defer tr.mu.Unlock()
+ 
+-	typesPath := tr.traceDir.ResolveFile(fmt.Sprintf("types_%d.json", checkerIndex))
++	typesPath := tr.traceDir.ResolveFile(fmt.Sprintf("types%s_%d.json", tr.name, checkerIndex))
+ 	tracer := &typeTracer{
+ 		fs:           tr.fs,
+ 		checkerIndex: checkerIndex,
 diff --git a/tsc/internal/tsoptions/parsedcommandline.go b/tsc/internal/tsoptions/parsedcommandline.go
 index 8a116bf3fc..a58ce850f7 100644
 --- a/tsc/internal/tsoptions/parsedcommandline.go

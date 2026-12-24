@@ -1186,6 +1186,20 @@ function ensureBridgeSession(): void {
     proc.version = _tsgoVersion;
 }
 
+let _tracedBuildProjects = 0;
+/** `tsc --generateTrace`: the types and the checks are in Go, so Go writes the trace, in TypeScript 7's form. */
+export function startTsgoTracing(isBuildMode: boolean, traceDir: string, configFilePath: string | undefined): void {
+    ensureBridgeSession();
+    _api.startTracing(
+        ts.getNormalizedAbsolutePath(traceDir, ts.sys.getCurrentDirectory()),
+        isBuildMode ? `.${process.pid}-${++_tracedBuildProjects}` : "",
+        configFilePath,
+    );
+}
+export function stopTsgoTracing(): void {
+    _api.stopTracing();
+}
+
 // One-shot banner, printed the first time the tsgo bridge is engaged, so users
 // can always tell their tooling is running on the fork. No banner means stock
 // `typescript` is in use (the override didn't take effect).
@@ -6394,7 +6408,8 @@ export function createTsgoChecker(program: any): any {
         // builder's work between this call and getDiagnosticsBatch, which
         // then joins the in-flight pass (Go-side singleflight). Never set for
         // interactive hosts: a full check per keystroke would be pure waste.
-        const prefetchDiagnostics = !!(options as any).tscBuild;
+        // Nor for a trace: it shows what the command does, and ends when that is done.
+        const prefetchDiagnostics = !!(options as any).tscBuild && !options.generateTrace;
         const closeFiles = [...hostFiles.closeFiles, ...buildClose?.closeFiles ?? []];
         const synced = syncSnapshot(configFilePath!, steadySyncParams(programCtx.overlayHostCtx), {
             ...buildClose,
