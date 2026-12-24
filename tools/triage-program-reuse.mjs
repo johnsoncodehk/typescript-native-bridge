@@ -47,7 +47,8 @@
  *
  * Extra roots. A host may name saved files that the tsconfig does not cover
  * (svelte2tsx names its global declarations that way): there from the start,
- * added, taken off the list and put back. tsgo gets the host's list as such.
+ * added, rewritten, taken off the list and put back. tsgo gets the host's list
+ * as such; a relative name is in the host's directory, not in the process's.
  * Only a file whose text is not on disk is open in it: every open file costs a
  * search for its project on every change, and all of a project's files used to
  * be opened.
@@ -514,11 +515,11 @@ function checkExtraRoots() {
     for (let i = 0; i < 20; i++) fs.writeFileSync(file(`src/other${i}.ts`), 'export {};\n');
     fs.writeFileSync(configFilePath, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['src'] }));
     const { fileNames, options } = ts.getParsedCommandLineOfConfigFile(configFilePath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
-    let names = fileNames, unsaved;
+    let names = fileNames, unsaved, rewritten = false;
     const ls = ts.createLanguageService({
         ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
         getCompilationSettings: () => options, getScriptFileNames: () => names,
-        getScriptVersion: f => f === main && unsaved ? '2' : '1',
+        getScriptVersion: f => f === main && unsaved || f === file('shim/first.d.ts') && rewritten ? '2' : '1',
         getScriptSnapshot: f => { const text = f === main && unsaved || ts.sys.readFile(f); return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text); },
         getCurrentDirectory: () => root, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
     });
@@ -541,6 +542,11 @@ function checkExtraRoots() {
         return apiRequest.call(this, method, params, ...rest);
     };
     expect('one more', ['first', 'second']);
+    fs.writeFileSync(file('shim/first.d.ts'), `\ndeclare const first: 'rewritten';\n`);
+    rewritten = true;
+    expect('rewritten', ['first', 'second']);
+    const type = ls.getQuickInfoAtPosition(main, 0)?.displayParts.map(part => part.text).join('');
+    if (type !== `const first: "rewritten"`) failures.push(`rewritten: the type is ${type}`);
     expect('one less', ['second']);
     expect('put back', ['second', 'first']);
     if (!opened.length || opened.some(count => count > 0)) failures.push(`with every text on disk, the requests open ${JSON.stringify(opened)} files in tsgo instead of none`);
@@ -550,6 +556,9 @@ function checkExtraRoots() {
     if (Math.max(...opened) !== 1) failures.push(`with one unsaved text, the requests open ${JSON.stringify(opened)} files in tsgo instead of one`);
     client.apiRequest = apiRequest;
     ls.dispose();
+    const relative = ts.createProgram({ rootNames: ['src/main.ts', 'shim/first.d.ts', 'shim/second.d.ts'], options, host: { ...ts.createCompilerHost(options), getCurrentDirectory: () => root } });
+    const errors = relative.getSemanticDiagnostics(relative.getSourceFile('src/main.ts')).map(d => d.messageText);
+    if (errors.length) failures.push(`relative root names: ${JSON.stringify(errors)}`);
     if (failures.length) throw new Error(`extra roots:\n  ${failures.join('\n  ')}`);
 }
 
