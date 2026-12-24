@@ -42,7 +42,7 @@ ldflags.push("-X runtime.godebugDefault=asyncpreemptoff=1");
 if (process.env.TNB_STRIP === "1") ldflags.push("-s", "-w");
 const args = ["build", "-tags=noembed", "-buildmode=c-shared", `-ldflags=${ldflags.join(" ")}`];
 // Build the package (not just bridge.go) so platform-split files
-// (killself_unix.go / killself_windows.go) and the NAPI shim are included.
+// (gettid_unix.go / gettid_windows.go) and the NAPI shim are included.
 args.push("-o", outPath, ".");
 
 const env = { ...process.env };

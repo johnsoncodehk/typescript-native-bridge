@@ -10,10 +10,35 @@ permissions:
   id-token: write # npm provenance / trusted publishing
 
 jobs:
+  # What is released is a commit of master that ci.yml has passed.
+  commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: The commit is on master and its CI has passed
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          ahead=$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$sha" --jq .ahead_by)
+          if [ "$ahead" != 0 ]; then
+            echo "::error::$sha is not on master"
+            exit 1
+          fi
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&status=success" --jq .total_count)
+          if [ "$passed" = 0 ]; then
+            echo "::error::ci.yml has not passed on master for $sha; when it has, run this workflow again"
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # lib/ and vendor/ are platform-independent: a ubuntu build of the
   # 6.0.3-bridge.19 tree (ci run 47233014077) is byte-identical to the
   # published, macOS-built files.
   build-lib:
+    needs: commit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -66,6 +91,7 @@ jobs:
           retention-days: 1
 
   build-bridge:
+    needs: commit
     strategy:
       fail-fast: false
       matrix:
@@ -140,6 +166,7 @@ jobs:
           retention-days: 1
 
   build-bridge-linux:
+    needs: commit
     strategy:
       fail-fast: false
       matrix:
@@ -220,11 +247,16 @@ jobs:
 
   publish:
     needs: [build-lib, build-bridge, build-bridge-linux]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest # installs the linux-x64 package before publishing
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 1 # tools/pack-platform-packages.mjs
+          fetch-depth: 1 # tools/
+
+      - uses: actions/setup-go@v7 # check-bridge-runtime.mjs
+        with:
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache: false
 
       - uses: actions/setup-node@v7
         with:
@@ -258,28 +290,32 @@ jobs:
       - name: Assemble platform sub-packages
         run: node tools/pack-platform-packages.mjs staging bridges subpkgs
 
-      - name: Publish platform sub-packages
+      - name: Install the packages into an empty project
+        run: node tools/check-packed-install.mjs staging subpkgs
+
+      # The main package last: once it is there, its platform packages are too.
+      # A run that is repeated after a failure goes on where the first stopped;
+      # npm refuses to publish a version twice.
+      - name: Publish
+        # --tag latest: the version is a semver prerelease (x.y.z-bridge.N…),
+        # so npm requires an EXPLICIT tag (default would be rejected), but an
+        # explicit `latest` is accepted. latest is the only dist-tag; no
+        # per-line alias tags are kept.
         run: |
-          set -euo pipefail
-          for d in subpkgs/*; do
-            echo "== publishing $(basename "$d") =="
+          for d in subpkgs/* staging; do
+            package=$(node -p "const p = require('./$d/package.json'); p.name + '@' + p.version")
+            if npm view "$package" version >/dev/null 2>&1; then
+              echo "== $package is on npm already =="
+              continue
+            fi
+            echo "== publishing $package =="
             (cd "$d" && npm publish --provenance --tag latest)
           done
         env:
           # Empty when the secret is unset: npm then falls back to OIDC trusted publishing.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Publish main package
-        # --tag latest: the version is a semver prerelease (x.y.z-bridge.N…),
-        # so npm requires an EXPLICIT tag (default would be rejected), but an
-        # explicit `latest` is accepted. latest is the only dist-tag; no
-        # per-line alias tags are kept.
-        run: npm publish --provenance --tag latest
-        working-directory: staging
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
       - name: Create GitHub Release
-        run: gh release create "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+        run: gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

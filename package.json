@@ -12,7 +12,7 @@
 	"publishConfig": {
 		"access": "public"
 	},
-	"description": "Build host for a tsgo-backed TypeScript fork: pins upstream `microsoft/TypeScript` twice as submodules (the stock 6.0.3 JS line and a TypeScript 7 tag) and materializes a small patch set on top — a tsgoChecker overlay on TypeScript plus a cgo bridge (bridge.dylib) on typescript-go. The built fork (`lib/typescript.js`) is a drop-in `typescript` whose type checker runs in-process on tsgo via the NAPI bridge.",
+	"description": "A drop-in `typescript` whose type checker is TypeScript 7 (tsgo, in Go), running in the same process through a native bridge.",
 	"main": "./lib/typescript.js",
 	"types": "./lib/typescript.d.ts",
 	"bin": {
@@ -27,7 +27,7 @@
 		"!**/*.map"
 	],
 	"scripts": {
-		"setup": "git submodule update --init && npm run build:js && npm run build:bridge && npm run build:ts",
+		"setup": "git submodule update --init --depth 1 && npm --prefix typescript ci && npm --prefix typescript-go ci && npm run build:js && npm run build:lib && npm run build:bridge",
 		"patch:tsgo": "node tools/patch-tsgo.js",
 		"patch:ts": "node tools/patch-typescript.js",
 		"save-patches": "node tools/save-tsgo-patches.js",
@@ -44,7 +44,6 @@
 		"refresh": "npm run patch:ts && npm run patch:tsgo && npm run check:lib",
 		"build:js": "node tools/patch-tsgo.js && node tools/generate-tsgo-client.js && cd typescript-go/packages/typescript && ../../node_modules/.bin/tsc -b && cd ../../.. && node tools/sync-vendor-native-preview.js",
 		"build:lib": "npm run patch:ts && cd typescript && npm run build:compiler && npx hereby lkg && cd .. && node tools/sync-bundled-libs.js && npm run check:bundle-shape",
-		"build:ts": "node tools/patch-typescript.js && cd typescript && npm install && npm run build:compiler && npx hereby lkg && cd .. && node tools/sync-bundled-libs.js",
 		"build:bridge": "node tools/patch-tsgo.js && node tools/build-bridge.js"
 	},
 	"dependencies": {}

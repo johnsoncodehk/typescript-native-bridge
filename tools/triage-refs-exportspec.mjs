@@ -13,7 +13,14 @@ const stockPath = process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/l
 const aPath = '/tmp/tnb-sweep-fixtures/a.ts';
 const bPath = '/tmp/tnb-sweep-fixtures/b.tsx';
 const loc = { file: bPath, line: 20, offset: 18 };
-const commands = ['implementation', 'references', 'rename', 'documentHighlights'];
+// What each answer consists of: the places, without order.
+const places = (locs, file) => (locs ?? []).map(l => `${path.basename(file ?? l.file)}:${l.start.line}:${l.start.offset}`);
+const answers = {
+	implementation: body => places(body),
+	references: body => places(body.refs),
+	rename: body => body.locs.flatMap(f => places(f.locs, f.file)),
+	documentHighlights: body => body.flatMap(f => places(f.highlightSpans, f.file)),
+};
 
 async function run(label, tsserverPath, env) {
 	return withTsserver({ tsserverPath, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], env }, async ({ send }) => {
@@ -25,14 +32,14 @@ async function run(label, tsserverPath, env) {
 			],
 		});
 		const out = {};
-		for (const cmd of commands) {
+		for (const cmd of Object.keys(answers)) {
 			const args = cmd === 'rename' ? { ...loc, findInStrings: false, findInComments: false }
 				: cmd === 'documentHighlights' ? { ...loc, filesToSearch: [aPath, bPath] }
 				: loc;
 			let r;
 			try { r = await send(cmd, args, 30_000); } catch (e) { r = { success: false, message: String(e?.message ?? e) }; }
-			out[cmd] = { success: !!r?.success, message: r?.success ? '' : String(r?.message ?? '').split('\n')[0] };
-			console.log(`[${label}] ${cmd}: success=${out[cmd].success} ${out[cmd].message}`);
+			out[cmd] = r.success ? answers[cmd](r.body).sort().join(' ') : String(r.message).split('\n')[0];
+			console.log(`[${label}] ${cmd}: success=${r.success} ${out[cmd]}`);
 		}
 		return out;
 	});
@@ -40,6 +47,7 @@ async function run(label, tsserverPath, env) {
 
 const tnb = await run('TNB', tnbPath, tnbHarnessEnv());
 const stock = await run('STOCK', stockPath, process.env);
-const parity = commands.every(c => tnb[c].success === stock[c].success);
+// Stock answers each with places; without any the comparison is of two nothings.
+const parity = Object.keys(answers).every(c => tnb[c] === stock[c] && /^\S+:\d+:\d+/.test(stock[c]));
 console.log(`\nverdict: ${parity ? 'PARITY' : 'DIFF'}`);
 process.exit(parity ? 0 : 1);

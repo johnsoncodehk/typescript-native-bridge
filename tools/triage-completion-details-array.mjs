@@ -27,7 +27,7 @@
  *   2. array form with data succeeds (the crash case)
  *   3. array form without data succeeds
  *   4. array-form sourceDisplay text matches STOCK (both "vue")
- * Exit 1 on any TNB failure or TNB≠STOCK divergence.
+ * Exit 1 on any failure of a side or TNB≠STOCK divergence.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -98,16 +98,8 @@ for (const [label, p, env] of [['TNB', tnbPath, tnbHarnessEnv()], ['STOCK', stoc
 	}
 }
 
-const tnb = results.find((r) => r.label === 'TNB');
-const stock = results.find((r) => r.label === 'STOCK');
-let bad = 0;
-if (!tnb || tnb.fatal || !tnb.legacy?.ok || !tnb.arr?.ok || !tnb.arrNoData?.ok) {
-	console.log('VERDICT: FAIL — TNB did not complete all three request shapes');
-	bad = 1;
-} else if (stock && !stock.fatal && stock.arr?.ok && tnb.arr.sourceDisplay !== stock.arr.sourceDisplay) {
-	console.log(`VERDICT: FAIL — sourceDisplay diverges: TNB=${JSON.stringify(tnb.arr.sourceDisplay)} STOCK=${JSON.stringify(stock.arr.sourceDisplay)}`);
-	bad = 1;
-} else {
-	console.log('VERDICT: PASS');
-}
-process.exit(bad);
+const [tnb, stock] = results;
+const complete = [tnb, stock].every((r) => !r.fatal && r.legacy.ok && r.arr.ok && r.arrNoData.ok);
+const ok = complete && stock.arr.sourceDisplay === 'vue' && tnb.arr.sourceDisplay === 'vue';
+console.log(`VERDICT: ${ok ? 'PASS' : complete ? 'FAIL — the source is not "vue"' : 'FAIL — a side did not answer all three requests'}`);
+process.exit(ok ? 0 : 1);
