@@ -1,0 +1,31 @@
+# vue-tsc -b over projects that are neither incremental nor composite, before and after #242. Never merged.
+name: build-once
+on: { push: { branches: [ci/build-once] } }
+permissions: { contents: read, actions: read }
+env: { BEFORE: '51602127368', AFTER: '51602807159' }
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: 24 }
+      - name: The compilers
+        run: |
+          mkdir /tmp/before /tmp/after
+          gh run download $BEFORE -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/before && cp package.json /tmp/before/
+          gh run download $AFTER -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/after && cp package.json /tmp/after/
+          mkdir /tmp/tools && cd /tmp/tools && npm init -y >/dev/null && npm i --no-audit --no-fund --legacy-peer-deps typescript@6.0.3 vue-tsc@3.4.4 @vue/typescript-plugin@3.4.4 | tail -1
+          cp -r node_modules/typescript /tmp/stock
+      - name: The projects
+        run: |
+          npm i -g pnpm@9 >/dev/null
+          git clone -q --depth 1 -b 2.11.8 https://github.com/element-plus/element-plus /tmp/ep && cd /tmp/ep && pnpm install --ignore-scripts --no-frozen-lockfile 2>&1 | tail -1
+          echo '{ "extends": "./tsconfig.web.json", "compilerOptions": { "composite": false, "incremental": false, "noEmit": true }, "references": [] }' > tsconfig.once.json
+          node $GITHUB_WORKSPACE/.measure/fixture.cjs /tmp/ep/many 270
+      - name: Measure
+        run: |
+          node .measure/build.cjs 5 '270 small projects' /tmp/ep/many 270 -- before=/tmp/before after=/tmp/after stock=/tmp/stock
+          node .measure/build.cjs 5 'element-plus' /tmp/ep tsconfig.once.json -- before=/tmp/before after=/tmp/after stock=/tmp/stock
