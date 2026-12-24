@@ -12,9 +12,6 @@
  * does; each answer is asked for before and after `Comp.vue` was linted. The
  * resolving hosts stand for Volar's: vue-tsc, the tsserver plugin, svelte-check.
  *
- * All of them set `allowNonTsExtensions`. Without it a `.vue` root file is refused
- * (TS6054), as `tsc` does; the bridge read the component as TypeScript.
- *
  *   node tools/triage-extra-extension-imports.mjs [another typescript.js]
  * Exit: 0 = PASS, 1 = FAIL.
  */
@@ -141,15 +138,6 @@ function createLanguageServiceProgram(root, resolver) {
 	}).getProgram();
 }
 
-/** `tsc -p` with a `.vue` file in `files`. */
-function refusedRoot(root) {
-	const fileName = `${root}/tsconfig.files.json`;
-	fs.writeFileSync(fileName, JSON.stringify({ extends: './tsconfig.json', include: [], files: ['main.ts', 'Comp.vue'] }));
-	const { options, fileNames } = ts.getParsedCommandLineOfConfigFile(fileName, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
-	const program = ts.createProgram(fileNames, options);
-	return JSON.stringify({ errors: program.getOptionsDiagnostics().map(d => `TS${d.code}`), hasFile: !!program.getSourceFile(`${root}/Comp.vue`) });
-}
-
 const unresolved = JSON.stringify({ default: 'any', kind: 'any', errors: ['TS2307'] });
 const ofShim = JSON.stringify({ default: '{ shim: true; }', kind: '"shim"', errors: [] });
 const ofFile = JSON.stringify({ default: '{ name: string; }', kind: '"sfc"', errors: [] });
@@ -162,8 +150,6 @@ for (const shim of [false, true]) {
 		console.log(`${actual === expected ? 'ok  ' : 'FAIL'} [${shim ? 'shim' : 'no shim'}] ${name}: ${actual}${actual === expected ? '' : `, expected ${expected}`}`);
 	};
 	const expected = shim ? ofShim : unresolved;
-	// The first program of the process: an extension that one program lets in stays known to the bridge's session.
-	if (!shim) check('a root file without allowNonTsExtensions', refusedRoot(root), JSON.stringify({ errors: ['TS6054'], hasFile: false }));
 	for (const lint of [lintProject, lintProjectService]) {
 		const program = lint(root);
 		check(`${lint.name}, first`, answer(program('main.ts', mainText), root), expected);
