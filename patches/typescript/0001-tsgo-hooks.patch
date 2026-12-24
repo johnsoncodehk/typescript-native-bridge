@@ -1,13 +1,12 @@
 diff --git a/src/compiler/_namespaces/ts.ts b/src/compiler/_namespaces/ts.ts
-index bd9684e481..74b178d66f 100644
+index bd9684e481..0f70e3fbe1 100644
 --- a/src/compiler/_namespaces/ts.ts
 +++ b/src/compiler/_namespaces/ts.ts
-@@ -29,6 +29,8 @@ export * from "../moduleNameResolver.js";
+@@ -29,6 +29,7 @@ export * from "../moduleNameResolver.js";
  export * from "../binder.js";
  export * from "../symbolWalker.js";
  export * from "../checker.js";
 +export * from "../tsgoChecker.js";
-+export * from "../tsgoBackedSourceFile.js";
  export * from "../visitorPublic.js";
  export * from "../sourcemap.js";
  export * from "../transformers/utilities.js";
@@ -1398,209 +1397,6 @@ index 28d29136da..789283271e 100644
  interface CompletionEntryDisplayNameForSymbol {
      readonly name: string;
      readonly needsConvertPropertyAccess: boolean;
-diff --git a/src/services/findAllReferences.ts b/src/services/findAllReferences.ts
-index a2ed0feb79..9db15771d7 100644
---- a/src/services/findAllReferences.ts
-+++ b/src/services/findAllReferences.ts
-@@ -1326,7 +1326,8 @@ export namespace Core {
-     function getReferencesInContainerOrFiles(symbol: Symbol, state: State, search: Search): void {
-         // Try to get the smallest valid scope that we can limit our search to;
-         // otherwise we'll need to search globally (i.e. include each file).
--        const scope = getSymbolScope(symbol);
-+        const symbolScope = getSymbolScope(symbol);
-+        const scope = symbolScope && isSourceFile(symbolScope) ? state.searchedFile(symbolScope) : symbolScope;
-         if (scope) {
-             getReferencesInContainer(scope, scope.getSourceFile(), search, state, /*addReferencesHere*/ !(isSourceFile(scope) && !contains(state.sourceFiles, scope)));
-         }
-@@ -1455,6 +1456,17 @@ export namespace Core {
-             return this.sourceFilesSet.has(sourceFile.fileName);
-         }
- 
-+        private sourceFilesByName: Map<string, SourceFile> | undefined;
-+        /**
-+         * TNB: a declaration in a file no request has served is a node of
-+         * tsgo's decoded AST, so its getSourceFile() is not the program's
-+         * object. Searching both reports one place as two nodes.
-+         */
-+        searchedFile(sourceFile: SourceFile): SourceFile {
-+            this.sourceFilesByName ??= new Map(this.sourceFiles.map(f => [f.fileName, f]));
-+            return this.sourceFilesByName.get(sourceFile.fileName) ?? sourceFile;
-+        }
-+
-         private importTracker: ImportTracker | undefined;
-         /** Gets every place to look for references of an exported symbols. See `ImportsResult` in `importTracker.ts` for more documentation. */
-         getImportSearches(exportSymbol: Symbol, exportInfo: ExportInfo): ImportsResult {
-@@ -1599,7 +1611,7 @@ export namespace Core {
-         if (!symbol.declarations) return;
- 
-         for (const declaration of symbol.declarations) {
--            const exportingFile = declaration.getSourceFile();
-+            const exportingFile = state.searchedFile(declaration.getSourceFile());
-             // Need to search in the file even if it's not in the search-file set, because it might export the symbol.
-             getReferencesInSourceFile(exportingFile, state.createSearch(declaration, symbol, ImportExport.Import), state, state.includesSourceFile(exportingFile));
-         }
-diff --git a/src/services/goToDefinition.ts b/src/services/goToDefinition.ts
-index 0a45cc3e3e..a25ff3b71e 100644
---- a/src/services/goToDefinition.ts
-+++ b/src/services/goToDefinition.ts
-@@ -115,6 +115,7 @@ import {
-     TypeFlags,
-     TypeReference,
-     unescapeLeadingUnderscores,
-+    VariableDeclaration,
- } from "./_namespaces/ts.js";
- 
- /** @internal */
-@@ -316,7 +317,7 @@ function getDefinitionFromObjectLiteralElement(typeChecker: TypeChecker, node: N
-         const contextualType = element && typeChecker.getContextualType(element.parent);
-         if (contextualType) {
-             let properties = getPropertySymbolsFromContextualType(element, typeChecker, contextualType, /*unionSymbolOk*/ false);
--            if (some(properties, p => !!(p.valueDeclaration && isObjectLiteralExpression(p.valueDeclaration.parent) && isObjectLiteralElementLike(p.valueDeclaration) && p.valueDeclaration.name === node))) {
-+            if (some(properties, p => isSelfReferentialContextualProperty(p, node))) {
-                 const withoutNodeInferencesType = typeChecker.getContextualType(element.parent, ContextFlags.IgnoreNodeInferences);
-                 if (withoutNodeInferencesType) {
-                     const withoutNodeInferencesProperties = getPropertySymbolsFromContextualType(element, typeChecker, withoutNodeInferencesType, /*unionSymbolOk*/ false);
-@@ -331,6 +332,45 @@ function getDefinitionFromObjectLiteralElement(typeChecker: TypeChecker, node: N
-     return emptyArray;
- }
- 
-+/**
-+ * TNB (issue #5): the stock form of this test is
-+ * `p.valueDeclaration && isObjectLiteralExpression(p.valueDeclaration.parent)
-+ * && isObjectLiteralElementLike(p.valueDeclaration) && p.valueDeclaration.name === node`.
-+ * tsgo-side property symbols carry declarations as NodeHandles — no `.parent`
-+ * or `.name` links — so the identity test never detects the object literal's
-+ * own properties as self-referential and the IgnoreNodeInferences re-query
-+ * never runs (the self declaration then leaks into the definition list).
-+ * Keep the stock test as the fast path; for handle-shaped declarations,
-+ * resolve and compare name positions across ASTs.
-+ */
-+function isSelfReferentialContextualProperty(p: Symbol, node: Node): boolean {
-+    const valueDeclaration = (p.valueDeclaration ?? p.declarations?.[0]) as Declaration | undefined;
-+    if (!valueDeclaration) return false;
-+    if (
-+        isObjectLiteralExpression(valueDeclaration.parent)
-+        && isObjectLiteralElementLike(valueDeclaration)
-+        && (valueDeclaration as any).name === node
-+    ) {
-+        return true;
-+    }
-+    const anyDecl = valueDeclaration as any;
-+    // Cross-AST path: tsgo-side declarations (NodeHandles) can never be === the
-+    // host node, so the identity test above failed even though the declaration
-+    // IS the element's own name. Resolve the handle and compare name positions.
-+    if (typeof anyDecl.resolve !== "function") return false;
-+    let rn: any;
-+    try { rn = anyDecl._resolvedNode ?? anyDecl.resolve(); } catch { rn = undefined; }
-+    if (!rn || !isObjectLiteralExpression(rn.parent) || !isObjectLiteralElementLike(rn)) return false;
-+    const rnName = rn.name;
-+    if (!rnName) return false;
-+    const rnSf = typeof rn.getSourceFile === "function" ? rn.getSourceFile() : (rn as any).sourceFile;
-+    const nodeSf = node.getSourceFile();
-+    if (!rnSf || rnSf.fileName !== nodeSf.fileName) return false;
-+    const rnStart = typeof rnName.getStart === "function" ? rnName.getStart() : rnName.pos;
-+    const rnEnd = typeof rnName.getEnd === "function" ? rnName.getEnd() : rnName.end;
-+    return rnStart === node.getStart() && rnEnd === node.getEnd();
-+}
-+
- function getDefinitionFromOverriddenMember(typeChecker: TypeChecker, node: Node) {
-     const classElement = findAncestor(node, isClassElement);
-     if (!(classElement && classElement.name)) return;
-@@ -518,8 +558,13 @@ function tryGetReturnTypeOfFunction(symbol: Symbol, type: Type, checker: TypeChe
-     // go-to-type should go to the return type instead, since go-to-definition takes you to the function anyway.
-     if (
-         type.symbol === symbol ||
-+        // Cross-AST symbol identity: a virtual-file AST (volar) splits one
-+        // symbol into a host binder SymbolObject and a tsgo wire symbol, so
-+        // `type.symbol === symbol` never fires — the same underlying value
-+        // declaration node means the same symbol.
-+        symbolsShareValueDeclaration(symbol, type.symbol) ||
-         // At `const f = () => {}`, the symbol is `f` and the type symbol is at `() => {}`
--        symbol.valueDeclaration && type.symbol && isVariableDeclaration(symbol.valueDeclaration) && symbol.valueDeclaration.initializer === type.symbol.valueDeclaration as Node
-+        symbol.valueDeclaration && type.symbol && isVariableDeclaration(symbol.valueDeclaration) && initializerMatchesTypeSymbolDeclaration(symbol, type.symbol)
-     ) {
-         const sigs = type.getCallSignatures();
-         if (sigs.length === 1) return checker.getReturnTypeOfSignature(first(sigs));
-@@ -527,6 +572,79 @@ function tryGetReturnTypeOfFunction(symbol: Symbol, type: Type, checker: TypeChe
-     return undefined;
- }
- 
-+/**
-+ * TNB (typeDefinition enrichment): compare two declaration nodes for identity
-+ * across the host/tsgo AST boundary. Host-node pairs short-circuit on the
-+ * first `===`; a tsgo-side node (bare NodeHandle or RemoteNode) resolves to
-+ * its decoded node (RemoteSourceFile caches decoded nodes by index, so the
-+ * same node always resolves to the same instance); a host AST node vs a
-+ * resolved RemoteNode for the same source text falls back to a source-file +
-+ * span comparison. The span fallback is safe because a value declaration is
-+ * the unique declaration node of its symbol — two distinct symbols share a
-+ * start/end pair only if they share the underlying declaration.
-+ */
-+function sameDeclarationNode(a: Node | undefined, b: Node | undefined): boolean {
-+    if (!a || !b) return false;
-+    if (a === b) return true;
-+    const resolve = (n: Node): Node | undefined => {
-+        if (typeof (n as any).resolve !== "function") return n;
-+        try { return (n as any).resolve() ?? undefined; } catch { return undefined; }
-+    };
-+    const resolvedA = resolve(a);
-+    const resolvedB = resolve(b);
-+    if (resolvedA && resolvedA === resolvedB) return true;
-+    if (resolvedA && resolvedB) {
-+        const aSourceFile = resolvedA.getSourceFile?.();
-+        const bSourceFile = resolvedB.getSourceFile?.();
-+        if (aSourceFile && bSourceFile && aSourceFile.fileName === bSourceFile.fileName) {
-+            const aStart = resolvedA.getStart?.(aSourceFile);
-+            const bStart = resolvedB.getStart?.(bSourceFile);
-+            const aEnd = resolvedA.getEnd?.();
-+            const bEnd = resolvedB.getEnd?.();
-+            if (typeof aStart === "number" && aStart === bStart && aEnd === bEnd) return true;
-+        }
-+    }
-+    return false;
-+}
-+
-+/**
-+ * TNB: true when two symbols are the same symbol across the host/tsgo AST
-+ * boundary — a virtual-file AST (volar) splits one symbol into a host binder
-+ * SymbolObject and a tsgo wire symbol (e.g. the `async` keyword of a function
-+ * declaration carries the function's symbol on the host side).
-+ *
-+ * Only host-vs-wire pairs are compared here. A wire symbol pair never needs
-+ * this path: the snapshot registry returns the same object per tsgo symbol
-+ * id, so gate1's `type.symbol === symbol` already covers genuine matches, and
-+ * a declaration comparison would over-fire — stock's `type.symbol` at a
-+ * method-signature use-site is a distinct anonymous symbol that shares the
-+ * valueDeclaration node with the member symbol (`items.map`). The wire
-+ * declaration kind is also restricted to function-like *declarations*
-+ * (FunctionDeclaration / MethodDeclaration): stock's `type.symbol === symbol`
-+ * holds there, but not for signature members.
-+ */
-+function symbolsShareValueDeclaration(symbol: Symbol, typeSymbol: Symbol | undefined): boolean {
-+    const valueDeclaration = symbol.valueDeclaration;
-+    if (!valueDeclaration || typeof (valueDeclaration as any).resolve === "function") return false;
-+    const typeValueDeclaration = typeSymbol?.valueDeclaration;
-+    if (!typeValueDeclaration || typeof (typeValueDeclaration as any).resolve !== "function") return false;
-+    let resolved: Node | undefined;
-+    try { resolved = (typeValueDeclaration as any).resolve() ?? undefined; } catch { return false; }
-+    if (!resolved || (resolved.kind !== SyntaxKind.FunctionDeclaration && resolved.kind !== SyntaxKind.MethodDeclaration)) return false;
-+    return sameDeclarationNode(valueDeclaration, typeValueDeclaration);
-+}
-+
-+/**
-+ * TNB (typeDefinition enrichment): the stock test
-+ * `symbol.valueDeclaration.initializer === type.symbol.valueDeclaration`
-+ * cannot fire on tsgo-side symbols: `.initializer` resolves to a RemoteNode
-+ * while `type.symbol.valueDeclaration` stays a bare NodeHandle — distinct
-+ * objects for the same node. Compare through sameDeclarationNode.
-+ */
-+function initializerMatchesTypeSymbolDeclaration(symbol: Symbol, typeSymbol: Symbol): boolean {
-+    return sameDeclarationNode((symbol.valueDeclaration as VariableDeclaration).initializer, typeSymbol.valueDeclaration as Node | undefined);
-+}
-+
- /** @internal */
- export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
-     const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/refactors/moveToFile.ts b/src/services/refactors/moveToFile.ts
 index 603f049a0d..aa14636b47 100644
 --- a/src/services/refactors/moveToFile.ts
@@ -1627,7 +1423,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..a88b80768d 100644
+index 9885093ed6..9f9c855909 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -1809,22 +1605,7 @@ index 9885093ed6..a88b80768d 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2469,13 @@ export function createLanguageService(
- 
-     function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
-         synchronizeHostData();
--        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
-+        // The request's file before the file list: a tsgo-backed program lists
-+        // a metadata stub for a file it has not served yet, and serving it here
-+        // after the list was taken left two SourceFiles for one file in this
-+        // request (reference search matches the declaration's file by
-+        // identity: a first request inside an unopened .d.ts answered []).
-+        const sourceFile = getValidSourceFile(fileName);
-+        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), sourceFile, position);
-     }
- 
-     /// References and Occurrences
-@@ -2430,7 +2490,11 @@ export function createLanguageService(
+@@ -2430,7 +2484,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -1837,7 +1618,7 @@ index 9885093ed6..a88b80768d 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2533,8 @@ export function createLanguageService(
+@@ -2469,7 +2527,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -1847,7 +1628,7 @@ index 9885093ed6..a88b80768d 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2562,8 @@ export function createLanguageService(
+@@ -2497,7 +2556,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -1857,7 +1638,7 @@ index 9885093ed6..a88b80768d 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3321,8 @@ export function createLanguageService(
+@@ -3255,7 +3315,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
@@ -1892,18 +1673,3 @@ index 5329fe901b..e3f5dde954 100644
  }
  
  export interface CompletionEntryDataUnresolved extends CompletionEntryDataAutoImport {
-diff --git a/src/services/utilities.ts b/src/services/utilities.ts
-index bec7d4b266..a70dbe2c57 100644
---- a/src/services/utilities.ts
-+++ b/src/services/utilities.ts
-@@ -3927,7 +3927,9 @@ export function getDefaultLikeExportNameFromDeclaration(symbol: Symbol): string
-             return tryCast(skipOuterExpressions(d.expression), isIdentifier)?.text;
-         }
-         // "export { ~ as default }"
--        if (isExportSpecifier(d) && d.symbol.flags === SymbolFlags.Alias) {
-+        // Bridge/tsgo symbols may surface ExportSpecifier declarations without a bound
-+        // `symbol` (host binder did not run on that file); optional-chain and fall through.
-+        if (isExportSpecifier(d) && d.symbol?.flags === SymbolFlags.Alias) {
-             return tryCast(d.propertyName, isIdentifier)?.text;
-         }
-         // GH#52694

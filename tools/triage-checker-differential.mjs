@@ -1868,7 +1868,6 @@ function readCoverageSources() {
 		goSources,
 		tsSrc: read('tsgoChecker.ts'),
 		transportSrc: read('tsgoTransport.ts'),
-		backedSrc: read('tsgoBackedSourceFile.ts'),
 		clientInfo: fs.readFileSync(path.join(clientDir, 'proto.generated.d.ts'), 'utf8'),
 		clientApi: fs.readFileSync(path.join(clientDir, 'sync', 'api.js'), 'utf8'),
 	};
@@ -1898,7 +1897,7 @@ function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 	const jsonMethods = new Set();
 	for (const m of tsSrc.matchAll(/apiRequest\(\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
 	for (const m of tsSrc.matchAll(/tsgoLsApiRequest\([^,]+,\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
-	const clientMethods = clientReachableMethods({ ...src, adapterSrc: [tsSrc, transportSrc, src.backedSrc].join('\n') });
+	const clientMethods = clientReachableMethods({ ...src, adapterSrc: [tsSrc, transportSrc].join('\n') });
 
 	const nested = parseNestedTypes();
 
