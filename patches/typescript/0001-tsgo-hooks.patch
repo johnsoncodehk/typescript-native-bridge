@@ -2918,7 +2918,7 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..da68384c7f 100644
+index 9885093ed6..11cce443bd 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -330,6 +330,9 @@ import {
@@ -3028,16 +3028,17 @@ index 9885093ed6..da68384c7f 100644
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2232,6 +2282,8 @@ export function createLanguageService(
-     }
- 
-     function getCompletionsAtPosition(fileName: string, position: number, options: GetCompletionsAtPositionOptions = emptyOptions, formattingSettings?: FormatCodeSettings): CompletionInfo | undefined {
+@@ -2238,7 +2288,8 @@ export function createLanguageService(
+             includeCompletionsForModuleExports: options.includeCompletionsForModuleExports || options.includeExternalModuleExports,
+             includeCompletionsWithInsertText: options.includeCompletionsWithInsertText || options.includeInsertTextCompletions,
+         };
+-        synchronizeHostData();
 +        const tsgoProgram = synchronizeTsgoProgram();
-+        if (tsgoProgram) return tsgoGetCompletionsAtPosition(tsgoProgram, host, fileName, position, options);
-         // Convert from deprecated options names to new names
-         const fullPreferences: UserPreferences = {
-             ...identity<UserPreferences>(options), // avoid excess property check
-@@ -2275,7 +2327,8 @@ export function createLanguageService(
++        if (tsgoProgram) return tsgoGetCompletionsAtPosition(tsgoProgram, host, fileName, position, fullPreferences, options.triggerCharacter, options.includeSymbol, formattingSettings);
+         return Completions.getCompletionsAtPosition(
+             host,
+             program,
+@@ -2275,7 +2326,8 @@ export function createLanguageService(
      }
  
      function getQuickInfoAtPosition(fileName: string, position: number, maximumLength?: number, verbosityLevel?: number): QuickInfo | undefined {
@@ -3047,7 +3048,7 @@ index 9885093ed6..da68384c7f 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2455,8 @@ export function createLanguageService(
+@@ -2402,7 +2454,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -3057,7 +3058,7 @@ index 9885093ed6..da68384c7f 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2469,13 @@ export function createLanguageService(
+@@ -2415,7 +2468,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -3072,7 +3073,7 @@ index 9885093ed6..da68384c7f 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2490,11 @@ export function createLanguageService(
+@@ -2430,7 +2489,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -3085,7 +3086,7 @@ index 9885093ed6..da68384c7f 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2533,8 @@ export function createLanguageService(
+@@ -2469,7 +2532,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -3095,7 +3096,7 @@ index 9885093ed6..da68384c7f 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2562,8 @@ export function createLanguageService(
+@@ -2497,7 +2561,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -3105,7 +3106,7 @@ index 9885093ed6..da68384c7f 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3321,8 @@ export function createLanguageService(
+@@ -3255,7 +3320,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {

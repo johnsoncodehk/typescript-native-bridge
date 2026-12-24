@@ -5772,24 +5772,34 @@ export function tsgoGetSignatureHelp(program: any, fileName: string, position: n
     });
 }
 
+/**
+ * Stock's format settings and preferences as TypeScript 7 takes them:
+ * lsutil.UserPreferences decodes stock's names from an `unstable` section
+ * (UnmarshalJSONFrom); its generated type names only the parsed fields.
+ */
+function toTsgoUserPreferences(preferences: any, formatOptions: any): TsgoSync.UserPreferences {
+    return {
+        unstable: {
+            ...formatOptions,
+            ...preferences,
+            // Absent is off in stock and on in TypeScript 7.
+            includeCompletionsForModuleExports: !!preferences?.includeCompletionsForModuleExports,
+            includeCompletionsForImportStatements: !!preferences?.includeCompletionsForImportStatements,
+        },
+    } as TsgoSync.UserPreferences;
+}
+
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */
-export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, options: any): any {
+export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, preferences: any, triggerCharacter: string | undefined, includeSymbol: boolean | undefined, formatOptions: any): any {
     const proj = syncedProjectForQuery(program.getCompilerOptions().configFilePath, fileName);
     const r = proj.request("getCompletionsAtPosition", {
         file: toTsgoFileName(fileName),
         position,
-        ...(options?.triggerCharacter != null ? { triggerCharacter: options.triggerCharacter } : {}),
-        ...(options?.includeSymbol ? { includeSymbol: true } : {}),
-        preferences: {
-            // Always sent: stock reads an absent value as off (services.ts
-            // `options.includeCompletionsForModuleExports || …`), where Go
-            // falls back to the session's preference, on by default.
-            includeCompletionsForModuleExports: !!(options?.includeCompletionsForModuleExports || options?.includeExternalModuleExports),
-            includeCompletionsForImportStatements: options?.includeCompletionsForImportStatements,
-            includeAutomaticOptionalChainCompletions: options?.includeAutomaticOptionalChainCompletions,
-            includeCompletionsWithClassMemberSnippets: options?.includeCompletionsWithClassMemberSnippets,
-            includeCompletionsWithObjectLiteralMethodSnippets: options?.includeCompletionsWithObjectLiteralMethodSnippets,
-        },
+        ...(triggerCharacter != null ? { triggerCharacter } : {}),
+        ...(includeSymbol ? { includeSymbol } : {}),
+        ...(preferences.includeCompletionsWithSnippetText ? { snippetText: true } : {}),
+        ...(preferences.useLabelDetailsInCompletionEntries ? { labelDetails: true } : {}),
+        preferences: toTsgoUserPreferences(preferences, formatOptions),
     });
     if (r == null) return undefined;
     // An isPackageJsonImport entry sends stock's details path to the host's
@@ -5822,6 +5832,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.sourceDisplay !== undefined ? { sourceDisplay: e.sourceDisplay } : {}),
             ...(e.isPackageJsonImport ? { isPackageJsonImport: true } : {}),
             ...(e.isRecommended ? { isRecommended: true } : {}),
+            ...(e.isSnippet ? { isSnippet: true } : {}),
             ...(e.labelDetails !== undefined ? { labelDetails: e.labelDetails } : {}),
         })),
         defaultCommitCharacters: r.defaultCommitCharacters,
@@ -7290,9 +7301,7 @@ export function createTsgoProgram(
             const proj = liveProject();
             const result = proj.request("resolveCompletionItem", {
                 data: { fileName: tsgoFileArg(fileName), position, name, source, ...data },
-                // lsutil.UserPreferences decodes stock's raw `unstable` section
-                // (UnmarshalJSONFrom); its generated type names only the parsed fields.
-                preferences: { unstable: { ...formatOptions, ...preferences } } as TsgoSync.UserPreferences,
+                preferences: toTsgoUserPreferences(preferences, formatOptions),
             });
             if (!result) throw new Error(`resolveCompletionItem: file not found: ${fileName}`);
             return {
