@@ -907,7 +907,7 @@ index 60c59b19a4..11f83e5c37 100644
 +		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
 +			continue
 +		}
-+		resolveWireOptionPaths(options.CompilerOptions, configFileName)
++		options.CompilerOptions.ConfigFilePath = configFileName
 +		if existing, ok := b.apiState.projectOptions[configPath]; ok && reflect.DeepEqual(existing, options) {
 +			continue
 +		}
