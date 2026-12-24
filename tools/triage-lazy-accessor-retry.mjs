@@ -2,8 +2,7 @@
 /**
  * Lazy accessor retry contract (review issue C).
  *
- * convertTypeWireShape lays lazy accessors (NESTED_TYPE_SINGLE,
- * NESTED_TYPE_ARRAY, Substitution constraint) that RPC through
+ * The accessors of the types that a type names (defineNestedTypes) ask
  * the object registry on first read and memoize the result; aliasSymbol and
  * exportSymbol are read from the client's table. Each used to
  * `catch { resolved = undefined }` and memoize that, which pinned a wrong
@@ -16,14 +15,12 @@
  * live (not memoized), second read resolves, third read gives the same
  * object and sends no request.
  *
- * Box<string>'s `.target` exercises the NESTED_TYPE_SINGLE path,
- * Pair<string>'s `aliasTypeArguments` the NESTED_TYPE_ARRAY path, and its
+ * Box<string>'s `.target` exercises one type,
+ * Pair<string>'s `aliasTypeArguments` a list, and its
  * `aliasSymbol` the fetchSymbol path. `exportSymbol` (patchSymbolProto)
  * is covered by crafting a wire symbol whose payload carries an exportSymbol
  * reference — tsgo sets that field on module-scope exported locals, which
- * the overlay adapter otherwise resolves before callers see them (S′). The Substitution-type `constraint` alias has no reliable
- * source-level trigger (see triage-type-field-audit notes) and is covered by
- * code-path parity only.
+ * the overlay adapter otherwise resolves before callers see them (S′).
  *
  * A second exportSymbol scenario covers the light-first upgrade contract
  * (README known issue #2): a symbol created from a LIGHT payload must still
@@ -172,8 +169,8 @@ const isTypeObject = v => !!v && typeof v === 'object' && typeof v.flags === 'nu
 const isTypeArray = v => Array.isArray(v) && v.length >= 1 && v.every(isTypeObject);
 const isSymbolObject = v => !!v && typeof v === 'object' && typeof v.flags === 'number' && typeof v.getName === 'function';
 
-scenario('box.target (NESTED_TYPE_SINGLE)', declType('box'), 'target', 'getTargetOfType', isTypeObject);
-scenario('pair.aliasTypeArguments (NESTED_TYPE_ARRAY)', declType('pair'), 'aliasTypeArguments', 'getAliasTypeArgumentsOfType', isTypeArray);
+scenario('box.target', declType('box'), 'target', 'getTargetOfType', isTypeObject);
+scenario('pair.aliasTypeArguments', declType('pair'), 'aliasTypeArguments', 'getAliasTypeArgumentsOfType', isTypeArray);
 scenario('pair.aliasSymbol (fetchSymbol)', declType('pair'), 'aliasSymbol', 'getAliasSymbolOfType', isSymbolObject);
 
 // ── exportSymbol scenario ─────────────────────────────────────────────────
