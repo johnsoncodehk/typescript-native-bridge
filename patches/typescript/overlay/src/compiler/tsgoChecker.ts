@@ -2091,7 +2091,7 @@ function attachHostSourceFileMetadata(sf: any, hostFileName: string): any {
 function hostHasScriptSnapshot(host: any, requestFileName: string, hostFileName: string): boolean {
     return !!(host?.getScriptSnapshot?.(requestFileName) ?? host?.getScriptSnapshot?.(hostFileName));
 }
-/** Bind host-parsed SourceFiles for LS (export map, scope) — tsgo skips the TS binder. */
+/** Bind host-parsed SourceFiles for LS (scope) — tsgo skips the TS binder. */
 function ensureHostSourceFileBound(sf: any, options: any): void {
     if (!sf || sf.__tnbHostBound) return;
     // Soft-P′ materializes full host ASTs for closed/import-tracker files
@@ -4440,27 +4440,6 @@ function lsNavDefinitionToStock(d: any): any {
     };
 }
 
-/**
- * moduleFileName is the one file-name field on the module-export-map wire
- * payload (module specifiers are not paths). Stock consumers ===-compare it
- * against SourceFile.fileName (exportInfoMap), so it crosses
- * wireFileNameToHost at the fetch boundary; entries already in host form
- * keep their objects (no per-call copies on the auto-import hot path).
- */
-function normalizeExportMapWireNames(batch: any): any {
-    const modules = batch?.modules;
-    if (!modules?.length) return batch;
-    let out: any[] | undefined;
-    for (let i = 0; i < modules.length; i++) {
-        const m = modules[i];
-        if (typeof m?.moduleFileName !== "string") continue;
-        const n = wireFileNameToHost(m.moduleFileName);
-        if (n === m.moduleFileName) continue;
-        (out ??= modules.slice())[i] = { ...m, moduleFileName: n };
-    }
-    return out ? { ...batch, modules: out } : batch;
-}
-
 /** Stock's emitter write: an output that the host cannot write is an error of the emit. False when it was not written. */
 function writeOutput(
     write: WriteFileCallback,
@@ -6021,31 +6000,6 @@ export function createTsgoProgram(
         // (content-hash versions + referenced-file graph). See the builder-meta
         // block above.
         tnbBuilderFileMetas: () => getBuilderMetaState()?.byPath,
-        // Batch auto-import export index (exportInfoMap cold populate).
-        // RPC errors propagate: an "undefined = no batch data" result is only
-        // legitimate when Go says so — degrading a bridge failure to the
-        // per-module fallback once hid a disposed-snapshot read and surfaced
-        // downstream as a symbol-identity assert (completion details array).
-        getModuleExportMap: () => {
-            const proj = liveProject();
-            return normalizeExportMapWireNames(proj.checker.getModuleExportMap());
-        },
-        // Batch auto-import module specifier resolution (collectAutoImports cold path).
-        // moduleSymbols === undefined resolves the export map's whole module set
-        // Go-side, so the map itself never crosses the wire just to feed ids back.
-        getModuleSpecifiersBatch: (importingFile: any, moduleSymbols: readonly any[] | undefined, preferences: any) => {
-            const proj = liveProject();
-            return proj.checker.getModuleSpecifiersBatch(
-                toTsgoFileName(importingFile.fileName),
-                moduleSymbols,
-                preferences && {
-                    importModuleSpecifierPreference: preferences.importModuleSpecifierPreference,
-                    importModuleSpecifierEnding: preferences.importModuleSpecifierEnding,
-                    autoImportSpecifierExcludeRegexes: preferences.autoImportSpecifierExcludeRegexes,
-                },
-                isFullSourceFile(importingFile) ? undefined : getDefaultResolutionModeForFileWorker(importingFile, options),
-            );
-        },
         // LS nav bridge (issue #12 batch 1): Go-computed, stock-services-shaped
         // quickinfo / references / definitionAndBoundSpan — one arena call instead
         // of dozens of inner checker RPCs. Services reroute here for tsgo-backed
@@ -6978,16 +6932,10 @@ export function createTsgoChecker(program: any): any {
         refinedSymBySym: new WeakMap<any, any>(),
         /** getSymbolsInScope memo, by location and meaning; see adapter. */
         symbolsInScopeCache: new WeakMap<any, Map<number, any[]>>(),
-        /** tryFindAmbientModule memo — keyed unquoted module name; null = miss. */
-        ambientModuleByNameCache: new Map<string, any | null>(),
         // Light ambient-module batch for builder referenced-files (module names +
         // declaration merge only) via Checker.getAmbientModules. null = fetched
         // and empty; undefined = not fetched.
         ambientModuleBatchCache: undefined as any,
-        // Checker-quality ambient symbols for tryFindAmbientModule / export-info
-        // rehydrate. Binder-only light symbols lack merged exports and can hang
-        // getAliasedSymbol when auto-import walks ambient modules.
-        ambientModuleExportBatchCache: undefined as any,
         /** Host→tsgo resolution memo (see rpc()). */
         rpcSymbolCache: new Map<any, any>(),
         mergedSymbolCache: new Map<any, any>(),
@@ -7027,8 +6975,7 @@ export function createTsgoChecker(program: any): any {
         peekMissSyms: new Map<string, any[]>(),
     });
     let gen = newSnapshotCaches();
-    // tsserver (projectService) needs full ambient export batch for exportInfoMap;
-    // vue-tsc / builder hosts without projectService use the light batch.
+    // tsserver's programs answer getAmbientModules from the checker, the ones of a builder from the light list.
     const isProjectServiceProgram = !!(programCtx?.lsHost as any)?.projectService;
     /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration is a node. */
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
@@ -7146,12 +7093,6 @@ export function createTsgoChecker(program: any): any {
         if (gen.ambientModuleBatchCache !== undefined) return gen.ambientModuleBatchCache ?? undefined;
         gen.ambientModuleBatchCache = project.checker.getAmbientModuleIndex() ?? null;
         return gen.ambientModuleBatchCache ?? undefined;
-    }
-
-    function getAmbientModuleExportBatch(): any {
-        if (gen.ambientModuleExportBatchCache !== undefined) return gen.ambientModuleExportBatchCache ?? undefined;
-        gen.ambientModuleExportBatchCache = normalizeExportMapWireNames(project.checker.getModuleExportMap?.()) ?? null;
-        return gen.ambientModuleExportBatchCache ?? undefined;
     }
 
     function getTsgoSourceFile(fileName: string): any {
@@ -8814,6 +8755,16 @@ export function createTsgoChecker(program: any): any {
                 if (!isReservedExportMemberName(symbol.escapedName)) cb(symbol, symbol.escapedName);
             }
         },
+        /** The modules that export the symbol, under the name or as what the module itself stands for. */
+        getModulesExportingSymbol(symbol: any, name: string): any[] {
+            ensureProject();
+            return (rpc().getModulesExportingSymbol(symbol, name) ?? []).map((entry: any) => ({
+                exportKind: entry.exportKind,
+                moduleFileName: entry.moduleFileName && wireFileNameToHost(entry.moduleFileName),
+                moduleSymbol: publicSymbolsOf(entry.moduleSymbol),
+                symbol: publicSymbolsOf(entry.symbol),
+            }));
+        },
         getExportsOfModule(moduleSymbol: any): readonly any[] {
             const exports = getRpcExportsOfModule(moduleSymbol);
             if (!moduleSymbol?.exports || isTsgoBridgeSymbol(moduleSymbol)) return exports;
@@ -8859,33 +8810,13 @@ export function createTsgoChecker(program: any): any {
         },
         getAmbientModules(): readonly any[] {
             ensureProject();
-            // Language-service auto-import also calls getAmbientModules while
-            // populating exportInfoMap, where binder-only symbols are not
-            // sufficient (aliases need the merged export table). The light
-            // batch is reserved for non-projectService compiler/builder walks.
-            const batch = isProjectServiceProgram
-                ? getAmbientModuleExportBatch()
-                : getAmbientModuleBatch();
-            return (batch?.modules ?? []).filter((m: any) => !m.moduleFileName).map((m: any) => m.moduleSymbol);
+            // A builder only reads which files declare a module; that list needs no type checker.
+            return isProjectServiceProgram
+                ? project.checker.getAmbientModules()
+                : (getAmbientModuleBatch()?.modules ?? []).map((m: any) => m.moduleSymbol);
         },
         tryFindAmbientModule(moduleName: string): any {
-            if (!moduleName) return undefined;
-            const key = moduleName.replace(/^"|"$/g, "");
-            ensureProject();
-            if (gen.ambientModuleByNameCache.has(key)) {
-                return gen.ambientModuleByNameCache.get(key) ?? undefined;
-            }
-            const batch = getAmbientModuleExportBatch();
-            for (const mod of batch?.modules ?? []) {
-                if (mod.moduleFileName) continue;
-                const name = mod.moduleName?.replace(/^"|"$/g, "");
-                if (name === key) {
-                    gen.ambientModuleByNameCache.set(key, mod.moduleSymbol);
-                    return mod.moduleSymbol;
-                }
-            }
-            gen.ambientModuleByNameCache.set(key, null);
-            return undefined;
+            return adapter.resolveName(`"${moduleName}"`, /*location*/ undefined, SymbolFlags.ValueModule, /*excludeGlobals*/ false);
         },
 
         // ── Stubs ──
@@ -8966,8 +8897,8 @@ export function createTsgoChecker(program: any): any {
             return getSymbolFlagsImpl(symbol, excludeLocalMeanings);
         },
         // ── Intrinsic-symbol predicates ──
-        // Rename (getSymbolKind), symbolDisplay, exportInfoMap and
-        // suggestionDiagnostics probe these. The sync client answers them as
+        // Rename (getSymbolKind), symbolDisplay and suggestionDiagnostics
+        // probe these. The sync client answers them as
         // local id compares against the checker's cached intrinsic symbols;
         // rpc() resolves host symbols first, and a symbol with no tsgo
         // counterpart can never be a checker intrinsic (facade → undefined).
