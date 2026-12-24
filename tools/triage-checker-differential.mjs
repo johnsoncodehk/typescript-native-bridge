@@ -1723,6 +1723,7 @@ const COVERAGE = new Map([
 	['getProgramDiagnostics', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
 	['getGlobalDiagnostics', 'exempt: diagnostics path — triage-global-diagnostics'],
 	['getDiagnosticsBatch', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
+	['getFileProgramDiagnostics', 'exempt: diagnostics path — triage-global-diagnostics'],
 	['getBuilderFileGraph', 'exempt: builder path — triage-incremental-emit, triage-build-info-version'],
 	['emitBuildInfo', 'exempt: builder path — triage-build-info-version, triage-exit-codes'],
 	['getLookupLocations', 'exempt: watch path — triage-external-edits (watchreuse, tsslookup)'],
