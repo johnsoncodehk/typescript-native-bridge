@@ -900,36 +900,29 @@ func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletion
 		}
 		if item.Data != nil {
 			entry.Source = item.Data.Source
-			if item.Data.AutoImport != nil {
-				entry.HasAction = ptrTrue()
-			}
-			// Stock attaches a data payload to every sourced (auto-import)
-			// entry; consumers key on its presence (volar) or post it back to
+			// Stock attaches a data payload to every auto-import entry; consumers
+			// key on its presence (volar) or post it back to
 			// getCompletionEntryDetails (stock resolves the module via
-			// data.fileName + data.exportName).
-			if item.Data.Source != "" {
-				moduleSpecifier := item.Data.Source
-				if item.Data.AutoImport != nil && item.Data.AutoImport.ModuleSpecifier != "" {
-					moduleSpecifier = item.Data.AutoImport.ModuleSpecifier
-				}
-				entry.SourceDisplay = []DisplayPartResponse{{Text: moduleSpecifier, Kind: "text"}}
+			// data.fileName + data.exportName). Another entry with a source
+			// (`this.` properties, method snippets, switch cases) has neither
+			// data nor a sourceDisplay.
+			if fix := item.Data.AutoImport; fix != nil {
+				entry.HasAction = ptrTrue()
+				entry.SourceDisplay = []DisplayPartResponse{{Text: fix.ModuleSpecifier, Kind: "text"}}
 				// Provider-covered packages can also be visible in the host
 				// program; host-origin candidates must resolve through the host,
 				// not the smaller package-json provider.
 				if providerDeps != nil &&
-					item.Data.AutoImport != nil &&
 					providerDeps.Has(declaringPackageName(item.AutoImportModule)) &&
 					program.GetSourceFileByPath(item.AutoImportModule.DeclaringPath) == nil {
 					entry.IsPackageJsonImport = ptrTrue()
 				}
 				entry.Data = &CompletionEntryDataResponse{
-					ExportName:        item.Data.Name,
+					ExportName:        item.AutoImportModule.ExportName,
 					FileName:          string(item.AutoImportModule.FileName),
 					AmbientModuleName: item.AutoImportModule.AmbientName,
-				}
-				if item.Data.AutoImport != nil {
-					entry.Data.ModuleSpecifier = item.Data.AutoImport.ModuleSpecifier
-					entry.Data.TnbCompletionData = &TnbCompletionDataResponse{AutoImport: item.Data.AutoImport}
+					ModuleSpecifier:   fix.ModuleSpecifier,
+					TnbCompletionData: &TnbCompletionDataResponse{AutoImport: fix},
 				}
 			}
 		}
