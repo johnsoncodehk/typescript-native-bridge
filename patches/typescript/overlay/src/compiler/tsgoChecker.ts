@@ -5150,7 +5150,7 @@ function writeOutput(
  * config watches, tsserver's search for the projects of a solution. Resolved
  * while the program is created, a language service's host answers only then.
  */
-function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined, oldProgram: Program | undefined) {
+function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined) {
     const byPath = new Map<Path, ts.ResolvedProjectReference | undefined>();
     const missing = new Map<Path, string>();
     const toPath = (fileName: string) => canonicalSourceFilePath(resolveHostFileName(fileName, host)) as Path;
@@ -5181,12 +5181,6 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         return resolved;
     };
     const resolved = projectReferences?.map(resolve);
-    if (oldProgram && host?.onReleaseParsedCommandLine) {
-        ts.forEachProjectReference(oldProgram.getProjectReferences(), oldProgram.getResolvedProjectReferences(), (oldResolvedRef, parent, index) => {
-            const fileName = ts.resolveProjectReferencePath((parent?.commandLine.projectReferences ?? oldProgram.getProjectReferences()!)[index]);
-            if (!byPath.has(toPath(fileName))) host!.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
-        });
-    }
     // Stock's mapSourceFileToResolvedRef and mapOutputFileToResolvedRef.
     const redirects = ts.memoize(() => {
         const fromSource = new Map<Path, ts.ResolvedRefAndOutputDts>();
@@ -5210,6 +5204,16 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         return { fromSource, fromOutput };
     });
     return { resolved, byPath, missing, toPath, redirects };
+}
+
+/** Tells the host which references of the old program the new one does not have. Not a part of
+ * resolveProjectReferences: a closure over the old program there would live as long as the new one. */
+function releaseReferences(oldProgram: Program | undefined, host: ts.CompilerHost | undefined, { byPath, toPath }: ReturnType<typeof resolveProjectReferences>): void {
+    if (!oldProgram || !host?.onReleaseParsedCommandLine) return;
+    ts.forEachProjectReference(oldProgram.getProjectReferences(), oldProgram.getResolvedProjectReferences(), (oldResolvedRef, parent, index) => {
+        const fileName = ts.resolveProjectReferencePath((parent?.commandLine.projectReferences ?? oldProgram.getProjectReferences()!)[index]);
+        if (!byPath.has(toPath(fileName))) host.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
+    });
 }
 
 /** @internal */
@@ -5392,7 +5396,8 @@ export function createTsgoProgram(
         options.allowArbitraryExtensions = true;
     }
 
-    const references = resolveProjectReferences(projectReferences, options, host, oldProgram);
+    const references = resolveProjectReferences(projectReferences, options, host);
+    releaseReferences(oldProgram, host, references);
 
     // Eagerly create the tsgo project (shared bridge client, kind remap, etc.)
     // by calling createTsgoChecker which sets up ensureProject + overlays.
