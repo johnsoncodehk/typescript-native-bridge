@@ -1,0 +1,328 @@
+#!/usr/bin/env node
+/**
+ * The quick fixes that write an import, against stock tsserver: which fixes are
+ * offered for each error, in which order, and the text each one leaves; the
+ * same for "Add all missing imports" and for a paste that needs imports.
+ *
+ * Then the cost of the first one in a project of 1500 modules. It asks
+ * TypeScript 7 once: a walk over the modules is what made it take seconds, so
+ * the number of requests is checked and the CPU time only printed.
+ *
+ * Usage: node tools/triage-import-fixes.mjs [case…]
+ */
+import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const stockTsserver = process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/lib/tsserver.js';
+const tnbTsserver = path.join(repoRoot, 'lib', 'tsserver.js');
+
+const tsconfig = (options = {}) => ({ compilerOptions: { strict: true, types: [], target: 'es2022', module: 'esnext', moduleResolution: 'bundler', noEmit: true, ...options }, include: ['src'] });
+const commonjs = { module: 'commonjs', moduleResolution: 'node10', ignoreDeprecations: '6.0' };
+const pkg = (name, declarations, manifest = {}) => ({
+	[`node_modules/${name}/package.json`]: { name, version: '1.0.0', types: 'index.d.ts', ...manifest },
+	[`node_modules/${name}/index.d.ts`]: declarations,
+});
+const react = {
+	'package.json': { name: 'app', dependencies: { react: '1' } },
+	...pkg('react', 'export = React;\nexport as namespace React;\ndeclare namespace React { function createElement(...a: any[]): any; const useState: any; interface FC {} }\ndeclare global { namespace JSX { interface IntrinsicElements { div: any } interface Element {} } }\n'),
+	'node_modules/react/jsx-runtime.d.ts': 'export {};\nexport namespace JSX { interface IntrinsicElements { div: any } interface Element {} }\nexport function jsx(...a: any[]): any;\n',
+	'src/Foo.tsx': 'export function Foo() { return null; }\n',
+	'src/bar.tsx': 'export default () => null;\n',
+	'src/widget.tsx': 'export default function widget() { return null as any; }\n',
+	'src/main.tsx': 'const a = <div />;\nconst b = <Foo />;\nconst c = <Bar></Bar>;\nconst d = <Widget />;\nuseState;\nlet f: FC;\nexport {};\n',
+};
+const js = {
+	'tsconfig.json': tsconfig({ allowJs: true, checkJs: true }),
+	'src/a.ts': 'export const val = 1;\nexport interface Ifc { a: 1 }\nexport default function def() {}\n',
+	'src/c.js': 'exports.fromCjs = 1;\nexports.other = 2;\n',
+};
+const promoted = {
+	'src/a.ts': 'export class A {}\nexport class C {}\nexport default class D {}\n',
+	'src/b.ts': 'export class E {}\nexport class F {}\n',
+	'src/n.ts': 'export class G {}\n',
+	'src/main.ts': 'import type { A, C } from "./a";\nimport type D from "./a";\nimport { type E, F } from "./b";\nimport type * as n from "./n";\nnew A();\nnew D();\nnew E();\nnew F();\nnew n.G();\nlet c: C;\n',
+};
+const exportEquals = { 'src/eq.ts': 'class Eq {}\nnamespace Eq { export const member = 1; }\nexport = Eq;\n', 'src/main.ts': 'new Eq();\nmember;\nexport {};\n' };
+const generated = { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val = 1;\n', 'src/gen/a.ts': 'export const val = 1;\n', 'src/main.ts': 'val;\nexport {};\n' };
+
+// Ledger(ts7-import-fix-list) — README row: `known` has the places where
+// TypeScript 7 offers something else than stock, and what it offers.
+const cases = {
+	'every kind of export': {
+		files: {
+			'tsconfig.json': tsconfig(),
+			'src/a.ts': 'export const val = 1;\nexport function fn() {}\nexport class Cls { x = 1 }\nexport interface Ifc { a: 1 }\nexport enum En { A }\nexport namespace Ns { export const q = 1; }\nexport type Alias = string;\nexport default function def() {}\n',
+			'src/anon-default.ts': 'export default { a: 1 };\n',
+			'src/sub/index.ts': 'export * from "../a";\nexport { val as renamed } from "../a";\nexport * as star from "../a";\n',
+			'src/sub/deep.ts': 'export const deepOnly = 1;\n',
+			'src/main.ts': 'val;\nfn();\nnew Cls();\nlet i: Ifc;\nlet e: En.A;\nNs.q;\nlet al: Alias;\ndef();\nanonDefault;\nrenamed;\nstar;\ndeepOnly;\nexport {};\n',
+		},
+		paste: 'fn();\nlet pasted: Ifc;\n',
+	},
+	'a type is not offered for a value': {
+		files: {
+			'tsconfig.json': tsconfig({ jsx: 'preserve' }),
+			'src/a.ts': 'export interface Ifc { a: 1 }\nexport type Both = 1;\nexport const Both = 1;\nexport const onlyValue = 1;\n',
+			'src/types.ts': 'export interface Button {}\n',
+			'src/ui/button.tsx': 'export function Button() { return null; }\n',
+			'src/main.tsx': 'Ifc;\nBoth;\nlet b: Both;\nlet o: onlyValue;\n<Button />;\nlet props: Button;\nexport {};\n',
+		},
+	},
+	'imports that are there': {
+		files: {
+			'tsconfig.json': tsconfig(),
+			'src/a.ts': 'export const alpha = 1;\nexport const beta = 2;\nexport const zed = 3;\nexport interface Shape { a: 1 }\nexport default 1;\n',
+			'src/b.ts': 'export const bee = 1;\n',
+			'src/ns.ts': 'export const inNs = 1;\nexport interface NsType {}\n',
+			'src/t.ts': 'export interface T1 {}\nexport interface T2 {}\nexport class T3 {}\n',
+			'src/main.ts': '// é 😀\nimport { alpha, zed } from "./a";\nimport type { T1 } from "./t";\nimport * as ns from "./ns";\nalpha; zed; ns; let t: T1;\nbeta;\nlet s: Shape;\na;\ninNs;\nlet nt: NsType;\nlet t2: T2;\nnew T3();\nbee;\n',
+		},
+		paste: 'beta;\ninNs;\nbee;\n',
+	},
+	'header, quotes and line endings': {
+		files: { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val = 1;\n', 'src/main.ts': "#!/usr/bin/env node\r\n/* license */\r\n\r\n// é 😀\r\nconst s = 'é😀'; val;\r\nexport {};\r\n" },
+	},
+	'packages': {
+		files: {
+			'tsconfig.json': tsconfig({ types: ['node'] }),
+			'package.json': { name: 'app', dependencies: { listed: '1', '@scope/pkg': '1', untyped: '1', ex: '1', deep: '1' }, devDependencies: { '@types/untyped': '1', '@types/node': '1' } },
+			...pkg('listed', 'export declare const fromListed: 1;\nexport declare const shared: 1;\nexport interface ListedType {}\nexport default function listedDefault(): void;\n'),
+			...pkg('@scope/pkg', 'export declare const fromScope: 1;\n'),
+			...pkg('@types/untyped', 'export declare const fromTypes: 1;\n'),
+			'node_modules/untyped/package.json': { name: 'untyped', version: '1.0.0', main: 'index.js' },
+			'node_modules/untyped/index.js': 'exports.fromTypes = 1;\n',
+			...pkg('transitive', 'export declare const fromTransitive: 1;\n'),
+			...pkg('imported', 'export declare const fromImported: 1;\nexport declare const usedImported: 1;\n'),
+			...pkg('ex', 'export declare const fromEx: 1;\n', { exports: { '.': { types: './index.d.ts' }, './sub': { types: './dist/sub.d.ts' } } }),
+			'node_modules/ex/dist/sub.d.ts': 'export declare const fromExSub: 1;\n',
+			...pkg('deep', 'import { deepValue } from "./sub.js";\nexport declare const entry: typeof deepValue;\n'),
+			'node_modules/deep/sub.d.ts': 'export declare const deepValue: number;\n',
+			...pkg('@types/node', 'declare module "fs" { export function readFileSync(p: string): string; export interface Stats { size: number } }\ndeclare module "node:fs" { export * from "fs"; }\ndeclare module "path" { namespace path { function join(...p: string[]): string } export = path; }\ndeclare module "node:path" { import path = require("path"); export = path; }\n'),
+			'src/other.ts': 'import { usedImported } from "imported";\nimport { entry } from "deep";\nusedImported; entry;\n',
+			'src/local.ts': 'export const shared = 1;\n',
+			'src/main.ts': 'fromListed;\nshared;\nlet l: ListedType;\nlistedDefault();\nfromScope;\nfromTypes;\nfromTransitive;\nfromImported;\nfromEx;\nfromExSub;\ndeepValue;\nreadFileSync("");\nlet st: Stats;\npath.join("");\njoin("");\nexport {};\n',
+		},
+		known: {
+			'8:1 fromImported': ['Add import from "imported"'],
+			'11:1 deepValue': [],
+			'14:1 path': ['Add import from "node:path"', 'Add import from "path"'],
+			'15:1 join': ['Add import from "node:path"', 'Add import from "path"'],
+			all: true,
+		},
+	},
+	'packages, includePackageJsonAutoImports off': {
+		preferences: { includePackageJsonAutoImports: 'off' },
+		files: {
+			'tsconfig.json': tsconfig(),
+			'package.json': { name: 'app', dependencies: { listed: '1', used: '1' } },
+			...pkg('listed', 'export declare const fromListed: 1;\n'),
+			...pkg('used', 'export declare const fromUsed: 1;\nexport declare const other: 1;\n'),
+			'src/other.ts': 'import { other } from "used";\nother;\n',
+			'src/main.ts': 'fromListed;\nfromUsed;\nexport {};\n',
+		},
+	},
+	'node: prefix': {
+		files: {
+			'tsconfig.json': tsconfig({ types: ['node'] }),
+			'package.json': { name: 'app', devDependencies: { '@types/node': '1' } },
+			...pkg('@types/node', 'declare module "fs" { export function readFileSync(p: string): string }\ndeclare module "node:fs" { export * from "fs"; }\ndeclare module "os" { export function cpus(): 1 }\ndeclare module "node:os" { export * from "os"; }\n'),
+			'src/main.ts': 'import { cpus } from "node:os";\ncpus();\nreadFileSync("");\n',
+		},
+		known: { '3:1 readFileSync': ['Add import from "node:fs"', 'Add import from "fs"'] },
+	},
+	'ambient modules and augmentations': {
+		files: {
+			'tsconfig.json': tsconfig(),
+			'src/decl.d.ts': 'declare module "virtual:thing" { export const virt: 1; const d: 2; export default d; }\n',
+			'src/aug.ts': 'export interface Extra {}\ndeclare module "./base" { export interface Augmented { a: 1 } }\n',
+			'src/base.ts': 'export const base = 1;\n',
+			'src/main.ts': 'virt;\nbase;\nlet x: Augmented;\nexport {};\n',
+		},
+	},
+	'jsx: react': { main: 'src/main.tsx', files: { 'tsconfig.json': tsconfig({ jsx: 'react' }), ...react } },
+	'jsx: react-jsx': { main: 'src/main.tsx', files: { 'tsconfig.json': tsconfig({ jsx: 'react-jsx' }), ...react } },
+	'UMD globals': {
+		files: {
+			'tsconfig.json': tsconfig(),
+			'src/umd.d.ts': 'export as namespace Umd;\nexport function go(): void;\n',
+			'src/umdEq.d.ts': 'export = eq;\nexport as namespace UmdEq;\ndeclare function eq(): void;\n',
+			'src/main.ts': 'Umd.go();\nUmdEq();\nexport {};\n',
+		},
+	},
+	'JavaScript': { main: 'src/main.js', files: { ...js, 'src/main.js': 'const o = require("./c").other;\nval;\n/** @type {Ifc} */\nlet x;\ndef();\nfromCjs;\n' } },
+	'JavaScript with import': { main: 'src/main.js', files: { ...js, 'src/main.js': 'import { other } from "./c";\nother;\nval;\n/** @type {Ifc} */\nlet x;\ndef();\nfromCjs;\n' } },
+	'JavaScript with require': { main: 'src/main.js', files: { ...js, 'src/main.js': 'const { other } = require("./c");\nconst whole = require("./a");\nother;\nval;\nfromCjs;\n' } },
+	'CommonJS file, verbatimModuleSyntax': {
+		main: 'src/main.cts',
+		files: {
+			'tsconfig.json': tsconfig({ module: 'nodenext', moduleResolution: 'nodenext', verbatimModuleSyntax: true }),
+			'package.json': { name: 'app' },
+			'src/n.cts': 'export const plain = 1;\n',
+			'src/ns-eq.cts': 'namespace Merged { export const inMerged = 1; }\nexport = Merged;\n',
+			'src/my-eq.cts': 'function myEq() {}\nexport = myEq;\n',
+			'src/obj.cts': 'const named = 1;\nexport = { named };\n',
+			'src/main.cts': 'plain;\ninMerged;\nmyEq();\nnamed;\nexport {};\n',
+		},
+		known: { '4:1 named': [], all: true },
+	},
+	'module, verbatimModuleSyntax': {
+		files: {
+			'tsconfig.json': tsconfig({ verbatimModuleSyntax: true }),
+			'src/a.ts': 'export const val = 1;\nexport interface Ifc { a: 1 }\nexport class Cls {}\nexport default interface Def { a: 1 }\n',
+			'src/main.ts': 'val;\nlet i: Ifc;\nlet c: Cls;\nlet d: Def;\nexport {};\n',
+		},
+	},
+	'a type-only import used as a value': { files: { 'tsconfig.json': tsconfig(), ...promoted } },
+	'a type-only import used as a value, verbatimModuleSyntax': { files: { 'tsconfig.json': tsconfig({ verbatimModuleSyntax: true }), ...promoted } },
+	'export =': { files: { 'tsconfig.json': tsconfig({ ...commonjs, esModuleInterop: true }), ...exportEquals } },
+	'export = in a file with import = require()': {
+		files: { 'tsconfig.json': tsconfig({ ...commonjs, esModuleInterop: true }), ...exportEquals, 'src/o.ts': 'export = 1;\n', 'src/main.ts': 'import o = require("./o");\no;\nnew Eq();\nmember;\n' },
+	},
+	'paths': { main: 'src/deep/dir/main.ts', files: { 'tsconfig.json': tsconfig({ paths: { '@/*': ['./src/*'] } }), 'src/lib/one.ts': 'export const one = 1;\n', 'src/deep/dir/main.ts': 'one;\nexport {};\n' } },
+	'nodenext': {
+		files: { 'tsconfig.json': tsconfig({ module: 'nodenext', moduleResolution: 'nodenext' }), 'package.json': { name: 'app', type: 'module' }, 'src/a.ts': 'export const val = 1;\n', 'src/dir/index.ts': 'export const inDir = 1;\n', 'src/main.ts': 'val;\ninDir;\nexport {};\n' },
+	},
+	'a barrel that exports the file': {
+		main: 'src/feature/user.ts',
+		files: { 'tsconfig.json': tsconfig(), 'src/feature/index.ts': 'export * from "./impl";\nexport * from "./user";\n', 'src/feature/impl.ts': 'export const impl = 1;\n', 'src/feature/user.ts': 'impl;\nexport const user = 1;\n', 'src/index.ts': 'export * from "./feature";\n' },
+	},
+	'members and shorthands': {
+		files: { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val = 1;\nexport const def = 2;\n', 'src/main.ts': 'const o = { val };\nasync function f() { def; }\nclass K { val = 1; m() { val; } }\nexport {};\n' },
+	},
+	'importModuleSpecifierPreference': { preferences: { importModuleSpecifierPreference: 'non-relative' }, files: { 'tsconfig.json': tsconfig({ paths: { '@/*': ['./src/*'] } }), 'src/a.ts': 'export const val = 1;\n', 'src/main.ts': 'val;\nexport {};\n' } },
+	'importModuleSpecifierEnding': { preferences: { importModuleSpecifierEnding: 'js' }, files: generated },
+	'autoImportFileExcludePatterns': { preferences: { autoImportFileExcludePatterns: ['**/gen/*'] }, files: generated },
+	'autoImportSpecifierExcludeRegexes': { preferences: { autoImportSpecifierExcludeRegexes: ['/gen/'] }, files: generated },
+	'preferTypeOnlyAutoImports': { preferences: { preferTypeOnlyAutoImports: true }, files: { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export interface Ifc {}\nexport const val = 1;\n', 'src/main.ts': 'let i: Ifc;\nval;\nexport {};\n' } },
+	'quotePreference': { preferences: { quotePreference: 'single' }, files: generated },
+};
+
+const MAX_REQUESTS = 20;
+
+const only = process.argv.slice(2);
+const names = Object.keys(cases).filter(name => !only.length || only.includes(name));
+const require = createRequire(import.meta.url);
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-import-fixes-')));
+const write = (dir, files) => {
+	for (const [file, text] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+		fs.writeFileSync(path.join(dir, file), typeof text === 'string' ? text : JSON.stringify(text));
+	}
+};
+
+function applyChanges(text, changes) {
+	const lines = [0];
+	for (let i = 0; i < text.length; i++) if (text[i] === '\n') lines.push(i + 1);
+	const offset = ({ line, offset }) => lines[line - 1] + offset - 1;
+	for (const { start, end, newText } of changes.map((change, i) => ({ ...change, i })).sort((a, b) => offset(b.start) - offset(a.start) || b.i - a.i)) {
+		text = text.slice(0, offset(start)) + newText + text.slice(offset(end));
+	}
+	return text;
+}
+
+// place -> [description, text]; "all" and "paste" -> text
+async function answers(tsserverPath) {
+	const result = {};
+	await withTsserver({ tsserverPath, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], env: tnbHarnessEnv() }, async ({ send }) => {
+		const ask = async (command, args) => {
+			const response = await send(command, args);
+			if (!response.success) throw new Error(`${command}: ${response.message}`);
+			return response.body;
+		};
+		for (const name of names) {
+			const { files, preferences, paste } = cases[name];
+			const dir = path.join(root, String(Object.keys(cases).indexOf(name)));
+			const main = Object.keys(files).find(file => /\/main\.\w+$/.test(file));
+			const file = path.join(dir, main), text = files[main];
+			await ask('configure', { preferences: { importModuleSpecifierPreference: 'shortest', importModuleSpecifierEnding: 'auto', autoImportFileExcludePatterns: [], autoImportSpecifierExcludeRegexes: [], preferTypeOnlyAutoImports: false, quotePreference: 'auto', includePackageJsonAutoImports: 'auto', ...preferences } });
+			await ask('updateOpen', { openFiles: [{ file, fileContent: text, projectRootPath: dir }] });
+			const answer = result[name] = {};
+			for (const { start, end, code } of await ask('semanticDiagnosticsSync', { file })) {
+				const place = `${start.line}:${start.offset} ${text.split('\n')[start.line - 1].slice(start.offset - 1, end.offset - 1)}`;
+				const fixes = await ask('getCodeFixes', { file, startLine: start.line, startOffset: start.offset, endLine: end.line, endOffset: end.offset, errorCodes: [code] });
+				answer[place] = fixes.filter(fix => fix.fixName === 'import').map(fix => [fix.description, applyChanges(text, fix.changes[0].textChanges)]);
+			}
+			const all = await ask('getCombinedCodeFix', { scope: { type: 'file', args: { file } }, fixId: 'fixMissingImport' });
+			answer.all = applyChanges(text, all.changes[0]?.textChanges ?? []);
+			if (paste) {
+				const line = text.split('\n').length;
+				const pasted = await ask('getPasteEdits', { file, pastedText: [paste], pasteLocations: [{ start: { line, offset: 1 }, end: { line, offset: 1 } }] });
+				answer.paste = applyChanges(text, pasted.edits[0]?.textChanges ?? []);
+			}
+			await ask('updateOpen', { closedFiles: [file] });
+		}
+	});
+	return result;
+}
+
+const requestLog = path.join(root, 'requests.log');
+const requests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, 'utf8').match(/ ENTER /g)?.length ?? 0 : 0;
+
+// [CPU ms, requests to TypeScript 7] of the fix for each error of main.ts
+function cost(ts, dir) {
+	const config = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n')); } });
+	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
+	const service = ts.createLanguageService({
+		getScriptFileNames: () => config.fileNames,
+		getScriptVersion: () => '1',
+		getScriptSnapshot: f => fileExists(f) ? ts.ScriptSnapshot.fromString(readFile(f)) : undefined,
+		getCurrentDirectory: () => dir,
+		getCompilationSettings: () => config.options,
+		getDefaultLibFileName: ts.getDefaultLibFilePath,
+		fileExists, readFile, readDirectory, directoryExists, getDirectories,
+	});
+	const file = path.join(dir, 'src/main.ts');
+	return service.getSemanticDiagnostics(file).map(({ start, length, code }) => {
+		const before = requests();
+		const from = process.cpuUsage();
+		const fixes = service.getCodeFixesAtPosition(file, start, start + length, [code], ts.getDefaultFormatCodeSettings('\n'), {});
+		const { user, system } = process.cpuUsage(from);
+		if (!fixes.some(fix => fix.fixName === 'import')) throw new Error('no import fix in the project of 1500 modules');
+		return [Math.round((user + system) / 1000), requests() - before];
+	});
+}
+
+let failures = 0;
+const fail = message => { failures++; console.error(`FAIL ${message}`); };
+try {
+	names.forEach(name => write(path.join(root, String(Object.keys(cases).indexOf(name))), cases[name].files));
+	const stock = await answers(stockTsserver);
+	const tnb = await answers(tnbTsserver);
+	let places = 0;
+	for (const name of names) {
+		const known = cases[name].known ?? {};
+		for (const place of new Set([...Object.keys(stock[name]), ...Object.keys(tnb[name])])) {
+			const want = stock[name][place], got = tnb[name][place];
+			const same = JSON.stringify(want) === JSON.stringify(got);
+			places++;
+			if (place in known) {
+				if (same) fail(`${name}, ${place}: answers as stock now, remove it from known`);
+				else if (Array.isArray(known[place]) && JSON.stringify(got?.map(([description]) => description)) !== JSON.stringify(known[place])) fail(`${name}, ${place}: ${JSON.stringify(got)}, expected ${JSON.stringify(known[place])}`);
+			}
+			else if (!same) fail(`${name}, ${place}\n  stock ${JSON.stringify(want)}\n  tnb   ${JSON.stringify(got)}`);
+		}
+	}
+	console.log(`${names.length} projects, ${places} answers`);
+
+	if (!only.length) {
+		const dir = path.join(root, 'cost');
+		const files = { 'tsconfig.json': tsconfig(), 'src/main.ts': 'v777;\nv3;\nv4;\nexport {};\n' };
+		for (let i = 0; i < 1500; i++) files[`src/f${i}.ts`] = `export const v${i} = ${i};\nexport interface I${i} { a: 1 }\nexport default function d${i}() {}\n`;
+		write(dir, files);
+		Object.assign(process.env, { TNB_TRACE_RPC: '1', TNB_TRACE_RPC_FILE: requestLog });
+		const [first, ...later] = cost(require(path.join(repoRoot, 'lib', 'typescript.js')), dir);
+		const [stockFirst, ...stockLater] = cost(require(path.join(path.dirname(stockTsserver), 'typescript.js')), dir);
+		const show = list => list.map(([cpu]) => `${cpu} ms`).join(', ');
+		console.log(`1500 modules, CPU of the first fix: ${first[0]} ms, stock ${stockFirst[0]} ms; of the next ones: ${show(later)}, stock ${show(stockLater)}; requests to TypeScript 7: ${[first, ...later].map(([, requests]) => requests).join(', ')}`);
+		if (first[1] > MAX_REQUESTS) fail(`the first fix of 1500 modules made ${first[1]} requests, more than ${MAX_REQUESTS}`);
+	}
+}
+finally {
+	fs.rmSync(root, { recursive: true, force: true });
+}
+process.exit(failures ? 1 : 0);

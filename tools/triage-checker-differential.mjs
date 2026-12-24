@@ -1693,6 +1693,7 @@ const COVERAGE = new Map([
 	['getEditsForRename', 'exempt: IDE path'],
 	['initialize', 'exempt: session lifecycle'],
 	['resolveCompletionItem', 'exempt: IDE completions path'],
+	['getImportFixes', 'exempt: IDE quick fixes path'],
 	// Reached through the TypeScript 7.1 client's methods (clientReachableMethods).
 	['signatureToString', 'battery'], // canonSig
 	['isTypeAssignableTo', 'relation-battery'],

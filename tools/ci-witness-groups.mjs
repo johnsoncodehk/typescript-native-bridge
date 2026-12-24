@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 123;
+const TOTAL = 124;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -184,6 +184,7 @@ const groups = [
 			'triage-local-autoimport-details',
 			'triage-packagejson-autoimport-details',
 			'triage-augmentation-autoimport-details',
+			'triage-import-fixes', // ~15s (32 projects on two tsserver sessions, 1500 modules)
 			'triage-alias-self-loop',
 			'triage-alias-nil',
 			'triage-empty-literal',
