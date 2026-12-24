@@ -4015,13 +4015,14 @@ export function tsgoGetRenameInfo(program: any, fileName: string, position: numb
 }
 
 /** @internal — Go-computed stock-shaped rename locations (issue #12 batch 2). */
-export function tsgoGetEditsForRename(program: any, fileName: string, position: number, findInStrings: boolean, findInComments: boolean, providePrefixAndSuffixTextForRename: boolean): any {
+export function tsgoGetEditsForRename(program: any, fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences: any): any {
     const r = tsgoLsApiRequest(program, "getEditsForRename", {
         file: fileName,
         position,
         findInStrings,
         findInComments,
-        providePrefixAndSuffixTextForRename,
+        providePrefixAndSuffixTextForRename: !!preferences?.providePrefixAndSuffixTextForRename,
+        quotePreference: preferences?.quotePreference,
     });
     if (r == null) return undefined;
     return r.map((e: any) => ({
