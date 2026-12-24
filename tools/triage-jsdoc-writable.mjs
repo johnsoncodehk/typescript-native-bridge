@@ -5,7 +5,9 @@
  * 1. A program without a language service: the texts and tags of a symbol, with
  *    and without a checker argument, and of a resolved signature (what ESLint's
  *    no-deprecated reads). They were empty until some language service had
- *    existed in the process, so this part comes first.
+ *    existed in the process, so this part comes first. A member without its own
+ *    has those of the member it overrides or implements, a variable of a library
+ *    has those of its statement, and a link is a part of its own.
  *
  * 2. Pin the jsDoc cache write on the tsgo-backed RemoteNode.
  *
@@ -42,12 +44,27 @@ fs.writeFileSync(mainPath, 'export const x: string = document.title;\n');
 
 {
     const file = path.join(dir, 'doc.ts');
-    fs.writeFileSync(file, '/** the doc\n * @deprecated use g */\nexport function f() {}\nf();\n');
+    fs.writeFileSync(file, `/** the doc
+ * @deprecated use g */
+export function f() {}
+f();
+interface I {
+    /** from I {@link f}
+     * @deprecated use n */
+    m(): void;
+}
+class C implements I { m() {} }
+class D extends C { override m() {} }
+new D().m;
+document;
+`);
     const program = ts.createProgram([file], { configFilePath: path.join(dir, 'tsconfig.json') });
     const checker = program.getTypeChecker();
-    const [declaration, call] = program.getSourceFile(file).statements;
+    const [declaration, call, , , , inherited, library] = program.getSourceFile(file).statements;
     const symbol = checker.getSymbolAtLocation(declaration.name);
     const signature = checker.getResolvedSignature(call.expression);
+    const member = checker.getSymbolAtLocation(inherited.expression.name);
+    const variable = checker.getSymbolAtLocation(library.expression);
     const tags = list => list.map(t => `@${t.name} ${ts.displayPartsToString(t.text)}`).join();
     for (const [what, got, want] of [
         ['symbol text', ts.displayPartsToString(symbol.getDocumentationComment(checker)), 'the doc'],
@@ -56,6 +73,9 @@ fs.writeFileSync(mainPath, 'export const x: string = document.title;\n');
         ['symbol tags, no checker given', tags(symbol.getJsDocTags()), '@deprecated use g'],
         ['signature text', ts.displayPartsToString(signature.getDocumentationComment(checker)), 'the doc'],
         ['signature tags', tags(signature.getJsDocTags()), '@deprecated use g'],
+        ['inherited text', member.getDocumentationComment(checker).map(p => `${p.kind}:${p.text}`).join('|'), 'text:from I |link:{@link |linkName:f|link:}'],
+        ['inherited tags', tags(member.getJsDocTags(checker)), '@deprecated use n'],
+        ['text of a library variable', /returns a reference to the document/.test(ts.displayPartsToString(variable.getDocumentationComment(checker))), true],
     ]) {
         if (got === want) continue;
         console.error(`FAIL without a language service, ${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
