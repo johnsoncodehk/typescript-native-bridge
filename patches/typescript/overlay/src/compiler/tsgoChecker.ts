@@ -1407,7 +1407,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let programFiles = new Map<Path, string>();
     let packageJsons = new Map<Path, string>();
     let files = new Set<Path>();
-    let missingDirectories = new Set<Path>();
+    let missingDirectories = new Map<Path, string>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
     // (Go clones the program and keeps what the build looked up): Go answers
@@ -1427,7 +1427,12 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         const path = host.toPath(fileOrDirectory);
         if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
-        else return;
+        else {
+            // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
+            const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(path + ts.directorySeparator) && nodeFs().existsSync(name));
+            if (!created.length) return;
+            for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
+        }
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
         readKey = undefined;
@@ -1473,7 +1478,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
             const paths = names.map(n => host.toPath(n));
             files = new Set(paths.slice(0, locations.files.length));
-            missingDirectories = new Set(paths.slice(locations.files.length));
+            missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
             const symlinked = new Map<Path, boolean>();
