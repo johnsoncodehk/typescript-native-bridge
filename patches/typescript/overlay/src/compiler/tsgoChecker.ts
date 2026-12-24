@@ -33,7 +33,6 @@ import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProces
 import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
-import type { SymbolReference as TsgoSymbolReference } from "../../../vendor/native-preview/dist/api/proto.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
 
 // ── JSDoc provider injection ──
@@ -3388,40 +3387,6 @@ function symbolParentOf(symbol: any): any {
     return undefined;
 }
 
-/** native-preview Symbol with a snapshot registry (wire id > 0). */
-function isBridgeWireSymbol(symbol: any): boolean {
-    return !!symbol
-        && typeof symbol.id === "number"
-        && symbol.id > 0
-        && !!symbol.objectRegistry;
-}
-
-/**
- * Intern, in one request, the parents scope symbols name but the client does
- * not hold yet: completion's getSymbolKind reads `.parent` for every entry,
- * and each miss would otherwise be one getParentOfSymbol round-trip. A
- * payload names its symbol's parent whenever it has one, so a symbol without
- * a parentReference has none and costs nothing.
- */
-function hydrateScopeSymbolParents(registry: any, symbols: readonly any[]): void {
-    const missing: TsgoSymbolReference[] = [];
-    const seen = new Set<number>();
-    for (const sym of symbols) {
-        const ref = isBridgeWireSymbol(sym) ? sym.parentReference : undefined;
-        if (!ref || seen.has(ref.id) || registry.getCachedSymbol(ref)) continue;
-        // A file-owned symbol's parent is owned by the same file (Go's
-        // buildSymbolResponse asserts it), so its reference is the child's with
-        // the parent's id. Any other parent has no reference the client can
-        // name; its getter fetches it through the child.
-        const own: TsgoSymbolReference = sym.reference;
-        if (!own.file || ref.file !== own.file.nodeId) continue;
-        seen.add(ref.id);
-        missing.push({ ...own, id: ref.id });
-    }
-    if (!missing.length) return;
-    try { registry.materializeSymbols(missing); }
-    catch { /* each parent getter fetches on its own */ }
-}
 /**
  * Stock symbolToString/writeSymbol include the accessible parent chain only
  * when an enclosingDeclaration is provided (node builder: chain is built iff
@@ -3523,36 +3488,6 @@ function symbolToStringWithChain(symbol: any, enclosing?: any, flags?: number, g
 }
 function isReservedExportMemberName(name: string): boolean {
     return name.length >= 2 && name.charCodeAt(0) === 95 /* _ */ && name.charCodeAt(1) === 95 && name.charCodeAt(2) !== 95;
-}
-function exportMemberKey(symbol: any): string | undefined {
-    const key = (symbol?.escapedName ?? symbol?.name) as string | undefined;
-    return key && !isReservedExportMemberName(key) ? key : undefined;
-}
-function collectNamedExportsFromModuleSymbol(moduleSymbol: any): any[] {
-    const exports = moduleSymbol?.exports;
-    if (!exports) return [];
-    // The raw binder table is the complete getExportsOfModule answer only for
-    // plain modules: stock's getExportsOfModuleWorker (checker.ts) resolves an
-    // "export=" module to its target's exports and merges `export *` members
-    // via the reserved "__export" entry — neither is materialized here. Return
-    // empty for those so every caller falls through to the RPC merge, which
-    // mirrors the stock worker (same fall-through contract as
-    // tryGetMemberInModuleExportsImpl's host-table miss).
-    if (exports.get("export=") || exports.get("__export")) return [];
-    const result: any[] = [];
-    exports.forEach((exported: any, key: string) => {
-        if (!key || isReservedExportMemberName(key)) return;
-        result.push(exported);
-    });
-    return result;
-}
-function moduleSymbolSourceFileName(moduleSymbol: any): string | undefined {
-    const decl = moduleSymbol?.declarations?.[0];
-    // Only a real module symbol (SourceFile/ModuleDeclaration container) marks its
-    // "default" member as the module default export. Any other parent (interface,
-    // type literal, object) means the member merely happens to be named "default".
-    if (decl?.kind !== SyntaxKind.SourceFile && decl?.kind !== SyntaxKind.ModuleDeclaration) return undefined;
-    return decl.getSourceFile?.()?.fileName;
 }
 /** Resolve alias chain on host-bound symbols (bindSourceFile), before tsgo RPC. */
 function resolveHostAliasedSymbol(symbol: any): any {
@@ -4147,20 +4082,6 @@ function isExtraExtensionFileName(fileName: string): boolean {
     const dot = fileName.lastIndexOf(".");
     if (dot < 0) return false;
     return !BUILTIN_SCRIPT_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
-}
-/**
- * ts.extensionFromPath Debug-fails on extra extensions ("File x.vue has
- * unknown extension") — the thin program resolves .vue module specifiers, so
- * it must compute the extension field without tripping that assert. Extra
- * extensions hold embedded TS (getHostScriptKind reports them
- * as TS), so Extension.Ts is their honest value.
- */
-function extensionFromPathOrTs(fileName: string): any {
-    const dot = fileName.lastIndexOf(".");
-    if (dot >= 0 && BUILTIN_SCRIPT_EXTENSIONS.has(fileName.slice(dot).toLowerCase())) {
-        return ts.extensionFromPath(fileName);
-    }
-    return ts.Extension.Ts;
 }
 /**
  * Builds the `extraFileExtensions` field sent with tsgo snapshots.
@@ -6620,8 +6541,6 @@ export function createTsgoProgram(
             return (sourceFilesView = view ?? collectSourceFiles(names)).files;
         },
         getTypeChecker: () => checker,
-        // Stock completion details compare these against the batch export map
-        // by object identity, so both symbols stay in the registry domain.
         getCompletionEntryDataSymbols: (fileName: string | undefined, ambientModuleName: string | undefined, exportName: string) => {
             const moduleSymbol = ambientModuleName
                 ? checker.tryFindAmbientModule(ambientModuleName)
@@ -6629,7 +6548,9 @@ export function createTsgoProgram(
                     ? checker.getModuleSymbolForSourceFile(thinProgram.getSourceFile(fileName))
                     : undefined;
             if (!moduleSymbol) return undefined;
-            const symbol = checker.getExportForCompletionEntryData(exportName, moduleSymbol);
+            const symbol = exportName === InternalSymbolName.ExportEquals
+                ? checker.resolveExternalModuleSymbol(moduleSymbol)
+                : checker.tryGetMemberInModuleExportsAndProperties(exportName, moduleSymbol);
             return symbol ? { moduleSymbol, symbol } : undefined;
         },
         resolveCompletionItemTsgo: (fileName: string, position: number, name: string, source: string | undefined, data: any, formatOptions: any, preferences: any) => {
@@ -8177,69 +8098,15 @@ export function createTsgoChecker(program: any): any {
         };
     }
 
-    function resolveTsgoModuleSymbol(moduleSymbol: any, hostFileName: string): any {
-        pushHostOverlayToTsgo(hostFileName);
-        const tsgoChecker = project.checker;
-        const tsgoFile = toTsgoFileName(hostFileName);
-        try {
-            const sym = tsgoChecker.getSymbolAtPosition(tsgoFile, 0);
-            if (sym) return sym;
-        } catch { /* host-bound module */ }
-        const bridge = resolveRpcSymbol(moduleSymbol);
-        if (bridge && typeof bridge.id === "number" && bridge.id !== 0) return bridge;
-        return moduleSymbol;
-    }
 
-    function resolveHostModuleNamedExports(hostFileName: string): any[] {
-        const overlayCtx = programCtx?.overlayHostCtx;
-        const host = hostForOverlaySyncLocal();
-        const options = overlayCtx?.options;
-        if (!host || !options || !hasHostBoundSymbols(hostFileName)) return [];
-        pushHostOverlayToTsgo(hostFileName);
-        const snapSf = sourceFileFromHostSnapshot(host, hostFileName, hostFileName, options.target ?? 99);
-        if (!snapSf) return [];
-        ensureHostSourceFileBound(snapSf, options);
-        return collectNamedExportsFromModuleSymbol(snapSf.symbol);
-    }
 
-    function moduleSymbolUsesHostExportTable(moduleSymbol: any): boolean {
-        const hostFileName = moduleSymbolSourceFileName(moduleSymbol);
-        if (!hostFileName || !hasHostBoundSymbols(hostFileName)) return false;
-        for (const decl of moduleSymbol?.declarations ?? []) {
-            if (decl?.getSourceFile?.()?.__tnbHostBound) return true;
-        }
-        const host = hostForOverlaySyncLocal();
-        const overlayCtx = programCtx?.overlayHostCtx;
-        if (!host || !overlayCtx?.options) return false;
-        const snapSf = sourceFileFromHostSnapshot(host, hostFileName, hostFileName, overlayCtx.options.target ?? 99);
-        return !!snapSf?.__tnbHostBound;
-    }
 
-    function resolveModuleSymbolForExports(moduleSymbol: any): any {
-        if (moduleSymbol?.exports && moduleSymbolUsesHostExportTable(moduleSymbol)) return moduleSymbol;
-        const hostFileName = moduleSymbolSourceFileName(moduleSymbol);
-        return hostFileName ? resolveTsgoModuleSymbol(moduleSymbol, hostFileName) : moduleSymbol;
-    }
 
-    function resolveExportMapModuleSymbol(moduleSymbol: any, moduleFileName?: string): any {
-        const fileName = moduleFileName ?? moduleSymbolSourceFileName(moduleSymbol);
-        if (moduleSymbolUsesHostExportTable(moduleSymbol)) return moduleSymbol;
-        if (fileName && !hasHostBoundSymbols(fileName)) {
-            ensureProject();
-            pushHostOverlayToTsgo(fileName);
-            const tsgoFile = toTsgoFileName(fileName);
-            try {
-                const sym = project.checker.getSymbolAtPosition(tsgoFile, 0);
-                if (sym && typeof sym.id === "number" && sym.id !== 0) return sym;
-            } catch { /* fall through */ }
-        }
-        return resolveModuleSymbolForExports(moduleSymbol);
-    }
 
     function getRpcExportsOfModule(moduleSymbol: any): any[] {
         if (!moduleSymbol) return [];
         ensureProject();
-        const bridge = resolveRpcSymbol(moduleSymbol) ?? (isTsgoBridgeSymbol(moduleSymbol) ? moduleSymbol : undefined);
+        const bridge = resolveRpcSymbol(moduleSymbol);
         if (!bridge || typeof bridge.id !== "number" || bridge.id === 0) return [];
         try {
             return rpc().getExportsOfModule(bridge) ?? [];
@@ -8248,113 +8115,11 @@ export function createTsgoChecker(program: any): any {
         }
     }
 
-    function forEachNamedExport(_tsgoChecker: any, moduleSymbol: any, cb: (symbol: any, key: string) => void): void {
-        let fromExports: any[] = [];
-        if (moduleSymbolUsesHostExportTable(moduleSymbol)) {
-            fromExports = collectNamedExportsFromModuleSymbol(moduleSymbol);
-            if (!fromExports.length) {
-                const hostFileName = moduleSymbolSourceFileName(moduleSymbol);
-                if (hostFileName) fromExports = resolveHostModuleNamedExports(hostFileName);
-            }
-        }
-        if (!fromExports.length) {
-            fromExports = getRpcExportsOfModule(moduleSymbol);
-        }
-        for (const exported of fromExports) {
-            const key = exportMemberKey(exported);
-            if (key) cb(exported, key);
-        }
-    }
 
-    function resolveExternalModuleSymbolImpl(moduleSymbol: any): any {
-        if (!moduleSymbol) return moduleSymbol;
-        ensureProject();
-        const bridge = resolveRpcSymbol(moduleSymbol) ?? (isTsgoBridgeSymbol(moduleSymbol) ? moduleSymbol : undefined);
-        if (bridge) {
-            const checker = rpc();
-            try {
-                const resolved = checker.resolveExternalModuleSymbol(bridge);
-                // Stock returns the input module symbol when there is no export=;
-                // preserve moduleSymbol identity for downstream === checks.
-                if (resolved && resolved !== bridge) return resolved;
-                if (resolved) {
-                    // Authoritative "no export=" from the checker — the
-                    // host exports fallback below cannot find one either
-                    // (the mirror parsed the same content). Materializing
-                    // .exports here cost a getExportsOfSymbol RPC + sorted
-                    // Map per module per generation in the auto-import
-                    // codefix scan.
-                    return moduleSymbol;
-                }
-            } catch (err) {
-                // No host fallback — surface RPC/bridge failures instead of
-                // silently skipping export= property enumeration.
-                if (!moduleSymbol.exports) throw err;
-            }
-        }
-        if (moduleSymbol.exports) {
-            try {
-                const exportEquals = moduleSymbol.exports.get("export=");
-                if (exportEquals) return resolveHostAliasedSymbol(exportEquals);
-            } catch { /* host-bound exports table */ }
-        }
-        return moduleSymbol;
-    }
 
-    function getTypeOfSymbolForExportEquals(exportEquals: any): any {
-        if (!exportEquals) return undefined;
-        ensureProject();
-        const bridge = resolveRpcSymbol(exportEquals);
-        if (bridge) {
-            try {
-                const t = rpc().getTypeOfSymbol(bridge);
-                if (t) { fixupType(t); return t; }
-            } catch { /* fall through to declaration anchor */ }
-        }
-        const decls = exportEquals.declarations?.length
-            ? exportEquals.declarations
-            : exportEquals.valueDeclaration ? [exportEquals.valueDeclaration] : [];
-        for (const decl of decls) {
-            if (decl?.kind !== SyntaxKind.ExportAssignment || !decl.expression) continue;
-            const sf = decl.getSourceFile?.();
-            if (!sf || sf.__tnbHostBound) continue;
-            const expr = decl.expression;
-            let start: number | undefined;
-            try { start = expr.getStart(sf); } catch { continue; }
-            if (typeof start !== "number") continue;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, expr.kind);
-            if (!tsgoNode) continue;
-            try {
-                const t = project.checker.getTypeAtLocation(tsgoNode);
-                if (t) { fixupType(t); return t; }
-            } catch { /* try next declaration */ }
-        }
-        return undefined;
-    }
 
-    function getPropertiesOfTypeForExportEquals(type: any): readonly any[] {
-        if (!type) return [];
-        ensureProject();
-        return memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
-    }
 
-    function forEachExportEqualsProperties(moduleSymbol: any, cb: (symbol: any, key: string) => void): void {
-        const exportEquals = resolveExternalModuleSymbolImpl(moduleSymbol);
-        if (exportEquals === moduleSymbol) return;
-        const exportEqualsType = getTypeOfSymbolForExportEquals(exportEquals);
-        if (!exportEqualsType || !shouldTreatPropertiesOfExternalModuleAsExports(exportEqualsType)) return;
-        for (const sym of getPropertiesOfTypeForExportEquals(exportEqualsType)) {
-            const key = exportMemberKey(sym);
-            if (key) cb(sym, key);
-        }
-    }
 
-    function forEachExportAndPropertyOfModuleWorker(moduleSymbol: any, cb: (symbol: any, key: string) => void, moduleFileName?: string): void {
-        ensureProject();
-        const mod = resolveExportMapModuleSymbol(moduleSymbol, moduleFileName);
-        forEachNamedExport(undefined, mod, cb);
-        forEachExportEqualsProperties(mod, cb);
-    }
 
     /** Push all open host files that need overlay into tsgo (single updateSnapshot). */
     function pushHostOverlayToTsgo(requestedFileName?: string): void {
@@ -9272,49 +9037,10 @@ export function createTsgoChecker(program: any): any {
 
     let checkerProxyRef: any;
 
-    function shouldTreatPropertiesOfExternalModuleAsExports(type: any): boolean {
-        if (!type) return false;
-        const TF = sync.TypeFlags;
-        const OF = sync.ObjectFlags;
-        if (type.flags & TF.Primitive) return false;
-        if (type.objectFlags & OF.Class) return false;
-        ensureProject();
-        try {
-            if (project.checker.isArrayType?.(type)) return false;
-            if (project.checker.isTupleType?.(type)) return false;
-        } catch { /* conservative */ }
-        return true;
-    }
 
-    function getMemberInModuleExportsRaw(memberName: any, moduleSymbol: any): any {
-        ensureProject();
-        try {
-            return rpc().getMemberInModuleExports(moduleSymbol, memberName);
-        } catch { return undefined; }
-    }
 
-    function tryGetMemberInModuleExportsImpl(memberName: any, moduleSymbol: any): any {
-        return refineNavSymbol(getMemberInModuleExportsRaw(memberName, moduleSymbol));
-    }
 
-    function getMemberInModuleExportsAndPropertiesRaw(memberName: any, moduleSymbol: any): any {
-        const symbol = getMemberInModuleExportsRaw(memberName, moduleSymbol);
-        if (symbol) return symbol;
 
-        ensureProject();
-        const mod = resolveModuleSymbolForExports(moduleSymbol);
-        const exportEquals = resolveExternalModuleSymbolImpl(mod);
-        if (exportEquals === mod) return undefined;
-
-        const exportEqualsType = getTypeOfSymbolForExportEquals(exportEquals);
-        if (!exportEqualsType || !shouldTreatPropertiesOfExternalModuleAsExports(exportEqualsType)) return undefined;
-
-        return resolvePropertyOfType(exportEqualsType, memberName);
-    }
-
-    function tryGetMemberInModuleExportsAndPropertiesImpl(memberName: any, moduleSymbol: any): any {
-        return refineNavSymbol(getMemberInModuleExportsAndPropertiesRaw(memberName, moduleSymbol));
-    }
 
     function getSymbolFlagsImpl(symbol: any, excludeLocalMeanings?: boolean): number {
         if (!symbol) return 0;
@@ -9982,7 +9708,7 @@ export function createTsgoChecker(program: any): any {
         writeSymbol(symbol: any, enclosing?: any, meaning?: number, flags?: number, writer?: any): void {
             if (!symbol || !writer) return;
             ensureProject();
-            const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
+            const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) {
                 // A host-bound symbol with no counterpart in the tsgo program (a
                 // package.json auto-import candidate's export, read from a light
@@ -10283,8 +10009,7 @@ export function createTsgoChecker(program: any): any {
             // location first, then reads it as a property — one RPC does both.
             const tsgoLocation = resolveHostNodeToTsgo(location);
             if (!tsgoLocation) return undefined;
-            const sym = project.checker.getPrivateIdentifierPropertyOfType(leftType, name, tsgoLocation);
-            return refineNavSymbol(sym);
+            return project.checker.getPrivateIdentifierPropertyOfType(leftType, name, tsgoLocation);
         },
         getRecursionIdentity(type: any): any {
             ensureProject();
@@ -10544,7 +10269,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, moduleSpecifier.kind, end);
             if (!tsgoNode) return undefined;
             try {
-                return refineNavSymbol(project.checker.resolveExternalModuleName(tsgoNode));
+                return project.checker.resolveExternalModuleName(tsgoNode);
             } catch { return undefined; }
         },
         getPropertySymbolOfDestructuringAssignment(location: any): any {
@@ -10553,7 +10278,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoNode = resolveHostNodeToTsgo(location, ts.isIdentifier);
             if (!tsgoNode) return undefined;
             try {
-                return refineNavSymbol(project.checker.getPropertySymbolOfDestructuringAssignment(tsgoNode));
+                return project.checker.getPropertySymbolOfDestructuringAssignment(tsgoNode);
             } catch { return undefined; }
         },
         isSymbolAccessible(
@@ -10564,7 +10289,7 @@ export function createTsgoChecker(program: any): any {
         ): { accessibility: number; errorSymbolName?: string; errorModuleName?: string } {
             if (!symbol) return { accessibility: 3 /* NotResolved */ };
             ensureProject();
-            const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
+            const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return { accessibility: 3 /* NotResolved */ };
             const tsgoEnclosing = mapHostEnclosingToTsgo(enclosingDeclaration);
             try {
@@ -10581,7 +10306,7 @@ export function createTsgoChecker(program: any): any {
         getIndexInfosOfIndexSymbol(indexSymbol: any, _siblingSymbols?: readonly any[]): any[] {
             if (!indexSymbol) return [];
             ensureProject();
-            const rpcSym = resolveRpcSymbol(indexSymbol) ?? (isTsgoBridgeSymbol(indexSymbol) ? indexSymbol : undefined);
+            const rpcSym = resolveRpcSymbol(indexSymbol);
             if (!rpcSym) return [];
             // The engine finds the declaration's sibling index signatures itself.
             let infos: TsgoSync.IndexInfo[];
@@ -10619,14 +10344,14 @@ export function createTsgoChecker(program: any): any {
             const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
             try {
-                return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentProperty(tsgoNode, containingType));
+                return project.checker.getSuggestedSymbolForNonexistentProperty(tsgoNode, containingType);
             } catch { return undefined; }
         },
         getSuggestedSymbolForNonexistentClassMember(name: string, baseType: any): any {
             if (typeof name !== "string" || !baseType) return undefined;
             ensureProject();
             try {
-                return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentClassMember(name, baseType));
+                return project.checker.getSuggestedSymbolForNonexistentClassMember(name, baseType);
             } catch { return undefined; }
         },
         getSuggestedSymbolForNonexistentJSXAttribute(name: any, containingType: any): any {
@@ -10635,18 +10360,18 @@ export function createTsgoChecker(program: any): any {
             const strName = typeof name === "string" ? name : (name?.escapedText ?? name?.text ?? name?.getText?.());
             if (typeof strName !== "string" || !strName) return undefined;
             try {
-                return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentJSXAttribute(strName, containingType));
+                return project.checker.getSuggestedSymbolForNonexistentJSXAttribute(strName, containingType);
             } catch { return undefined; }
         },
         getSuggestedSymbolForNonexistentModule(name: any, targetModule: any): any {
             if (!name || !targetModule) return undefined;
             ensureProject();
-            const rpcMod = resolveRpcSymbol(targetModule) ?? (isTsgoBridgeSymbol(targetModule) ? targetModule : undefined);
+            const rpcMod = resolveRpcSymbol(targetModule);
             if (!rpcMod) return undefined;
             const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
             try {
-                return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentModule(tsgoNode, rpcMod));
+                return project.checker.getSuggestedSymbolForNonexistentModule(tsgoNode, rpcMod);
             } catch { return undefined; }
         },
         getSuggestedSymbolForNonexistentSymbol(location: any, name: string, meaning: number): any {
@@ -10664,13 +10389,13 @@ export function createTsgoChecker(program: any): any {
             const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
             if (!tsgoNode) return undefined;
             try {
-                return refineNavSymbol(project.checker.getSuggestedSymbolForNonexistentSymbol(tsgoNode, name, meaning >>> 0));
+                return project.checker.getSuggestedSymbolForNonexistentSymbol(tsgoNode, name, meaning >>> 0);
             } catch { return undefined; }
         },
         symbolToExpression(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
-            const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
+            const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             let decoded: any;
@@ -10708,7 +10433,7 @@ export function createTsgoChecker(program: any): any {
         symbolToNode(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
-            const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
+            const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             let decoded: any;
@@ -10720,7 +10445,7 @@ export function createTsgoChecker(program: any): any {
         symbolToEntityName(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
-            const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
+            const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
             let decoded: any;
@@ -10775,14 +10500,11 @@ export function createTsgoChecker(program: any): any {
             if (t) fixupType(t);
             return t;
         },
-        getExactOptionalProperties(type: any): any[] {
+        getExactOptionalProperties(type: any): readonly any[] {
             if (!type) return [];
             ensureProject();
             try {
-                const props = project.checker.getExactOptionalProperties(type) ?? [];
-                // addOptionalPropertyUndefined mutates valueDeclaration.type via
-                // textChanges; RemoteNode declarations are read-only → remap to host.
-                return props.map((p: any) => refineNavSymbol(p));
+                return project.checker.getExactOptionalProperties(type) ?? [];
             } catch { return []; }
         },
         getJsxNamespace(location?: any): string {
@@ -10997,8 +10719,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const tsgoClass = resolveHostNodeToTsgo(node, ts.isClassLike);
             if (!tsgoClass) return 0;
-            const rpcSym = resolveRpcSymbol(memberSymbol)
-                ?? (isTsgoBridgeSymbol(memberSymbol) ? memberSymbol : undefined);
+            const rpcSym = resolveRpcSymbol(memberSymbol);
             if (!rpcSym || typeof rpcSym.id !== "number") return 0;
             const cacheFlags = Number(member?.modifierFlagsCache ?? 0);
             // ModifierFlags: Override=1<<4, Abstract=1<<6, Static=1<<8
@@ -11040,7 +10761,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
             if (!tsgoNode) return undefined;
             try {
-                return refineNavSymbol(project.checker.getSymbolOfExpando(tsgoNode, !!allowDeclaration));
+                return project.checker.getSymbolOfExpando(tsgoNode, !!allowDeclaration);
             }
             catch { return undefined; }
         },
@@ -11076,11 +10797,12 @@ export function createTsgoChecker(program: any): any {
                     if (sym && typeof sym.id === "number" && sym.id !== 0) return sym;
                 } catch { /* try next path shape */ }
             }
-            return resolveExportMapModuleSymbol(undefined, hostFile) ?? sourceFile.symbol;
+            return sourceFile.symbol;
         },
         forEachExportAndPropertyOfModule(moduleSymbol: any, cb: (symbol: any, key: string) => void): void {
-            const fileName = moduleSymbolSourceFileName(moduleSymbol);
-            forEachExportAndPropertyOfModuleWorker(moduleSymbol, cb, fileName);
+            for (const symbol of publicSymbolsOf(adapter.getExportsAndPropertiesOfModule(moduleSymbol))) {
+                if (!isReservedExportMemberName(symbol.escapedName)) cb(symbol, symbol.escapedName);
+            }
         },
         getExportsOfModule(moduleSymbol: any): readonly any[] {
             const exports = getRpcExportsOfModule(moduleSymbol);
@@ -11181,8 +10903,7 @@ export function createTsgoChecker(program: any): any {
             }
             if (tsgoNode) {
                 const raw = project.checker.getSymbolsInScopeDedup(tsgoNode, meaning >>> 0) ?? [];
-                hydrateScopeSymbolParents(objectRegistryOf(project.checker), raw);
-                let result = raw.map(refineNavSymbol);
+                let result = publicSymbolsOf(raw);
                 // Stock never puts module-default / re-export aliases into scope;
                 // filtering them restores the `default` keyword completion slot.
                 result = result.filter((sym: any) => !isStolenDefaultKeywordScopeSymbol(sym));
@@ -11192,7 +10913,7 @@ export function createTsgoChecker(program: any): any {
             // Genuine host-only virtual files have no tsgo mirror; walk host
             // bindSourceFile locals/exports (no lib globals — tsgo unavailable).
             if (sf.__tnbHostBound) {
-                return getHostSymbolsInScope(location, meaning).map(refineNavSymbol);
+                return getHostSymbolsInScope(location, meaning);
             }
             return [];
         },
@@ -11202,7 +10923,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isExportSpecifier(n) || ts.isIdentifier(n));
             if (!tsgoNode) return undefined;
             try {
-                return refineNavSymbol(project.checker.getExportSpecifierLocalTargetSymbol(tsgoNode));
+                return project.checker.getExportSpecifierLocalTargetSymbol(tsgoNode);
             } catch { return undefined; }
         },
         getShorthandAssignmentValueSymbol(node: any): any {
@@ -11235,7 +10956,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
             if (!tsgoNode) return undefined;
             try {
-                const rpcSym = refineNavSymbol(project.checker.getShorthandAssignmentValueSymbol(tsgoNode));
+                const rpcSym = project.checker.getShorthandAssignmentValueSymbol(tsgoNode);
                 if (_traceSymEnabled) traceSym(`getShorthandAssignmentValueSymbol path=rpc sym=${traceSymSymbol(rpcSym)}`);
                 return rpcSym;
             } catch { return undefined; }
@@ -11245,46 +10966,44 @@ export function createTsgoChecker(program: any): any {
             if (!symbol) return symbol;
             const SF = sync.SymbolFlags;
             if (!(symbol.flags & SF.Alias)) {
-                return refineNavSymbol(symbol);
+                return symbol;
             }
             try {
-                return refineNavSymbol(
-                    resolveHostAliasedSymbol(rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol)),
-                );
+                return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
             } catch {
-                return refineNavSymbol(resolveHostAliasedSymbol(symbol));
+                return resolveHostAliasedSymbol(symbol);
             }
         },
         getImmediateAliasedSymbol(symbol: any): any {
             ensureProject();
             if (!symbol) return symbol;
             const SF = sync.SymbolFlags;
-            if (!(symbol.flags & SF.Alias)) return refineNavSymbol(symbol);
+            if (!(symbol.flags & SF.Alias)) return symbol;
             try {
                 const target = rpc().getImmediateAliasedSymbol(symbol);
-                if (target) return refineNavSymbol(target);
+                if (target) return target;
             } catch { /* fall through to host binder target */ }
             const target = symbol.target;
             // Stock never echoes the input alias back: an unresolvable alias
             // yields undefined (issue #18 shape). Returning `symbol` here
             // makes alias-chain walks non-terminating (issue #27).
-            return target && target !== symbol ? refineNavSymbol(target) : undefined;
+            return target !== symbol ? target : undefined;
         },
         tryGetMemberInModuleExports(memberName: any, moduleSymbol: any): any {
-            return tryGetMemberInModuleExportsImpl(memberName, moduleSymbol);
+            ensureProject();
+            return rpc().getMemberInModuleExports(moduleSymbol, memberName);
         },
         tryGetMemberInModuleExportsAndProperties(memberName: any, moduleSymbol: any): any {
-            return tryGetMemberInModuleExportsAndPropertiesImpl(memberName, moduleSymbol);
-        },
-        // Completion details match this result against the batch export map by
-        // object identity; navigation remapping would replace the registry symbol.
-        getExportForCompletionEntryData(exportName: any, moduleSymbol: any): any {
-            return exportName === InternalSymbolName.ExportEquals
-                ? resolveExternalModuleSymbolImpl(moduleSymbol)
-                : getMemberInModuleExportsAndPropertiesRaw(exportName, moduleSymbol);
+            return adapter.tryGetMemberInModuleExports(memberName, moduleSymbol)
+                ?? adapter.getExportsAndPropertiesOfModule(moduleSymbol).find((symbol: any) => symbol.escapedName === memberName);
         },
         resolveExternalModuleSymbol(moduleSymbol: any): any {
-            return refineNavSymbol(resolveExternalModuleSymbolImpl(moduleSymbol));
+            if (!moduleSymbol) return moduleSymbol;
+            ensureProject();
+            const bridge = resolveRpcSymbol(moduleSymbol);
+            const resolved = bridge && project.checker.resolveExternalModuleSymbol(bridge);
+            // A module without `export =` is the answer itself, the caller's object.
+            return resolved && resolved !== bridge ? resolved : moduleSymbol;
         },
         getMergedSymbol(symbol: any): any {
             // Only the export is merged, never its local side.
@@ -11384,9 +11103,7 @@ export function createTsgoChecker(program: any): any {
         getExportsAndPropertiesOfModule(moduleSymbol: any): readonly any[] {
             if (!moduleSymbol) return [];
             ensureProject();
-            const rpcSym = resolveRpcSymbol(moduleSymbol) ?? (isTsgoBridgeSymbol(moduleSymbol) ? moduleSymbol : undefined);
-            if (!rpcSym) return [];
-            return project.checker.getExportsAndPropertiesOfModule(rpcSym) ?? [];
+            return rpc().getExportsAndPropertiesOfModule(moduleSymbol) ?? [];
         },
         // JSX intrinsic tag name completions (`<di`).
         getJsxIntrinsicTagNamesAt(location: any): readonly any[] {
@@ -11435,7 +11152,7 @@ export function createTsgoChecker(program: any): any {
         ): readonly any[] | undefined {
             if (!symbol) return undefined;
             ensureProject();
-            const rpcSym = resolveRpcSymbol(symbol) ?? (isTsgoBridgeSymbol(symbol) ? symbol : undefined);
+            const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
             // LS passes the dot token as enclosing for `a.` completions; the
             // tsgo node index has no dot entry. mapHostEnclosingToTsgo falls
@@ -11545,13 +11262,13 @@ export function createTsgoChecker(program: any): any {
             // Transient always, Alias always (aliased/root resolution).
             const flags = (symbol.flags ?? 0) as number;
             if (!(flags & (SymbolFlags.Transient | SymbolFlags.Alias))) {
-                return [refineNavSymbol(symbol)];
+                return [symbol];
             }
             let roots: readonly any[] | undefined;
             try {
                 roots = rpc().getRootSymbols(symbol);
             } catch { /* unresolvable → own root */ }
-            return (roots?.length ? [...roots] : [symbol]).map(refineNavSymbol);
+            return roots?.length ? [...roots] : [symbol];
         },
         // Stock: getMergedSymbol(symbol.exportSymbol || symbol). Bridge symbols
         // carry exportSymbol as a lazy id resolved via Symbol.getExportSymbol();
@@ -11567,8 +11284,7 @@ export function createTsgoChecker(program: any): any {
             try { return rpc().getReferencesToSymbolInFile(file, symbol) ?? []; } catch { return []; }
         },
         getMemberInModuleExports(symbol: any, name: string): any {
-            ensureProject();
-            try { return refineNavSymbol(rpc().getMemberInModuleExports(symbol, name)); } catch { return undefined; }
+            return adapter.tryGetMemberInModuleExports(name, symbol);
         },
         // Emit resolver — the lint path doesn't emit; return a minimal
         // stub if code reads properties off it.
