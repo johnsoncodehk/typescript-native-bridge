@@ -45,8 +45,8 @@ func TestLookupLocationsKeepSpelling(t *testing.T) {
 		}
 		return files, missingDirectories
 	}
-	files, _ := names("/home/projects/TS/Lib")
-	assert.Assert(t, slices.Contains(files, "o.ts"), "files: %v", files)
+	lookedUp, _ := names("/home/projects/TS/Lib")
+	assert.Assert(t, slices.Contains(lookedUp, "o.ts"), "files: %v", lookedUp)
 	_, missingDirectories := names("/home/projects/TS/App")
 	assert.Assert(t, slices.Contains(missingDirectories, "node_modules"), "missing directories: %v", missingDirectories)
 }
