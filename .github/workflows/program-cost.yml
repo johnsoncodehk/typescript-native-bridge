@@ -2,7 +2,7 @@
 name: program-cost
 on: { push: { branches: [ci/program-cost] } }
 permissions: { contents: read, actions: read }
-env: { BEFORE: '51610707220', AFTER: '51611233766', NODES: '51614971425' } # master 3c4961b, #231 on top of it, and #251 on top of that
+env: { BEFORE: '51610707220', AFTER: '51611233766', NODES: '51618667843' } # master 3c4961b, #231 on top of it, and #251 on top of that
 jobs:
   measure:
     runs-on: ubuntu-latest
