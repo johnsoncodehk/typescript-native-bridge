@@ -29,7 +29,7 @@ import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
 import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
-import { type DiskStamp, tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
+import { type DiskStamp, tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState, type TnbServiceProgram } from "./tsgoProcessState.js";
 import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo, ProjectReference as TsgoProjectReference } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -88,6 +88,10 @@ interface TnbProgramContext {
     ensureOwnProject?: () => void;
     /** This program's files, whatever the config's live project has. */
     ownNames?: () => TnbProgramNames;
+    /** A language service begins with this program. Nobody has watched a file for it until now, except for tsserver, which watches those of its other projects. */
+    beginsUnwatched: boolean;
+    /** Makes this program the one that the config's light stubs ask (_lightStubSourceByConfig). */
+    serveLightStubs?: () => void;
     /** What this program and its checker drop once scanning goes idle (scheduleScanSfEviction). */
     scanEvictions?: Set<() => void>;
 }
@@ -366,7 +370,7 @@ const stockIndexInfoDeclarationHandles = new WeakMap<object, NonNullable<TsgoSyn
  * hooks (checkerForBridgeObject). It rides on the project object because both
  * bundle copies share that object, not this module's state. */
 type TnbFacadeProject = TsgoSync.Project & { __tnbTypeChecker?: TypeChecker };
-/** Previous LS snapshot per opened project — disposed on the next generation flip. */
+/** The snapshot of each opened project — disposed when the project has another one, or is closed. */
 const _lastSnapshotByProject = new Map<string, TsgoSync.Snapshot>();
 /** The last language-server snapshot: the base of the next request while it is live, so unchanged files keep their decoded AST. */
 let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
@@ -378,13 +382,22 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  * TNB's session state — host overlays, extra extensions, disk changes, the
  * diagnostics prefetch — rides beside the changes.
  */
-function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): TsgoSync.Snapshot {
-    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
-    const { fileName: file, referencedProjects, ...projectOptions } = openProject;
+function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncDelta): TsgoSync.Snapshot {
+    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics, compareDisk } = params;
+    const { fileName: file, referencedProjects, ...projectOptions } = openProject ?? {};
+    // Go reads these now.
+    const now = Date.now();
+    const changed = new Set([...fileChanges?.changed ?? [], ...fileChanges?.deleted ?? []]);
+    for (const f of [...changed, ...closeFiles ?? []]) {
+        const stamp = _diskStampByFile.get(f);
+        restampDiskFile(f, now, changed.has(f) || !!stamp && !stampShowsWrites(stamp));
+    }
     const changes = {
-        openProjects: [file],
-        projectOptions: [{ file, ...projectOptions, referencedProjects: referencedProjects?.map(r => _syncedReferenceOptions.get(r.file) === r.compilerOptions ? { file: r.file } : r) }],
-        additionalFiles,
+        ...(file ? {
+            openProjects: [file],
+            projectOptions: [{ file, ...projectOptions, referencedProjects: referencedProjects?.map(r => _syncedReferenceOptions.get(r.file) === r.compilerOptions ? { file: r.file } : r) }],
+            additionalFiles,
+        } : {}),
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
     };
@@ -394,6 +407,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
         ...(fileChanges ? { fileChanges } : {}),
         ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
+        ...(compareDisk ? { compareDisk: true } : {}),
     });
     _lastLanguageServerSnapshot = snapshot;
     referencedProjects?.forEach(r => _syncedReferenceOptions.set(r.file, r.compilerOptions));
@@ -404,12 +418,16 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
     // LS generations flip per program rebuild: dispose the previous
     // generation of the same project so its decoded RemoteSourceFiles and
     // Go-side snapshot state are released instead of accumulating forever
-    // (issue #6). Build mode keeps its own lifecycle via
-    // releaseStaleBuildSnapshots. structureIsReused compares shape data
-    // (not the old snapshot), so disposing here is safe.
-    const prev = _lastSnapshotByProject.get(openProject.fileName);
-    if (prev && prev !== snapshot && !prev.isDisposed()) prev.dispose();
-    _lastSnapshotByProject.set(openProject.fileName, snapshot);
+    // (issue #6), and the last one of a closed project. structureIsReused
+    // compares shape data (not the old snapshot), so disposing here is safe.
+    for (const project of [...file ? [file] : [], ...closeProjects ?? []]) {
+        const prev = _lastSnapshotByProject.get(project);
+        if (prev && !prev.isDisposed()) prev.dispose();
+        _lastSnapshotByProject.delete(project);
+    }
+    if (file) _lastSnapshotByProject.set(file, snapshot);
+    // The snapshot of a request that only closed a project is no project's. It was kept as the base of this one.
+    if (base && !base.isDisposed() && ![..._lastSnapshotByProject.values()].includes(base)) base.dispose();
     return snapshot;
 }
 // Process-global (see TnbBridgeProcessState.projectCache) — both bundles must
@@ -1002,6 +1020,8 @@ type SyncDelta = {
     closeFiles?: string[];
     closeProjects?: string[];
     prefetchDiagnostics?: boolean;
+    /** Go first compares the files that it holds with the disk. */
+    compareDisk?: boolean;
 };
 
 function steadySyncParams(ctx: TnbProgramContext["overlayHostCtx"]): SteadySyncParams {
@@ -1109,14 +1129,16 @@ function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): Tn
 // these are cold APIs (watch bookkeeping, --explainFiles, v1 classification,
 // eslint-style resolution probes), so nothing is fetched at program creation
 // and one field's RPC never pays for another's.
-type DuplicatePackageFile = { fileName: string; target: string; file?: any };
+type DuplicatePackageFile = { fileName: string; target: string; index: number; file?: any };
 type TnbProgramInfo = {
     epoch: number | undefined;
     /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
     missingFilePaths?: Map<string, string>;
     /** Wrapper because the fetched value itself can be undefined (tristate). */
     usesUriStyle?: { value: boolean | undefined };
-    includeReasons?: { map: any; referencingFiles: Set<string> };
+    includeReasons?: any;
+    /** The files that are modules; set with includeReasons. */
+    modulePaths?: Set<string>;
     resolutions?: {
         modules: Map<string, any>;
         typeRefs: Map<string, any>;
@@ -1823,18 +1845,11 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	const content = delta.openFilesWithContent ?? [];
 	const prev = _lastSyncByConfig.get(configFilePath);
 	if (content.length === 0 && !delta.fileChanges && !delta.closeFiles?.length && !delta.closeProjects?.length
-		&& !delta.prefetchDiagnostics && prev && prev.epoch === projectEpoch(configFilePath) && sameSteadySyncParams(prev.steady, steady)) {
+		&& !delta.prefetchDiagnostics && !delta.compareDisk && prev && prev.epoch === projectEpoch(configFilePath) && sameSteadySyncParams(prev.steady, steady)) {
 		return { project: prev.project, snapshot: undefined };
 	}
 	traceOverlaySync(content);
 	keepDoubtfulTexts(configFilePath, content);
-	// Go reads these now.
-	const now = Date.now();
-	const changed = new Set([...delta.fileChanges?.changed ?? [], ...delta.fileChanges?.deleted ?? []]);
-	for (const f of [...changed, ...delta.closeFiles ?? []]) {
-		const stamp = _diskStampByFile.get(f);
-		restampDiskFile(f, now, changed.has(f) || !!stamp && !stampShowsWrites(stamp));
-	}
 	const snapshot = requestLanguageServerSnapshot({
 		...steady,
 		...(content.length > 0 ? { openFilesWithContent: content } : {}),
@@ -1842,9 +1857,10 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 		...(delta.closeFiles?.length ? { closeFiles: delta.closeFiles } : {}),
 		...(delta.closeProjects?.length ? { closeProjects: delta.closeProjects } : {}),
 		...(delta.prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
+		...(delta.compareDisk ? { compareDisk: true } : {}),
 	});
 	for (const f of content) commitSyncedOverlay(f);
-	trackBuildProjectSnapshot(configFilePath, snapshot, content.map(f => f.fileName));
+	trackBuildProjectFiles(configFilePath, content.map(f => f.fileName));
 	// Every send opens this config, so a missing project is a broken
 	// invariant, not a state to carry on from.
 	const project = snapshot.getConfiguredProject(configFilePath);
@@ -1902,45 +1918,61 @@ const _buildModeRef: { active?: TnbActiveBuildProject } = tnbBridgeProcessState(
  * program re-validation, snapshot diffing, and response marshaling.
  *
  * Returns wire params ({ closeProjects, closeFiles }) to merge into the
- * opening updateSnapshot call, plus the stale snapshots to release once the
- * new snapshot has been created.
+ * opening updateSnapshot call.
  */
-function beginBuildProject(configFilePath: string): { closeParams: any; staleSnapshots: any[] | undefined } {
+function beginBuildProject(configFilePath: string): Pick<SyncDelta, "closeProjects" | "closeFiles"> | undefined {
     const prev = _buildModeRef.active;
-    if (prev && prev.configFilePath === configFilePath) {
-        return { closeParams: undefined, staleSnapshots: undefined };
-    }
-    _buildModeRef.active = { configFilePath, openedFiles: new Set(), snapshots: [] };
-    if (!prev) return { closeParams: undefined, staleSnapshots: undefined };
-    _projectCache.delete(prev.configFilePath);
-    _lastSyncByConfig.delete(prev.configFilePath);
-    _lightSfByConfig.delete(prev.configFilePath);
-    // The overlays are being closed in tsgo — forget the synced-content memo
-    // so a later re-push of identical content is not skipped.
-    for (const f of prev.openedFiles) forgetSyncedOverlay(f);
-    return {
-        closeParams: {
-            closeProjects: [prev.configFilePath],
-            ...(prev.openedFiles.size > 0 ? { closeFiles: [...prev.openedFiles] } : {}),
-        },
-        staleSnapshots: prev.snapshots,
-    };
+    if (prev && prev.configFilePath === configFilePath) return undefined;
+    _buildModeRef.active = { configFilePath, openedFiles: new Set() };
+    return prev && forgetProject(prev.configFilePath, [...prev.openedFiles]);
 }
 
-/** Track files/snapshots owned by the active build project (no-op outside build mode). */
-function trackBuildProjectSnapshot(configFilePath: string, snapshot: TsgoSync.Snapshot, openedFiles: Iterable<string>): void {
+/** Track files owned by the active build project (no-op outside build mode). */
+function trackBuildProjectFiles(configFilePath: string, openedFiles: Iterable<string>): void {
     const active = _buildModeRef.active;
     if (!active || active.configFilePath !== configFilePath) return;
     for (const f of openedFiles) active.openedFiles.add(f);
-    active.snapshots.push(snapshot);
 }
 
-/** Release snapshots that belonged to a closed build project. */
-function releaseStaleBuildSnapshots(staleSnapshots: any[] | undefined): void {
-    if (!staleSnapshots) return;
-    for (const s of staleSnapshots) {
-        try { s.dispose(); } catch { /* already released */ }
+/** Forget what goes with a project in Go. Returns the request's part that closes it there, with the texts that only it had. */
+function forgetProject(configFilePath: string, closeFiles: string[]): Pick<SyncDelta, "closeProjects" | "closeFiles"> {
+    _projectCache.delete(configFilePath);
+    _lastSyncByConfig.delete(configFilePath);
+    _lightSfByConfig.delete(configFilePath);
+    // The overlays are being closed in tsgo — forget the synced-content memo
+    // so a later re-push of identical content is not skipped.
+    for (const f of closeFiles) forgetSyncedOverlay(f);
+    return { closeProjects: [configFilePath], closeFiles };
+}
+
+const _servicePrograms = tnbBridgeProcessState().servicePrograms ??= new Set();
+
+/** Take `released` from the programs that language services hold. Returns the others. */
+function releaseServiceProgram(released: TnbServiceProgram): TnbServiceProgram[] {
+    const others: TnbServiceProgram[] = [];
+    for (const ref of _servicePrograms) {
+        const held = ref.deref();
+        if (held && held !== released) others.push(held);
+        else _servicePrograms.delete(ref);
     }
+    return others;
+}
+
+/**
+ * Close the project in Go when no language service holds a program of it, with the texts that only
+ * `ctx`'s host gave. From here on nobody watches its files: whatever happens to them, the next
+ * program of the config is made from what is there then, as in stock, where a closed project is gone.
+ */
+function closeProject(ctx: TnbServiceProgram): void {
+    const { configFilePath } = ctx.overlayHostCtx;
+    const others = releaseServiceProgram(ctx);
+    if (others.some(other => other.overlayHostCtx.configFilePath === configFilePath)) return;
+    const closing = forgetProject(configFilePath, [...ctx.ownTextFiles].filter(f => _syncedOverlayContentByFile.has(f) && !others.some(other => other.ownTextFiles.has(f))));
+    _namesByConfig.delete(configFilePath);
+    _programInfoByConfig.delete(configFilePath);
+    _builderMetaByConfig.delete(configFilePath);
+    _lightStubSourceByConfig.delete(configFilePath);
+    requestLanguageServerSnapshot(closing);
 }
 
 /** Saved _currentProjectRef.project values during nested checker calls. */
@@ -4119,10 +4151,10 @@ export function tsgoGetImportFixes(program: any, fileName: string, position: num
 function lsNavDocumentSpanToStock(s: any): any {
     return {
         // THE normalization point for every LS-nav wire payload: arena
-        // records (readDefinitionInfo/readReferenceEntry stay mechanical) and
-        // the oversize JSON escape doc both funnel through here, so their
-        // fileName fields cross wireFileNameToHost exactly once. New LS-nav
-        // methods must reuse this converter rather than re-decoding spans.
+        // records (readDefinitionInfo/readReferenceEntry stay mechanical)
+        // funnel through here, so their fileName fields cross
+        // wireFileNameToHost exactly once. New LS-nav methods must reuse this
+        // converter rather than re-decoding spans.
         fileName: wireFileNameToHost(s.fileName),
         textSpan: { start: s.start, length: s.length },
         ...(s.contextStart !== undefined ? { contextSpan: { start: s.contextStart, length: s.contextLength } } : {}),
@@ -4311,6 +4343,7 @@ export function createTsgoProgram(
         hostFiles: new Set(Array.from(names, n => resolveHostFileNameMemoized(n, host))),
         ownTextFiles: new Set(),
         heldByService: lsHost !== host,
+        beginsUnwatched: lsHost !== host && !oldProgram && !lsHost.projectService,
         overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.(), roots: [] },
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
@@ -4355,6 +4388,9 @@ export function createTsgoProgram(
         getSourceFiles: () => [] as any[],
     };
     registerProgramContext(thinProgramForChecker, programCtx);
+
+    // Go can have the project of a program that no service holds, whose files nobody watches.
+    if (programCtx.heldByService && _lastSyncByConfig.has(configFilePath)) closeProject(programCtx);
 
     // tsserver/Volar open files incrementally (e.g. foo.vue before fixture.vue).
     // Always refresh the tsgo snapshot so overlays match the latest host content.
@@ -4411,7 +4447,7 @@ export function createTsgoProgram(
     const getDuplicatePackageFiles = () =>
         programInfo().duplicatePackageFiles ??= new Map(liveProject().program.getDuplicatePackageFiles().map((duplicate): [string, DuplicatePackageFile] => {
             const fileName = wireFileNameToHost(duplicate.fileName);
-            return [canonicalSourceFilePath(fileName), { fileName, target: wireFileNameToHost(duplicate.target) }];
+            return [canonicalSourceFilePath(fileName), { fileName, target: wireFileNameToHost(duplicate.target), index: duplicate.index }];
         }));
     /**
      * The program has one file for all copies of a package's file. As in stock, asking for another copy gives that
@@ -4439,49 +4475,40 @@ export function createTsgoProgram(
         return info.usesUriStyle.value;
     };
 
-    const getFileIncludeReasonsState = (): { map: any; referencingFiles: Set<string> } => {
+    const getFileIncludeReasons = (): any => {
         const proj = liveProject();
         const info = programInfo();
         if (!info.includeReasons) {
             const map = ts.createMultiMap();
-            const referencingFiles = new Set<string>();
+            info.modulePaths = new Set();
             for (const entry of proj.program.getFileIncludeReasons()) {
                 const key = canonicalSourceFilePath(wireFileNameToHost(entry.file));
+                if (entry.isModule) info.modulePaths.add(key);
                 for (const r of entry.reasons) {
                     const reason: any = { kind: r.kind };
                     if (r.file !== undefined) {
-                        const refHost = wireFileNameToHost(r.file);
-                        reason.file = canonicalSourceFilePath(refHost);
-                        // Both host-cased and canonical forms — the
-                        // getSourceFileByPath gate probes with raw paths.
-                        referencingFiles.add(refHost);
-                        referencingFiles.add(reason.file);
+                        reason.file = canonicalSourceFilePath(wireFileNameToHost(r.file));
+                        const fileName = hostNameForQuery(reason.file);
+                        // Not enumerable: to a caller a reason has the shape that it has in stock.
+                        Object.defineProperty(reason, "location", { value: { file: { fileName }, pos: r.pos, end: r.end, text: r.text, packageId: r.packageId } });
+                        // -1 for an import that no file writes.
+                        if (r.index === undefined) {
+                            Object.defineProperty(reason, "index", {
+                                enumerable: true,
+                                get: () => getOrCreateSourceFile(fileName).imports.findIndex((specifier: ts.Node) => specifier.end === r.end),
+                            });
+                        }
                     }
+                    else if (r.packageId !== undefined) reason.packageId = r.packageId;
                     if (r.index !== undefined) reason.index = r.index;
-                    else if (r.specifierEnd !== undefined) {
-                        Object.defineProperty(reason, "index", {
-                            enumerable: true,
-                            get: () => thinProgram.getSourceFileByPath(reason.file).imports.findIndex((specifier: ts.Node) => specifier.end === r.specifierEnd),
-                        });
-                    }
                     if (r.typeReference !== undefined) reason.typeReference = r.typeReference;
-                    if (r.packageId !== undefined) reason.packageId = r.packageId;
                     map.add(key, reason);
                 }
             }
-            info.includeReasons = { map, referencingFiles };
+            info.includeReasons = map;
         }
         return info.includeReasons;
     };
-    // Stock include-reason consumers (explainFiles' getReferencedFileLocation,
-    // FAR getReferencesForNonModule) read imports / referencedFiles /
-    // typeReferenceDirectives / libReferenceDirectives and text off the
-    // REFERENCING file's SourceFile through getSourceFileByPath — light stubs
-    // carry empty arrays and would crash those walks, so once include reasons
-    // are fetched, referencing files are served full SourceFiles on that path.
-    // Returns the host-cased name: Go's reason data carries folded Paths, and
-    // materializing from the folded form would hand out a SourceFile whose
-    // fileName case matches no other view of the file.
     // Folded-Path → host-cased recovery for case-variant queries. Stock
     // callers address program files by canonical Path (tsserver's
     // rootFilesMap walk, builder byPath walks — lowercased on
@@ -4492,10 +4519,6 @@ export function createTsgoProgram(
     // 259 .vue and 130 .ts/.js — ~150MB of settled JS heap).
     const hostNameForQuery = (name: string): string =>
         ownNames().canonicalToHost.get(canonicalSourceFilePath(name)) ?? name;
-    const includeReasonReferencingHostName = (pathStr: string): string | undefined => {
-        if (!programInfo().includeReasons?.referencingFiles.has(pathStr)) return undefined;
-        return hostNameForQuery(pathStr);
-    };
 
     // One stock-shaped type-reference-directive resolution entry (also the
     // automatic-type-directive shape — same wire DTO).
@@ -5054,7 +5077,8 @@ export function createTsgoProgram(
     // The delegate goes through the scan entry (B-3): files a whole-program
     // walk (find-all-references' import tracker reads every file's imports)
     // upgrades are tagged for idle eviction.
-    _lightStubSourceByConfig.set(configFilePath, { materialize: getOrCreateScanSourceFile, moduleFormat: moduleFormatOf, host: lsHost });
+    programCtx.serveLightStubs = () => _lightStubSourceByConfig.set(configFilePath, { materialize: getOrCreateScanSourceFile, moduleFormat: moduleFormatOf, host: lsHost });
+    programCtx.serveLightStubs();
 
     const tsgoFileArg = (fileName: string | undefined) => fileName ? toTsgoFileName(fileName) : fileName;
 
@@ -5340,9 +5364,15 @@ export function createTsgoProgram(
             // A content-only edit has no structure change.
             return !programCtx.hostMovedOn!();
         },
-        /** The language service that made this program has another one now, or none. */
+        /** The language service that made this program has another one now. */
         __tnbServiceReleased: (): void => {
             programCtx.heldByService = false;
+            releaseServiceProgram(programCtx);
+        },
+        /** The language service that made this program has none now. Its host still has the texts, except that of a closed project in tsserver. */
+        __tnbServiceClosed: (): void => {
+            programCtx.heldByService = !lsHost.projectService;
+            closeProject(programCtx);
         },
         __tnbSyncOverlay: (requestedFileName?: string): void => {
             programCtx.syncHostFiles!(requestedFileName);
@@ -5425,16 +5455,7 @@ export function createTsgoProgram(
             // it), turning every metadata lookup into a disk read + fs.stat +
             // remote-AST RPC via getOrCreateSourceFile. Builder machinery only
             // needs metadata here — serve the memoized light stub directly.
-            // Exception: stock include-reason consumers (explainFiles, FAR
-            // getReferencesForNonModule) index imports/referencedFiles off the
-            // referencing file's SourceFile — a light stub's empty arrays would
-            // crash those walks (the probe is a bare Set check until
-            // getFileIncludeReasons has been fetched).
             if (preferLightProgramFiles) {
-                const incHostName = includeReasonReferencingHostName(pathStr);
-                if (incHostName !== undefined) {
-                    return getOrCreateSourceFile(incHostName);
-                }
                 // Identity before stub: a file already materialized in this
                 // program must come back as THE same instance (fullSfByName).
                 return fullSfByName.get(hostNameForQuery(pathStr)) ?? getLightSourceFileByRawPath(pathStr);
@@ -5443,15 +5464,10 @@ export function createTsgoProgram(
             // delegate to the live program on demand (SharedLightStub) —
             // including extra-extension virtual files, whose text rides the
             // synced-overlay mirror (no raw-SFC text). The full host AST for a
-            // file is created only by per-file getSourceFile or the
-            // include-reasons walk — no whole-program JS AST at project load
-            // (issue #41/B-1). Do NOT key this on preferHost — vue-tsc
+            // file is created only by per-file getSourceFile — no whole-program
+            // JS AST at project load (issue #41/B-1). Do NOT key this on preferHost — vue-tsc
             // overlays set preferHost without projectService and OOM if the
             // whole program is materialized.
-            const incHostName = includeReasonReferencingHostName(pathStr);
-            if (incHostName !== undefined) {
-                return getOrCreateSourceFile(incHostName);
-            }
             if (!tsserverWalk && fileHasHostSourceContent(pathStr, pathStr)) {
                 return getOrCreateSourceFile(pathStr);
             }
@@ -5832,9 +5848,24 @@ export function createTsgoProgram(
             thinProgram.getSourceFile(ts.resolveTripleslashReference(ref.fileName, referencingFile?.fileName ?? "")),
         // Go-computed include reasons (batch RPC, epoch-memoized): tsc
         // --explainFiles, FAR on non-module files, module-specifier reuse all
-        // read this map. Referencing files get full SourceFiles from
-        // getSourceFileByPath once fetched (isIncludeReasonReferencingFile).
-        getFileIncludeReasons: () => getFileIncludeReasonsState().map,
+        // read this map.
+        getFileIncludeReasons,
+        // As in TypeScript 7: the program's files, and among them the other copies of a package's file.
+        getFilesToExplain: () => {
+            getFileIncludeReasons();
+            const { modulePaths } = programInfo();
+            // A file of the program that is asked whether it is a module is parsed, and is kept as long as the program.
+            const files = thinProgram.getSourceFiles().map((file: any) =>
+                Object.create(file, {
+                    externalModuleIndicator: { value: modulePaths!.has(file.path) || undefined },
+                    commonJsModuleIndicator: { value: undefined },
+                })
+            );
+            for (const [path, { fileName, target, index }] of getDuplicatePackageFiles()) {
+                files.splice(index, 0, { fileName, originalFileName: fileName, path, resolvedPath: path, redirectInfo: { redirectTarget: { fileName: target } } });
+            }
+            return files;
+        },
         // Vestigial: the cache backing JS-side module resolution. Resolution
         // happens in Go; the only JS consumers (AutoImportProvider root
         // discovery, module-specifier host) pass it to stock resolvers as an
@@ -6030,6 +6061,7 @@ export function createTsgoProgram(
 
     registerProgramContext(thinProgram, programCtx);
     programCtx.thinProgram = thinProgram;
+    if (programCtx.heldByService) _servicePrograms.add(new WeakRef(programCtx));
 
     for (const member of ["getSemanticDiagnostics", "getBindAndCheckDiagnostics"]) thinProgram[member] = timed("Check", thinProgram[member]);
     for (const member of ["emit", "emitBuildInfo"]) thinProgram[member] = timed("Emit", thinProgram[member]);
@@ -6306,12 +6338,18 @@ export function createTsgoChecker(program: any): any {
      * (textsOfOthers). Where those are not the texts it was made from any more,
      * its answers would be the other program's, so it fails instead; and so does
      * one that does not get its files back, since Go keeps a file that was once
-     * opened as a root.
+     * opened as a root. Without a `live` project (closeProject) this program opens it again.
      */
-    function followSnapshot(live: TsgoSync.Project): void {
-        const sameContent = projectEpoch(configFilePath!) === own.epoch;
+    function followSnapshot(live: TsgoSync.Project | undefined): void {
         const last = { project, own };
         const ctx = programCtx!;
+        if (!live) {
+            if (!ctx.diskStampPass && !ctx.heldByService) throw outOfDate();
+            live = syncSnapshot(configFilePath!, steadySyncParams(ctx.overlayHostCtx), { compareDisk: ctx.heldByService }).project;
+            _projectCache.set(configFilePath!, live);
+            ctx.serveLightStubs!();
+        }
+        const sameContent = projectEpoch(configFilePath!) === own.epoch;
         const closeFiles = !sameContent && ctx.diskStampPass ? textsOfOthers(tsgoSourceFileNames(configFilePath!, live)) : undefined;
         if (!sameContent && (_checkerQueryDepth > 0 || !closeFiles && (!ctx.heldByService || ctx.hostMovedOn!()))) throw outOfDate();
         project = live;
@@ -6357,7 +6395,7 @@ export function createTsgoChecker(program: any): any {
     function ensureProject(): TsgoSync.Project {
         if (project) {
             const live = _projectCache.get(configFilePath!);
-            if (live && live !== project) followSnapshot(live);
+            if (live !== project) followSnapshot(live);
             // Re-point the module-global active-project ref at THIS checker's
             // project. With several configured projects in one tsserver
             // session, the sibling project's creation leaves the ref pointing
@@ -6377,9 +6415,7 @@ export function createTsgoChecker(program: any): any {
 
         // Build mode: close the previous solution-build project in the same
         // updateSnapshot call that opens this one (see beginBuildProject).
-        const buildClose = (options as any).tscBuild
-            ? beginBuildProject(configFilePath!)
-            : { closeParams: undefined, staleSnapshots: undefined };
+        const buildClose = (options as any).tscBuild ? beginBuildProject(configFilePath!) : undefined;
         const hostFiles = planHostFiles(programCtx, programCtx.hostFiles, drainExternalFileChanges());
         programCtx.sentTexts = hostFiles.sentTexts;
         // Build mode: ask tsgo to start the whole-program semantic pass in the
@@ -6389,15 +6425,15 @@ export function createTsgoChecker(program: any): any {
         // interactive hosts: a full check per keystroke would be pure waste.
         // Nor for a trace: it shows what the command does, and ends when that is done.
         const prefetchDiagnostics = !!(options as any).tscBuild && !options.generateTrace;
-        const closeFiles = [...hostFiles.closeFiles, ...buildClose.closeParams?.closeFiles ?? []];
+        const closeFiles = [...hostFiles.closeFiles, ...buildClose?.closeFiles ?? []];
         const synced = syncSnapshot(configFilePath!, steadySyncParams(programCtx.overlayHostCtx), {
-            ...buildClose.closeParams,
+            ...buildClose,
             ...hostFiles,
             closeFiles,
             prefetchDiagnostics,
+            compareDisk: programCtx.beginsUnwatched,
         });
         project = synced.project;
-        releaseStaleBuildSnapshots(buildClose.staleSnapshots);
         // Files the host did not name (imports, not roots) are first known here,
         // from Go's listing, and Go has already read them from disk. Stock's
         // program construction pulls every file through the host, so they take

@@ -9,6 +9,10 @@
  * `tsc --singleThreaded` of 7.1.2 misses that error, and so did `tsc --incremental` and every program that
  * asks for one file after the other.
  *
+ * A missing property is reported when the check of the file is done. One that is found while such an
+ * error is reported is dropped, too: d.ts does that to line 3 of e.ts. In vscode that was
+ * `this._register(…)` in the initializer of a property.
+ *
  * c.ts does it to its own line 9. TypeScript 6 reports that error, `tsc` of 7.1.2 does not, and we do as
  * 7.1.2. When c.ts fails here with a fourth error, TypeScript 7 reports it now: add it to `want`, and look
  * whether the row in the README can go.
@@ -49,10 +53,19 @@ export const t2 = { f: () => new C().p };
 export const t1 = { g: () => num(t2) };
 export const t0 = { h: () => num(t1) };
 `,
-	'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', lib: ['es2022'], types: [] }, files: ['b.ts', 'c.ts'] }),
+	'd.ts': `import { o } from './e';
+o.nope;
+`,
+	'e.ts': `import './d';
+export class C {
+	p = this.missing(1);
+}
+export const o = { f: () => new C().p };
+`,
+	'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', lib: ['es2022'], types: [] }, files: ['b.ts', 'c.ts', 'e.ts'] }),
 };
 for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(root, name), text);
-const want = ['a.ts:2 TS2322', 'b.ts:4 TS2339', 'b.ts:7 TS2345', 'b.ts:8 TS2345', 'c.ts:3 TS2345', 'c.ts:6 TS2339', 'c.ts:10 TS2345'].sort();
+const want = ['a.ts:2 TS2322', 'b.ts:4 TS2339', 'b.ts:7 TS2345', 'b.ts:8 TS2345', 'c.ts:3 TS2345', 'c.ts:6 TS2339', 'c.ts:10 TS2345', 'd.ts:2 TS2339', 'e.ts:3 TS2339'].sort();
 
 let failures = 0;
 function check(name, got) {
@@ -68,7 +81,7 @@ for (const args of [['-p', '.'], ['-p', '.', '--incremental', '--tsBuildInfoFile
 
 const config = ts.getParsedCommandLineOfConfigFile(path.join(root, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
 const line = d => `${path.basename(d.file.fileName)}:${ts.getLineAndCharacterOfPosition(d.file, d.start).line + 1} TS${d.code}`;
-for (const order of [['a.ts', 'b.ts', 'c.ts'], ['c.ts', 'b.ts', 'a.ts']]) {
+for (const order of [['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'], ['e.ts', 'd.ts', 'c.ts', 'b.ts', 'a.ts']]) {
 	const program = ts.createProgram(config.fileNames, config.options);
 	check(`program.getSemanticDiagnostics, ${order.join(' then ')}`, order.flatMap(name => program.getSemanticDiagnostics(program.getSourceFile(path.join(root, name)))).map(line));
 }
@@ -83,7 +96,7 @@ for (const order of [['a.ts', 'b.ts', 'c.ts'], ['c.ts', 'b.ts', 'a.ts']]) {
 		fileExists: ts.sys.fileExists,
 		readFile: ts.sys.readFile,
 	});
-	check('languageService.getSemanticDiagnostics, one file after the other', ['a.ts', 'b.ts', 'c.ts'].flatMap(name => service.getSemanticDiagnostics(path.join(root, name))).map(line));
+	check('languageService.getSemanticDiagnostics, one file after the other', ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'].flatMap(name => service.getSemanticDiagnostics(path.join(root, name))).map(line));
 }
 
 fs.rmSync(root, { recursive: true, force: true });
