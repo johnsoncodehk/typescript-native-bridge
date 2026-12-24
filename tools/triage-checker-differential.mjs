@@ -1717,6 +1717,8 @@ const COVERAGE = new Map([
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
 	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],
 	['getDefaultResolutionModeForFile', 'exempt: program-info API'],
+	['getModeForUsageLocation', 'exempt: program-info API — triage-program-members'],
+	['getResolvedModule', 'exempt: program-info API — triage-program-members'],
 	['getUsesUriStyleNodeCoreModules', 'exempt: program-info API (auto-import module specifiers)'],
 	['getProgramDiagnostics', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
 	['getGlobalDiagnostics', 'exempt: diagnostics path — triage-global-diagnostics'],
