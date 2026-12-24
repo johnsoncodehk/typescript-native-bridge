@@ -113,6 +113,8 @@ interface TnbProgramContext {
      * which says nothing about a file being open (getHostBoundSf's .d.ts
      * rule). */
     hostServesOpenFiles?: boolean;
+    /** What this program and its checker drop once scanning goes idle (scheduleScanSfEviction). */
+    scanEvictions?: Set<() => void>;
 }
 const _programContextByProgram = new WeakMap<object, TnbProgramContext>();
 
@@ -501,12 +503,6 @@ let _nodeIndexGenCounter = 0;
  * holds) — hot stays hot across content changes, and no shell object is
  * pinned. The idle shell drain (dropDecodedAstExcept) spares exactly these. */
 const _nodeIndexPromotedPaths = new Set<string>();
-/** Idle drain for cross-generation shell decode populations (issue #11
- * residue) — registered into the same B-3 eviction batch as the per-gen
- * index drain, so both drop in one fire. */
-function dropUnpromotedShellDecodedAst(): void {
-    _api?.sourceFileCache.dropDecodedAstExcept(_nodeIndexPromotedPaths);
-}
 
 // ── Cross-generation program-file metadata (issue #11) ─────────────────
 // Watch-mode lint (typescript-estree) rebuilds the thin program per linted
@@ -521,10 +517,15 @@ function dropUnpromotedShellDecodedAst(): void {
 // wins cannot serve stale data to a current consumer; old programs are
 // never re-queried (estree reads back only its own file's AST).
 type TnbBuilderMeta = { version: string; affectsGlobalScope: true | undefined; impliedFormat: number | undefined; referencedPaths: readonly string[] | undefined };
-/** Per-config builder-graph state — one live generation, replaced when the content epoch advances. */
-const _builderMetaByConfig = new Map<string, { epoch: number | undefined; proj: TsgoSync.Project; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> }>();
+/** Per-config builder-graph state — one live generation, replaced when the content epoch advances.
+ * The project it was fetched for is held weakly, like everything keyed by a
+ * config: a project keeps its checker and program, and nobody may ask for the
+ * state again for many generations. */
+type TnbBuilderMetaState = { epoch: number | undefined; proj: WeakRef<TsgoSync.Project>; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> };
+const _builderMetaByConfig = new Map<string, TnbBuilderMetaState>();
 /** Per-config program file-name list + membership set, replaced when the content epoch advances. */
-const _namesByConfig = new Map<string, { epoch: number | undefined; proj: TsgoSync.Project; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
+type TnbProgramNames = { epoch: number | undefined; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] };
+const _namesByConfig = new Map<string, TnbProgramNames>();
 /** Latest per-file version/format, merged on every fetch — read by shared stub version getters. */
 const _latestMetaByPath = new Map<string, { version: string; impliedFormat: number | undefined }>();
 /** Advances on every write to what a shared stub's version is computed from:
@@ -582,7 +583,7 @@ function evictChangedLightStubs(changes: TsgoSync.Snapshot["changes"]): void {
 }
 
 /** Fetch (or return the cached) builder file graph for a config's current tsgo project. */
-function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): { epoch: number | undefined; proj: TsgoSync.Project; byPath: Map<string, TnbBuilderMeta>; byHostFile: Map<string, TnbBuilderMeta> } | undefined {
+function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project): TnbBuilderMetaState | undefined {
     // The answer is a pure function of the Go program: reuse it until the
     // content epoch advances (Go-reported changes), not until the vendored
     // Project wrapper flips. Falls back to proj-keying when the epoch is
@@ -591,7 +592,7 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
     // generation's program must never refetch through its disposed snapshot.
     const epoch = projectEpoch(configFilePath);
     const cached = _builderMetaByConfig.get(configFilePath);
-    if (cached && (cached.proj === proj || (epoch !== undefined && cached.epoch === epoch))) return cached;
+    if (cached && (cached.proj.deref() === proj || (epoch !== undefined && cached.epoch === epoch))) return cached;
     const byPath = new Map<string, TnbBuilderMeta>();
     const byHostFile = new Map<string, TnbBuilderMeta>();
     let entries: readonly any[];
@@ -615,7 +616,7 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
         byHostFile.set(hostFileName, meta);
         _latestMetaByPath.set(canonicalSourceFilePath(hostFileName), { version: meta.version, impliedFormat: meta.impliedFormat });
     }
-    const state = { epoch, proj, byPath, byHostFile };
+    const state: TnbBuilderMetaState = { epoch, proj: new WeakRef(proj), byPath, byHostFile };
     _builderMetaByConfig.set(configFilePath, state);
     _stubVersionInputsSeq++;
     return state;
@@ -676,19 +677,36 @@ const _lightStubMaterializerByConfig = new Map<string, (hostFileName: string) =>
  * had at cold open and after every generation change. Post-eviction reads
  * re-materialize through the same delegate path; pinned (per-file
  * getSourceFile / include-reason) materializations are never tagged.
+ *
+ * The programs are held weakly. An eviction closes over its program and that
+ * program's checker, and a typing user never leaves the timer its 5 s: held
+ * strongly, every program an edit replaced stayed until the user paused.
  */
-const _pendingScanSfEvictions = new Set<() => void>();
+const _scanEvictionPrograms = new Set<WeakRef<TnbProgramContext>>();
+/** An index build decoded files the client's cache shares between programs
+ * (issue #11 residue); the promoted ones stay decoded. */
+let _sharedDecodedAstToDrop = false;
 let _scanSfEvictTimer: ReturnType<typeof setTimeout> | undefined;
-function scheduleScanSfEviction(evict: () => void): void {
-    _pendingScanSfEvictions.add(evict);
+function scheduleScanSfEviction(programCtx: TnbProgramContext, evict: () => void): void {
+    if (!programCtx.scanEvictions) {
+        programCtx.scanEvictions = new Set();
+        _scanEvictionPrograms.add(new WeakRef(programCtx));
+    }
+    programCtx.scanEvictions.add(evict);
     if (_scanSfEvictTimer) {
         _scanSfEvictTimer.refresh();
         return;
     }
     _scanSfEvictTimer = setTimeout(() => {
         _scanSfEvictTimer = undefined;
-        for (const evictFn of _pendingScanSfEvictions) evictFn();
-        _pendingScanSfEvictions.clear();
+        for (const ref of _scanEvictionPrograms) {
+            const ctx = ref.deref();
+            for (const evictFn of ctx?.scanEvictions ?? []) evictFn();
+            if (ctx) ctx.scanEvictions = undefined;
+        }
+        _scanEvictionPrograms.clear();
+        if (_sharedDecodedAstToDrop) _api.sourceFileCache.dropDecodedAstExcept(_nodeIndexPromotedPaths);
+        _sharedDecodedAstToDrop = false;
     }, 5000);
     // Never hold a host process open for eviction alone.
     _scanSfEvictTimer.unref?.();
@@ -1037,15 +1055,14 @@ function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean
 const _sessionSentOpenTabs = new Set<string>();
 
 /** Per-program fallback list: old generations keep their own names — their snapshots are disposed. */
-const _namesByProj = new WeakMap<object, { epoch: number | undefined; proj: TsgoSync.Project; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
+const _namesByProj = new WeakMap<object, TnbProgramNames>();
 
 /** Program file names for a config's current project — memoized per content epoch (see noteProjectEpochs). */
-function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): { epoch: number | undefined; proj: TsgoSync.Project; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] } {
+function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): TnbProgramNames {
     const epoch = projectEpoch(configFilePath);
     const ent = _namesByConfig.get(configFilePath);
-    // Hit on the program's own live entry or on same-epoch content.
-    if (ent && (ent.proj === proj || (epoch !== undefined && ent.epoch === epoch))) return ent;
-    // Not served by the live entry: an old generation's program must keep
+    if (ent && epoch !== undefined && ent.epoch === epoch) return ent;
+    // Other content than the live entry's: an old generation's program must keep
     // its own list — refetching through its disposed snapshot throws
     // "snapshot N not found" (volar #6110).
     const own = _namesByProj.get(proj);
@@ -1067,7 +1084,7 @@ function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): { 
         // on case-insensitive file systems).
         if (!canonicalToHost.has(canon)) canonicalToHost.set(canon, n);
     }
-    const fresh = { epoch, proj, names, nameSet, canonicalToHost, sortedNames: [...names].sort() };
+    const fresh: TnbProgramNames = { epoch, names, nameSet, canonicalToHost, sortedNames: [...names].sort() };
     _namesByProj.set(proj, fresh);
     // The live entry tracks the config's CURRENT project; a stale program's
     // fetch only fills its own WeakMap slot.
@@ -1088,7 +1105,6 @@ function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): { 
 // and one field's RPC never pays for another's.
 type TnbProgramInfo = {
     epoch: number | undefined;
-    proj: TsgoSync.Project;
     /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
     missingFilePaths?: Map<string, string>;
     /** Wrapper because the fetched value itself can be undefined (tristate). */
@@ -1108,11 +1124,10 @@ const _programInfoByProj = new WeakMap<object, TnbProgramInfo>();
 function tnbProgramInfo(configFilePath: string, proj: TsgoSync.Project): TnbProgramInfo {
     const epoch = projectEpoch(configFilePath);
     const ent = _programInfoByConfig.get(configFilePath);
-    // Hit on the program's own live entry or on same-epoch content.
-    if (ent && (ent.proj === proj || (epoch !== undefined && ent.epoch === epoch))) return ent;
+    if (ent && epoch !== undefined && ent.epoch === epoch) return ent;
     const own = _programInfoByProj.get(proj);
     if (own) return own;
-    const fresh: TnbProgramInfo = { epoch, proj };
+    const fresh: TnbProgramInfo = { epoch };
     _programInfoByProj.set(proj, fresh);
     if (!ent || proj === (_projectCache.get(configFilePath) ?? proj)) {
         _programInfoByConfig.set(configFilePath, fresh);
@@ -6466,7 +6481,7 @@ export function createTsgoProgram(
             // materialized earlier.
             if (forScan) {
                 scanSfRecords.set(cacheKey, hostFileName);
-                scheduleScanSfEviction(evictScanSfs);
+                scheduleScanSfEviction(programCtx, evictScanSfs);
                 return sf;
             }
             if (stableSfCache && sf) stableSfCache.set(hostFileName, { version: String(scriptVersion), sf });
@@ -6607,7 +6622,7 @@ export function createTsgoProgram(
         // re-decode.
         if (forScan) {
             scanSfRecords.set(cacheKey, hostFileName);
-            scheduleScanSfEviction(evictScanSfs);
+            scheduleScanSfEviction(programCtx, evictScanSfs);
         }
         sfCache.set(cacheKey, result);
         return result;
@@ -9288,8 +9303,8 @@ export function createTsgoChecker(program: any): any {
             }
             _nodeIndexGenStampByPath.set(fileName, nodeIndexGen);
         }
-        scheduleScanSfEviction(evictScanIndexes);
-        scheduleScanSfEviction(dropUnpromotedShellDecodedAst);
+        scheduleScanSfEviction(programCtx!, evictScanIndexes);
+        _sharedDecodedAstToDrop = true;
         if (process.env.TSGO_PROFILE === "1") { _stats.indexBuildMs += Date.now() - t0; _stats.indexBuildCount++; }
         return idx;
     }

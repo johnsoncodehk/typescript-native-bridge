@@ -2918,7 +2918,7 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..da68384c7f 100644
+index 9885093ed6..6d7c9ed26d 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -330,6 +330,9 @@ import {
@@ -2942,7 +2942,25 @@ index 9885093ed6..da68384c7f 100644
      UnionOrIntersectionType,
      UnionType,
      updateSourceFile,
-@@ -1723,6 +1730,9 @@ export function createLanguageService(
+@@ -358,6 +365,17 @@ import {
+ import * as classifier from "./classifier.js";
+ import * as classifier2020 from "./classifier2020.js";
+ 
++// Inject the stock JSDoc parsers into tsgoChecker from the services bundle.
++// tsgoChecker must not import services/jsDoc itself (that pulls services
++// into the compiler bundle and breaks the eager `sys` init vue-tsc relies
++// on), so the dependency is supplied here.
++// No checker is passed: JSDoc text extraction must not depend on the
++// (tsgo-backed) checker. See tnbSetJsDocProvider in tsgoChecker.ts.
++tnbSetJsDocProvider({
++    getComments: decls => JsDoc.getJsDocCommentsFromDeclarations(decls),
++    getTags: decls => JsDoc.getJsDocTagsFromDeclarations(decls as Declaration[] | undefined),
++});
++
+ /** The version of the language service API */
+ export const servicesVersion = "0.8";
+ 
+@@ -1723,6 +1741,9 @@ export function createLanguageService(
          // so we need to make a copy in case the host mutates the underlying array - otherwise it would look
          // like every program always has the host's current list of root files.
          const rootFileNames = host.getScriptFileNames().slice();
@@ -2952,25 +2970,15 @@ index 9885093ed6..da68384c7f 100644
  
          // Get a fresh cache of the host information
          const newSettings = host.getCompilationSettings() || getDefaultCompilerOptions();
-@@ -1733,6 +1743,17 @@ export function createLanguageService(
+@@ -1733,6 +1754,7 @@ export function createLanguageService(
          let parsedCommandLines: Map<Path, ParsedCommandLine | false> | undefined;
  
          // Now create a new compiler
-+        // Inject the stock JSDoc parsers into tsgoChecker from the services bundle.
-+        // tsgoChecker must not import services/jsDoc itself (that pulls services
-+        // into the compiler bundle and breaks the eager `sys` init vue-tsc relies
-+        // on), so the dependency is supplied here at Language Service init.
-+        // No checker is passed: JSDoc text extraction must not depend on the
-+        // (tsgo-backed) checker. See tnbSetJsDocProvider in tsgoChecker.ts.
-+        tnbSetJsDocProvider({
-+            getComments: decls => JsDoc.getJsDocCommentsFromDeclarations(decls),
-+            getTags: decls => JsDoc.getJsDocTagsFromDeclarations(decls as Declaration[] | undefined),
-+        });
 +        tnbSetLanguageServiceHost(host);
          let compilerHost: CompilerHost | undefined = {
              getSourceFile: getOrCreateSourceFile,
              getSourceFileByPath: getOrCreateSourceFileByPath,
-@@ -1807,7 +1828,19 @@ export function createLanguageService(
+@@ -1807,7 +1829,17 @@ export function createLanguageService(
          let releasedScriptKinds: Set<Path> | undefined = new Set();
  
          // If the program is already up-to-date, we can reuse it
@@ -2980,18 +2988,16 @@ index 9885093ed6..da68384c7f 100644
 +        // createLanguageService, plus a content (host script version) check for
 +        // createLanguageService. Returns false when a rebuild is required.
 +        const thinProgramUpToDate = !tsgoProgram || tsgoProgram.__tnbIsProgramUptoDate?.(rootFileNames, newSettings) === true;
-+        const getSourceVersion = tsgoProgram
-+            ? (_path: any, fileName: string) => {
-+                const v = tsgoProgram.__tnbGetSourceVersion?.(fileName);
-+                return v !== undefined ? v : host.getScriptVersion(fileName);
-+            }
-+            : (_path: any, fileName: string) => host.getScriptVersion(fileName);
++        // It asks the service's own `program`: a closure here that names the
++        // program to be replaced would keep it for the life of the new one, whose
++        // `compilerHost` shares this scope, and so on back to the first.
++        const getSourceVersion = (_path: any, fileName: string) => (program as any)?.__tnbGetSourceVersion?.(fileName) ?? host.getScriptVersion(fileName);
 +        if (thinProgramUpToDate && isProgramUptoDate(program, rootFileNames, newSettings, getSourceVersion, fileName => compilerHost!.fileExists(fileName), hasInvalidatedResolutions, hasInvalidatedLibResolutions, hasChangedAutomaticTypeDirectiveNames, getParsedCommandLine, projectReferences)) {
 +            tsgoProgram?.__tnbSyncOverlay?.();
              compilerHost = undefined;
              parsedCommandLines = undefined;
              releasedScriptKinds = undefined;
-@@ -1960,6 +1993,17 @@ export function createLanguageService(
+@@ -1960,6 +1992,17 @@ export function createLanguageService(
          }
      }
  
@@ -3009,7 +3015,7 @@ index 9885093ed6..da68384c7f 100644
      // TODO: GH#18217 frequently asserted as defined
      function getProgram(): Program | undefined {
          if (languageServiceMode === LanguageServiceMode.Syntactic) {
-@@ -2034,9 +2078,15 @@ export function createLanguageService(
+@@ -2034,9 +2077,15 @@ export function createLanguageService(
  
      function cleanupSemanticCache(): void {
          if (program) {
@@ -3028,7 +3034,7 @@ index 9885093ed6..da68384c7f 100644
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2232,6 +2282,8 @@ export function createLanguageService(
+@@ -2232,6 +2281,8 @@ export function createLanguageService(
      }
  
      function getCompletionsAtPosition(fileName: string, position: number, options: GetCompletionsAtPositionOptions = emptyOptions, formattingSettings?: FormatCodeSettings): CompletionInfo | undefined {
@@ -3037,7 +3043,7 @@ index 9885093ed6..da68384c7f 100644
          // Convert from deprecated options names to new names
          const fullPreferences: UserPreferences = {
              ...identity<UserPreferences>(options), // avoid excess property check
-@@ -2275,7 +2327,8 @@ export function createLanguageService(
+@@ -2275,7 +2326,8 @@ export function createLanguageService(
      }
  
      function getQuickInfoAtPosition(fileName: string, position: number, maximumLength?: number, verbosityLevel?: number): QuickInfo | undefined {
@@ -3047,7 +3053,7 @@ index 9885093ed6..da68384c7f 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2455,8 @@ export function createLanguageService(
+@@ -2402,7 +2454,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -3057,7 +3063,7 @@ index 9885093ed6..da68384c7f 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2469,13 @@ export function createLanguageService(
+@@ -2415,7 +2468,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -3072,7 +3078,7 @@ index 9885093ed6..da68384c7f 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2490,11 @@ export function createLanguageService(
+@@ -2430,7 +2489,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -3085,7 +3091,7 @@ index 9885093ed6..da68384c7f 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2533,8 @@ export function createLanguageService(
+@@ -2469,7 +2532,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -3095,7 +3101,7 @@ index 9885093ed6..da68384c7f 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2562,8 @@ export function createLanguageService(
+@@ -2497,7 +2561,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -3105,7 +3111,7 @@ index 9885093ed6..da68384c7f 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3321,8 @@ export function createLanguageService(
+@@ -3255,7 +3320,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
