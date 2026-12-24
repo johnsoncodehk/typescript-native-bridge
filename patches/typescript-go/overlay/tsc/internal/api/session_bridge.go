@@ -500,7 +500,7 @@ func (s *Session) handleGetGlobalExportsOfSymbol(ctx context.Context, params *Ge
 
 // handleGetSymbolDeclarations resolves a symbol by id and returns its full
 // response (id/name/flags PLUS declarations + valueDeclaration). This is the
-// lazy-upgrade path for "light" symbols (ambient-module and export-map
+// lazy-upgrade path for "light" symbols (ambient-module and scope
 // payloads), which omit declarations to keep the wire small. The symbol is
 // already registered in the snapshot registry (newLightSymbolResponse called
 // registerSymbol), so no checker/project acquisition is required.
@@ -1549,6 +1549,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
 			CompilerOptions:   p.CompilerOptions,
 			ProjectReferences: p.ProjectReferences,
+			HostExtensions:    p.ImportedExtensions,
 		}
 	}
 	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
@@ -1952,8 +1953,7 @@ func (s *Session) handleGetUsesUriStyleNodeCoreModules(ctx context.Context, para
 }
 
 // handleGetAmbientModules returns only ambient module names and light symbols.
-// It intentionally avoids the named/default export and importability work done
-// by handleGetModuleExportMap.
+// It creates no type checker.
 func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAmbientModulesParams) (*AmbientModulesResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -1966,84 +1966,6 @@ func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAm
 	}
 
 	return computeAmbientModules(program, sd, params.Project)
-}
-
-// handleGetModuleExportMap returns the auto-import export index for every
-// external/ambient module in one batch, mirroring stock exportInfoMap populate
-// (getDefaultLikeExportInfo + forEachExportAndPropertyOfModule +
-// isImportableSymbol). Memoized per program identity on the snapshot, served
-// as the self-contained binary codec on the binary transport.
-//
-// @gen-proto-result: SourceFileResponse
-func (s *Session) handleGetModuleExportMap(ctx context.Context, params *GetModuleExportMapParams) (any, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-
-	entry, err := sd.moduleExportMap(ctx, program, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	// The blob is the one wire form; a JSON transport carries it base64 like a
-	// source file, so both clients decode one codec.
-	if s.useBinaryResponses {
-		return RawBinary(entry.blob), nil
-	}
-	return &SourceFileResponse{Data: base64.StdEncoding.EncodeToString(entry.blob)}, nil
-}
-
-// handleGetModuleSpecifiersBatch resolves auto-import module specifiers for
-// many module symbols in one RPC, mirroring stock getModuleSpecifiersWithCacheInfo.
-// With AllModules set, the symbol list comes from the memoized export map —
-// completions' Node16/Bundler path otherwise ships the whole map across just
-// to feed moduleSymbol ids back in.
-func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *GetModuleSpecifiersBatchParams) (*ModuleSpecifiersBatchResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-
-	if params.File == nil {
-		return &ModuleSpecifiersBatchResponse{}, nil
-	}
-	importingSourceFile, host, err := params.importingFile(program)
-	if err != nil {
-		return nil, err
-	}
-
-	var moduleSymbols []*ast.Symbol
-	if params.AllModules {
-		entry, err := sd.moduleExportMap(ctx, program, params.Project)
-		if err != nil {
-			return nil, err
-		}
-		moduleSymbols = entry.moduleSymbols
-	} else {
-		// Resolved like a checker request's symbol parameter (a file-owned
-		// reference through its file in this program); no checker is leased
-		// here, computeModuleSpecifiersBatch takes its own.
-		resolver := checkerSetup{sd: sd, snapshot: params.Snapshot, program: program}
-		moduleSymbols = make([]*ast.Symbol, len(params.ModuleSymbols))
-		for i, ref := range params.ModuleSymbols {
-			if moduleSymbols[i], err = resolver.resolveSymbolHandle(ref); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	preferences := toModuleSpecifiersUserPreferences(params.Preferences)
-	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, host, moduleSymbols, preferences, sd, params.Project)
 }
 
 func resolutionModeResponse(mode core.ResolutionMode) *ResolutionModeResponse {
@@ -2882,10 +2804,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetClassifiableNames(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetUsesUriStyleNodeCoreModules):
 		return s.handleGetUsesUriStyleNodeCoreModules(ctx, parsed.(*GetProgramInfoParams))
-	case string(MethodGetModuleExportMap):
-		return s.handleGetModuleExportMap(ctx, parsed.(*GetModuleExportMapParams))
-	case string(MethodGetModuleSpecifiersBatch):
-		return s.handleGetModuleSpecifiersBatch(ctx, parsed.(*GetModuleSpecifiersBatchParams))
+	case string(MethodGetModulesExportingSymbol):
+		return s.handleGetModulesExportingSymbol(ctx, parsed.(*GetMemberInModuleExportsParams))
 	case string(MethodGetCompilerOptionsForFile):
 		return s.handleGetCompilerOptionsForFile(ctx, parsed.(*FileQueryParams))
 	case string(MethodGetImpliedNodeFormatForEmit):

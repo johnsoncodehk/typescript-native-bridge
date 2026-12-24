@@ -28,6 +28,8 @@ type OpenProjectParams struct {
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 	// ProjectReferences has the shape of createPrograms' projectReferences.
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
+	// ImportedExtensions are the extraFileExtensions that the client's module resolution resolves imports to.
+	ImportedExtensions []string `json:"importedExtensions,omitempty"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -623,8 +625,7 @@ const (
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
-	MethodGetModuleExportMap                                  Method = "getModuleExportMap"
-	MethodGetModuleSpecifiersBatch                            Method = "getModuleSpecifiersBatch"
+	MethodGetModulesExportingSymbol                           Method = "getModulesExportingSymbol"
 	MethodGetCompilerOptionsForFile                           Method = "getCompilerOptionsForFile"
 	MethodGetImpliedNodeFormatForEmit                         Method = "getImpliedNodeFormatForEmit"
 	MethodGetDefaultResolutionModeForFile                     Method = "getDefaultResolutionModeForFile"
@@ -730,8 +731,7 @@ func init() {
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
-		MethodGetModuleExportMap:                                  unmarshallerFor[GetModuleExportMapParams],
-		MethodGetModuleSpecifiersBatch:                            unmarshallerFor[GetModuleSpecifiersBatchParams],
+		MethodGetModulesExportingSymbol:                           unmarshallerFor[GetMemberInModuleExportsParams],
 		MethodGetCompilerOptionsForFile:                           unmarshallerFor[FileQueryParams],
 		MethodGetImpliedNodeFormatForEmit:                         unmarshallerFor[FileQueryParams],
 		MethodGetDefaultResolutionModeForFile:                     unmarshallerFor[FileQueryParams],

@@ -1040,7 +1040,7 @@ index 0a2a8b0fd7..ff52a13e36 100644
  	predicate := c.GetTypePredicateOfSignature(candidateSignature)
  	if predicate != nil {
 diff --git a/tsc/internal/ls/string_completions.go b/tsc/internal/ls/string_completions.go
-index 5968fec081..8950d7cde1 100644
+index 5968fec081..12e3008908 100644
 --- a/tsc/internal/ls/string_completions.go
 +++ b/tsc/internal/ls/string_completions.go
 @@ -145,6 +145,9 @@ func (l *LanguageService) convertStringLiteralCompletions(
@@ -1096,13 +1096,14 @@ index 5968fec081..8950d7cde1 100644
  	}
  }
  
-@@ -1126,7 +1133,8 @@ func (l *LanguageService) getExtensionOptions(
+@@ -1126,7 +1133,9 @@ func (l *LanguageService) getExtensionOptions(
  	mode core.ResolutionMode,
  	checker *checker.Checker,
  ) *extensionOptions {
 -	extensionsToSearch := getSupportedExtensionsForModuleResolution(options, l.GetProgram().CommandLine().ContentMapperExtensions(), checker)
 +	// Ledger(tsgo-extra-file-extensions) — README behavior table row.
-+	extensionsToSearch := getSupportedExtensionsForModuleResolution(options, l.GetProgram().CommandLine().SupportedExtraExtensions(), checker)
++	config := l.GetProgram().CommandLine()
++	extensionsToSearch := getSupportedExtensionsForModuleResolution(options, slices.Concat(config.ContentMapperExtensions(), config.HostExtensions()), checker)
  	return &extensionOptions{
  		extensionsToSearch:  extensionsToSearch,
  		ambientExtensions:   getAmbientModuleExtensions(checker),
