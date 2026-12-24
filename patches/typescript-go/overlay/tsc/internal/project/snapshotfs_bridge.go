@@ -7,6 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/microsoft/TypeScript/tsc/internal/collections"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
+	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/zeebo/xxh3"
@@ -51,6 +55,38 @@ func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, memo map[tspath.PathKey]tim
 		memo[path] = mtime
 	}
 	return stale
+}
+
+// compareWithDisk adds to changes every cached disk file whose text is not that of
+// the disk, and those that are gone. detectStaleDiskFiles goes by time and leaves
+// node_modules to the client's watchers; here nobody has watched, and a package
+// manager gives its files any time. A project that is opened then reads what is
+// there now, and one that has the same file already is told of the change.
+func (s *SnapshotFS) compareWithDisk(fs vfs.FS, bundledLibRoot tspath.RootedDirectoryPath, changes *FileChangeSummary) {
+	var changed, deleted collections.SyncSet[lsproto.DocumentUri]
+	wg := core.NewWorkGroup(0)
+	for _, cached := range s.cacheFiles {
+		if cached == nil || cached.needsReload || strings.HasPrefix(cached.FileName().AsString(), string(bundledLibRoot)) {
+			continue
+		}
+		wg.Queue(func() {
+			uri := lsconv.FileNameToDocumentURI(cached.FileName())
+			if content, ok := fs.ReadFile(cached.FileName()); !ok {
+				deleted.Add(uri)
+			} else if content != cached.Content() {
+				changed.Add(uri)
+			}
+		})
+	}
+	wg.RunAndWait()
+	for uri := range changed.Keys() {
+		changes.Changed.Add(uri)
+		changes.IncludesWatchChangeOutsideNodeModules = true
+	}
+	for uri := range deleted.Keys() {
+		changes.Deleted.Add(uri)
+		changes.IncludesWatchChangeOutsideNodeModules = true
+	}
 }
 
 // missingSpelling is the name a missing directory was first probed under.

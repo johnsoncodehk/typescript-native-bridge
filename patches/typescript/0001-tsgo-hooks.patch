@@ -2064,7 +2064,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..8c1f0ca1d7 100644
+index 9885093ed6..3d7e570c48 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -2189,7 +2189,7 @@ index 9885093ed6..8c1f0ca1d7 100644
 +                const key = documentRegistry.getKeyForCompilationSettings(program.getCompilerOptions());
 +                forEach(program.getSourceFiles(), f => documentRegistry.releaseDocumentWithKey(f.resolvedPath, key, f.scriptKind, f.impliedNodeFormat));
 +            }
-+            (program as any).__tnbServiceReleased?.();
++            (program as any).__tnbServiceClosed?.();
              program = undefined!; // TODO: GH#18217
          }
      }
