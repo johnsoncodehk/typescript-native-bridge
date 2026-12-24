@@ -1488,7 +1488,7 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..89e9ce2b6b 100644
+index 8635d543cd..ac32ddd873 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
 @@ -34,6 +34,8 @@ import {
@@ -1548,7 +1548,27 @@ index 8635d543cd..89e9ce2b6b 100644
          this.fileSize = fileSize; // NB: after reload since reload clears it
          this.ownFileText = !tempFileName || tempFileName === this.info.fileName;
          // In case we update this text before mTime gets updated to present file modified time
-@@ -440,7 +476,7 @@ export class ScriptInfo {
+@@ -202,6 +238,19 @@ export class TextStorage {
+             false;
+     }
+ 
++    /**
++     * A closed file has the text on disk. Nobody watches an open file, so one
++     * that was opened with that text is compared with the disk again, and a
++     * change is told to tsgo like an event.
++     */
++    public scheduleReloadOnClose(): boolean {
++        if (this.ownFileText && !this.pendingReloadFromDisk && !this.info.isDynamicOrHasMixedContent() && getSnapshotText(this.getSnapshot()) !== this.host.readFile(this.info.fileName)) {
++            this.ownFileText = false;
++            tnbNoteExternalFileChange(this.info.fileName);
++        }
++        return this.scheduleReloadIfNeeded();
++    }
++
+     public delayReloadFromFileIntoText(): void {
+         this.pendingReloadFromDisk = true;
+     }
+@@ -440,7 +489,7 @@ export class ScriptInfo {
          this.textStorage.isOpen = true;
          if (
              newText !== undefined &&
@@ -1557,7 +1577,16 @@ index 8635d543cd..89e9ce2b6b 100644
          ) {
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
-@@ -675,6 +711,13 @@ export class ScriptInfo {
+@@ -449,7 +498,7 @@ export class ScriptInfo {
+ 
+     public close(fileExists = true): void {
+         this.textStorage.isOpen = false;
+-        if (fileExists && this.textStorage.scheduleReloadIfNeeded()) {
++        if (fileExists && this.textStorage.scheduleReloadOnClose()) {
+             this.markContainingProjectsAsDirty();
+         }
+     }
+@@ -675,6 +724,13 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);
