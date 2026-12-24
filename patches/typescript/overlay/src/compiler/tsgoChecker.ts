@@ -10486,10 +10486,7 @@ export function createTsgoChecker(program: any): any {
         getParameterIdentifierInfoAtPosition(signature: any, position: number): any {
             if (!signature) return undefined;
             ensureProject();
-            let info: any;
-            try {
-                info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
-            } catch { return undefined; }
+            const info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
             if (!info) return undefined;
             let parameter = info.parameter;
             if (parameter && typeof parameter.resolve === "function") {
