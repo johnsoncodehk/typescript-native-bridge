@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 /**
- * Witness for the issue #11 idle drain (C-2 + shell decode drop): results
- * served AFTER the 5s idle eviction must equal results served before it.
- * The drain clears per-generation node indexes and resets decoded-node
- * populations on cross-generation RemoteSourceFile shells; every query here
- * then re-decodes/re-indexes on demand. Any stale handle, lost identity, or
- * decode mismatch shows up as a pre/post diff.
+ * Witness for the issue #11 idle drain: results served AFTER the 5s idle
+ * eviction must equal results served before it. The drain drops the trees that
+ * a scan of the whole program made the host parse; every query here then parses
+ * them again on demand. Any stale handle, lost identity, or tree that is not
+ * the one a symbol points into shows up as a pre/post diff.
  *
  * Exit 0: pre-idle and post-idle responses are byte-equal (and non-empty).
  */

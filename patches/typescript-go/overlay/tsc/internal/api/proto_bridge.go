@@ -93,6 +93,11 @@ type GetProgramInfoParams struct {
 	Project  project.Handle `json:"project"`
 }
 
+// GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
+type GetFilesChangedOnDiskParams struct {
+	Files []DocumentIdentifier `json:"files"`
+}
+
 // GetLookupLocationsParams are parameters for the getLookupLocations method.
 // Known is the Key of the caller's last answer: when the locations still hash
 // to it, the response carries the key alone.
@@ -543,6 +548,9 @@ type EmitToHostParams struct {
 	// ForBuildInfo is set by the solution builder, which emits file by file and
 	// then asks for the build info: that has to say what was emitted.
 	ForBuildInfo bool `json:"forBuildInfo,omitempty"`
+	// Force (with ForBuildInfo) emits a file of which nothing is pending too:
+	// `tsc -b --force`.
+	Force bool `json:"force,omitempty"`
 }
 
 // EmitToHostOutputFile is one file produced by emit; the JS host writes it to disk so
@@ -608,6 +616,7 @@ type TnbCompletionDataResponse struct {
 // implements under the same name, live in proto.go.
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
+	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
@@ -693,6 +702,7 @@ const (
 	MethodGetSymbolOfExpando                                  Method = "getSymbolOfExpando"
 	MethodCollectVisitedTypeParameters                        Method = "collectVisitedTypeParameters"
 	MethodResolveCompletionItem                               Method = "resolveCompletionItem"
+	MethodGetImportFixes                                      Method = "getImportFixes"
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
@@ -713,6 +723,7 @@ const (
 func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
+		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
@@ -798,6 +809,7 @@ func init() {
 		MethodGetSymbolOfExpando:                                  unmarshallerFor[GetSymbolOfExpandoParams],
 		MethodCollectVisitedTypeParameters:                        unmarshallerFor[CheckerTypeParams],
 		MethodResolveCompletionItem:                               unmarshallerFor[ResolveCompletionItemParams],
+		MethodGetImportFixes:                                      unmarshallerFor[GetImportFixesParams],
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],

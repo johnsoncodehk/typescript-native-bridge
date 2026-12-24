@@ -494,30 +494,6 @@ function isStableHostSfPath(p: string): boolean {
     return p.endsWith(".d.ts") && (p.includes("/node_modules/") || isHostLibFile(p));
 }
 
-// Cross-generation node index reuse, keyed by the tsgo RemoteSourceFile
-// object. The checker adapter (and its per-generation nodeIndexCache) is
-// recreated per program, but the client's SourceFileCache hands back the same decoded
-// RemoteSourceFile object for disk-stable declaration files across snapshots,
-// so a full-file position index keyed by that object stays valid until the
-// file's content changes (which yields a new object). Auto-import codefix
-// resolves module symbols through findTsgoNodeAtPosition on dozens of
-// node_modules .d.ts per keystroke; rebuilding those indexes per generation
-// dominated the getCodeFixes wall.
-// Promotion is demand-gated: an index enters the WeakMap only when the file
-// is indexed again in a LATER generation (the auto-import case). One-shot
-// whole-program walks (navto/FAR candidate resolution) index hundreds of
-// files once; without the gate their indexes pinned process-globally for
-// every stable shell the walk touched (+312MB post-navto idle, issue #11
-// residue). Scan losers stay per-generation and drain at idle
-// (scheduleScanSfEviction, same contract as B-3 scan SFs).
-const _nodeIndexBySf = new WeakMap<object, Map<number, any[]>>();
-const _nodeIndexGenStampByPath = new Map<string, number>();
-let _nodeIndexGenCounter = 0;
-/** Hot files that proved cross-generation index demand (see _nodeIndexBySf).
- * Keyed by the tsgo file's own name (the name the client's source-file cache
- * holds) — hot stays hot across content changes, and no shell object is
- * pinned. The idle shell drain (dropDecodedAstExcept) spares exactly these. */
-const _nodeIndexPromotedPaths = new Set<string>();
 
 // ── Cross-generation program-file metadata (issue #11) ─────────────────
 // Watch-mode lint (typescript-estree) rebuilds the thin program per linted
@@ -595,6 +571,15 @@ function evictChangedLightStubs(changes: TsgoSync.Snapshot["changes"]): void {
             for (const p of c?.deletedFiles ?? []) if (stubs.delete(p)) _lightStubEvictions++;
         }
     }
+}
+
+/**
+ * A project of `tsc -b` that is not watched and keeps no files in its build info
+ * (no `incremental` or `composite`): no later program is compared with this one,
+ * so nothing reads which file references which.
+ */
+export function isBuiltOnce(options: ts.CompilerOptions): boolean {
+    return !!options.tscBuild && !options.watch && !options.incremental && !options.composite;
 }
 
 /** Fetch (or return the cached) builder file graph for a config's current tsgo project. */
@@ -699,9 +684,6 @@ const _lightStubSourceByConfig = new Map<string, { materialize: (hostFileName: s
  * strongly, every program an edit replaced stayed until the user paused.
  */
 const _scanEvictionPrograms = new Set<WeakRef<TnbProgramContext>>();
-/** An index build decoded files the client's cache shares between programs
- * (issue #11 residue); the promoted ones stay decoded. */
-let _sharedDecodedAstToDrop = false;
 let _scanSfEvictTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleScanSfEviction(programCtx: TnbProgramContext, evict: () => void): void {
     if (!programCtx.scanEvictions) {
@@ -721,8 +703,6 @@ function scheduleScanSfEviction(programCtx: TnbProgramContext, evict: () => void
             if (ctx) ctx.scanEvictions = undefined;
         }
         _scanEvictionPrograms.clear();
-        if (_sharedDecodedAstToDrop) _api.sourceFileCache.dropDecodedAstExcept(_nodeIndexPromotedPaths);
-        _sharedDecodedAstToDrop = false;
     }, 5000);
     // Never hold a host process open for eviction alone.
     _scanSfEvictTimer.unref?.();
@@ -1273,7 +1253,8 @@ const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: num
  * equal to CURRENT disk becomes updateSnapshot fileChanges.changed (Go's
  * SnapshotFS froze the FIRST disk read, so "same as disk" is not "same as Go
  * saw" — the changed entry drops the frozen entry and Go re-reads), and a
- * file gone from disk becomes fileChanges.deleted.
+ * file gone from disk becomes fileChanges.deleted. A file that Go finds on
+ * disk as it read it is no change (diskFileChanges).
  * Process-global: it mirrors the shared tsgo session's disk view.
  */
 const _pendingExternalChangePaths: Set<string> = tnbBridgeProcessState().pendingExternalChangePaths ??= new Set();
@@ -1334,12 +1315,17 @@ function drainExternalFileChanges(): { drained: Set<string> | undefined; fileCha
  * the deletion stays invisible (stock re-reads and reports TS2307). Files with
  * a synced overlay are excluded: the overlay supersedes disk in Go's reads,
  * and whether the host still serves the file is planOverlayPush's call.
+ * A signal says that a file may differ from what Go read, and Go compares: a
+ * host's first read of a file is one too (it cannot tell whether the file
+ * changed since Go's read), and tsserver reads every file of a project for the
+ * first time after Go built it.
  */
 function diskFileChanges(files: Iterable<string>): DiskFileChanges | undefined {
+    const signalled = [...files].filter(f => !_syncedOverlayContentByFile.has(f));
+    if (!signalled.length) return undefined;
     let changed: string[] | undefined;
     let deleted: string[] | undefined;
-    for (const f of files) {
-        if (_syncedOverlayContentByFile.has(f)) continue;
+    for (const f of _api.getFilesChangedOnDisk(signalled)) {
         if (nodeFs().existsSync(f)) (changed ??= []).push(f);
         else (deleted ??= []).push(f);
     }
@@ -1860,29 +1846,9 @@ const _stats = {
     getTypeMs: 0,
     getSymCount: 0,
     getSymMs: 0,
-    getSymHitCount: 0,
-    getSymRpcCount: 0,
-    indexBuildMs: 0,
-    indexBuildCount: 0,
     printed: false,
 };
 let _tsgoLoadStart = 0;
-const _traceSymEnabled = process.env.TSGO_TRACE_SYM === "1";
-const _traceSymFile = process.env.TSGO_TRACE_SYM_FILE;
-function traceSym(message: string): void {
-    if (!_traceSymEnabled) return;
-    const line = `[TSGO_TRACE_SYM] ${message}\n`;
-    try {
-        if (_traceSymFile) {
-            const fs = require("fs") as typeof import("fs");
-            fs.appendFileSync(_traceSymFile, line, "utf8");
-            return;
-        }
-        process.stderr.write(line);
-    } catch {
-        // ignore tracing IO errors
-    }
-}
 const _traceThrowEnabled = process.env.TNB_TRACE_THROW === "1";
 const _traceThrowFile = process.env.TNB_TRACE_THROW_FILE;
 function traceMissing(method: string): void {
@@ -1900,75 +1866,6 @@ function traceMissing(method: string): void {
     } catch {
         // ignore tracing IO errors
     }
-}
-function traceSymKind(kind: number | undefined): string {
-    if (typeof kind !== "number") return "n/a";
-    const kindTable = (ts as any)?.["SyntaxKind"];
-    const name = kindTable?.[kind];
-    return typeof name === "string" ? name : String(kind);
-}
-function traceSymNodeText(node: any, sf?: any): string {
-    try {
-        const raw = typeof node?.getText === "function"
-            ? node.getText(sf)
-            : node?.escapedText ?? node?.text ?? "";
-        const text = String(raw).replace(/\s+/g, " ").trim();
-        return text.length > 120 ? `${text.slice(0, 120)}...` : text;
-    } catch {
-        return "";
-    }
-}
-function traceSymSymbol(sym: any): string {
-    if (!sym) return "undefined";
-    const name = symbolDisplayNameOf(sym) || String(sym?.escapedName ?? sym?.name ?? "");
-    const flags = typeof sym?.flags === "number" ? String(sym.flags) : "n/a";
-    const id = typeof sym?.id === "number" ? String(sym.id) : "n/a";
-    return `${name || "(anonymous)"} flags=${flags} id=${id}`;
-}
-function ensureSymbolContextualDocCompat(sym: any): any {
-    if (!sym || typeof sym !== "object") return sym;
-    const hasContextualDoc = typeof sym.getContextualDocumentationComment === "function";
-    const hasContextualTags = typeof sym.getContextualJsDocTags === "function";
-    if (hasContextualDoc && hasContextualTags) return sym;
-    try {
-        if (!hasContextualDoc) {
-            Object.defineProperty(sym, "getContextualDocumentationComment", {
-                configurable: true,
-                writable: true,
-                value(this: any, context: any) {
-                    try {
-                        if (typeof this.getDocumentationComment === "function") {
-                            const parts = this.getDocumentationComment(context);
-                            if (Array.isArray(parts)) return parts;
-                        }
-                    } catch {
-                        // fall through
-                    }
-                    return [];
-                },
-            });
-        }
-        if (!hasContextualTags) {
-            Object.defineProperty(sym, "getContextualJsDocTags", {
-                configurable: true,
-                writable: true,
-                value(this: any, context: any) {
-                    try {
-                        if (typeof this.getJsDocTags === "function") {
-                            const tags = this.getJsDocTags(context);
-                            if (Array.isArray(tags)) return tags;
-                        }
-                    } catch {
-                        // fall through
-                    }
-                    return [];
-                },
-            });
-        }
-    } catch {
-        // non-extensible symbol object; best-effort only
-    }
-    return sym;
 }
 function fileExistsOnDisk(fileName: string): boolean {
     let exists = _overlayDiskExistsCache.get(fileName);
@@ -2279,18 +2176,8 @@ function isHostSyntaxNode(node: any): boolean {
 }
 /** Resolve a signature/symbol declaration (host node or tsgo NodeHandle) for JSDoc reads. */
 function resolveDocDeclaration(decl: any): any | undefined {
-    if (!decl) return undefined;
-    if (isHostSyntaxNode(decl)) return decl;
     // tsgo NodeHandle: resolve to a full RemoteNode which exposes .jsDoc/.parent/.kind.
-    if (typeof decl.resolve === "function") {
-        const project = _currentProjectRef.project;
-        try {
-            const resolved = project ? decl.resolve(project) : undefined;
-            if (resolved) return resolved;
-        }
-        catch { /* best-effort */ }
-    }
-    return undefined;
+    return typeof decl?.resolve === "function" ? decl.resolve(_currentProjectRef.project) : decl;
 }
 // stock getDocumentationComment returns SymbolDisplayPart[]; component-meta only
 // concatenates .text via displayPartsToString, so a single "text" part is loss-
@@ -2417,22 +2304,12 @@ function checkerForBridgeObject(obj: any): any {
 // already stock-shaped here no matter which RPC delivered it — including
 // the getBaseTypes()/getTarget() results that never pass an adapter method
 // (issue #35). What remains per adapter pass is the prototype hook.
-/** A property that is fetched when it is read. Stock property reads never throw. */
-function defineFetched(proto: object, name: string, read: (this: any) => any): void {
-    Object.defineProperty(proto, name, {
-        configurable: true,
-        get(this: any) {
-            try { return read.call(this); }
-            catch (e) {
-                if (_traceThrowEnabled) throw e;
-                return undefined;
-            }
-        },
-    });
-}
-/** A property that answers symbols, as the checker's methods answer them. */
+/**
+ * A property that answers symbols, as the checker's methods answer them. Fetched
+ * when it is read: it throws on an object of a replaced snapshot.
+ */
 function definePublicSymbol(proto: object, name: string, read: (this: any) => any): void {
-    defineFetched(proto, name, function () { return publicSymbols(read.call(this), this); });
+    Object.defineProperty(proto, name, { configurable: true, get(this: any) { return publicSymbols(read.call(this), this); } });
 }
 /** The live checker's answer for the symbols that an object of the bridge holds. */
 function publicSymbols(symbols: any, owner = symbols): any {
@@ -2759,18 +2636,7 @@ function convertTypeWireShape(t: any): void {
             configurable: true,
             enumerable: true,
             get() {
-                let resolved: any;
-                try { resolved = registry.fetchType(t, method, raw); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                if (resolved) fixupType(resolved);
-                return memoizedOwnValue(t, prop, resolved);
+                return memoizedOwnValue(t, prop, fixupType(registry.fetchType(t, method, raw)));
             },
         };
     }
@@ -2784,18 +2650,7 @@ function convertTypeWireShape(t: any): void {
             configurable: true,
             enumerable: true,
             get() {
-                let resolved: any[];
-                try { resolved = registry.fetchTypes(t, method, raw); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                for (const c of resolved) fixupType(c);
-                return memoizedOwnValue(t, prop, resolved);
+                return memoizedOwnValue(t, prop, fixupType(registry.fetchTypes(t, method, raw)));
             },
         };
     }
@@ -2814,18 +2669,7 @@ function convertTypeWireShape(t: any): void {
             configurable: true,
             enumerable: true,
             get() {
-                let resolved: any;
-                try { resolved = registry.fetchType(t, method, t.substConstraintHandle); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                if (resolved) fixupType(resolved);
-                return memoizedOwnValue(t, "constraint", resolved);
+                return memoizedOwnValue(t, "constraint", fixupType(registry.fetchType(t, method, t.substConstraintHandle)));
             },
         };
     }
@@ -2893,13 +2737,16 @@ function patchSymbolProto(s: any): void {
     };
     for (const name in tables) {
         const memo = `__tnb_${name}`;
-        defineFetched(proto, name, function () {
-            if (this[memo]?.epoch !== _symbolTableEpoch) {
-                const symbols: any[] = publicSymbols([...tables[name](this)], this);
-                // Stock: a symbol without members has no table.
-                this[memo] = { epoch: _symbolTableEpoch, table: symbols.length ? new Map(symbols.map(s => [s.escapedName, s])) : undefined };
-            }
-            return this[memo].table;
+        Object.defineProperty(proto, name, {
+            configurable: true,
+            get(this: any) {
+                if (this[memo]?.epoch !== _symbolTableEpoch) {
+                    const symbols: any[] = publicSymbols([...tables[name](this)], this);
+                    // Stock: a symbol without members has no table.
+                    this[memo] = { epoch: _symbolTableEpoch, table: symbols.length ? new Map(symbols.map(s => [s.escapedName, s])) : undefined };
+                }
+                return this[memo].table;
+            },
         });
     }
 
@@ -2923,15 +2770,7 @@ function patchSymbolProto(s: any): void {
                     enumerable: true,
                     get() {
                         if (Object.prototype.hasOwnProperty.call(this, "_type")) return this._type;
-                        let t: any;
-                        try {
-                            t = checkerForBridgeObject(self)?.getTypeOfSymbol(self);
-                        }
-                        catch {
-                            return undefined;
-                        }
-                        this._type = t;
-                        return t;
+                        return this._type = checkerForBridgeObject(self)?.getTypeOfSymbol(self);
                     },
                     set(v: any) {
                         this._type = v;
@@ -2960,44 +2799,25 @@ function patchSymbolProto(s: any): void {
             catch { /* fall through */ }
         }
         if (typeof this.id === "number" && this.id > 0 && checker?.getDocumentationCommentOfSymbol) {
-            try {
-                const text = checker.getDocumentationCommentOfSymbol(this);
-                const parts = displayPartsFromDocText(typeof text === "string" ? text : "");
-                if (parts.length) return parts;
-            }
-            catch { /* fall through */ }
+            const parts = displayPartsFromDocText(checker.getDocumentationCommentOfSymbol(this));
+            if (parts.length) return parts;
         }
         if (decls?.length) {
             const decl = resolveDocDeclaration(decls[0]);
             if (decl) {
-                try {
-                    return jsDocCommentsFromDeclarations([decl]) ?? [];
-                }
-                catch { /* empty */ }
+                return jsDocCommentsFromDeclarations([decl]);
             }
         }
         return [];
     });
     if (!proto.getContextualDocumentationComment) {
         proto.getContextualDocumentationComment = function (context: any) {
-            try {
-                const parts = this.getDocumentationComment?.(context?.checker ?? context);
-                if (Array.isArray(parts)) return parts;
-            } catch {
-                // fall through
-            }
-            return [];
+            return this.getDocumentationComment(context?.checker ?? context);
         };
     }
     if (!proto.getContextualJsDocTags) {
         proto.getContextualJsDocTags = function (context: any) {
-            try {
-                const tags = this.getJsDocTags?.(context?.checker ?? context);
-                if (Array.isArray(tags)) return tags;
-            } catch {
-                // fall through
-            }
-            return [];
+            return this.getJsDocTags(context?.checker ?? context);
         };
     }
     defineProtoMethod(proto, "getJsDocTags", function (checker: any) {
@@ -3010,19 +2830,13 @@ function patchSymbolProto(s: any): void {
             catch { /* fall through */ }
         }
         if (typeof this.id === "number" && this.id > 0 && checker?.getJsDocTagsOfSymbol) {
-            try {
-                const tags = trimJsDocTagsTrailingNewlines(checker.getJsDocTagsOfSymbol(this) ?? []);
-                if (tags.length) return tags;
-            }
-            catch { /* fall through */ }
+            const tags = trimJsDocTagsTrailingNewlines(checker.getJsDocTagsOfSymbol(this));
+            if (tags.length) return tags;
         }
         if (decls?.length) {
             const decl = resolveDocDeclaration(decls[0]);
             if (decl) {
-                try {
-                    return trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]) ?? []);
-                }
-                catch { /* empty */ }
+                return trimJsDocTagsTrailingNewlines(jsDocTagsFromDeclarations([decl]));
             }
         }
         return [];
@@ -3362,62 +3176,7 @@ function moduleSymbolDisplaySpecifier(symbol: any, enclosing?: any): string | un
     return undefined;
 }
 
-/**
- * Stock checker.getSymbolAtLocation only resolves StringLiteral / template
- * literals to an external module in these contexts (JSDoc `@import` and
- * `require()` additionally require isInJSFile). Positional / host-bound
- * lookups that latch onto a file module at unrelated carets must stay empty
- * so quickinfo matches stock (`No content available.`).
- */
-function isStockExternalModuleLookupNode(node: any): boolean {
-    if (!node) return false;
-    if (node.kind === SyntaxKind.SourceFile) return true;
-    if (node.kind === SyntaxKind.ImportType) return true;
-    if (node.parent?.kind === SyntaxKind.ModuleDeclaration && node.parent.name === node) {
-        return true;
-    }
-    if (
-        node.kind !== SyntaxKind.StringLiteral
-        && node.kind !== SyntaxKind.NoSubstitutionTemplateLiteral
-    ) {
-        return false;
-    }
-    const p = node.parent;
-    if (!p) return false;
-    if (p.kind === SyntaxKind.ExternalModuleReference && p.expression === node) return true;
-    if (
-        (p.kind === SyntaxKind.ImportDeclaration || p.kind === SyntaxKind.ExportDeclaration)
-        && p.moduleSpecifier === node
-    ) {
-        return true;
-    }
-    if ((ts as any).isJSDocImportTag?.(p) && p.moduleSpecifier === node) {
-        return !!(ts as any).isInJSFile?.(node);
-    }
-    if (p.kind === SyntaxKind.CallExpression) {
-        const callee = p.expression;
-        if (callee?.kind === SyntaxKind.ImportKeyword) return true;
-        if (
-            callee?.kind === SyntaxKind.Identifier
-            && String(callee.escapedText ?? callee.text ?? "") === "require"
-        ) {
-            return !!(ts as any).isInJSFile?.(node);
-        }
-    }
-    if (
-        p.kind === SyntaxKind.LiteralType
-        && p.parent?.kind === SyntaxKind.ImportType
-        && p.parent.argument === p
-    ) {
-        return true;
-    }
-    return false;
-}
 
-function gateExternalModuleSymbolLookup(node: any, symbol: any): any {
-    if (!symbol || !isExternalModuleLikeSymbol(symbol)) return symbol;
-    return isStockExternalModuleLookupNode(node) ? symbol : undefined;
-}
 
 /** Parent symbol — host symbols hold the object; bridge symbols fetch by handle. */
 function symbolParentOf(symbol: any): any {
@@ -3546,15 +3305,6 @@ function resolveHostAliasedSymbol(symbol: any): any {
     }
     return current ?? symbol;
 }
-function resolveNameOnHostBoundAst(name: string, location: any): any | undefined {
-    if (!location || typeof location.getStart !== "function") return undefined;
-    const sf = location.getSourceFile?.();
-    if (!sf?.__tnbHostBound) return undefined;
-    if (location.kind === SyntaxKind.Identifier && location.text === name) {
-        return getHostBoundSymbolAtLocation(location);
-    }
-    return undefined;
-}
 /** True when SF was host-parsed + binder-run (overlay brand or Soft-P′ soft-bind). */
 function isHostParsedSourceFile(sf: any): boolean {
     return !!(sf && (sf.__tnbHostBound || sf.__tnbSoftBound));
@@ -3569,7 +3319,7 @@ function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind)
     let found: any;
     const visit = (node: any): boolean => {
         if (node.pos > start || node.end < end) return false;
-        if (node.kind === kind && node.end === end && node.getStart(sf) === start) {
+        if (node.kind === kind && node.end === end && ts.getTokenPosOfNode(node, sf) === start) {
             found = node;
             return true;
         }
@@ -3577,73 +3327,6 @@ function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind)
     };
     visit(sf);
     return found;
-}
-function findHostModuleScopedDeclaration(hostSf: any, escapedName: string): any | undefined {
-    if (!isHostParsedSourceFile(hostSf) || !escapedName) return undefined;
-    for (const stmt of hostSf.statements ?? []) {
-        switch (stmt.kind) {
-            case SyntaxKind.VariableStatement:
-                for (const decl of stmt.declarationList?.declarations ?? []) {
-                    const name = decl.name?.escapedName ?? decl.name?.text;
-                    if (name === escapedName) return decl;
-                }
-                break;
-            case SyntaxKind.FunctionDeclaration:
-            case SyntaxKind.ClassDeclaration:
-            case SyntaxKind.InterfaceDeclaration:
-            case SyntaxKind.TypeAliasDeclaration:
-            case SyntaxKind.EnumDeclaration:
-                if ((stmt.name?.escapedName ?? stmt.name?.text) === escapedName) return stmt;
-                break;
-            case SyntaxKind.ExportDeclaration:
-                for (const el of stmt.exportClause?.elements ?? []) {
-                    const name = el.name?.escapedName ?? el.name?.text;
-                    if (name === escapedName) return el;
-                }
-                break;
-        }
-    }
-    return undefined;
-}
-function symbolMatchesMeaning(symbol: any, meaning: number): boolean {
-    if (!symbol || !meaning) return false;
-    const exportFlags = symbol.exportSymbol?.flags ?? 0;
-    return (((symbol.flags ?? 0) | exportFlags) & meaning) !== 0;
-}
-function copyScopeSymbolsFromTable(table: any, meaning: number, out: Map<string, any>): void {
-    if (!table) return;
-    const add = (sym: any) => {
-        if (!symbolMatchesMeaning(sym, meaning)) return;
-        const id = sym.escapedName ?? sym.name;
-        if (id && !out.has(String(id))) out.set(String(id), sym);
-    };
-    if (typeof table.forEach === "function") {
-        table.forEach((sym: any) => add(sym));
-        return;
-    }
-    if (typeof table.values === "function") {
-        for (const sym of table.values()) add(sym);
-    }
-}
-/**
- * Stock checker.copyLocallyVisibleExportSymbols: module exports are not all
- * in-scope identifiers. Exclude `default` and re-export aliases so the
- * `default` keyword completion (sortText 15) is not displaced by the module's
- * default-export symbol (property/export, sortText 11) — vue-script-global
- * completion parity witness.
- */
-function isLocallyInvisibleModuleExportSymbol(symbol: any): boolean {
-    // Used only while copying a module's exports table (stock
-    // copyLocallyVisibleExportSymbols). Name `default` is always excluded
-    // here — members of interfaces/classes go through copySymbols instead.
-    const name = symbol?.escapedName ?? symbol?.name;
-    if (name === "default") return true;
-    for (const d of symbol?.declarations ?? []) {
-        if (d?.kind === SyntaxKind.ExportSpecifier || d?.kind === SyntaxKind.NamespaceExport) {
-            return true;
-        }
-    }
-    return false;
 }
 /**
  * Post-filter for getSymbolsInScope results (tsgo+Soft-P′ may still surface
@@ -3677,78 +3360,6 @@ function isStolenDefaultKeywordScopeSymbol(symbol: any): boolean {
     // Module parent, missing parent (wire-stripped), or any other case:
     // treat as module default export — exclude so the keyword wins.
     return true;
-}
-function copyLocallyVisibleExportSymbolsFromTable(table: any, meaning: number, out: Map<string, any>): void {
-    if (!table || !meaning) return;
-    const add = (sym: any) => {
-        if (isLocallyInvisibleModuleExportSymbol(sym)) return;
-        if (!symbolMatchesMeaning(sym, meaning)) return;
-        const id = sym.escapedName ?? sym.name;
-        if (id && !out.has(String(id))) out.set(String(id), sym);
-    };
-    if (typeof table.forEach === "function") {
-        table.forEach((sym: any) => add(sym));
-        return;
-    }
-    if (typeof table.values === "function") {
-        for (const sym of table.values()) add(sym);
-    }
-}
-/**
- * bindSourceFile locals/exports walk for genuine host-only virtual files
- * (__tnbHostBound with no tsgo mirror). Real project files that are host-bound
- * for LS token walks still use the getSymbolsInScope RPC (globals via tsgo).
- */
-function getHostSymbolsInScope(location: any, meaning: number): any[] {
-    if (!location?.getSourceFile?.()?.__tnbHostBound) return [];
-    if (location.flags & NodeFlags.InWithStatement) return [];
-    const symbols = new Map<string, any>();
-    let node = location;
-    while (node) {
-        if (node.locals) {
-            copyScopeSymbolsFromTable(node.locals, meaning, symbols);
-        }
-        switch (node.kind) {
-            case SyntaxKind.SourceFile: {
-                const sf = node;
-                if (sf.externalModuleIndicator || sf.commonJsModuleIndicator) {
-                    // Stock: meaning & ModuleMember + copyLocallyVisibleExportSymbols.
-                    copyLocallyVisibleExportSymbolsFromTable(
-                        sf.symbol?.exports,
-                        meaning & SymbolFlags.ModuleMember,
-                        symbols,
-                    );
-                }
-                break;
-            }
-            case SyntaxKind.ModuleDeclaration:
-                copyLocallyVisibleExportSymbolsFromTable(
-                    node.symbol?.exports,
-                    meaning & SymbolFlags.ModuleMember,
-                    symbols,
-                );
-                break;
-            case SyntaxKind.EnumDeclaration:
-                copyScopeSymbolsFromTable(node.symbol?.exports, meaning & SymbolFlags.EnumMember, symbols);
-                break;
-        }
-        node = node.parent;
-    }
-    symbols.delete("this");
-    return [...symbols.values()];
-}
-/** Lexical resolve on host-bound AST (mirrors checker.resolveEntityName for LS paths). */
-function resolveEntityNameOnHostBoundAst(name: string, location: any, meaning: number): any | undefined {
-    if (!location?.getSourceFile?.()?.__tnbHostBound || !name) return undefined;
-    const escaped = String(name);
-    let fallback: any;
-    for (const sym of getHostSymbolsInScope(location, meaning)) {
-        if (String(sym.escapedName ?? sym.name) !== escaped) continue;
-        const isValueLocal = !!(sym.flags & (SymbolFlags.FunctionScopedVariable | SymbolFlags.BlockScopedVariable));
-        if (isValueLocal) return sym;
-        if (!fallback) fallback = sym;
-    }
-    return fallback;
 }
 /** The kinds of symbol a declaration makes; the bits above them say how, not what. */
 const DECLARED_SYMBOL_KINDS = SymbolFlags.Optional - 1;
@@ -3824,13 +3435,6 @@ function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string
     let changed = false;
     const mapped = symbol.declarations.map((decl: any) => {
         const next = remapDeclarationToHost(decl, getHostSf);
-        if (_traceSymEnabled) {
-            traceSym(
-                `remapSymbolDeclarationsToHost sym=${traceSymSymbol(symbol)} declKind=${traceSymKind(decl?.kind)} `
-                + `declFile=${decl?.getSourceFile?.()?.fileName} mapped=${next !== decl} `
-                + `nextKind=${traceSymKind(next?.kind)} nextHostBound=${!!next?.getSourceFile?.()?.__tnbHostBound}`,
-            );
-        }
         if (next !== decl) changed = true;
         return next;
     });
@@ -3872,102 +3476,6 @@ function isFilePathModuleName(escaped: string): boolean {
         || /\.(ts|tsx|js|jsx|mts|cts|d\.ts|vue)$/i.test(bare);
 }
 
-function isCrossFileImportExportName(node: any): boolean {
-    const parent = node?.parent;
-    if (!parent) return false;
-    return (
-        (parent.kind === SyntaxKind.ImportSpecifier && parent.name === node)
-        || (parent.kind === SyntaxKind.ExportSpecifier && parent.name === node)
-        || (parent.kind === SyntaxKind.ImportClause && parent.name === node)
-    );
-}
-/** Symbol from host-bound AST when tsgo position RPC misses (LS path). */
-function getHostBoundSymbolAtLocation(node: any): any | undefined {
-    const sf = node?.getSourceFile?.();
-    if (!sf?.__tnbHostBound) return undefined;
-    const parent = node.parent;
-    if (parent) {
-        switch (parent.kind) {
-            case SyntaxKind.ImportSpecifier:
-            case SyntaxKind.ExportSpecifier:
-            case SyntaxKind.ImportClause:
-            case SyntaxKind.BindingElement:
-            case SyntaxKind.VariableDeclaration:
-            case SyntaxKind.FunctionDeclaration:
-            case SyntaxKind.ClassDeclaration:
-            case SyntaxKind.InterfaceDeclaration:
-            case SyntaxKind.TypeAliasDeclaration:
-            case SyntaxKind.EnumDeclaration:
-            case SyntaxKind.ModuleDeclaration:
-            case SyntaxKind.TypeParameter:
-            case SyntaxKind.Parameter:
-            case SyntaxKind.PropertyDeclaration:
-            case SyntaxKind.MethodDeclaration:
-            case SyntaxKind.PropertyAssignment:
-            case SyntaxKind.ShorthandPropertyAssignment:
-                // BindingElement propertyName (`{ prop: local }`): stock
-                // getSymbolAtLocation resolves the *property* symbol of the
-                // destructured type, not the local binding. The host binder only
-                // has the local (`parent.symbol`); defer to the tsgo RPC path.
-                if (parent.kind === SyntaxKind.BindingElement && parent.propertyName === node) {
-                    if (_traceSymEnabled) {
-                        traceSym(
-                            `getHostBoundSymbolAtLocation binding-element-propertyName defer-to-rpc `
-                            + `nodeText=${JSON.stringify(traceSymNodeText(node, sf))}`,
-                        );
-                    }
-                    return undefined;
-                }
-                // Import/ExportSpecifier propertyName (`{ default as X }` /
-                // `{ x as y }`): stock resolves the *immediate aliased* export
-                // symbol in the source module (checker.getSymbolAtLocation →
-                // getImmediateAliasedSymbol), not the local alias — refs stay
-                // empty in-file (sim-nav #5067 highlights-extra). Defer to the
-                // tsgo RPC path, which mirrors that resolution.
-                if (
-                    (parent.kind === SyntaxKind.ImportSpecifier || parent.kind === SyntaxKind.ExportSpecifier)
-                    && parent.propertyName === node
-                ) {
-                    return undefined;
-                }
-                if (parent.name === node || parent.propertyName === node) {
-                    return ensureSymbolContextualDocCompat(parent.symbol ?? node.symbol);
-                }
-                break;
-            case SyntaxKind.PropertyAccessExpression:
-                if (parent.name === node) return ensureSymbolContextualDocCompat(parent.symbol);
-                break;
-            case SyntaxKind.ElementAccessExpression:
-                if (parent.argumentExpression === node) return ensureSymbolContextualDocCompat(parent.symbol);
-                break;
-            case SyntaxKind.EnumMember:
-                if (parent.name === node) return ensureSymbolContextualDocCompat(parent.symbol);
-                break;
-        }
-    }
-    // Stock checker.getSymbolAtLocation: after declaration-name handling
-    // (parent.name === node above ≈ isDeclarationNameOrImportPropertyName),
-    // the switch only resolves EntityName / this / super / meta / jsx-ns
-    // shapes; default → undefined. Unconditionally returning node.symbol
-    // here falsely surfaces binder symbols on TypeLiteral (__type) and
-    // VariableDeclaration (binding) when the caret sits past `]` — stock
-    // quickinfo stays empty, TNB reported success. Gate on the same shapes
-    // stock's switch enters; everything else lets cache/RPC decide.
-    switch (node.kind) {
-        case SyntaxKind.Identifier:
-        case SyntaxKind.PrivateIdentifier:
-        case SyntaxKind.PropertyAccessExpression:
-        case SyntaxKind.QualifiedName:
-        case SyntaxKind.ThisKeyword:
-        case SyntaxKind.SuperKeyword:
-        case SyntaxKind.ThisType:
-        case SyntaxKind.MetaProperty:
-        case SyntaxKind.JsxNamespacedName:
-            return ensureSymbolContextualDocCompat(node.symbol);
-        default:
-            return undefined;
-    }
-}
 /**
  * Stock's getScriptKind (services/utilities.ts): the host says, else the file
  * name. A name the compiler does not know, an extra extension that the host may
@@ -4096,8 +3604,6 @@ function _maybePrintStats(): void {
         ` queries=${_stats.queryCount} queryMs=${_stats.queryMs.toFixed(0)}` +
         ` getType=${_stats.getTypeCount}/${_stats.getTypeMs.toFixed(0)}ms` +
         ` getSym=${_stats.getSymCount}/${_stats.getSymMs.toFixed(0)}ms` +
-        ` symHit=${_stats.getSymHitCount} symRpc=${_stats.getSymRpcCount}` +
-        ` indexBuild=${_stats.indexBuildCount}/${_stats.indexBuildMs.toFixed(0)}ms` +
         ` rpc=${rpcProfile.count}/${rpcProfile.ms.toFixed(0)}ms` +
         ` getSourceFileRpc=${rpcProfile.byMethod.get("getSourceFile")?.count ?? 0}` +
         (topRpc ? ` topRpc={${topRpc}}` : "") +
@@ -4349,7 +3855,7 @@ function remapSignatureFlags(tsgoFlags: number): number {
  * `extends`. The texts, ranges, children and their order are the same, so the
  * same RemoteNode answers under stock's kind and property names; handles sent
  * to Go carry the node's index and `_rawKind` and do not change. The kind is
- * also what maps a host node to its tsgo node (findTsgoNodeAtPosition), so
+ * also what maps a host node to its tsgo node (nodeWithSpan), so
  * without this an open file's heritage type found the wrong node.
  */
 function patchHeritageTypeShape(sampleNode: any): void {
@@ -5052,6 +4558,11 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
         })),
         defaultCommitCharacters: r.defaultCommitCharacters,
     };
+}
+
+/** @internal — the imports that resolve the unresolved name at `position`, the preferred one first. */
+export function tsgoGetImportFixes(program: any, fileName: string, position: number, preferences: any, formatOptions: any): TsgoApiMethodInfo["getImportFixes"]["result"] {
+    return tsgoLsApiRequest(program, "getImportFixes", { file: fileName, position, preferences: toTsgoUserPreferences(preferences, formatOptions) });
 }
 
 function lsNavDocumentSpanToStock(s: any): any {
@@ -5998,8 +5509,6 @@ export function createTsgoProgram(
     // a light stub for every file (issue #41).
     // Other modes keep content-gated materialization in the view.
     const tsserverWalk = !!(lsHost as any)?.projectService;
-    // Mirror of the getBuilderMetaState fetch gate, for shared-stub version getters.
-    const builderMetaEnabled = !((options as any).tscBuild && !options.incremental && !options.composite);
     // Per-program host-version snapshot for the createLanguageService path: a
     // content-only edit (host.getScriptVersion bump) must recreate the program
     // so tsgo re-reads the host content. Captured in this program's closure
@@ -6034,7 +5543,7 @@ export function createTsgoProgram(
             // fileInfos and to ask for referenced/imported files (empty here).
             // tsserver getScriptInfos() requires ScriptInfo for every returned file;
             // default libs are not opened as ScriptInfo — exclude them here.
-            sf = new SharedLightStub(hostFileName, configFilePath, builderMetaEnabled, options.target ?? 99);
+            sf = new SharedLightStub(hostFileName, configFilePath, !isBuiltOnce(options), options.target ?? 99);
             ensureFileModuleMeta(sf);
             configStubs.set(key, sf);
         }
@@ -6189,17 +5698,8 @@ export function createTsgoProgram(
         // a version getter must degrade (undefined), never serve stale meta.
         const proj = _projectCache.get(configFilePath);
         if (!proj?.program) return undefined;
-        // Non-incremental build-mode projects (tsc -b / vue-tsc -b over plain
-        // noEmit tsconfigs, e.g. Nuxt-generated ones): the graph has no
-        // consumer — Go writes the (non-incremental) buildinfo itself, and the
-        // JS builder starts from a fresh state (the non-incremental buildinfo
-        // restores no old program), where the fresh-state drain gate already
-        // skips reference propagation. Fetching it would force a whole-program
-        // hash + referenced-files walk per project (~300ms each) purely to be
-        // discarded. Incremental/composite projects keep the fetch — their
-        // buildinfo diff and change propagation consume it — and Go serves it
-        // from the already-built incremental snapshot at no extra cost.
-        if ((options as any).tscBuild && !options.incremental && !options.composite) return undefined;
+        // The graph costs a hash of every file and a walk over all imports.
+        if (isBuiltOnce(options)) return undefined;
         // Shared per-config store: one live generation, replaced per snapshot
         // instead of pinned per program (issue #11).
         return ensureBuilderMetaCurrent(configFilePath, proj);
@@ -6271,25 +5771,8 @@ export function createTsgoProgram(
     // consults this instead of materializing each SourceFile to inspect
     // fileIncludeReasons, which the thin program does not track).
     let rootPathSetCache: Set<string> | undefined;
-    // A host with no root source of its own (no getScriptFileNames, no
-    // projectService: a CompilerHost, a watch program's) gives the program's
-    // rootNames, fixed for the program's life — a root added is a new
-    // program — so its root names are collected once. watch.getProgram()
-    // compares them with the host's on every call (isProgramUptoDate), and
-    // typescript-estree calls it for every linted file.
-    let fixedRootFileNames: string[] | undefined;
-    const getRootFileNames = (): string[] => {
-        const lsHost = programCtx.lsHost;
-        if (lsHost?.getScriptFileNames || lsHost?.projectService) return collectTsgoOpenFileNames(lsHost, rootNames as string[]);
-        return fixedRootFileNames ??= collectTsgoOpenFileNames(lsHost, rootNames as string[]);
-    };
     const isRootFilePath = (path: any): boolean => {
-        if (!rootPathSetCache) {
-            rootPathSetCache = new Set();
-            for (const fn of getRootFileNames()) {
-                rootPathSetCache.add(canonicalSourceFilePath(fn));
-            }
-        }
+        rootPathSetCache ??= new Set(rootNames.map(fn => canonicalSourceFilePath(resolveHostFileNameMemoized(fn, host))));
         return rootPathSetCache.has(String(path));
     };
 
@@ -6469,7 +5952,9 @@ export function createTsgoProgram(
                 if (key.startsWith(prefix)) sfCache.delete(key);
             }
         },
-        getRootFileNames,
+        // As given, for the program's life: isProgramUptoDate compares them with
+        // the host's present list, and another list is another program.
+        getRootFileNames: () => rootNames,
         getCompilerOptions: () => options,
         getSourceFileNames,
         getSourceFile: (fileName: string) => {
@@ -6808,6 +6293,7 @@ export function createTsgoProgram(
                 forceDtsEmit: !!forceDtsEmit,
                 // A builder writes the build info afterwards; in build mode tsgo serializes it.
                 forBuildInfo: !!options.tscBuild && !!skipBuildInfo,
+                force: !!host?.tnbForceBuild,
             });
             const outputs = res?.outputFiles ?? [];
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
@@ -7452,8 +6938,6 @@ export function createTsgoChecker(program: any): any {
                 project = live;
                 startSnapshotGeneration();
                 tsgoSfCache.clear();
-                nodeIndexCache.clear();
-                nodeAtPosCache.clear();
             }
             // Re-point the module-global active-project ref at THIS checker's
             // project. With several configured projects in one tsserver
@@ -7629,36 +7113,24 @@ export function createTsgoChecker(program: any): any {
         return project;
     }
 
-    // ── Position → tsgo Node finder (cached per file) ────────────────
     const tsgoSfCache = new Map<string, any>();
-    const nodeAtPosCache = new Map<string, Map<string, any>>();
     // ── Snapshot-generation caches ───────────────────────────────────
     // Every memo here holds handles bound to one Go snapshot generation.
     // Each updateSnapshot disposes the previous generation's handle registry,
     // content change or not, so a snapshot bump inside this checker's
     // lifetime (pushHostOverlayToTsgo) replaces the whole object — a new
-    // snapshot-bound memo cannot be forgotten by a clear list. The per-file
-    // scan caches (tsgoSfCache, nodeIndexCache, nodeAtPosCache) stay outside:
-    // they reuse across generations and invalidate per changed file.
+    // snapshot-bound memo cannot be forgotten by a clear list. tsgoSfCache stays
+    // outside: it is reused across generations and invalidated per changed file.
     const newSnapshotCaches = () => ({
-        // Symbol cache keyed by (fileName, end-offset) — the fast path for
-        // getSymbolAtLocation, which resolves the vast majority of the ~30k
-        // scope-manager identifier queries without touching the node index.
-        symByPos: new Map<string, Map<string, any>>(),
+        /** getSymbolAtLocation memo. Held weakly: the program drops the trees of a finished scan. */
+        nodeSymbolCache: new WeakMap<any, any>(),
         // refineNavSymbol memo: the same symbol is refined once even when
         // queried from many reference sites (e.g. 100 refs to `foo`). Keyed by
         // symbol object identity (tsgo symbols are id-keyed singletons via
         // objectRegistry; host-bound symbols are real TS symbol objects).
         refinedSymBySym: new WeakMap<any, any>(),
-        // Files whose import/export module-specifier symbols were
-        // batch-resolved in one getSymbolsAtLocations RPC over the tsgo
-        // SourceFile's `imports` list (see
-        // ensureModuleSpecifierSymbolsPrefetched). Multi-project lint runners
-        // resolve every import literal of every program file (BuilderState
-        // dependency walks, cache hashing); per-literal RPC dominates without this.
-        moduleSpecPrefetched: new Set<string>(),
-        /** getSymbolsInScope memo — keyed (file:start:end:meaning); see adapter. */
-        symbolsInScopeCache: new Map<string, any[]>(),
+        /** getSymbolsInScope memo, by location and meaning; see adapter. */
+        symbolsInScopeCache: new WeakMap<any, Map<number, any[]>>(),
         /** tryFindAmbientModule memo — keyed unquoted module name; null = miss. */
         ambientModuleByNameCache: new Map<string, any | null>(),
         // Light ambient-module batch for builder referenced-files (module names +
@@ -7708,78 +7180,9 @@ export function createTsgoChecker(program: any): any {
         peekMissSyms: new Map<string, any[]>(),
     });
     let gen = newSnapshotCaches();
-    const symCacheFileName = (fileName: string): string => {
-        const h = hostForOverlaySyncLocal();
-        return resolveHostFileName(fileName, h);
-    };
-    const getSymFileCache = (fileName: string, create = false): Map<string, any> | undefined => {
-        const key = symCacheFileName(fileName);
-        let fc = gen.symByPos.get(key);
-        if (!fc && create) {
-            fc = new Map();
-            gen.symByPos.set(key, fc);
-        }
-        return fc;
-    };
-    // Exact-span keys only. The old start/end/end-1 triple-key scheme let a
-    // token's END key collide with the next token's START key, so a cached
-    // `undefined` (no-symbol token, e.g. `(`) poisoned the adjacent
-    // identifier's lookup and getSymbolAtLocation returned undefined without
-    // ever querying (def for `useCssModule` went empty).
-    const probeSymCache = (fileName: string, start: number, end: number): { found: boolean; sym: any } => {
-        const fc = getSymFileCache(fileName);
-        if (!fc) return { found: false, sym: undefined };
-        const key = `${start}:${end}`;
-        if (fc.has(key)) return { found: true, sym: fc.get(key) };
-        return { found: false, sym: undefined };
-    };
-    // Mirrors Go tryGetImportFromModuleSpecifier coverage (the sites the
-    // allIdentifiers prefetch and SourceFile.imports both include): static
-    // import/export, require()/import() calls, and import-type arguments.
-    const isModuleSpecifierStringLiteral = (node: any): boolean => {
-        if (node?.kind !== SyntaxKind.StringLiteral) return false;
-        const p = node.parent;
-        if (!p) return false;
-        switch (p.kind) {
-            case SyntaxKind.ImportDeclaration:
-            case SyntaxKind.ExportDeclaration:
-                return p.moduleSpecifier === node;
-            case SyntaxKind.ExternalModuleReference:
-                return p.expression === node;
-            case SyntaxKind.CallExpression: {
-                const callee = p.expression;
-                return callee?.kind === SyntaxKind.ImportKeyword
-                    || (callee?.kind === SyntaxKind.Identifier && String(callee.escapedText ?? callee.text ?? "") === "require");
-            }
-            case SyntaxKind.LiteralType:
-                return p.parent?.kind === SyntaxKind.ImportType && p.parent.argument === p;
-            default:
-                return false;
-        }
-    };
-    const storeSymCache = (fileName: string, start: number, end: number, sym: any): void => {
-        const fc = getSymFileCache(fileName, true)!;
-        fc.set(`${start}:${end}`, sym);
-    };
     // tsserver (projectService) needs full ambient export batch for exportInfoMap;
     // vue-tsc / builder hosts without projectService use the light batch.
     const isProjectServiceProgram = !!(programCtx?.lsHost as any)?.projectService;
-    // Per-file index: start position → all tsgo nodes that start there.
-    // Built once per file via a single AST walk, after which every
-    // findTsgoNodeAtPosition call is an O(1) map lookup + a tiny kind/end
-    // filter. This replaces the old per-query full AST walk that dominated
-    // wall time (~8s → ~2s) — the hot path issues thousands of
-    // getTypeAtLocation / getSymbolAtLocation queries per file.
-    const nodeIndexCache = new Map<string, Map<number, any[]>>();
-    const nodeIndexGen = ++_nodeIndexGenCounter;
-    // Idle drain (B-3 contract): per-generation memos only — promoted indexes
-    // re-prime from _nodeIndexBySf, everything else rebuilds per file on
-    // demand. The 5s debounce keeps request bursts on the built indexes.
-    const evictScanIndexes = (): void => {
-        nodeIndexCache.clear();
-        nodeAtPosCache.clear();
-    };
-
     /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration is a node. */
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
         fixupType(info.valueType);
@@ -7872,8 +7275,6 @@ export function createTsgoChecker(program: any): any {
         installTsgoBackedSourceFileLoader(() => project);
         for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...externalChanges?.changed ?? [], ...externalChanges?.deleted ?? [], ...closeFiles]) {
             tsgoSfCache.delete(fileName);
-            nodeIndexCache.delete(fileName);
-            nodeAtPosCache.delete(fileName);
             // The Go snapshot advanced; the JS-side host SourceFile caches for
             // this file are now stale (sfCache keys on a constant host version),
             // so drop them too or semantic highlights/diagnostics walk the old
@@ -7886,7 +7287,6 @@ export function createTsgoChecker(program: any): any {
         rpcTraceEvent(
             "overlay.refresh.clearCaches",
             `files=${openFilesWithContent.length} paths=${openFilesWithContent.map(f => f.fileName).join(",")}`
-            + ` symByPosFiles=${gen.symByPos.size} symbolsInScope=${gen.symbolsInScopeCache.size}`
             + ` nodeType=${gen.nodeTypeCache.size} typeOfSymbol=${gen.typeOfSymbolCache.size}`
             + ` properties=${gen.propertiesCache.size}`,
         );
@@ -7926,226 +7326,29 @@ export function createTsgoChecker(program: any): any {
         return sf;
     }
 
-    function buildNodeIndex(fileName: string, sf: any): Map<number, any[]> | undefined {
-        const cached = nodeIndexCache.get(fileName);
-        if (cached) return cached;
-        // Cross-generation reuse: same RemoteSourceFile object ⇒ same index.
-        if (sf && typeof sf === "object") {
-            const stable = _nodeIndexBySf.get(sf);
-            if (stable) {
-                nodeIndexCache.set(fileName, stable);
-                return stable;
-            }
-        }
-        const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-        const idx = new Map<number, any[]>();
-        nodeIndexCache.set(fileName, idx);
-        const visit = (node: any) => {
-            const start = typeof node.getStart === "function" ? node.getStart() : node.pos;
-            if (typeof start === "number") {
-                let bucket = idx.get(start);
-                if (!bucket) { bucket = []; idx.set(start, bucket); }
-                bucket.push(node);
-            }
-            if (typeof node.forEachChild === "function") {
-                node.forEachChild(visit);
-            }
-        };
-        if (sf) visit(sf);
-        if (sf && typeof sf === "object") {
-            // Demand-gated promotion (see _nodeIndexBySf): only a file indexed
-            // again in a later generation proves cross-generation demand.
-            const stamped = _nodeIndexGenStampByPath.get(fileName);
-            if (stamped !== undefined && stamped !== nodeIndexGen) {
-                _nodeIndexBySf.set(sf, idx);
-                _nodeIndexPromotedPaths.add(sf.fileName);
-            }
-            _nodeIndexGenStampByPath.set(fileName, nodeIndexGen);
-        }
-        scheduleScanSfEviction(programCtx!, evictScanIndexes);
-        _sharedDecodedAstToDrop = true;
-        if (process.env.TSGO_PROFILE === "1") { _stats.indexBuildMs += Date.now() - t0; _stats.indexBuildCount++; }
-        return idx;
-    }
-
-    /**
-     * Batch-resolve the module symbols of every import/export/require/import()
-     * specifier in a file with ONE getSymbolsAtLocations RPC, seeded from the
-     * tsgo SourceFile's `imports` node list (decoded from the binary blob — no
-     * AST walk, no node-index build). Multi-project lint runners (BuilderState
-     * referencedMap, dependency cache hashing) call getSymbolAtLocation on every
-     * import literal of every program file; per-literal positional RPC plus the
-     * node-index fallback dominated lint wall time. Results (including
-     * undefined for unresolved modules) are stored positionally so subsequent
-     * queries hit gen.symByPos. Returns false when the file has no tsgo mirror.
-     */
-    function ensureModuleSpecifierSymbolsPrefetched(fileName: string): boolean {
-        const cacheName = symCacheFileName(fileName);
-        if (gen.moduleSpecPrefetched.has(cacheName)) return true;
-        const sf = getTsgoSourceFile(fileName);
-        if (!sf) return false;
-        gen.moduleSpecPrefetched.add(cacheName);
-        const importNodes: readonly any[] = sf.imports ?? [];
-        if (!importNodes.length) return true;
-        let syms: readonly any[];
-        try {
-            syms = project.checker.getSymbolAtLocation(importNodes as any[]) ?? [];
-        } catch {
-            gen.moduleSpecPrefetched.delete(cacheName);
-            return false;
-        }
-        for (let i = 0; i < importNodes.length; i++) {
-            const n = importNodes[i];
-            const pos = typeof n.pos === "number" ? n.pos : undefined;
-            const end = typeof n.end === "number" ? n.end : undefined;
-            if (pos === undefined || end === undefined) continue;
-            storeSymCache(cacheName, pos, end, refineNavSymbol(syms[i]));
-        }
-        return true;
-    }
-
-    // The tsgo node a property-access predicate is asked at: undefined when the host node
-    // has no tsgo counterpart of its kind (the callers then keep every member).
-    function tsgoPropertyAccessNode(node: any): any {
-        const sf = node.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        let start: number | undefined;
-        let end: number | undefined;
-        try {
-            start = node.getStart(sf);
-            end = node.getEnd(sf);
-        } catch { return undefined; }
-        if (typeof start !== "number") return undefined;
-        ensureProject();
-        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-        return tsgoNode?.kind === node.kind ? tsgoNode : undefined;
-    }
-
-    function findTsgoNodeAtPosition(fileName: string, pos: number, expectedKind?: number, expectedEnd?: number): any {
-        const cacheKey = expectedKind != null
-            ? `${pos}:${expectedEnd ?? -1}:${expectedKind}`
-            : `${pos}`;
-        let fileCache = nodeAtPosCache.get(fileName);
-        if (fileCache) {
-            const hit = fileCache.get(cacheKey);
-            if (hit !== undefined) return hit;
-        } else {
-            fileCache = new Map();
-            nodeAtPosCache.set(fileName, fileCache);
-        }
-
-        const sf = getTsgoSourceFile(fileName);
-        let result: any = undefined;
-        if (sf) {
-            const idx = buildNodeIndex(fileName, sf);
-            const bucket = idx?.get(pos);
-            if (bucket && bucket.length) {
-                let bestWithKind: any = undefined;
-                let bestWithKindAndEnd: any = undefined;
-                for (const node of bucket) {
-                    if (expectedKind != null && node.kind === expectedKind) {
-                        if (!bestWithKind) bestWithKind = node;
-                        if (expectedEnd != null) {
-                            const end = typeof node.getEnd === "function" ? node.getEnd() : node.end;
-                            if (end === expectedEnd) {
-                                bestWithKindAndEnd = node;
-                                break;
-                            }
-                        }
-                    }
-                }
-                // Children are pushed after their parent in pre-order
-                // traversal, so the last entry sharing a start position is
-                // the innermost (deepest) node — matches the old "deepest
-                // containing" fallback semantics.
-                result = bestWithKindAndEnd ?? bestWithKind ?? bucket[bucket.length - 1];
-                // Never map a non-zero position to the file root — LS passes
-                // DotToken/etc. that RemoteSourceFile's index may not contain;
-                // sending SourceFile to getContextualType panics Go (nil parent).
-                if (result?.kind === SyntaxKind.SourceFile && pos > 0) result = undefined;
-            }
-        }
-        fileCache.set(cacheKey, result);
-        return result;
-    }
-
     const isBelowSourceFile = (node: any): boolean => node.kind !== SyntaxKind.SourceFile;
 
     /**
-     * Map a host AST node to its tsgo mirror. Stock TypeChecker entry points
-     * (getTypeAtLocation / getSignatureFromDeclaration) call getParseTreeNode
-     * first so synthesized transform clones still resolve via `.original`.
-     * Without that walk, convertToAsyncFunction's renameCollidingVarNames clone
-     * misses the tsgo index (pos may be -1 / no fileName) and early-returns.
+     * Go's node for a node that a caller passes in: of its parse tree node, as stock takes
+     * one, and only the node of the same kind with the same text. Go's tree has none for a
+     * token that only the scanner sees (`(`, the `function` of a declaration).
      */
-    function resolveHostNodeToTsgo(node: any, nodeTest?: (n: any) => boolean): any {
-        if (!node) return undefined;
-        const parseNode = getParseTreeNode(node, nodeTest as any);
-        const target = parseNode ?? (!nodeTest ? node : undefined);
-        // getParseTreeNode answers a parse tree node untested. Stock goes on and
-        // throws; tsgo panics on a kind that it does not expect, which ends the process.
-        if (!target || nodeTest && !nodeTest(target)) return undefined;
-        const sf = target.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        // Synthesized nodes that never linked an original have no source span.
-        if (typeof target.pos === "number" && target.pos < 0) return undefined;
-        let start: number;
-        let end: number;
-        try {
-            start = typeof target.getStart === "function" ? target.getStart(sf) : target.pos;
-            end = typeof target.getEnd === "function" ? target.getEnd(sf) : target.end;
-        }
-        catch {
-            return undefined;
-        }
-        if (typeof start !== "number" || typeof end !== "number" || start < 0) return undefined;
-        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, target.kind, end);
-        // The two parsers differ in JSDoc: the node found may be of another kind.
-        return tsgoNode && nodeTest && !nodeTest(tsgoNode) ? undefined : tsgoNode;
+    function tsgoNodeOf(nodeIn: any, nodeTest?: (n: any) => boolean): any {
+        const node = nodeIn && getParseTreeNode(nodeIn);
+        // For a node that stock's test refuses, stock goes on and throws; tsgo panics, which ends the process.
+        if (!node || nodeTest && !nodeTest(node)) return undefined;
+        const fileName = ts.getSourceFileOfNode(node)?.fileName;
+        const sf = fileName && getTsgoSourceFile(fileName);
+        return node.kind === SyntaxKind.SourceFile ? sf : sf?.nodeWithSpan(node.pos, node.end, node.kind);
     }
 
-    /**
-     * Map a host enclosingDeclaration to its tsgo mirror for NodeBuilder
-     * context. signatureHelp's contextual invocations pass *tokens* (e.g. the
-     * OpenParenToken of `onEvent(`), which never appear in the tsgo node index
-     * (forEachChild skips tokens), so the exact-position lookup misses and Go
-     * loses the enclosing context — disabling stock's annotation-reuse branch
-     * (`once?: boolean` degrades to `once?: boolean | undefined`). Fall back
-     * to the innermost tsgo *node* containing the position; NodeBuilder only
-     * needs it for scoping/reuse, not identity.
-     */
-    function mapHostEnclosingToTsgo(enclosingDeclaration: any): any {
-        if (!enclosingDeclaration || typeof enclosingDeclaration.getStart !== "function") return undefined;
-        const sf = enclosingDeclaration.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        // A source file is its mirror. By position it would be refused (the
-        // lookup never maps a non-zero position to the root, and a file
-        // starting with a comment starts past 0) and the descent below would
-        // walk every statement to land on the first token's node.
-        if (enclosingDeclaration.kind === SyntaxKind.SourceFile) {
-            const tsgoSf = getTsgoSourceFile(sf.fileName);
-            return tsgoSf?.kind === SyntaxKind.SourceFile ? tsgoSf : undefined;
+    /** Where a node of the host's is in Go's tree, for a question about a scope: the nearest node around it that is in both. */
+    function tsgoPlaceOf(nodeIn: any): any {
+        for (let node = nodeIn; node; node = node.parent) {
+            const tsgoNode = tsgoNodeOf(node);
+            if (tsgoNode) return tsgoNode;
         }
-        const start = enclosingDeclaration.getStart(sf);
-        const exact = findTsgoNodeAtPosition(sf.fileName, start, enclosingDeclaration.kind, enclosingDeclaration.getEnd(sf));
-        if (exact) return exact;
-        const tsgoSf = getTsgoSourceFile(sf.fileName);
-        if (!tsgoSf) return undefined;
-        let deepest: any;
-        let cur: any = tsgoSf;
-        for (;;) {
-            let next: any;
-            cur.forEachChild?.((child: any) => {
-                if (next) return;
-                const cPos = child.pos ?? child.getFullStart?.();
-                const cEnd = typeof child.getEnd === "function" ? child.getEnd() : child.end;
-                if (cPos <= start && start < cEnd) next = child;
-            });
-            if (!next) break;
-            deepest = next;
-            cur = next;
-        }
-        return deepest;
+        return undefined;
     }
 
     // ── Host↔tsgo symbol RPC boundary ────────────────────────────────
@@ -8165,53 +7368,11 @@ export function createTsgoChecker(program: any): any {
     // Adapter methods therefore never branch on a symbol's origin.
 
     function tsgoSymbolForHostDeclaration(decl: any): any {
-        const sf = decl?.getSourceFile?.();
-        if (!sf?.fileName) return undefined;
-        // SourceFile declarations (module symbols): the tsgo counterpart is the
-        // mirror SourceFile itself — resolve it directly instead of walking the
-        // whole file to index every node position (auto-import codefix resolves
-        // the module symbol of every external module per keystroke; the index
-        // build was the dominant cost for project files, whose RemoteSourceFile
-        // objects are not retained across generations).
-        if (decl.kind === SyntaxKind.SourceFile) {
-            const tsgoSf = getTsgoSourceFile(sf.fileName);
-            if (!tsgoSf || tsgoSf.kind !== SyntaxKind.SourceFile) return undefined;
-            try {
-                return project.checker.getSymbolAtLocation(tsgoSf) ?? undefined;
-            } catch {
-                return undefined;
-            }
-        }
-        // Anchor on the declaration's name node when present — identifiers sit
-        // at identical offsets in the tsgo AST (host text is the overlay
-        // source of truth for tsgo).
-        const node = decl.name && typeof decl.name.getStart === "function" ? decl.name : decl;
-        let start: number | undefined;
-        let end: number | undefined;
-        try {
-            start = node.getStart(sf);
-            end = node.getEnd(sf);
-        } catch {
-            return undefined;
-        }
-        if (typeof start !== "number") return undefined;
-        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-        // findTsgoNodeAtPosition falls back to the innermost node (or the
-        // SourceFile) on a miss; the mapping is only valid when the tsgo node
-        // is the same syntax at the same coordinates.
-        if (!tsgoNode || tsgoNode.kind !== node.kind) return undefined;
-        if (node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.PrivateIdentifier) {
-            const hostText = node.escapedText ?? node.text;
-            const remoteText = tsgoNode.escapedText ?? tsgoNode.text;
-            if (hostText != null && remoteText != null && String(hostText) !== String(remoteText)) return undefined;
-        }
-        try {
-            // A declaration without a name (a function or class expression, a type
-            // literal, `export default …`) has no symbol "at" its node.
-            return (node === decl ? project.checker.getSymbolOfDeclaration(tsgoNode) : project.checker.getSymbolAtLocation(tsgoNode)) ?? undefined;
-        } catch {
-            return undefined;
-        }
+        // A declaration without a name (a function or class expression, a type
+        // literal, `export default …`) has no symbol "at" its node.
+        const tsgoNode = tsgoNodeOf(decl.name ?? decl);
+        if (!tsgoNode) return undefined;
+        return decl.name ? project.checker.getSymbolAtLocation(tsgoNode) : project.checker.getSymbolOfDeclaration(tsgoNode);
     }
 
     /**
@@ -8294,7 +7455,7 @@ export function createTsgoChecker(program: any): any {
         return facade;
     }
 
-    const memoGet = <K, V>(cache: Map<K, V>, key: K, compute: () => V): V => {
+    const memoGet = <K, V>(cache: { has(key: K): boolean; get(key: K): V | undefined; set(key: K, value: V): unknown; }, key: K, compute: () => V): V => {
         if (cache.has(key)) return cache.get(key)!;
         const v = compute();
         cache.set(key, v);
@@ -8462,8 +7623,7 @@ export function createTsgoChecker(program: any): any {
     };
 
     const resolvePropertyOfType = (type: any, name: string): any => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj || !type) return undefined;
+        if (!type) return undefined;
         let byName = gen.propertyByNameCache.get(type);
         if (!byName) {
             byName = new Map<string, any>();
@@ -8473,33 +7633,29 @@ export function createTsgoChecker(program: any): any {
         // One getPropertiesOfType RPC per type replaces many getPropertyOfType RPCs.
         if (!gen.propertyBulkLoaded.has(type)) {
             gen.propertyBulkLoaded.add(type);
-            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(proj.checker).fetchPropertiesOfType(type));
+            const props = memoGet(gen.propertiesCache, type, () => objectRegistryOf(project.checker).fetchPropertiesOfType(type));
             for (const p of props) {
                 if (p?.name) byName.set(p.name, p);
             }
             if (byName.has(name)) return byName.get(name);
         }
-        const direct = proj.checker.getPropertyOfType(type, name);
+        const direct = project.checker.getPropertyOfType(type, name);
         byName.set(name, direct);
         return direct;
     };
 
     const getSignaturesCached = (type: any, kind: number): readonly any[] => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj) return [];
         let byKind = gen.signaturesByKindCache.get(type);
         if (!byKind) { byKind = new Map(); gen.signaturesByKindCache.set(type, byKind); }
         const hit = byKind.get(kind);
         if (hit !== undefined) return hit;
-        const r = objectRegistryOf(proj.checker).fetchSignaturesOfType(type, kind);
+        const r = objectRegistryOf(project.checker).fetchSignaturesOfType(type, kind);
         byKind.set(kind, r);
         return r;
     };
 
     const getBaseTypesCached = (type: any): readonly any[] => {
-        const proj = projectForBridgeObject(type) ?? _currentProjectRef.project;
-        if (!proj) return [];
-        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(proj.checker).fetchBaseTypes(type));
+        return memoGet(gen.baseTypesCache, type, () => objectRegistryOf(project.checker).fetchBaseTypes(type));
     };
 
     // Faithful forward: tsgo GetTypeAtLocation (checker getTypeOfNode) handles
@@ -8599,7 +7755,6 @@ export function createTsgoChecker(program: any): any {
         // The way back is exact, and costs no request.
         if (host) gen.rpcSymbolCache.set(host, sym);
         const refined = host ?? remapSymbolDeclarationsToHost(sym, getHostBoundSf);
-        if (_traceSymEnabled) traceSym(`refineNavSymbol in=${traceSymSymbol(sym)} out=${traceSymSymbol(refined)}`);
         gen.refinedSymBySym.set(sym, refined);
         return refined;
     };
@@ -8609,112 +7764,6 @@ export function createTsgoChecker(program: any): any {
         const [first] = answer;
         return Array.isArray(first) || isTsgoBridgeSymbol(first) ? answer.map(publicSymbolsOf) : answer;
     };
-
-    // Stock checker.getSymbolAtLocation keyword switch: most keywords →
-    // undefined; Function/Class/Default/=> resolve via parent declaration.
-    // Returns:
-    //   { action:"continue" }           — not keyword-governed; keep looking up
-    //   { action:"undefined" }          — stock returns undefined
-    //   { action:"redirect", node }     — continue lookup with this node instead
-    //   { action:"symbol", symbol }     — already resolved
-    function classifyKeywordSymbolLookup(node: any):
-        | { action: "continue" }
-        | { action: "undefined" }
-        | { action: "redirect"; node: any }
-        | { action: "symbol"; symbol: any } {
-        const kind = node?.kind;
-        switch (kind) {
-            case SyntaxKind.DefaultKeyword:
-            case SyntaxKind.FunctionKeyword:
-            case SyntaxKind.EqualsGreaterThanToken:
-            case SyntaxKind.ClassKeyword: {
-                const parent = node.parent;
-                if (!parent) return { action: "undefined" };
-                // Prefer the declaration name so Soft-P′ remapping / host identity
-                // matches Identifier lookups. parent.symbol can retain RemoteSourceFile
-                // decls that FAR filters out under documentHighlights filesToSearch.
-                if (parent.name && parent.name !== node) return { action: "redirect", node: parent.name };
-                if (parent.symbol) return { action: "symbol", symbol: parent.symbol };
-                return { action: "undefined" };
-            }
-            case SyntaxKind.ConstructorKeyword: {
-                // The class, through its name like ClassKeyword: the host
-                // binder's class symbol is not the checker's, so references
-                // compared against it matched nothing.
-                const ctor = node.parent;
-                if (ctor?.kind !== SyntaxKind.Constructor) return { action: "undefined" };
-                if (ctor.parent?.name) return { action: "redirect", node: ctor.parent.name };
-                if (ctor.parent?.symbol) return { action: "symbol", symbol: ctor.parent.symbol };
-                return { action: "undefined" };
-            }
-            case SyntaxKind.ExportKeyword: {
-                if (node.parent?.kind === SyntaxKind.ExportAssignment && node.parent.symbol) {
-                    return { action: "symbol", symbol: node.parent.symbol };
-                }
-                return { action: "undefined" };
-            }
-            // This / Super / InstanceOf / MetaProperty need the expression /
-            // special paths below — do not short-circuit.
-            case SyntaxKind.ThisKeyword:
-            case SyntaxKind.SuperKeyword:
-            case SyntaxKind.ThisType:
-            case SyntaxKind.InstanceOfKeyword:
-            case SyntaxKind.MetaProperty:
-                return { action: "continue" };
-            // Stock: ImportKeyword/NewKeyword resolve only as meta-property
-            // keywords (import.meta / new.target); an ImportDeclaration's
-            // `import` keyword is undefined, not the module symbol.
-            case SyntaxKind.ImportKeyword:
-            case SyntaxKind.NewKeyword:
-                return node.parent?.kind === SyntaxKind.MetaProperty
-                    ? { action: "continue" }
-                    : { action: "undefined" };
-            // Interpolation punctuation spans (`...${`, `}...${`, `}...`):
-            // stock's switch has no case for these tokens → undefined.
-            // Positional RPC would latch onto the neighboring interpolated
-            // identifier ((parameter) id at a `${` span).
-            case SyntaxKind.TemplateHead:
-            case SyntaxKind.TemplateMiddle:
-            case SyntaxKind.TemplateTail:
-                return { action: "undefined" };
-            // `{` (object literal braces): stock's switch has no OpenBraceToken
-            // case → default undefined. Positional RPC resolves the brace of an
-            // export-assigned object literal to the `default` symbol, which made
-            // go-to-def on `defineComponent({...})` include the local
-            // export-assignment statement as an extra definition.
-            case SyntaxKind.OpenBraceToken:
-                return { action: "undefined" };
-            // Object/array literals themselves (issue #5): stock's switch has
-            // no case and these carry no binder symbol → undefined. FAR's
-            // getAdjustedLocation maps an `export` keyword to its
-            // ExportAssignment's expression (the whole `{}`), which the
-            // positional RPC latches to the synthetic `default` symbol —
-            // references on the keyword then found the `default` keyword where
-            // stock answers none. Same latch class as OpenBraceToken, one AST
-            // level up.
-            case SyntaxKind.ObjectLiteralExpression:
-            case SyntaxKind.ArrayLiteralExpression:
-                return { action: "undefined" };
-            // JSDocComment only (not the whole FirstJSDocNode..LastJSDocNode
-            // range): stock returns undefined for the comment container, and
-            // allowing positional/cache hits here poisons quickinfo inside
-            // param JSDoc (`/** left */ a`) after an earlier probe warms
-            // gen.symByPos. Broader JSDoc* short-circuit breaks component-meta
-            // (JSDoc type/tag nodes still need normal resolution).
-            case SyntaxKind.JSDocComment:
-                return { action: "undefined" };
-            default:
-                // Remaining keywords (extends, as, type, interface, …): stock
-                // default branch returns undefined. Blocking positional RPC here
-                // is what restores find-refs asserts + quickinfo empty parity.
-                if (typeof kind === "number"
-                    && kind >= SyntaxKind.FirstKeyword
-                    && kind <= SyntaxKind.LastKeyword) {
-                    return { action: "undefined" };
-                }
-                return { action: "continue" };
-        }
-    }
 
     let checkerProxyRef: any;
 
@@ -8766,7 +7815,7 @@ export function createTsgoChecker(program: any): any {
             // getTypeOfNode, else errorType. Walk original before position map.
             return memoGet(gen.nodeTypeCache, node, () => {
                 const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-                const tsgoNode = resolveHostNodeToTsgo(node);
+                const tsgoNode = tsgoNodeOf(node);
                 if (!tsgoNode) {
                     // Stock returns errorType (TypeFlags.Any intrinsic "error").
                     // Prefer getErrorType when wired; else getAnyType (same flags).
@@ -8785,214 +7834,20 @@ export function createTsgoChecker(program: any): any {
                 return r;
             });
         },
-        getSymbolAtLocation(node: any): any {
+        getSymbolAtLocation(nodeIn: any): any {
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            // Stock resolves `a.b` to the symbol of `b`
-            // (getSymbolOfNameOrPropertyAccessExpression). Query the name node
-            // for the whole pipeline — the position-keyed symbol cache stores
-            // identifier entries, so probing with the whole-node span would hit
-            // the LHS identifier that shares the node's start position (e.g.
-            // signatureHelp call-target `ctx.withThis` displaying `ctx`).
-            if (node.kind === SyntaxKind.PropertyAccessExpression && node.name?.getSourceFile) {
-                node = node.name;
-            }
-            const lookupNode = node;
-            const finish = (sym: any) => gateExternalModuleSymbolLookup(lookupNode, sym);
-            // Stock checker.getSymbolAtLocation (switch on node.kind): most
-            // keywords return undefined; a few resolve via the parent
-            // declaration. Never "symbol at this text position" — positional
-            // RPC would latch onto a neighboring identifier (ExtendsKeyword →
-            // type param T; AsKeyword / export / type → decl name), which
-            // breaks find-all-refs Debug.asserts and quickinfo empty-result
-            // parity with stock.
-            const kw = classifyKeywordSymbolLookup(node);
-            if (kw.action === "undefined") return undefined;
-            if (kw.action === "symbol") return finish(refineNavSymbol(kw.symbol));
-            if (kw.action === "redirect") node = kw.node;
-            // Stock getSymbolAtLocation switch: NamedTupleMember falls through to
-            // default → undefined. Positional RPC on the member span (`value: T`)
-            // latches onto the element-type identifier (type param T); SymbolDisplay
-            // then sets kind="type parameter" with empty displayParts (Type meaning
-            // absent at the NamedTupleMember location). QI should use the type
-            // fallback path → displayString "T" like stock.
-            if (node.kind === SyntaxKind.NamedTupleMember) {
-                return undefined;
-            }
-            const start = typeof node.pos === "number" ? node.pos : node.getStart(sf);
-            const end = typeof node.end === "number" ? node.end : node.getEnd(sf);
-            // traceSym arguments are built eagerly — every call site on this
-            // hot path (50k+ calls per lint run) must be gated so the string
-            // work (getText / JSON.stringify) only happens when tracing.
-            if (_traceSymEnabled) {
-                traceSym(
-                    `getSymbolAtLocation enter file=${sf.fileName} start=${start} end=${end} `
-                    + `kind=${traceSymKind(node.kind)} parentKind=${traceSymKind(node.parent?.kind)} `
-                    + `text=${JSON.stringify(traceSymNodeText(node, sf))}`,
-                );
-            }
-            // component-meta: getSymbolAtLocation(sourceFile) must return the
-            // file's module symbol (sf.symbol), not a tsgo position hit on the
-            // first statement (e.g. the codegen export const) which lacks the default export.
-            if (node.kind === SyntaxKind.SourceFile && sf.symbol) {
-                // Return the module symbol directly. Do NOT write gen.symByPos here:
-                // this whole-file symbol has no single span, and caching it under
-                // position 0 would poison lookups for any real node at pos 0.
-                // This branch already short-circuits every SourceFile query, so a
-                // cache is unnecessary anyway.
-                if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=sourcefile sym=${traceSymSymbol(sf.symbol)}`);
-                return finish(adapter.getMergedSymbol(sf.symbol));
-            }
-            const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
-            const cacheName = symCacheFileName(sf.fileName);
-            const recordHit = () => {
-                if (process.env.TSGO_PROFILE === "1") {
-                    const d = Date.now() - t0;
-                    _stats.getSymCount++;
-                    _stats.getSymMs += d;
-                    _stats.getSymHitCount++;
-                }
-            };
-            const recordRpc = () => {
-                if (process.env.TSGO_PROFILE === "1") {
-                    const d = Date.now() - t0;
-                    _stats.getSymCount++;
-                    _stats.getSymMs += d;
-                    _stats.getSymRpcCount++;
-                }
-            };
-            if (sf.__tnbHostBound && !isCrossFileImportExportName(node)) {
-                const hostSym = getHostBoundSymbolAtLocation(node);
-                if (hostSym) {
-                    const sym = adapter.getMergedSymbol(hostSym);
-                    storeSymCache(cacheName, start, end, sym);
-                    recordHit();
-                    if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=host-first sym=${traceSymSymbol(sym)}`);
-                    return finish(sym);
-                }
-            }
-            const resolveSymbolRpc = (): any => {
-                const tsgoFile = toTsgoFileName(sf.fileName);
-                const isHostBound = !!sf.__tnbHostBound;
-                const idText = node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.PrivateIdentifier
-                    ? String(node.escapedText ?? node.text ?? "")
-                    : "";
-                // Host-bound files need the node mapping up front (virtual-doc
-                // position remapping below). Plain disk files resolve
-                // positionally; the node-index walk is deferred until the
-                // positional RPC comes back empty — building the whole-file
-                // index eagerly dominated lint on large .d.ts files.
-                let tsgoNode = isHostBound
-                    ? findTsgoNodeAtPosition(sf.fileName, start, node.kind, end)
+            const node = getParseTreeNode(nodeIn);
+            return node && memoGet(gen.nodeSymbolCache, node, () => {
+                const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
+                const tsgoNode = tsgoNodeOf(node);
+                const symbol = tsgoNode ? project.checker.getSymbolAtLocation(tsgoNode)
+                    // The tokens that Go's tree has no node for and stock answers: the keyword of a function,
+                    // a class, a constructor or an export assignment, the `=>` of a type. Go finds them by place.
+                    : ts.isKeyword(node.kind) || node.kind === SyntaxKind.EqualsGreaterThanToken ? project.checker.getSymbolAtPosition(toTsgoFileName(ts.getSourceFileOfNode(node).fileName), node.end - 1)
                     : undefined;
-                if (isHostBound && (!tsgoNode || tsgoNode.kind !== node.kind)) {
-                    const tokenStart = typeof node.getStart === "function" ? node.getStart(sf) : undefined;
-                    if (typeof tokenStart === "number" && tokenStart !== start) {
-                        const retryNode = findTsgoNodeAtPosition(sf.fileName, tokenStart, node.kind, end);
-                        if (retryNode?.kind === node.kind) tsgoNode = retryNode;
-                    }
-                    if ((!tsgoNode || tsgoNode.kind !== node.kind) && end > start) {
-                        const tailNode = findTsgoNodeAtPosition(sf.fileName, end - 1, node.kind, end);
-                        if (tailNode?.kind === node.kind) tsgoNode = tailNode;
-                    }
-                }
-                // Query the token interior first: `start` is the node's full
-                // start, which can sit in leading trivia and miss the token —
-                // end-1 is always inside a width>0 token, so the common case
-                // resolves in one RPC. `start` stays as the fallback for
-                // zero-width nodes and position-shifted host docs.
-                let posSym: any = end > start
-                    ? project.checker.getSymbolAtPosition(tsgoFile, end - 1)
-                    : undefined;
-                if (!posSym) {
-                    const startSym = project.checker.getSymbolAtPosition(tsgoFile, start);
-                    if (startSym) posSym = startSym;
-                }
-                let sym: any = posSym;
-                if (_traceSymEnabled && tsgoNode && isHostBound) {
-                    traceSym(
-                        `getSymbolAtLocation rpc-map file=${sf.fileName} virtualPos=${start} `
-                        + `expectedKind=${traceSymKind(node.kind)} expectedEnd=${end} `
-                        + `tsgoKind=${traceSymKind(tsgoNode?.kind)} tsgoParentKind=${traceSymKind(tsgoNode?.parent?.kind)} `
-                        + `tsgoStart=${typeof tsgoNode?.getStart === "function" ? tsgoNode.getStart() : tsgoNode?.pos} `
-                        + `tsgoEnd=${typeof tsgoNode?.getEnd === "function" ? tsgoNode.getEnd() : tsgoNode?.end} `
-                        + `tsgoText=${JSON.stringify(traceSymNodeText(tsgoNode))}`,
-                    );
-                }
-                if (isHostBound && tsgoNode && tsgoNode.kind === node.kind) {
-                    const nodeSym = project.checker.getSymbolAtLocation(tsgoNode);
-                    if (nodeSym) {
-                        sym = nodeSym;
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `getSymbolAtLocation rpc-prefer-node file=${sf.fileName} `
-                                + `text=${JSON.stringify(traceSymNodeText(node, sf))} sym=${traceSymSymbol(sym)}`,
-                            );
-                        }
-                    }
-                }
-                if (isHostBound && posSym && idText) {
-                    const posName = symbolDisplayNameOf(posSym);
-                    if (posName && posName !== idText) {
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `getSymbolAtLocation rpc-pos-mismatch-retry file=${sf.fileName} `
-                                + `idText=${JSON.stringify(idText)} posName=${JSON.stringify(posName)} `
-                                + `posSym=${traceSymSymbol(posSym)}`,
-                            );
-                        }
-                        if (tsgoNode && tsgoNode.kind === node.kind) {
-                            const retrySym = project.checker.getSymbolAtLocation(tsgoNode);
-                            sym = retrySym ?? undefined;
-                        } else if (sym === posSym) {
-                            sym = undefined;
-                        }
-                    }
-                }
-                if (!sym) {
-                    // Deferred node-index fallback for plain disk files —
-                    // reached only when the positional query resolved nothing
-                    // (e.g. non-token nodes whose interior token has no symbol).
-                    tsgoNode ??= findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-                    if (tsgoNode) {
-                        sym = project.checker.getSymbolAtLocation(tsgoNode);
-                    }
-                }
-                if (!sym) {
-                    sym = getHostBoundSymbolAtLocation(node);
-                }
-                sym = refineNavSymbol(sym);
-                storeSymCache(cacheName, start, end, sym);
-                recordRpc();
-                if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=rpc sym=${traceSymSymbol(sym)}`);
-                return finish(sym);
-            };
-            let cached = probeSymCache(cacheName, start, end);
-            if (cached.found) {
-                recordHit();
-                if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=cache sym=${traceSymSymbol(cached.sym)}`);
-                return finish(cached.sym);
-            }
-            // Module-specifier literals: batch-resolve every module reference
-            // of the file in one RPC on first miss (import literals are the
-            // dominant cross-file query in multi-project lint). If the literal
-            // wasn't in the file's imports list (rare — e.g. require() text in
-            // a non-module position), fall through to the per-node path.
-            if (!sf.__tnbHostBound && !gen.moduleSpecPrefetched.has(cacheName) && isModuleSpecifierStringLiteral(node)) {
-                if (ensureModuleSpecifierSymbolsPrefetched(sf.fileName)) {
-                    cached = probeSymCache(cacheName, start, end);
-                    if (cached.found) {
-                        recordHit();
-                        if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=import-prefetch sym=${traceSymSymbol(cached.sym)}`);
-                        return finish(cached.sym);
-                    }
-                }
-            }
-            // Direct per-position RPC (~18µs on this bridge, measured): the
-            // whole-file allIdentifiers prefetch never broke even once its
-            // transfer + JS hydration was counted, so it was removed.
-            return resolveSymbolRpc();
+                if (process.env.TSGO_PROFILE === "1") { _stats.getSymCount++; _stats.getSymMs += Date.now() - t0; }
+                return symbol;
+            });
         },
         getTypeOfSymbolAtLocation(symbol: any, location: any): any {
             ensureProject();
@@ -9001,55 +7856,20 @@ export function createTsgoChecker(program: any): any {
             // crash on `type.symbol` (cluster E: typeDefinition at `return`).
             // Shared errorOrAny() (defined above) converges undefined onto a real
             // Type, incl. the cold-prefix case before checker intrinsics are wired.
-            const sf = location?.getSourceFile?.();
-            if (sf) {
-                let start: number | undefined;
-                let end: number | undefined;
-                try {
-                    start = location.getStart(sf);
-                    end = location.getEnd(sf);
-                } catch { /* fall through */ }
-                if (typeof start === "number") {
-                    try {
-                        const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
-                        if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation sym=${traceSymSymbol(symbol)} locKind=${location.kind} start=${start} hit=${!!tsgoNode} hitKind=${tsgoNode?.kind}`);
-                        if (tsgoNode) {
-                            const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
-                            if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation rpc-result flags=${t?.flags} id=${t?.id}`);
-                            if (t) { fixupType(t); return t; }
-                        }
-                    } catch (e) {
-                        if (_traceSymEnabled) traceSym(`getTypeOfSymbolAtLocation rpc-throw ${String((e as any)?.message ?? e).split("\n")[0]}`);
-                        /* fall through to errorType */
-                    }
-                }
+            const tsgoNode = tsgoNodeOf(location);
+            if (tsgoNode) {
+                const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
+                if (t) return fixupType(t);
             }
             // Auto-import completion entries may query export symbols at virtual-doc
             // locations where the host AST node has no tsgo mirror yet — fall back
             // to the location-independent type.
-            if (typeof project.checker.getTypeOfSymbol === "function") {
-                try {
-                    const t = rpc().getTypeOfSymbol(symbol);
-                    if (t) { fixupType(t); return t; }
-                } catch { /* fall through to errorType */ }
-            }
-            return errorOrAny();
+            return fixupType(rpc().getTypeOfSymbol(symbol)) ?? errorOrAny();
         },
         getContextualType(node: any, contextFlags?: number): any {
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            // Punctuation / file roots are not expressions and have no contextual
-            // type — stock returns undefined without querying the checker.
-            if (node.kind === SyntaxKind.SourceFile
-                || node.kind === SyntaxKind.DotToken
-                || node.kind === SyntaxKind.QuestionDotToken
-                || node.kind === SyntaxKind.EndOfFileToken) {
-                return undefined;
-            }
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
-            if (_traceSymEnabled) traceSym(`getContextualType file=${sf.fileName} kind=${node.kind} hit=${!!tsgoNode}`);
-            if (!tsgoNode || tsgoNode.kind === SyntaxKind.SourceFile) return undefined;
+            const tsgoNode = tsgoNodeOf(node, isBelowSourceFile);
+            if (!tsgoNode) return undefined;
             // ContextFlags (e.g. IgnoreNodeInferences) are implemented natively
             // by tsgo's checker — forward them (issue #5: goToDefinition's
             // object-literal path re-queries with IgnoreNodeInferences to drop
@@ -9059,7 +7879,7 @@ export function createTsgoChecker(program: any): any {
             // Record object-literal / JSX-attributes contextual queries: stock
             // completions asks these right before getPropertiesForObjectExpression,
             // which lets the per-member calls below collapse into one batch RPC.
-            if ((node.kind === SyntaxKind.ObjectLiteralExpression || node.kind === SyntaxKind.JsxAttributes) && tsgoNode.kind === node.kind) {
+            if (node.kind === SyntaxKind.ObjectLiteralExpression || node.kind === SyntaxKind.JsxAttributes) {
                 const pending = gen.objCompletionPending;
                 if (pending && pending.hostNode === node) {
                     pending.results.push(t);
@@ -9072,7 +7892,7 @@ export function createTsgoChecker(program: any): any {
         },
         getResolvedSignature(node: any): any {
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, ts.isCallLikeExpression);
+            const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             return project.checker.getResolvedSignature(tsgoNode);
         },
@@ -9082,7 +7902,7 @@ export function createTsgoChecker(program: any): any {
         // the resolved signature.
         getResolvedSignatureForSignatureHelp(node: any, candidatesOutArray?: any[], argumentCount?: number): any {
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, ts.isCallLikeExpression);
+            const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             const { resolved, candidates } = project.checker.getResolvedSignatureForSignatureHelp(tsgoNode, argumentCount ?? node.arguments?.length ?? 0);
             if (candidatesOutArray) {
@@ -9104,7 +7924,7 @@ export function createTsgoChecker(program: any): any {
         getContextualTypeForObjectLiteralElement(element: any, _contextFlags?: number): any {
             if (!element) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(element, n => ts.isObjectLiteralElement(n) && !ts.isJsxSpreadAttribute(n));
+            const tsgoNode = tsgoNodeOf(element, n => ts.isObjectLiteralElement(n) && !ts.isJsxSpreadAttribute(n));
             if (!tsgoNode) return undefined;
             // LS callers omit flags; Go defaults to ContextFlagsNone.
             const t = project.checker.getContextualTypeForObjectLiteralElement(tsgoNode, 0);
@@ -9115,36 +7935,18 @@ export function createTsgoChecker(program: any): any {
         // Host ParameterDeclaration → tsgo mirror (same mapping as isDeclarationVisible).
         isOptionalParameter(node: any): boolean {
             if (!node) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.isOptionalParameter(tsgoNode);
         },
         // symbolDisplay / references: whether a signature decl is the overload
         // implementation body. Host SignatureDeclaration → tsgo mirror.
         isImplementationOfOverload(node: any): boolean {
             if (!node) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.isImplementationOfOverload(tsgoNode);
         },
         // SymbolDisplay / references: enum member constant value (e.g.
@@ -9153,8 +7955,8 @@ export function createTsgoChecker(program: any): any {
         getConstantValue(node: any): string | number | undefined {
             if (!node) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isEnumMember(n) || ts.isExpression(n));
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return undefined;
+            const tsgoNode = tsgoNodeOf(node, n => ts.isEnumMember(n) || ts.isExpression(n));
+            if (!tsgoNode) return undefined;
             try {
                 return project.checker.getConstantValue(tsgoNode);
             } catch { return undefined; }
@@ -9167,33 +7969,15 @@ export function createTsgoChecker(program: any): any {
             if (!declaration) return undefined;
             ensureProject();
             // Stock (checker.ts:1796-1798): getParseTreeNode(declarationIn, isFunctionLike).
-            const tsgoNode = resolveHostNodeToTsgo(declaration, isFunctionLike);
+            const tsgoNode = tsgoNodeOf(declaration, isFunctionLike);
             if (!tsgoNode) return undefined;
             return project.checker.getSignatureFromDeclaration(tsgoNode);
         },
         getTypeFromTypeNode(typeNode: any): any {
-            // Host type nodes (e.g. async return annotations) must be mapped to
-            // RemoteNode before the RPC — getNodeId requires a tsgo node.
-            // No type node is the file or its end, and tsgo looks for the statement around it.
-            if (typeNode?.kind === SyntaxKind.SourceFile || typeNode?.kind === SyntaxKind.EndOfFileToken) return errorOrAny();
             ensureProject();
-            let node = typeNode;
-            if (typeNode && typeof typeNode.getStart === "function") {
-                const sf = typeNode.getSourceFile?.();
-                if (sf?.fileName) {
-                    let start: number | undefined;
-                    let end: number | undefined;
-                    try {
-                        start = typeNode.getStart(sf);
-                        end = typeNode.getEnd(sf);
-                    } catch { /* ignore */ }
-                    if (typeof start === "number") {
-                        const mapped = findTsgoNodeAtPosition(sf.fileName, start, typeNode.kind, end);
-                        if (mapped) node = mapped;
-                    }
-                }
-            }
-            const t = project.checker.getTypeFromTypeNode(node);
+            const tsgoNode = tsgoNodeOf(typeNode, n => n.kind !== SyntaxKind.EndOfFileToken && isBelowSourceFile(n));
+            if (!tsgoNode) return errorOrAny();
+            const t = project.checker.getTypeFromTypeNode(tsgoNode);
             if (t) fixupType(t);
             return t;
         },
@@ -9238,7 +8022,7 @@ export function createTsgoChecker(program: any): any {
         typeToTypeNode(type: any, enclosingDeclaration?: any, flags?: number): any {
             if (!type) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeToTypeNode(type, tsgoLocation, flags);
             if (!decoded) return undefined;
             const typeNode = toFactoryNode(decoded);
@@ -9252,7 +8036,7 @@ export function createTsgoChecker(program: any): any {
         // alone is not enough for annotation reuse). Map host → tsgo mirror.
         typeToString(type: any, enclosing?: any, flags?: number): string {
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosing);
+            const tsgoLocation = tsgoPlaceOf(enclosing);
             return project.checker.typeToString(type, tsgoLocation, flags);
         },
         // SymbolDisplay formats type-parameter-typed variables via the checker
@@ -9262,7 +8046,7 @@ export function createTsgoChecker(program: any): any {
         typeParameterToDeclaration(parameter: any, enclosingDeclaration?: any, flags?: number): any {
             if (!parameter) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeParameterToDeclaration(parameter, tsgoLocation, flags);
             if (!decoded) return undefined;
             const node = toFactoryNode(decoded);
@@ -9283,7 +8067,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const nodes = (project.checker.symbolToTypeParameterDeclarations(rpcSym, tsgoLocation, flags) ?? []).map(toFactoryNode);
             if (nodes.length) {
                 // Stock builds each declaration from the symbol's local type
@@ -9309,30 +8093,19 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.symbolToParameterDeclaration(rpcSym, tsgoLocation, flags);
             if (!decoded) return undefined;
             const node = toFactoryNode(decoded);
             if (node.type) {
                 let typeParams: readonly any[] | undefined;
                 const paramDecl = rpcSym.valueDeclaration ?? rpcSym.declarations?.[0];
-                const parent = paramDecl?.parent;
-                if (parent) {
-                    const sf = parent.getSourceFile?.();
-                    if (sf?.fileName) {
-                        const tsgoParent = findTsgoNodeAtPosition(sf.fileName, parent.getStart(sf), parent.kind, parent.getEnd(sf));
-                        // findTsgoNodeAtPosition falls back to the innermost node on
-                        // a kind miss; getSignatureFromDeclaration unconditionally reads
-                        // .Parameters(), so only function-like parents may cross the wire
-                        // (type-tree plugin probes transient property symbols whose parent
-                        // is a TypeLiteral — stock never calls getSignatureFromDeclaration
-                        // here, this enrichment is bridge-only).
-                        if (tsgoParent && isFunctionLikeKind(tsgoParent.kind)) {
-                            const sig = project.checker.getSignatureFromDeclaration(tsgoParent);
-                            typeParams = sig?.typeParameters ?? sig?.target?.typeParameters;
-                            if (typeParams) for (const t of typeParams) fixupType(t);
-                        }
-                    }
+                // Only bridge-side: stock has no question for a signature here.
+                const tsgoParent = tsgoNodeOf(paramDecl?.parent, isFunctionLike);
+                if (tsgoParent) {
+                    const sig = project.checker.getSignatureFromDeclaration(tsgoParent);
+                    typeParams = sig?.typeParameters ?? sig?.target?.typeParameters;
+                    if (typeParams) for (const t of typeParams) fixupType(t);
                 }
                 attachTypeParameterNameSymbols(node.type, typeParams);
             }
@@ -9365,13 +8138,13 @@ export function createTsgoChecker(program: any): any {
         ): void {
             if (!type || !writer) return;
             ensureProject();
-            const written = project.checker.writeType(type, mapHostEnclosingToTsgo(enclosingDeclaration), flags ?? TypeFormatFlagsWriteTypeDefault, maximumLength, verbosityLevel);
+            const written = project.checker.writeType(type, tsgoPlaceOf(enclosingDeclaration), flags ?? TypeFormatFlagsWriteTypeDefault, maximumLength, verbosityLevel);
             writeDisplayPartsOnto(writer, written, out);
         },
         writeTypePredicate(predicate: any, enclosingDeclaration?: any, flags?: number, writer?: any): void {
             if (!predicate || !writer) return;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = predicate.type && project.checker.typeToTypeNode(predicate.type, tsgoLocation, flags);
             const typeNode = decoded && toFactoryNode(decoded);
             const predicateNode = bridgeTypePredicateToHostNode(predicate, typeNode);
@@ -9399,7 +8172,7 @@ export function createTsgoChecker(program: any): any {
             // scope lookup returns). It resolves to the exported tsgo symbol;
             // Go writes that declaration's local instead, as stock names it.
             const local = rpcSym !== symbol && !!symbol.exportSymbol;
-            const written = project.checker.writeSymbol(rpcSym, mapHostEnclosingToTsgo(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind, local);
+            const written = project.checker.writeSymbol(rpcSym, tsgoPlaceOf(enclosing), meaning, flags ?? SymbolFormatFlags.AllowAnyNodeKind, local);
             writeDisplayPartsOnto(writer, written);
         },
         writeSignature(
@@ -9414,7 +8187,7 @@ export function createTsgoChecker(program: any): any {
         ): void {
             if (!signature || !writer) return;
             ensureProject();
-            const written = project.checker.writeSignature(signature, mapHostEnclosingToTsgo(enclosing), flags, kind, maximumLength, verbosityLevel);
+            const written = project.checker.writeSignature(signature, tsgoPlaceOf(enclosing), flags, kind, maximumLength, verbosityLevel);
             writeDisplayPartsOnto(writer, written, out);
         },
         // tsgo has no symbolToString/getFullyQualifiedName RPC. Stock semantics
@@ -9441,36 +8214,26 @@ export function createTsgoChecker(program: any): any {
         getDocumentationCommentOfSymbol(symbol: any): string {
             if (!symbol) return "";
             ensureProject();
-            try {
-                return rpc().getDocumentationCommentOfSymbol(symbol) ?? "";
-            }
-            catch {
-                return "";
-            }
+            return rpc().getDocumentationCommentOfSymbol(symbol) ?? "";
         },
         getJsDocTagsOfSymbol(symbol: any): readonly any[] {
             if (!symbol) return [];
             ensureProject();
-            try {
-                const tags = rpc().getJsDocTagsOfSymbol(symbol) ?? [];
-                // tsgo's JSDocTagInfo renders `text` as a plain string; stock TS uses
-                // SymbolDisplayPart[]. Consumers (displayPartsToString, tsserver
-                // protocol mapping) iterate the parts, so a raw string silently
-                // flattens to "". Convert at the RPC boundary.
-                return tags.map((t: any) =>
-                    typeof t?.text === "string"
-                        ? { name: t.name, text: t.text.length ? displayPartsFromDocText(t.text) : undefined }
-                        : t
-                );
-            }
-            catch {
-                return [];
-            }
+            const tags = rpc().getJsDocTagsOfSymbol(symbol) ?? [];
+            // tsgo's JSDocTagInfo renders `text` as a plain string; stock TS uses
+            // SymbolDisplayPart[]. Consumers (displayPartsToString, tsserver
+            // protocol mapping) iterate the parts, so a raw string silently
+            // flattens to "". Convert at the RPC boundary.
+            return tags.map((t: any) =>
+                typeof t?.text === "string"
+                    ? { name: t.name, text: t.text.length ? displayPartsFromDocText(t.text) : undefined }
+                    : t
+            );
         },
         signatureToString(signature: any, enclosingDeclaration?: any, flags?: number, kind?: number): string {
             ensureProject();
             if (!signature || typeof signature.id !== "number") return "";
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             // Stock: ConstructSignature only when kind===SignatureKind.Construct.
             // tsgo: Construct when signature.flags&Construct unless WriteCallStyleSignature.
             // Services signatureToDisplayParts always passes kind=undefined → call style.
@@ -9565,10 +8328,8 @@ export function createTsgoChecker(program: any): any {
                 const verdict = batch.verdicts.get(type);
                 if (verdict) return verdict.invalidDueToUnionDiscriminant;
             }
-            const sf = node.getSourceFile?.();
-            if (!sf) return false;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.isTypeInvalidDueToUnionDiscriminant(type, tsgoNode);
         },
         typeHasCallOrConstructSignatures(type: any): boolean {
@@ -9599,28 +8360,7 @@ export function createTsgoChecker(program: any): any {
         getReturnTypeOfSignature(signature: any): any {
             ensureProject();
             if (!signature) return undefined;
-            try {
-                const t = objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false);
-                if (t) {
-                    fixupType(t);
-                    // Some tsgo return types omit `.symbol`; definitionFromType
-                    // and tryGetReturnTypeOfFunction read it. Ensure the property
-                    // exists (value may still be undefined).
-                    if (!("symbol" in t)) {
-                        try {
-                            const sym = typeof t.getSymbol === "function" ? t.getSymbol() : undefined;
-                            Object.defineProperty(t, "symbol", {
-                                configurable: true,
-                                enumerable: true,
-                                writable: true,
-                                value: sym,
-                            });
-                        } catch { /* best-effort */ }
-                    }
-                    return t;
-                }
-            } catch { /* fall through */ }
-            return undefined;
+            return fixupType(objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false));
         },
         getBaseConstraintOfType(type: any): any {
             ensureProject();
@@ -9673,7 +8413,7 @@ export function createTsgoChecker(program: any): any {
         getTypeOfAssignmentPattern(pattern: any): any {
             ensureProject();
             if (!pattern) return undefined;
-            const tsgoNode = resolveHostNodeToTsgo(pattern);
+            const tsgoNode = tsgoNodeOf(pattern);
             if (!tsgoNode) return undefined;
             const t = project.checker.getTypeOfAssignmentPattern(tsgoNode);
             if (t) fixupType(t);
@@ -9684,7 +8424,7 @@ export function createTsgoChecker(program: any): any {
             if (!leftType || !location) return undefined;
             // Stock resolves the lexically scoped private identifier at
             // location first, then reads it as a property — one RPC does both.
-            const tsgoLocation = resolveHostNodeToTsgo(location);
+            const tsgoLocation = tsgoNodeOf(location);
             if (!tsgoLocation) return undefined;
             return project.checker.getPrivateIdentifierPropertyOfType(leftType, name, tsgoLocation);
         },
@@ -9724,7 +8464,7 @@ export function createTsgoChecker(program: any): any {
                         const parent = n.parent;
                         if ((parent?.kind === SyntaxKind.TypeReference && parent.typeArguments && n === parent.typeName)
                             || (parent?.kind === SyntaxKind.ImportType && parent.typeArguments && n === parent.qualifier)) return false;
-                        const tsgoNode = resolveHostNodeToTsgo(n);
+                        const tsgoNode = tsgoNodeOf(n);
                         if (!tsgoNode) return false;
                         let t: any;
                         try { t = project.checker.getTypeFromTypeNode(tsgoNode); } catch { return false; }
@@ -9769,18 +8509,9 @@ export function createTsgoChecker(program: any): any {
         // must match stock (non-PA-name → undefined).
         getIndexInfosAtLocation(node: any): readonly any[] | undefined {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return undefined;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return undefined;
             const infos = project.checker.getIndexInfosAtLocation(tsgoNode);
             // Stock returns undefined (not []) for non-PA-name; preserve that.
             if (infos == null) return undefined;
@@ -9908,13 +8639,13 @@ export function createTsgoChecker(program: any): any {
         symbolIsValue(symbol: any): boolean {
             if (!symbol) return false;
             ensureProject();
-            try { return !!rpc().symbolIsValue(symbol); } catch { return false; }
+            return !!rpc().symbolIsValue(symbol);
         },
         // Go export takes the parameter node only; enclosing is unused on the RPC.
         requiresAddingImplicitUndefined(node: any, _enclosing?: any): boolean {
             if (!node) return false;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isParameter(n) || ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isJSDocPropertyLikeTag(n));
+            const tsgoNode = tsgoNodeOf(node, n => ts.isParameter(n) || ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isJSDocPropertyLikeTag(n));
             if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
             return !!project.checker.requiresAddingImplicitUndefined(tsgoNode);
         },
@@ -9926,24 +8657,15 @@ export function createTsgoChecker(program: any): any {
                 if (!handle) return undefined;
                 if (typeof handle.resolve === "function") {
                     const resolved = handle.resolve(project);
-                    if (resolved) return resolved;
+                    if (resolved) return remapDeclarationToHost(resolved, getHostBoundSf);
                 }
                 return handle;
             } catch { return undefined; }
         },
         resolveExternalModuleName(moduleSpecifier: any): any {
             if (!moduleSpecifier) return undefined;
-            const sf = moduleSpecifier.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = moduleSpecifier.getStart(sf);
-                end = moduleSpecifier.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, moduleSpecifier.kind, end);
+            const tsgoNode = tsgoNodeOf(moduleSpecifier);
             if (!tsgoNode) return undefined;
             try {
                 return project.checker.resolveExternalModuleName(tsgoNode);
@@ -9952,7 +8674,7 @@ export function createTsgoChecker(program: any): any {
         getPropertySymbolOfDestructuringAssignment(location: any): any {
             if (!location) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(location, ts.isIdentifier);
+            const tsgoNode = tsgoNodeOf(location, ts.isIdentifier);
             if (!tsgoNode) return undefined;
             try {
                 return project.checker.getPropertySymbolOfDestructuringAssignment(tsgoNode);
@@ -9968,17 +8690,13 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return { accessibility: 3 /* NotResolved */ };
-            const tsgoEnclosing = mapHostEnclosingToTsgo(enclosingDeclaration);
-            try {
-                return project.checker.isSymbolAccessible(
-                    rpcSym,
-                    tsgoEnclosing,
-                    meaning >>> 0,
-                    !!shouldComputeAliasesToMakeVisible,
-                ) ?? { accessibility: 0 };
-            } catch {
-                return { accessibility: 3 /* NotResolved */ };
-            }
+            const tsgoEnclosing = tsgoPlaceOf(enclosingDeclaration);
+            return project.checker.isSymbolAccessible(
+                rpcSym,
+                tsgoEnclosing,
+                meaning >>> 0,
+                !!shouldComputeAliasesToMakeVisible,
+            ) ?? { accessibility: 0 };
         },
         getIndexInfosOfIndexSymbol(indexSymbol: any, _siblingSymbols?: readonly any[]): any[] {
             if (!indexSymbol) return [];
@@ -9994,18 +8712,9 @@ export function createTsgoChecker(program: any): any {
         },
         containsArgumentsReference(node: any): boolean {
             if (!node) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return false;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return false;
             return !!project.checker.containsArgumentsReference(tsgoNode);
         },
         getAugmentedPropertiesOfType(type: any): readonly any[] {
@@ -10018,7 +8727,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             // Stock accepts MemberName | string; Go takes *ast.Node. LS always passes a node.
             if (typeof name === "string") return undefined;
-            const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
+            const tsgoNode = tsgoNodeOf(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
             try {
                 return project.checker.getSuggestedSymbolForNonexistentProperty(tsgoNode, containingType);
@@ -10045,7 +8754,7 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcMod = resolveRpcSymbol(targetModule);
             if (!rpcMod) return undefined;
-            const tsgoNode = resolveHostNodeToTsgo(name, ts.isMemberName);
+            const tsgoNode = tsgoNodeOf(name, ts.isMemberName);
             if (!tsgoNode) return undefined;
             try {
                 return project.checker.getSuggestedSymbolForNonexistentModule(tsgoNode, rpcMod);
@@ -10054,16 +8763,7 @@ export function createTsgoChecker(program: any): any {
         getSuggestedSymbolForNonexistentSymbol(location: any, name: string, meaning: number): any {
             if (!location || typeof name !== "string") return undefined;
             ensureProject();
-            const sf = location.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = location.getStart(sf);
-                end = location.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
+            const tsgoNode = tsgoNodeOf(location);
             if (!tsgoNode) return undefined;
             try {
                 return project.checker.getSuggestedSymbolForNonexistentSymbol(tsgoNode, name, meaning >>> 0);
@@ -10074,12 +8774,8 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.symbolToExpression(rpcSym, meaning >>> 0, tsgoLocation, flags));
         },
         // Unlocks class-member snippet completions (addNewNodeForMemberSymbol →
         // createSignatureDeclarationFromSignature) which pass a host ClassLike as
@@ -10094,69 +8790,35 @@ export function createTsgoChecker(program: any): any {
         ): any {
             if (!signature) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.signatureToSignatureDeclaration(
-                    signature,
-                    kind,
-                    tsgoLocation,
-                    flags,
-                );
-            }
-            catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.signatureToSignatureDeclaration(signature, kind, tsgoLocation, flags));
         },
         symbolToNode(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.symbolToNode(rpcSym, meaning >>> 0, tsgoLocation, flags, internalFlags));
         },
         symbolToEntityName(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, _internalFlags?: number): any {
             if (!symbol) return undefined;
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.symbolToEntityName(rpcSym, meaning >>> 0, tsgoLocation, flags));
         },
         typePredicateToTypePredicateNode(predicate: any, enclosingDeclaration?: any, flags?: number): any {
             if (!predicate) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                decoded = project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags);
-            } catch { return undefined; }
-            return builtNode(decoded);
+            const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
+            return builtNode(project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags));
         },
         indexInfoToIndexSignatureDeclaration(info: any, enclosingDeclaration?: any, flags?: number): any {
             if (!info) return undefined;
             ensureProject();
-            const tsgoLocation = mapHostEnclosingToTsgo(enclosingDeclaration);
-            let decoded: any;
-            try {
-                const keyId = info.keyType?.id;
-                const valId = (info.type ?? info.valueType)?.id;
-                if (typeof keyId !== "number" || typeof valId !== "number") {
-                    return undefined;
-                }
-                decoded = project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoLocation, flags);
-            } catch {
-                return undefined;
-            }
-            return builtNode(decoded);
+            return builtNode(project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoPlaceOf(enclosingDeclaration), flags));
         },
         // ── Misc batch 2+5+6 (Promise / B-combo / JSX / inlay) ──
         getPromiseType(): any {
@@ -10186,45 +8848,14 @@ export function createTsgoChecker(program: any): any {
         },
         getJsxNamespace(location?: any): string {
             ensureProject();
-            let tsgoLocation: any;
-            if (location && typeof location.getStart === "function") {
-                const sf = location.getSourceFile?.();
-                if (sf?.fileName) {
-                    try {
-                        tsgoLocation = findTsgoNodeAtPosition(
-                            sf.fileName,
-                            location.getStart(sf),
-                            location.kind,
-                            location.getEnd(sf),
-                        );
-                    } catch { /* optional */ }
-                }
-            } else if (location && typeof location.id === "number") {
-                tsgoLocation = location;
-            }
             try {
-                return project.checker.getJsxNamespace(tsgoLocation) ?? "";
+                return project.checker.getJsxNamespace(tsgoPlaceOf(location)) ?? "";
             } catch { return ""; }
         },
         getJsxFragmentFactory(location: any): string {
             if (!location) return "";
             ensureProject();
-            let tsgoLocation: any;
-            if (typeof location.getStart === "function") {
-                const sf = location.getSourceFile?.();
-                if (sf?.fileName) {
-                    try {
-                        tsgoLocation = findTsgoNodeAtPosition(
-                            sf.fileName,
-                            location.getStart(sf),
-                            location.kind,
-                            location.getEnd(sf),
-                        );
-                    } catch { return ""; }
-                }
-            } else if (typeof location.id === "number" || typeof location.resolve === "function") {
-                tsgoLocation = location;
-            }
+            const tsgoLocation = tsgoPlaceOf(location);
             if (!tsgoLocation) return "";
             try {
                 return project.checker.getJsxFragmentFactory(tsgoLocation) ?? "";
@@ -10233,10 +8864,7 @@ export function createTsgoChecker(program: any): any {
         getParameterIdentifierInfoAtPosition(signature: any, position: number): any {
             if (!signature) return undefined;
             ensureProject();
-            let info: any;
-            try {
-                info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
-            } catch { return undefined; }
+            const info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
             if (!info) return undefined;
             let parameter = info.parameter;
             if (parameter && typeof parameter.resolve === "function") {
@@ -10391,10 +9019,10 @@ export function createTsgoChecker(program: any): any {
         // ── Final-3: override status / expando / symbolWalker narrow RPC ──
         getMemberOverrideModifierStatus(node: any, member: any, memberSymbol: any): number {
             // Stock MemberOverrideStatus.Ok = 0. Synthetic ClassElement (completions)
-            // cannot be mapped via findTsgoNodeAtPosition — extract modifier flags in JS.
+            // has no tsgo node — extract modifier flags in JS.
             if (!node || !memberSymbol) return 0;
             ensureProject();
-            const tsgoClass = resolveHostNodeToTsgo(node, ts.isClassLike);
+            const tsgoClass = tsgoNodeOf(node, ts.isClassLike);
             if (!tsgoClass) return 0;
             const rpcSym = resolveRpcSymbol(memberSymbol);
             if (!rpcSym || typeof rpcSym.id !== "number") return 0;
@@ -10424,18 +9052,8 @@ export function createTsgoChecker(program: any): any {
         },
         getSymbolOfExpando(node: any, allowDeclaration: boolean): any {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            }
-            catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return undefined;
             try {
                 return project.checker.getSymbolOfExpando(tsgoNode, !!allowDeclaration);
@@ -10561,44 +9179,23 @@ export function createTsgoChecker(program: any): any {
         // ── Stubs ──
         getSymbolsInScope(location: any, meaning: number): any[] {
             if (!location) return [];
-            const sf = location.getSourceFile?.();
-            if (!sf) return [];
             ensureProject();
             // Memoized per (location, meaning): the response marshals every
             // visible symbol (globals included — hundreds), and scope-manager
             // callers re-ask at the same location (e.g. once per constructor
             // parameter property). Snapshot-stable; cleared on overlay refresh.
-            const start = location.getStart(sf);
-            const end = location.getEnd(sf);
-            const scopeKey = `${symCacheFileName(sf.fileName)}:${start}:${end}:${meaning}`;
-            const memo = gen.symbolsInScopeCache.get(scopeKey);
-            if (memo) return memo;
-            let tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
-            if (!tsgoNode) {
-                // Scope anchor can be a token tsgo's index doesn't cover (EOF,
-                // synthetic nodes). SourceFile scope still includes globals.
-                tsgoNode = getTsgoSourceFile(sf.fileName);
-            }
-            if (tsgoNode) {
-                const raw = project.checker.getSymbolsInScopeDedup(tsgoNode, meaning >>> 0) ?? [];
-                let result = publicSymbolsOf(raw);
+            const byMeaning = memoGet(gen.symbolsInScopeCache, location, () => new Map<number, any[]>());
+            return memoGet(byMeaning, meaning, () => {
+                const tsgoLocation = tsgoPlaceOf(location);
                 // Stock never puts module-default / re-export aliases into scope;
                 // filtering them restores the `default` keyword completion slot.
-                result = result.filter((sym: any) => !isStolenDefaultKeywordScopeSymbol(sym));
-                gen.symbolsInScopeCache.set(scopeKey, result);
-                return result;
-            }
-            // Genuine host-only virtual files have no tsgo mirror; walk host
-            // bindSourceFile locals/exports (no lib globals — tsgo unavailable).
-            if (sf.__tnbHostBound) {
-                return getHostSymbolsInScope(location, meaning);
-            }
-            return [];
+                return tsgoLocation ? publicSymbolsOf(project.checker.getSymbolsInScopeDedup(tsgoLocation, meaning >>> 0) ?? []).filter((sym: any) => !isStolenDefaultKeywordScopeSymbol(sym)) : [];
+            });
         },
         getExportSpecifierLocalTargetSymbol(node: any): any {
             if (!node) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, n => ts.isExportSpecifier(n) || ts.isIdentifier(n));
+            const tsgoNode = tsgoNodeOf(node, n => ts.isExportSpecifier(n) || ts.isIdentifier(n));
             if (!tsgoNode) return undefined;
             try {
                 return project.checker.getExportSpecifierLocalTargetSymbol(tsgoNode);
@@ -10606,37 +9203,11 @@ export function createTsgoChecker(program: any): any {
         },
         getShorthandAssignmentValueSymbol(node: any): any {
             if (!node) return undefined;
-            if (node.kind === SyntaxKind.ShorthandPropertyAssignment) {
-                const sf = node.getSourceFile?.();
-                const nameNode = node.name;
-                if (sf?.__tnbHostBound && nameNode) {
-                    const name = String(nameNode.text ?? nameNode.escapedName);
-                    let sym = resolveEntityNameOnHostBoundAst(
-                        name,
-                        node,
-                        SymbolFlags.Value | SymbolFlags.Alias,
-                    );
-                    if (!sym || ((sym.flags & SymbolFlags.Property)
-                        && !(sym.flags & (SymbolFlags.FunctionScopedVariable | SymbolFlags.BlockScopedVariable)))) {
-                        const decl = findHostModuleScopedDeclaration(sf, name);
-                        if (decl?.symbol) sym = decl.symbol;
-                    }
-                    if (sym) {
-                        if (_traceSymEnabled) traceSym(`getShorthandAssignmentValueSymbol path=host-fast sym=${traceSymSymbol(sym)}`);
-                        return adapter.getMergedSymbol(sym);
-                    }
-                    traceSym("getShorthandAssignmentValueSymbol path=host-fast sym=undefined");
-                }
-            }
             ensureProject();
-            const sf = node.getSourceFile?.();
-            if (!sf) return undefined;
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, node.getStart(sf), node.kind, node.getEnd(sf));
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return undefined;
             try {
-                const rpcSym = project.checker.getShorthandAssignmentValueSymbol(tsgoNode);
-                if (_traceSymEnabled) traceSym(`getShorthandAssignmentValueSymbol path=rpc sym=${traceSymSymbol(rpcSym)}`);
-                return rpcSym;
+                return project.checker.getShorthandAssignmentValueSymbol(tsgoNode);
             } catch { return undefined; }
         },
         getAliasedSymbol(symbol: any): any {
@@ -10646,22 +9217,14 @@ export function createTsgoChecker(program: any): any {
             if (!(symbol.flags & SF.Alias)) {
                 return symbol;
             }
-            try {
-                return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
-            } catch {
-                return resolveHostAliasedSymbol(symbol);
-            }
+            return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
         },
         getImmediateAliasedSymbol(symbol: any): any {
             ensureProject();
             if (!symbol) return symbol;
             const SF = sync.SymbolFlags;
             if (!(symbol.flags & SF.Alias)) return symbol;
-            try {
-                const target = rpc().getImmediateAliasedSymbol(symbol);
-                if (target) return target;
-            } catch { /* fall through to host binder target */ }
-            const target = symbol.target;
+            const target = rpc().getImmediateAliasedSymbol(symbol) ?? symbol.target;
             // Stock never echoes the input alias back: an unresolvable alias
             // yields undefined (issue #18 shape). Returning `symbol` here
             // makes alias-chain walks non-terminating (issue #27).
@@ -10716,24 +9279,11 @@ export function createTsgoChecker(program: any): any {
             try { return !!rpc().isUnknownSymbol(symbol); } catch { return false; }
         },
         // goToDefinition → isDefinitionVisible → DefinitionInfo.isLocal.
-        // Kind-mismatched fallback hits from findTsgoNodeAtPosition would
-        // yield a wrong verdict, so require an exact node mapping; unmapped
-        // (host-only) declarations report not-visible, matching the stock
-        // default for unknown declarations.
         isDeclarationVisible(declaration: any): boolean {
             if (!declaration) return false;
-            const sf = declaration.getSourceFile?.();
-            if (!sf?.fileName) return false;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = declaration.getStart(sf);
-                end = declaration.getEnd(sf);
-            } catch { return false; }
-            if (typeof start !== "number") return false;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, declaration.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== declaration.kind) return false;
+            const tsgoNode = tsgoNodeOf(declaration);
+            if (!tsgoNode) return false;
             try { return !!project.checker.isDeclarationVisible(tsgoNode); } catch { return false; }
         },
         // Completions property filtering (addTypeProperties, and the export list of a
@@ -10744,7 +9294,7 @@ export function createTsgoChecker(program: any): any {
         // (private/protected) members — a rare miss is cosmetic, an empty list is broken.
         filterValidPropertyAccessesForCompletions(node: any, type: any, properties: readonly any[]): any[] {
             if (!node || !type) return [];
-            const tsgoNode = tsgoPropertyAccessNode(node);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return [...properties];
             const rpcSyms = properties.map(resolveRpcSymbol);
             let valid: boolean[];
@@ -10761,17 +9311,8 @@ export function createTsgoChecker(program: any): any {
         // Type-argument constraint for completions / stringCompletions / codefixes.
         getTypeArgumentConstraint(node: any): any {
             if (!node) return undefined;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return undefined;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return undefined; }
-            if (typeof start !== "number") return undefined;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return undefined;
             const t = project.checker.getTypeArgumentConstraint(tsgoNode);
             if (t) fixupType(t);
@@ -10786,35 +9327,17 @@ export function createTsgoChecker(program: any): any {
         // JSX intrinsic tag name completions (`<di`).
         getJsxIntrinsicTagNamesAt(location: any): readonly any[] {
             if (!location) return [];
-            const sf = location.getSourceFile?.();
-            if (!sf?.fileName) return [];
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = location.getStart(sf);
-                end = location.getEnd(sf);
-            } catch { return []; }
-            if (typeof start !== "number") return [];
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, location.kind, end);
+            const tsgoNode = tsgoNodeOf(location);
             if (!tsgoNode) return [];
             return project.checker.getJsxIntrinsicTagNamesAt(tsgoNode) ?? [];
         },
         // Object-literal completion filtering for private/protected members.
         isPropertyAccessible(node: any, isSuper: boolean, isWrite: boolean, containingType: any, property: any): boolean {
             if (!node || !containingType || !property) return false;
-            const sf = node.getSourceFile?.();
-            if (!sf?.fileName) return true;
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = node.getStart(sf);
-                end = node.getEnd(sf);
-            } catch { return true; }
-            if (typeof start !== "number") return true;
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, node.kind, end);
-            if (!tsgoNode || tsgoNode.kind !== node.kind) return true;
+            const tsgoNode = tsgoNodeOf(node);
+            if (!tsgoNode) return true;
             const rpcSym = resolveRpcSymbol(property);
             if (!rpcSym) return true;
             try {
@@ -10832,19 +9355,13 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const rpcSym = resolveRpcSymbol(symbol);
             if (!rpcSym) return undefined;
-            // LS passes the dot token as enclosing for `a.` completions; the
-            // tsgo node index has no dot entry. mapHostEnclosingToTsgo falls
-            // back to the innermost node containing the position (the
-            // PropertyAccessExpression) so the scope walk matches stock's
-            // parent-chain walk instead of degrading to globals-only.
-            const tsgoEnclosing = mapHostEnclosingToTsgo(enclosingDeclaration);
-            return project.checker.getAccessibleSymbolChain(rpcSym, tsgoEnclosing, meaning >>> 0, !!useOnlyExternalAliasing);
+            return project.checker.getAccessibleSymbolChain(rpcSym, tsgoPlaceOf(enclosingDeclaration), meaning >>> 0, !!useOnlyExternalAliasing);
         },
         // Call-argument contextual type (object-literal member completions).
         getContextualTypeForArgumentAtIndex(callTarget: any, argIndex: number): any {
             if (!callTarget) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(callTarget, ts.isCallLikeExpression);
+            const tsgoNode = tsgoNodeOf(callTarget, ts.isCallLikeExpression);
             if (!tsgoNode) return undefined;
             const t = project.checker.getContextualTypeForArgumentAtIndex(tsgoNode, argIndex);
             if (t) fixupType(t);
@@ -10854,13 +9371,13 @@ export function createTsgoChecker(program: any): any {
         // "Extract constant" asks this about the selected expression.
         isContextSensitive(node: any): boolean {
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node);
+            const tsgoNode = tsgoNodeOf(node);
             return !!tsgoNode && project.checker.isContextSensitive(tsgoNode);
         },
         getContextualTypeForJsxAttribute(attribute: any, _contextFlags?: number): any {
             if (!attribute) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(attribute, isBelowSourceFile);
+            const tsgoNode = tsgoNodeOf(attribute, isBelowSourceFile);
             if (!tsgoNode) return undefined;
             const t = project.checker.getContextualTypeForJsxAttribute(tsgoNode);
             if (t) fixupType(t);
@@ -10870,7 +9387,7 @@ export function createTsgoChecker(program: any): any {
         // one round trip per list like filterValidPropertyAccessesForCompletions.
         filterValidPropertyAccesses(node: any, symbols: readonly any[]): any[] {
             if (!node || !(ts.isPropertyAccessExpression(node) || ts.isQualifiedName(node) || ts.isImportTypeNode(node))) return [];
-            const tsgoNode = tsgoPropertyAccessNode(node);
+            const tsgoNode = tsgoNodeOf(node);
             if (!tsgoNode) return [...symbols];
             let valid: boolean[];
             try {
@@ -10885,25 +9402,16 @@ export function createTsgoChecker(program: any): any {
         getCandidateSignaturesForStringLiteralCompletions(call: any, editingArgument: any): readonly any[] {
             if (!call || !editingArgument) return [];
             ensureProject();
-            const tsgoCall = resolveHostNodeToTsgo(call, ts.isCallLikeExpression);
-            const tsgoArg = resolveHostNodeToTsgo(editingArgument);
+            const tsgoCall = tsgoNodeOf(call, ts.isCallLikeExpression);
+            const tsgoArg = tsgoNodeOf(editingArgument);
             if (!tsgoCall || !tsgoArg) return [];
             return project.checker.getCandidateSignaturesForStringLiteralCompletions(tsgoCall, tsgoArg) ?? [];
         },
         // Parameter-property dual symbols (references / codefixes).
         getSymbolsOfParameterPropertyDeclaration(parameter: any, parameterName: string): readonly any[] {
             if (!parameter || typeof parameterName !== "string") return [];
-            const sf = parameter.getSourceFile?.();
-            if (!sf?.fileName) return [];
-            let start: number | undefined;
-            let end: number | undefined;
-            try {
-                start = parameter.getStart(sf);
-                end = parameter.getEnd(sf);
-            } catch { return []; }
-            if (typeof start !== "number") return [];
             ensureProject();
-            const tsgoNode = findTsgoNodeAtPosition(sf.fileName, start, parameter.kind, end);
+            const tsgoNode = tsgoNodeOf(parameter);
             if (!tsgoNode) return [];
             // The engine names the pair from the declaration itself.
             const { parameter: parameterSymbol, property } = project.checker.getSymbolsOfParameterPropertyDeclaration(tsgoNode);
@@ -10913,20 +9421,10 @@ export function createTsgoChecker(program: any): any {
         tryGetThisTypeAt(node: any, includeGlobalThis: boolean = true, container?: any): any {
             if (!node) return undefined;
             ensureProject();
-            const tsgoNode = resolveHostNodeToTsgo(node, isBelowSourceFile);
+            const tsgoNode = tsgoNodeOf(node, isBelowSourceFile);
             if (!tsgoNode) return undefined;
-            let tsgoContainer: any;
-            if (container) {
-                const csf = container.getSourceFile?.();
-                if (csf?.fileName) {
-                    try {
-                        const mapped = findTsgoNodeAtPosition(csf.fileName, container.getStart(csf), container.kind, container.getEnd(csf));
-                        if (mapped && mapped.kind === container.kind) tsgoContainer = mapped;
-                    } catch { /* container is advisory; fall back to tsgo's own container walk */ }
-                }
-            }
             try {
-                const t = project.checker.tryGetThisTypeAt(tsgoNode, includeGlobalThis, tsgoContainer);
+                const t = project.checker.tryGetThisTypeAt(tsgoNode, includeGlobalThis, tsgoNodeOf(container));
                 if (t) fixupType(t);
                 return t ?? undefined;
             } catch { return undefined; }
@@ -10942,10 +9440,7 @@ export function createTsgoChecker(program: any): any {
             if (!(flags & (SymbolFlags.Transient | SymbolFlags.Alias))) {
                 return [symbol];
             }
-            let roots: readonly any[] | undefined;
-            try {
-                roots = rpc().getRootSymbols(symbol);
-            } catch { /* unresolvable → own root */ }
+            const roots: readonly any[] | undefined = rpc().getRootSymbols(symbol);
             return roots?.length ? [...roots] : [symbol];
         },
         // Stock: getMergedSymbol(symbol.exportSymbol || symbol). Bridge symbols
@@ -10969,86 +9464,8 @@ export function createTsgoChecker(program: any): any {
         getEmitResolver: () => ({ getExternalModuleIndicator: () => false }),
         resolveName(name: string, location: any, meaning: number, excludeGlobals?: boolean): any {
             ensureProject();
-            let tsgoLocation: any = undefined;
-            if (location && typeof location.getStart === "function") {
-                const sf = location.kind === SyntaxKind.SourceFile
-                    ? location
-                    : location.getSourceFile?.();
-                if (sf?.fileName) {
-                    // SourceFile scopes must map to the tsgo SourceFile root — a
-                    // positional deepest-node hit at 0 can land inside the first
-                    // statement and make resolveName see nested locals (extract
-                    // free-var falsely treats parameters as in global scope).
-                    if (location.kind === SyntaxKind.SourceFile) {
-                        tsgoLocation = getTsgoSourceFile(sf.fileName) ?? undefined;
-                    }
-                    else {
-                        tsgoLocation = findTsgoNodeAtPosition(
-                            sf.fileName,
-                            location.getStart(sf),
-                            location.kind,
-                            location.getEnd(sf),
-                        );
-                    }
-                }
-            }
-            if (tsgoLocation) {
-                try {
-                    const sym = project.checker.resolveName(name, meaning >>> 0, tsgoLocation, excludeGlobals);
-                    if (sym) {
-                        const refined = refineNavSymbol(sym);
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `resolveName name=${JSON.stringify(name)} meaning=${meaning >>> 0} `
-                                + `locKind=${traceSymKind(location?.kind)} tsgoKind=${traceSymKind(tsgoLocation?.kind)} `
-                                + `→ ${traceSymSymbol(refined)}`,
-                            );
-                        }
-                        return refined;
-                    }
-                } catch {
-                    // fall through to host-bound AST
-                }
-            }
-            if (!tsgoLocation && location == null) {
-                // Stock resolveName with an undefined location skips the scope
-                // walk and falls straight to the globals table. tsgo's
-                // resolveName with a nil node does the same — route it there
-                // instead of the host fallback, which can only see host-bound
-                // scopes. (typeDefinition enrichment: the
-                // getFirstTypeArgumentDefinitions unwrap gate compares
-                // resolveName's result against type.target.symbol / the type's
-                // aliasSymbol — lib globals like Array/Readonly/Promise.)
-                try {
-                    const sym = project.checker.resolveName(name, meaning >>> 0, undefined, excludeGlobals);
-                    if (sym) {
-                        const refined = refineNavSymbol(sym);
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `resolveName name=${JSON.stringify(name)} meaning=${meaning >>> 0} `
-                                + `loc=none → ${traceSymSymbol(refined)} (global)`,
-                            );
-                        }
-                        return refined;
-                    }
-                } catch {
-                    // fall through to host-bound AST
-                }
-            }
-            // Host lexical resolve (file/block scopes) — mirrors stock when the
-            // Go location map is missing or returns nothing visible.
-            const hostSym = location?.getSourceFile?.()?.__tnbHostBound
-                ? resolveEntityNameOnHostBoundAst(String(name), location, meaning >>> 0)
-                : resolveNameOnHostBoundAst(name, location);
-            const hostResolved = refineNavSymbol(hostSym ?? undefined);
-            if (_traceSymEnabled) {
-                traceSym(
-                    `resolveName name=${JSON.stringify(name)} meaning=${meaning >>> 0} `
-                    + `locKind=${traceSymKind(location?.kind)} tsgoKind=${traceSymKind(tsgoLocation?.kind)} `
-                    + `→ ${traceSymSymbol(hostResolved)} (host-fallback)`,
-                );
-            }
-            return hostResolved;
+            // Without a location only the globals, as in stock.
+            return project.checker.resolveName(name, meaning >>> 0, tsgoPlaceOf(location), excludeGlobals);
         },
 
         // ── Counts (for getProgramDiagnostics etc.) ──

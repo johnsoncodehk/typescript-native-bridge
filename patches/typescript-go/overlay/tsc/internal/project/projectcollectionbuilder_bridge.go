@@ -137,7 +137,9 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 	}
 	b.configuredProjects.Range(func(entry *dirty.SyncMapEntry[ConfiguredProjectID, *Project]) bool {
 		want := desired[entry.Key().PathKey()]
+		// A host's root file that is open too is one root.
 		slices.Sort(want)
+		want = slices.Compact(want)
 		if slices.Equal(entry.Value().apiRootFiles, want) {
 			return true
 		}

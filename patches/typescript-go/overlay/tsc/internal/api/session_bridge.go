@@ -1361,7 +1361,9 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 			return nil, fmt.Errorf("%w: an emit for the build info names its file", ErrClientError)
 		}
 		if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
-			emit = incrementalProgram.EmitForHost
+			emit = func(ctx context.Context, options compiler.EmitOptions) *compiler.EmitResult {
+				return incrementalProgram.EmitForHost(ctx, sourceFile, options, params.Force)
+			}
 		}
 	}
 
@@ -1811,6 +1813,23 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 		}
 	}
 	return result, nil
+}
+
+// handleGetFilesChangedOnDisk lists those of the files that the disk does not
+// have as the language server read them.
+func (s *Session) handleGetFilesChangedOnDisk(ctx context.Context, params *GetFilesChangedOnDiskParams) ([]string, error) {
+	if s.projectSession == nil {
+		return nil, fmt.Errorf("%w: getFilesChangedOnDisk requires an LSP-connected API session", ErrClientError)
+	}
+	cwd := s.GetCurrentDirectory()
+	fileNames := core.Map(params.Files, func(file DocumentIdentifier) tspath.RootedFilePath { return file.ToFileName(cwd) })
+	var changed []string
+	for i, matches := range s.projectSession.MatchDisk(fileNames) {
+		if !matches {
+			changed = append(changed, params.Files[i].String())
+		}
+	}
+	return changed, nil
 }
 
 // handleGetMissingFilePaths returns the paths referenced during program
@@ -2849,6 +2868,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 	switch method {
 	case string(MethodGetBuilderFileGraph):
 		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
+	case string(MethodGetFilesChangedOnDisk):
+		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
@@ -3019,6 +3040,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleCollectVisitedTypeParameters(ctx, parsed.(*CheckerTypeParams))
 	case string(MethodResolveCompletionItem):
 		return s.handleResolveCompletionItem(ctx, parsed.(*ResolveCompletionItemParams))
+	case string(MethodGetImportFixes):
+		return s.handleGetImportFixes(ctx, parsed.(*GetImportFixesParams))
 	case string(MethodQuickinfo):
 		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
 	case string(MethodReferences):
