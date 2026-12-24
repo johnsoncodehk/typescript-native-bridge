@@ -9,8 +9,8 @@ import (
 )
 
 // QueryCheckerSlots returns the number of query checker slots (MaxCheckers-1).
-// compiler.Program's whole-program diagnostics pass shards files into at most
-// this many deterministic groups so no slot ever serves two groups (issue #42).
+// compiler.Program's whole-program diagnostics pass shares out its files over at
+// most this many groups so no slot ever serves two groups (issue #42).
 func (p *checkerPool) QueryCheckerSlots() int {
 	return p.opts.MaxCheckers - 1
 }
