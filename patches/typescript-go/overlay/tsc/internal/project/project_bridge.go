@@ -26,7 +26,7 @@ import (
 // looks at the times of the directories (a directory changes when a name comes
 // or goes, and is another one when a link to it moves) and of the files in Read.
 type LookupLocations struct {
-	// Key stays while the names do. Since is when the lookups began.
+	// Key stays while the names do, and what was found of them. Since is when the lookups began.
 	Key   string
 	Since time.Time
 	// Read are the files whose text the build took, by their full names.
@@ -41,7 +41,8 @@ type LookupFolder struct {
 	Directory string `json:"directory"`
 	// Listed: all names in the directory were the lookup.
 	Listed             bool     `json:"listed,omitempty"`
-	Files              []string `json:"files,omitempty"`
+	FoundFiles         []string `json:"foundFiles,omitempty"`
+	MissingFiles       []string `json:"missingFiles,omitempty"`
 	MissingDirectories []string `json:"missingDirectories,omitempty"`
 }
 
@@ -95,7 +96,12 @@ func (p *Project) LookupLocations() *LookupLocations {
 			return true
 		}
 		folder := folderOf(path, fileName.AsPath())
-		folder.Files = append(folder.Files, fileName.BaseName())
+		if lookups.missingFiles.Has(path) {
+			folder.MissingFiles = append(folder.MissingFiles, fileName.BaseName())
+			hash += xxh3.HashStringSeed(fileName.AsString(), 3)
+		} else {
+			folder.FoundFiles = append(folder.FoundFiles, fileName.BaseName())
+		}
 		if lookups.readFiles.Has(path) {
 			locations.Read = append(locations.Read, fileName.AsString())
 			hash += xxh3.HashStringSeed(fileName.AsString(), 1)

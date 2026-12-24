@@ -1434,9 +1434,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     // its project's snapshot, and a typing edit usually leaves it as it was
     // (Go clones the program and keeps what the build looked up): Go answers
     // the key of the locations, and an answer under the key the watchers were
-    // computed from carries nothing and leaves them as they are — computing
-    // them costs a stat per looked-up file (~35 ms per update on 1,700
-    // lookups), sending them ~2 ms.
+    // computed from carries nothing and leaves them as they are.
     let readProject: TsgoSync.Project | undefined;
     let readKey: string | undefined;
     const isUnderMissingDirectory = (path: Path): boolean => {
@@ -1530,11 +1528,15 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                     listedDirectories.set(path, directory);
                     wanted.set(path, { dir: directory, nonRecursive: true });
                 }
-                for (const n of folder.files ?? []) {
+                for (const n of folder.foundFiles ?? []) {
                     const name = ts.combinePaths(directory, n), path = host.toPath(name);
                     files.add(path);
-                    if (!nodeFs().existsSync(name)) watchFailedLookup(name, path);
-                    else if (n === "package.json") packageJsons.set(path, name);
+                    if (n === "package.json") packageJsons.set(path, name);
+                }
+                for (const n of folder.missingFiles ?? []) {
+                    const name = ts.combinePaths(directory, n), path = host.toPath(name);
+                    files.add(path);
+                    watchFailedLookup(name, path);
                 }
                 for (const n of folder.missingDirectories ?? []) {
                     const name = ts.combinePaths(directory, n), path = host.toPath(name);
@@ -1551,6 +1553,17 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             wanted.forEach(({ dir, nonRecursive }, key) => {
                 if (!watchers.has(key)) watchers.set(key, host.watchDirectoryOfFailedLookupLocation(dir, onEvent, nonRecursive ? ts.WatchDirectoryFlags.None : ts.WatchDirectoryFlags.Recursive));
             });
+            // Nobody tells of what came or went after Go had looked and before the watchers were there: an installer
+            // makes the directory of a package first, and the update that this causes may find it empty.
+            const { changed, created } = project.program.getChangedLookups(locations.folders.map(folder => folder.directory));
+            for (const name of changed.map(wireFileNameToHost)) {
+                tnbNoteExternalFileChange(name);
+                host.onLookupChange(name, host.toPath(name));
+            }
+            for (const name of created.map(wireFileNameToHost)) {
+                _pendingCreatedPaths.add(resolveHostFileName(name));
+                host.onLookupChange(name, host.toPath(name));
+            }
         },
         close() {
             watchers.forEach(watcher => watcher.close());

@@ -40,7 +40,7 @@ func TestLookupLocationsKeepSpelling(t *testing.T) {
 		for _, folder := range locations.Folders {
 			assert.Assert(t, !strings.HasPrefix(folder.Directory, "/home/projects/ts/"), "folded: %s", folder.Directory)
 			if folder.Directory == directory {
-				files, missingDirectories = folder.Files, folder.MissingDirectories
+				files, missingDirectories = folder.MissingFiles, folder.MissingDirectories
 			}
 		}
 		return files, missingDirectories
