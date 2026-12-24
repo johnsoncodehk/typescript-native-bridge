@@ -11,17 +11,21 @@
 // `compareKeys` = total probed units, and `diffs`/`docdiffs`/`diagmsgs`
 // unioned by `key` (shards probe disjoint unit sets).
 //
-// Baseline check: fail when the current run has ANY key absent from the
-// baseline in any channel (new divergence). Convergences (baseline keys now
-// matching) are reported but pass — refresh the baseline file to absorb them.
+// Baseline check: the run has to compare everything and to find what the
+// baseline says. It fails when
+// - a unit was not compared (a side that crashed or timed out), or the corpus
+//   does not ask for as many units as the baseline's did;
+// - a divergence is not in the baseline;
+// - a divergence of the baseline is gone. Refresh the baseline with --slim: the
+//   gate would let it come back otherwise. UNSTEADY lists the exceptions.
 // A key of the baseline fails as well when the bridge's answer changed:
 // - `facts`, always: what the answer says apart from how TypeScript prints it;
 // - `answer`, a hash of the whole answer, while the TypeScript 7 release is the
 //   one of the baseline. Another release prints types in another way.
 //
-// --slim writes the committed-baseline form of a merged run: keys, counters,
-// classification labels and the two pins — bulky tnb/stock snippets, locs and
-// replay payloads stay in the (uncommitted) merged JSON for triage.
+// --slim writes the committed-baseline form of a merged run: keys, the size of
+// the corpus, classification labels and the two pins — bulky tnb/stock snippets,
+// locs and replay payloads stay in the (uncommitted) merged JSON for triage.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -34,6 +38,14 @@ const CHANNELS = ["diffs", "docdiffs", "diagmsgs"];
 // Keys are test-workspace-relative; legacy baselines embedded absolute paths.
 // Strip everything up to the last test-workspace/ so old and new compare equal.
 const normKey = (key) => String(key ?? "").replace(/^((?:nav|diag):).*test-workspace\//, "$1");
+
+// Divergences that are there in some runs of the same commit and not in others.
+const UNSTEADY = new Set([
+	// The hover of `rows.length` says `Array<T>.length`; in 4 of 21 CI runs, and in
+	// a session of its own, it says `Array<{ id: number; }>.length` like stock.
+	// The cause is not known yet.
+	"nav:tsc/_failed_fragment_props/main.vue:9:23:quickinfo",
+]);
 
 const typescript7 = /tsgo\.(.+)\.bridge/.exec(read(new URL("../package.json", import.meta.url)).version)[1];
 
@@ -84,13 +96,14 @@ if (mode === "--out") {
 	}
 	const merged = {
 		total: 0, match: 0, diff: 0, docdiff: 0, diagmsg: 0, skip: 0,
-		skipReasons: {}, compareKeys: 0, diffs: [], docdiffs: [], diagmsgs: [], mergedFrom: files,
+		skipReasons: {}, compareKeys: 0, corpusUnits: 0, diffs: [], docdiffs: [], diagmsgs: [], mergedFrom: files,
 	};
 	const seenByChannel = Object.fromEntries(CHANNELS.map((c) => [c, new Set()]));
 	for (const f of files) {
 		const j = read(f);
 		for (const k of ["total", "match", "diff", "docdiff", "diagmsg", "skip"]) merged[k] += j[k] ?? 0;
-		merged.compareKeys += j.compareKeys ?? 0;
+		merged.compareKeys += j.compareKeys;
+		merged.corpusUnits += j.corpusUnits;
 		for (const [r, c] of Object.entries(j.skipReasons ?? {})) {
 			merged.skipReasons[r] = (merged.skipReasons[r] ?? 0) + c;
 		}
@@ -117,16 +130,31 @@ if (mode === "--out") {
 	const base = read(baselinePath);
 	const cur = read(currentPath);
 	let rc = 0;
+	console.log(`units: ${cur.compareKeys}, not compared: ${cur.skip}, of the corpus alone: ${cur.corpusUnits} (baseline ${base.corpusUnits})`);
+	if (cur.skip !== 0) {
+		console.error(`NOT COMPARED: ${cur.skip} units ${JSON.stringify(cur.skipReasons)}`);
+		rc = 1;
+	}
+	if (cur.corpusUnits !== base.corpusUnits) {
+		console.error("the corpus is not the baseline's: review what it lost or gained, then refresh the baseline");
+		rc = 1;
+	}
 	for (const ch of CHANNELS) {
 		const baseKeys = new Set((base[ch] ?? []).map((d) => normKey(d.key)));
 		const curKeys = new Set((cur[ch] ?? []).map((d) => normKey(d.key)));
 		const added = [...curKeys].filter((k) => !baseKeys.has(k));
-		const fixed = [...baseKeys].filter((k) => !curKeys.has(k));
+		const fixed = [...baseKeys].filter((k) => !curKeys.has(k) && !UNSTEADY.has(k));
 		console.log(`${ch}: baseline=${baseKeys.size} current=${curKeys.size} new=${added.length} fixed=${fixed.length}`);
 		if (added.length) {
 			console.error(`NEW ${ch} divergences (${added.length}):`);
 			for (const k of added.slice(0, 20)) console.error(`  ${k}`);
 			if (added.length > 20) console.error(`  ... ${added.length - 20} more`);
+			rc = 1;
+		}
+		if (fixed.length) {
+			console.error(`GONE ${ch} divergences (${fixed.length}); if stock's answer is there now, refresh the baseline:`);
+			for (const k of fixed.slice(0, 20)) console.error(`  ${k}`);
+			if (fixed.length > 20) console.error(`  ... ${fixed.length - 20} more`);
 			rc = 1;
 		}
 	}
@@ -150,12 +178,8 @@ if (mode === "--out") {
 		if (changed.length > 50) console.error(`  ... ${changed.length - 50} more`);
 		rc = 1;
 	}
-	console.log(`units ${base.compareKeys} -> ${cur.compareKeys}, total ${base.total} -> ${cur.total}`);
-	if ((base.compareKeys ?? 0) !== (cur.compareKeys ?? 0)) {
-		console.log("note: probed unit count changed (corpus/pin drift — review before accepting)");
-	}
 	if (rc === 0) {
-		console.log("sim-nav baseline check ok — no new divergences, no changed answers");
+		console.log("sim-nav baseline check ok — every unit compared, the divergences and answers are the baseline's");
 	}
 	process.exit(rc);
 } else if (mode === "--slim") {
@@ -166,9 +190,7 @@ if (mode === "--out") {
 	}
 	const j = read(currentPath);
 	const slim = {
-		summaryLine: j.summaryLine,
-		total: j.total, match: j.match, diff: j.diff, docdiff: j.docdiff, diagmsg: j.diagmsg, skip: j.skip,
-		compareKeys: j.compareKeys, typescript7,
+		typescript7, corpusUnits: j.corpusUnits,
 		diffs: (j.diffs ?? []).map((d) => ({
 			key: d.key, file: d.file, line: d.line, offset: d.offset, cmd: d.cmd,
 			detail: d.detail, locClass: d.locClass, seqClass: d.seqClass, ...pins(d),
