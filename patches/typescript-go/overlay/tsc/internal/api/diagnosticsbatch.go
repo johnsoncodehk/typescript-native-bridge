@@ -35,9 +35,12 @@ func (s *Session) handleGetDiagnosticsBatch(ctx context.Context, params *GetProj
 
 	syntacticCtx := core.WithCheckerLifetime(ctx, core.CheckerLifetimeDiagnostics)
 	incrementalProgram := sd.getIncrementalProgram(program)
-	if incrementalProgram == nil {
-		// Join the prefetched pass: the per-file calls below then find every
-		// file checked, and emitBuildInfo the pass's result.
+	// One pass for all files, which the checkers share. The per-file calls below
+	// then find every file checked; on their own they would check one after another.
+	if incrementalProgram != nil {
+		incrementalProgram.GetSemanticDiagnostics(ctx, nil)
+	} else {
+		// Join the prefetched pass, whose result emitBuildInfo uses, too.
 		sd.fullSemanticPass(ctx, program)
 	}
 
