@@ -9,7 +9,9 @@
  * project's package.json becomes `"type": "module"`. No file is edited then,
  * so nothing but the package.json says that their format is another one: the
  * files kept the old one, getSourceFile() had none at all, and with `bundler`
- * a file outside of node_modules had one.
+ * a file outside of node_modules had one. And whether a file is a module, which
+ * the format, `moduleDetection` and `jsx` decide for one without an import or an
+ * export (`externalModuleIndicator`).
  *
  * Edit. An edit and a hover do not ask TypeScript 7 for the graph of the whole
  * program (`getBuilderFileGraph`): it resolves every import and hashes every
@@ -43,6 +45,11 @@ const files = {
 	'src/common.cts': 'export const common = 1;\n',
 	'src/nested/package.json': '{ "type": "module" }',
 	'src/nested/n.ts': 'export const n = 1;\n',
+	'src/script.ts': 'const inScript = 1;\n',
+	'src/scriptEsm.mts': 'const inEsm = 1;\n',
+	'src/scriptCommon.cts': 'const inCommon = 1;\n',
+	'src/scriptView.tsx': 'declare namespace JSX { interface IntrinsicElements { div: {} } }\nconst view = <div />;\n',
+	'src/nested/script.ts': 'const inNested = 1;\n',
 	'node_modules/dep/package.json': '{ "name": "dep", "version": "1.0.0", "type": "module", "types": "index.d.ts" }',
 	'node_modules/dep/index.d.ts': 'export declare const dep: number;\n',
 };
@@ -58,8 +65,9 @@ function project(compilerOptions) {
 }
 const configOf = (ts, dir) => ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(String(d.messageText)); } });
 const moduleFromNowOn = dir => fs.writeFileSync(path.join(dir, 'package.json'), '{ "name": "p", "type": "module" }');
+const indicatorOf = ({ externalModuleIndicator: indicator }) => typeof indicator === 'object' ? `${indicator.kind} at ${indicator.pos}` : indicator;
 const formats = (program, dir) => Object.fromEntries(program.getSourceFiles().filter(file => file.fileName.startsWith(dir.replace(/\\/g, '/') + '/'))
-	.map(file => [path.relative(dir, file.fileName).replace(/\\/g, '/'), [file.impliedNodeFormat, program.getSourceFile(file.fileName).impliedNodeFormat]])
+	.map(file => [path.relative(dir, file.fileName).replace(/\\/g, '/'), [file.impliedNodeFormat, program.getSourceFile(file.fileName).impliedNodeFormat, indicatorOf(file)]])
 	.sort(([a], [b]) => a < b ? -1 : 1));
 const graphRequests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, 'utf8').match(/ENTER .*getBuilderFileGraph/g)?.length ?? 0 : 0;
 
@@ -142,13 +150,14 @@ const cases = {
 
 try {
 	for (const [name, run] of Object.entries(cases)) {
-		for (const options of [{ module: 'nodenext' }, { module: 'esnext', moduleResolution: 'bundler' }]) {
+		const bundler = { module: 'esnext', moduleResolution: 'bundler' };
+		for (const options of [{ module: 'nodenext' }, bundler, { ...bundler, moduleDetection: 'force' }, { ...bundler, jsx: 'react-jsx' }, { module: 'nodenext', moduleDetection: 'legacy' }]) {
 			const stock = run(sides.stock, options);
 			assert.ok(options.module !== 'nodenext' || stock[0]['src/b.ts'][0] !== stock[1]['src/b.ts'][0], 'the format of a file has to change in stock');
-			assert.deepStrictEqual(run(sides.tnb, options), stock, `the formats of a ${name}, ${options.module}`);
+			assert.deepStrictEqual(run(sides.tnb, options), stock, `the formats of a ${name}, ${JSON.stringify(options)}`);
 		}
 	}
-	console.log(`the module format of the files is stock's: ${Object.keys(cases).join(', ')}, before and after an edit of package.json`);
+	console.log(`the module format of the files, and whether they are modules, is stock's: ${Object.keys(cases).join(', ')}, before and after an edit of package.json`);
 
 	const ts = sides.tnb;
 	{
