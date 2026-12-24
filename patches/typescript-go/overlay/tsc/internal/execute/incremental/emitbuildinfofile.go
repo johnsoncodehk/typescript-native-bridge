@@ -54,65 +54,81 @@ func (p *Program) SeedSemanticDiagnostics(diagnosticsPerFile map[*ast.SourceFile
 	}
 }
 
-// EmitForHost emits one file for a host that picks the files and writes their
-// outputs itself (the JS solution builder), and records in the build state what
-// Emit records: that nothing of the file is pending anymore, the signature of
-// its declarations and the errors of its emit. Unlike Emit it hands over a
-// declaration file that did not change too: the host may want it written because
-// it is gone from the disk or the build is a forced one.
-func (p *Program) EmitForHost(ctx context.Context, options compiler.EmitOptions) *compiler.EmitResult {
+// EmitForHost emits file for a host that asks file by file and writes the
+// outputs itself (the JS solution builder, whose own state starts empty in every
+// process). Like Emit it hands over what is pending of the file only, and no
+// declaration file of a composite project that did not change: a rewritten one
+// would have the projects that reference this one built again. A forced build
+// gets every output. It records in the build state what Emit records: what of
+// the file is not pending anymore, the signature of its declarations and the
+// errors of its emit.
+func (p *Program) EmitForHost(ctx context.Context, file *ast.SourceFile, options compiler.EmitOptions, force bool) *compiler.EmitResult {
 	p.panicIfNoProgram("EmitForHost")
 	collectAllAffectedFiles(ctx, p)
 	if ctx.Err() != nil {
 		return nil
 	}
 
+	path := file.PathKey()
+	emitKind := GetFileEmitKind(p.snapshot.options)
+	pending, _ := p.snapshot.affectedFilesPendingEmit.Load(path)
+	// The errors of an emit are not kept for the host: it is told by the emit.
+	if _, hasErrors := p.snapshot.emitDiagnosticsPerFile.Load(path); !force && !hasErrors {
+		emitKind = pending
+	}
+	switch options.EmitOnly {
+	case compiler.EmitOnlyJs:
+		emitKind &= FileEmitKindAllJs
+	case compiler.EmitOnlyDts:
+		emitKind &= FileEmitKindAllDts
+	}
+	switch js, dts := emitKind&FileEmitKindAllJs != 0, emitKind&FileEmitKindAllDts != 0; {
+	case js && dts:
+		options.EmitOnly = compiler.EmitAll
+	case js:
+		options.EmitOnly = compiler.EmitOnlyJs
+	case dts:
+		options.EmitOnly = compiler.EmitOnlyDts
+	default:
+		return &compiler.EmitResult{}
+	}
+
 	handler := &emitFilesHandler{ctx: ctx, program: p}
 	recorded := handler.getEmitOptions(options)
-	recordedWriteFile := recorded.WriteFile
-	recorded.WriteFile = func(fileName tspath.RootedFilePath, text string, data *compiler.WriteFileData) error {
-		err := recordedWriteFile(fileName, text, data)
-		if data.SkippedDtsWrite {
-			data.SkippedDtsWrite = false
-			err = options.WriteFile(fileName, text, data)
+	if force {
+		recordedWriteFile := recorded.WriteFile
+		recorded.WriteFile = func(fileName tspath.RootedFilePath, text string, data *compiler.WriteFileData) error {
+			err := recordedWriteFile(fileName, text, data)
+			if data.SkippedDtsWrite {
+				data.SkippedDtsWrite = false
+				err = options.WriteFile(fileName, text, data)
+			}
+			return err
 		}
-		return err
 	}
 	result := p.program.Emit(ctx, recorded)
 	if ctx.Err() != nil {
 		return nil
 	}
 
-	emitted := GetFileEmitKind(p.snapshot.options)
-	switch options.EmitOnly {
-	case compiler.EmitOnlyJs:
-		emitted &= FileEmitKindAllJs
-	case compiler.EmitOnlyDts:
-		emitted &= FileEmitKindAllDts
+	if signature, ok := handler.signatures.Load(path); ok {
+		info, _ := p.snapshot.fileInfos.Load(path)
+		info.signature = signature
 	}
-	for _, file := range options.TargetSourceFiles {
-		path := file.PathKey()
-		if signature, ok := handler.signatures.Load(path); ok {
-			info, _ := p.snapshot.fileInfos.Load(path)
-			info.signature = signature
-		}
-		if signature, ok := handler.emitSignatures.Load(path); ok {
-			p.snapshot.emitSignatures.Store(path, signature)
-		}
-		if declarationFile, ok := handler.latestChangedDtsFiles.Load(path); ok {
-			p.snapshot.latestChangedDtsFile = declarationFile
-			p.snapshot.hasChangedDtsFile = true
-		}
-		if pending, ok := p.snapshot.affectedFilesPendingEmit.Load(path); ok {
-			if pending = getPendingEmitKind(pending, emitted); pending == FileEmitKindNone {
-				p.snapshot.affectedFilesPendingEmit.Delete(path)
-			} else {
-				p.snapshot.affectedFilesPendingEmit.Store(path, pending)
-			}
-		}
-		if result != nil && len(result.Diagnostics) != 0 {
-			p.snapshot.emitDiagnosticsPerFile.Store(path, &DiagnosticsOrBuildInfoDiagnosticsWithFileName{diagnostics: result.Diagnostics})
-		}
+	if signature, ok := handler.emitSignatures.Load(path); ok {
+		p.snapshot.emitSignatures.Store(path, signature)
+	}
+	if declarationFile, ok := handler.latestChangedDtsFiles.Load(path); ok {
+		p.snapshot.latestChangedDtsFile = declarationFile
+		p.snapshot.hasChangedDtsFile = true
+	}
+	if pending = getPendingEmitKind(pending, emitKind); pending == FileEmitKindNone {
+		p.snapshot.affectedFilesPendingEmit.Delete(path)
+	} else {
+		p.snapshot.affectedFilesPendingEmit.Store(path, pending)
+	}
+	if result != nil && len(result.Diagnostics) != 0 {
+		p.snapshot.emitDiagnosticsPerFile.Store(path, &DiagnosticsOrBuildInfoDiagnosticsWithFileName{diagnostics: result.Diagnostics})
 	}
 	return result
 }

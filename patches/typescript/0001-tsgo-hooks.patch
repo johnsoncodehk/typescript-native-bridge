@@ -447,7 +447,7 @@ index da7c2f2889..82243fb299 100644
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..e1ed32c9eb 100644
+index 04ca4db0fd..c4860d42f6 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
 @@ -112,6 +112,7 @@ import {
@@ -458,7 +458,16 @@ index 04ca4db0fd..e1ed32c9eb 100644
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -1537,17 +1538,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -434,6 +435,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+     const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
+     const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
+     setGetSourceFileAsHashVersioned(compilerHost);
++    // tsgo emits what its build info says is pending, a forced build everything.
++    (compilerHost as CompilerHost & { tnbForceBuild?: boolean; }).tnbForceBuild = !!options.force;
+     compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
+     compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
+     compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
+@@ -1537,17 +1540,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -1070,10 +1079,34 @@ index 56331182c0..2a978c35cb 100644
              this.projectService.logErrorForScriptInfoNotFound(normalizedFile);
              return Errors.ThrowNoProject();
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
-index 6034c9dfc3..0c9a6178db 100644
+index 6034c9dfc3..5bcfb0e072 100644
 --- a/src/services/codefixes/importFixes.ts
 +++ b/src/services/codefixes/importFixes.ts
-@@ -1257,13 +1257,14 @@ function getNewImportFixes(
+@@ -35,6 +35,7 @@ import {
+     ExportKind,
+     ExportMapInfoKey,
+     factory,
++    find,
+     findAncestor,
+     first,
+     firstDefined,
+@@ -74,6 +75,7 @@ import {
+     Identifier,
+     identity,
+     ImportClause,
++    ImportDeclaration,
+     ImportEqualsDeclaration,
+     importFromModuleSpecifier,
+     ImportKind,
+@@ -154,6 +156,7 @@ import {
+     toSorted,
+     tryCast,
+     tryGetModuleSpecifierFromDeclaration,
++    tsgoGetImportFixes,
+     TypeChecker,
+     TypeOnlyAliasDeclaration,
+     UserPreferences,
+@@ -1257,13 +1260,14 @@ function getNewImportFixes(
  ): { computedWithoutCacheCount: number; fixes: readonly (FixAddNewImport | FixAddJsdocTypeImport)[]; } {
      const isJs = hasJSFileExtension(sourceFile.fileName);
      const compilerOptions = program.getCompilerOptions();
@@ -1091,6 +1124,51 @@ index 6034c9dfc3..0c9a6178db 100644
  
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
+@@ -1371,7 +1375,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
+         return fix && [{ fix, symbolName, errorIdentifierText: symbolToken.text }];
+     }
+     else {
+-        info = getFixesInfoForNonUMDImport(context, symbolToken, useAutoImportProvider);
++        return getFixInfosWithoutDiagnostic(context, symbolToken, useAutoImportProvider);
+     }
+ 
+     const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
+@@ -1387,11 +1391,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
+ }
+ 
+ function getFixInfosWithoutDiagnostic(context: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] | undefined {
++    if ((context.program as any).isTsgoBackedProgram) {
++        return getFixInfosFromTsgo(context, symbolToken, useAutoImportProvider);
++    }
+     const info = getFixesInfoForNonUMDImport(context, symbolToken, useAutoImportProvider);
+     const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
+     return info && sortFixInfo(info, context.sourceFile, context.program, packageJsonImportFilter, context.host, context.preferences);
+ }
+ 
++/** Which imports resolve a name, TypeScript 7 answers from its auto-import registry; the edits are written here. */
++function getFixInfosFromTsgo({ program, sourceFile, preferences, formatContext }: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] {
++    const usagePosition = symbolToken.getStart(sourceFile);
++    const offerPackages = useAutoImportProvider && preferences.includePackageJsonAutoImports !== "off";
++    return mapDefined(tsgoGetImportFixes(program, sourceFile.fileName, usagePosition, preferences, formatContext.options), answer => {
++        if (answer.outsideProgram && !offerPackages) return undefined;
++        const { kind, moduleSpecifier, importKind, addAsTypeOnly, useRequire = false, namespacePrefix } = answer;
++        const base = { kind, moduleSpecifier, importKind, addAsTypeOnly };
++        const qualification = namespacePrefix ? { namespacePrefix, usagePosition } : undefined;
++        const fix = kind === ImportFixKind.AddNew ? { ...base, useRequire, qualification }
++            : kind === ImportFixKind.AddToExisting ? { ...base, importClauseOrBindingPattern: getBindingsOfExistingImport(sourceFile, answer.existingImportEnd!) }
++            : { ...base, usagePosition, namespacePrefix };
++        return { fix: fix as ImportFix, symbolName: answer.name, errorIdentifierText: symbolToken.text };
++    });
++}
++
++function getBindingsOfExistingImport(sourceFile: SourceFile, moduleSpecifierEnd: number) {
++    const declaration = importFromModuleSpecifier(find(sourceFile.imports, i => i.end === moduleSpecifierEnd)!);
++    return isVariableDeclarationInitializedToRequire(declaration.parent) ? declaration.parent.name : (declaration as ImportDeclaration).importClause;
++}
++
+ function getBestFix(fixes: readonly ImportFixWithModuleSpecifier[], sourceFile: SourceFile | FutureSourceFile, program: Program, packageJsonImportFilter: PackageJsonImportFilter, host: LanguageServiceHost, preferences: UserPreferences): ImportFixWithModuleSpecifier | undefined {
+     if (!some(fixes)) return;
+     // These will always be placed first if available, and are better than other kinds
 diff --git a/src/services/completions.ts b/src/services/completions.ts
 index 28d29136da..789283271e 100644
 --- a/src/services/completions.ts

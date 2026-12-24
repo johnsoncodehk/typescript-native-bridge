@@ -6,14 +6,13 @@
  * NESTED_TYPE_ARRAY, Substitution constraint) that RPC through
  * the object registry on first read and memoize the result; aliasSymbol and
  * exportSymbol are read from the client's table. Each used to
- * `catch { resolved = undefined }` and memoize that — a transient registry
- * failure (snapshot rotation, disposed project) then pinned a permanent
- * wrong value for the rest of the session. The fix: a failed RPC must not
- * memoize; the accessor stays live and the next read retries.
+ * `catch { resolved = undefined }` and memoize that, which pinned a wrong
+ * value for the rest of the session. A failed request throws out of the read
+ * and is not memoized; the next read asks again.
  *
  * This witness forces the failure: the registry method under test is
  * wrapped to throw on its first call and delegate afterwards. It then
- * asserts the transient contract — first read undefined, accessor still
+ * asserts the contract — first read throws, accessor still
  * live (not memoized), second read resolves, third read gives the same
  * object and sends no request.
  *
@@ -137,21 +136,27 @@ function patchRegistry(reg) {
 
 // ── Scenario ─────────────────────────────────────────────────────────────
 // Reads `prop` three times on a fresh type: the first read hits the injected
-// failure (must return undefined WITHOUT memoizing — the accessor stays
+// failure (must throw it WITHOUT memoizing — the accessor stays
 // live), the second must retry and resolve, the third is the same object.
 // `isResolved` asserts the resolved value shape.
+function failedRead(label, read) {
+	try {
+		const value = read();
+		failures.push(`${label}: first read after injected failure expected to throw it, got ${Array.isArray(value) ? `array[${value.length}]` : typeof value}`);
+	}
+	catch (e) {
+		if (!/^simulated /.test(e.message)) throw e;
+	}
+}
 function scenario(label, type, prop, method, isResolved) {
 	if (!type) throw new Error(`${label}: no type`);
 	const reg = type.objectRegistry;
 	if (!reg) throw new Error(`${label}: no objectRegistry`);
 	patchRegistry(reg);
-	const first = type[prop];
+	failedRead(label, () => type[prop]);
 	const descAfterFirst = Object.getOwnPropertyDescriptor(type, prop);
 	const second = type[prop];
 	const third = readAgain(label, reg.client, () => type[prop]);
-	if (first !== undefined) {
-		failures.push(`${label}: first read after injected failure expected undefined, got ${Array.isArray(first) ? `array[${first.length}]` : JSON.stringify(first)}`);
-	}
 	if (descAfterFirst && typeof descAfterFirst.get !== 'function') {
 		failures.push(`${label}: accessor was memoized by the failed read — must stay live so the next read retries`);
 	}
@@ -213,13 +218,10 @@ else {
         if (calls === 1) throw new Error('simulated transient registry failure (getExportSymbolOfSymbol)');
         return orig.apply(this, args);
     });
-    const first = sym.exportSymbol;
+    failedRead('exportSymbol', () => sym.exportSymbol);
     const descAfterFirst = Object.getOwnPropertyDescriptor(sym, 'exportSymbol');
     const second = sym.exportSymbol;
     const third = readAgain('exportSymbol', projectReg.client, () => sym.exportSymbol);
-    if (first !== undefined) {
-        failures.push(`exportSymbol: first read after injected failure expected undefined, got ${JSON.stringify(first)}`);
-    }
     if (descAfterFirst && typeof descAfterFirst.get !== 'function') {
         failures.push('exportSymbol: accessor was memoized by the failed read — must stay live so the next read retries');
     }
@@ -274,4 +276,4 @@ if (failures.length) {
 	for (const f of failures) console.error(`  ${f}`);
 	process.exit(1);
 }
-console.log('ok lazy accessor retry contract: failed reads are not memoized, retries resolve, success memoizes');
+console.log('ok lazy accessor retry contract: failed reads throw and are not memoized, retries resolve, success memoizes');

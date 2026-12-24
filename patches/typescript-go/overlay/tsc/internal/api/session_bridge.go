@@ -1361,7 +1361,9 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 			return nil, fmt.Errorf("%w: an emit for the build info names its file", ErrClientError)
 		}
 		if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
-			emit = incrementalProgram.EmitForHost
+			emit = func(ctx context.Context, options compiler.EmitOptions) *compiler.EmitResult {
+				return incrementalProgram.EmitForHost(ctx, sourceFile, options, params.Force)
+			}
 		}
 	}
 
@@ -3035,6 +3037,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleCollectVisitedTypeParameters(ctx, parsed.(*CheckerTypeParams))
 	case string(MethodResolveCompletionItem):
 		return s.handleResolveCompletionItem(ctx, parsed.(*ResolveCompletionItemParams))
+	case string(MethodGetImportFixes):
+		return s.handleGetImportFixes(ctx, parsed.(*GetImportFixesParams))
 	case string(MethodQuickinfo):
 		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
 	case string(MethodReferences):

@@ -545,6 +545,9 @@ type EmitToHostParams struct {
 	// ForBuildInfo is set by the solution builder, which emits file by file and
 	// then asks for the build info: that has to say what was emitted.
 	ForBuildInfo bool `json:"forBuildInfo,omitempty"`
+	// Force (with ForBuildInfo) emits a file of which nothing is pending too:
+	// `tsc -b --force`.
+	Force bool `json:"force,omitempty"`
 }
 
 // EmitToHostOutputFile is one file produced by emit; the JS host writes it to disk so
@@ -696,6 +699,7 @@ const (
 	MethodGetSymbolOfExpando                                  Method = "getSymbolOfExpando"
 	MethodCollectVisitedTypeParameters                        Method = "collectVisitedTypeParameters"
 	MethodResolveCompletionItem                               Method = "resolveCompletionItem"
+	MethodGetImportFixes                                      Method = "getImportFixes"
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
@@ -802,6 +806,7 @@ func init() {
 		MethodGetSymbolOfExpando:                                  unmarshallerFor[GetSymbolOfExpandoParams],
 		MethodCollectVisitedTypeParameters:                        unmarshallerFor[CheckerTypeParams],
 		MethodResolveCompletionItem:                               unmarshallerFor[ResolveCompletionItemParams],
+		MethodGetImportFixes:                                      unmarshallerFor[GetImportFixesParams],
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
