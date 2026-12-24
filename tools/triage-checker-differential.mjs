@@ -1720,6 +1720,8 @@ const COVERAGE = new Map([
 	['getSourceFileMetadata', 'exempt: source-file transport, not a checker query'],
 	['getFileIncludeReasons', 'exempt: program-info API — triage-program-info'],
 	['getFilesChangedOnDisk', 'exempt: disk bookkeeping, not a checker query — triage-first-read'],
+	['startTracing', 'exempt: `--generateTrace` — triage-generate-trace'],
+	['stopTracing', 'exempt: `--generateTrace` — triage-generate-trace'],
 	['getMissingFilePaths', 'exempt: program-info API — triage-program-info'],
 	['getDuplicatePackageFiles', 'exempt: program-info API — triage-editor-requests'],
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
