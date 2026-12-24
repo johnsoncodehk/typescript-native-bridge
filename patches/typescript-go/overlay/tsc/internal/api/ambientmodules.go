@@ -31,7 +31,7 @@ type AmbientModuleResponse struct {
 // computeAmbientModules enumerates ambient modules without constructing a full
 // type checker. Builder/referenced-files callers only need merged declaration
 // sets (to detect cross-file ambient edges); paying NewChecker here dominated
-// Elk cold builds (~700ms) even after stripping export-map work.
+// Elk cold builds (~700ms).
 func computeAmbientModules(program *compiler.Program, sd *snapshotData, project project.Handle) (*AmbientModulesResponse, error) {
 	program.BindSourceFiles()
 
@@ -44,7 +44,7 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 			if symbol == nil || symbol.Name() == "" || !ast.IsAmbientModuleSymbolName(symbol.Name()) {
 				continue
 			}
-			if containsWildcard(symbol.Name()) {
+			if strings.Contains(symbol.Name(), "*") {
 				continue
 			}
 			mergeAmbientModule(byName, symbol)
@@ -65,7 +65,7 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 	}
 
 	// Go map iteration order varies per run — sort so the wire order is
-	// deterministic (same class as moduleexportmap.go; issue #42).
+	// deterministic (issue #42).
 	ambients := make([]*ast.Symbol, 0, len(byName))
 	for _, ambient := range byName {
 		ambients = append(ambients, ambient)
@@ -77,8 +77,7 @@ func computeAmbientModules(program *compiler.Program, sd *snapshotData, project 
 	for _, ambient := range ambients {
 		addModule(ambient)
 
-		// Preserve the node: alias coverage of the previous export-map-backed
-		// ambient index without computing any exports.
+		// `fs` and `node:fs` stand next to each other.
 		raw := strings.Trim(ambient.Name(), `"`)
 		var altName string
 		if strings.HasPrefix(raw, "node:") {
