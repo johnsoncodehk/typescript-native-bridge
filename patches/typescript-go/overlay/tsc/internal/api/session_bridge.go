@@ -1850,6 +1850,22 @@ func (s *Session) handleGetMissingFilePaths(ctx context.Context, params *GetProg
 	return program.MissingFilePaths(), nil
 }
 
+// handleGetDuplicatePackageFiles returns the files of packages that are
+// installed twice with the same version (Program.DuplicatePackageFiles).
+func (s *Session) handleGetDuplicatePackageFiles(ctx context.Context, params *GetProgramInfoParams) ([]compiler.DuplicatePackageFileWire, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+
+	return program.DuplicatePackageFiles(), nil
+}
+
 // handleGetLookupLocations returns what the project's program build probed
 // without the program holding it, and the directories it found missing
 // (Project.LookupLocations): a host with no LSP file watching watches them so
@@ -2794,6 +2810,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetDuplicatePackageFiles):
+		return s.handleGetDuplicatePackageFiles(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetLookupLocations):
 		return s.handleGetLookupLocations(ctx, parsed.(*GetLookupLocationsParams))
 	case string(MethodGetFileIncludeReasons):

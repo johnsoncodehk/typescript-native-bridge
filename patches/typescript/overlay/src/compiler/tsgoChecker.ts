@@ -1084,6 +1084,7 @@ function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): Tn
 // these are cold APIs (watch bookkeeping, --explainFiles, v1 classification,
 // eslint-style resolution probes), so nothing is fetched at program creation
 // and one field's RPC never pays for another's.
+type DuplicatePackageFile = { fileName: string; target: string; file?: any };
 type TnbProgramInfo = {
     epoch: number | undefined;
     /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
@@ -1098,6 +1099,8 @@ type TnbProgramInfo = {
         automaticTypeDirectiveResolutions: any;
     };
     classifiableNames?: Set<string>;
+    /** Files of packages that are installed twice with the same version, by path. */
+    duplicatePackageFiles?: Map<string, DuplicatePackageFile>;
 };
 const _programInfoByConfig = new Map<string, TnbProgramInfo>();
 const _programInfoByProj = new WeakMap<object, TnbProgramInfo>();
@@ -4349,6 +4352,27 @@ export function createTsgoProgram(
         return info.missingFilePaths;
     };
 
+    const getDuplicatePackageFiles = () =>
+        programInfo().duplicatePackageFiles ??= new Map(liveProject().program.getDuplicatePackageFiles().map((duplicate): [string, DuplicatePackageFile] => {
+            const fileName = wireFileNameToHost(duplicate.fileName);
+            return [canonicalSourceFilePath(fileName), { fileName, target: wireFileNameToHost(duplicate.target) }];
+        }));
+    /**
+     * The program has one file for all copies of a package's file. As in stock, asking for another copy gives that
+     * file under the name of the copy; as in TypeScript 7, getSourceFiles() does not list it.
+     */
+    const getDuplicatePackageFile = (fileName: string): any => {
+        const path = canonicalSourceFilePath(resolveHostFileNameMemoized(fileName, host));
+        const duplicate = getDuplicatePackageFiles().get(path);
+        if (!duplicate) return undefined;
+        const redirectTarget = getOrCreateSourceFile(duplicate.target);
+        if (duplicate.file?.redirectInfo.redirectTarget !== redirectTarget) {
+            duplicate.file = ts.parseNodeFactory.createRedirectedSourceFile({ redirectTarget, unredirected: redirectTarget });
+            Object.assign(duplicate.file, { fileName: duplicate.fileName, originalFileName: duplicate.fileName, path, resolvedPath: path });
+        }
+        return duplicate.file;
+    };
+
     const getUsesUriStyleNodeCoreModules = (): boolean | undefined => {
         const proj = liveProject();
         const info = programInfo();
@@ -5349,7 +5373,7 @@ export function createTsgoProgram(
             // from tsgo's bundled libs).
             if (!isHostLibFile(toHostFileName(fileName)) && !programContainsFile(fileName)) {
                 const source = sourceOfReferencedOutput(fileName);
-                return source && getOrCreateSourceFile(source);
+                return source ? getOrCreateSourceFile(source) : getDuplicatePackageFile(fileName);
             }
             return getOrCreateSourceFile(fileName);
         },
@@ -5372,7 +5396,7 @@ export function createTsgoProgram(
             // getSourceFile above.
             if (!isHostLibFile(toHostFileName(pathStr)) && !programContainsFile(pathStr)) {
                 const source = sourceOfReferencedOutput(pathStr);
-                return source && thinProgram.getSourceFileByPath(references.toPath(source));
+                return source ? thinProgram.getSourceFileByPath(references.toPath(source)) : getDuplicatePackageFile(pathStr);
             }
             // Pure-disk lint: the builder's affected-file drain calls this once
             // per changed file (and per graph node on incremental runs). A
@@ -5799,11 +5823,11 @@ export function createTsgoProgram(
         // optional memo — undefined just recomputes. A JS cache here would be
         // a second, diverging source of resolution truth.
         getModuleResolutionCache: () => undefined,
-        // Vestigial: thin file sets carry no project-reference redirects (the
-        // LS never redirects — stock Project.getRedirectFromSourceFile answers
-        // undefined too — and no thin SourceFile has redirectInfo), so the
-        // empty map is the truthful answer, not a degrading default.
-        redirectTargetsMap: new Map(),
+        get redirectTargetsMap() {
+            const copies = ts.createMultiMap<string, string>();
+            for (const { fileName, target } of getDuplicatePackageFiles().values()) copies.add(canonicalSourceFilePath(target), fileName);
+            return copies;
+        },
         // Stock: maybeBind(host, host.getGlobalTypingsCacheLocation) — plain
         // host passthrough.
         getGlobalTypingsCacheLocation: () => host?.getGlobalTypingsCacheLocation?.(),
@@ -8955,9 +8979,7 @@ const _tnbProgramCoverage = {
     getSourceFileFromReference: "adapter",
     getLibFileFromReference: "adapter",
     sourceFileToPackageName: "adapter",
-    // Vestigial: thin file sets carry no redirects (LS never redirects, thin
-    // SourceFiles never carry redirectInfo) — empty is truthful.
-    redirectTargetsMap: "stub",
+    redirectTargetsMap: "adapter",
     usesUriStyleNodeCoreModules: "adapter",
     // Vestigial: stock's lib-resolution cache for structure reuse; tsgo owns
     // reuse, and getLibFileFromReference resolves libs directly.
