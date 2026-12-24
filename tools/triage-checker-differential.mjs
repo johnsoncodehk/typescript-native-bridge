@@ -1714,6 +1714,7 @@ const COVERAGE = new Map([
 	['releaseSourceFile', 'exempt: source-file transport, not a checker query'],
 	['getSourceFileMetadata', 'exempt: source-file transport, not a checker query'],
 	['getFileIncludeReasons', 'exempt: program-info API — triage-program-info'],
+	['getFilesChangedOnDisk', 'exempt: disk bookkeeping, not a checker query — triage-first-read'],
 	['getMissingFilePaths', 'exempt: program-info API — triage-program-info'],
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
 	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],
