@@ -59,7 +59,7 @@ TNB is a tsgo-backed TypeScript fork: upstream `microsoft/TypeScript` pinned twi
   - `triage-node-builder-text` — what `typeToTypeNode` and its siblings return are nodes of stock's factory (`tsgoNodeBuilder.ts`), equal to stock's: tree, text printed into the user's file, and the edits of the quick fixes that insert them; the one known difference has another cause and is listed in the witness
   - `triage-script-kind` — a file is TypeScript, JavaScript, JSX or JSON as in stock: as the host says, else by its name; from disk and edited, with a host that has no `getScriptKind`
   - `triage-type-field-audit` — every data field stock puts on a Type crosses the bridge equal or carries an inline exemption
-  - `triage-program-info` — program-info API stock differential (include reasons, explainFiles, resolution caches, ATA)
+  - `triage-program-info` — program-info API stock differential (include reasons, explainFiles, resolution caches, ATA; a program created without a host)
   - `triage-arena-parity` — arena-vs-JSON transport differential: every arena-capable method's result byte-equal across both transports
   - `triage-remote-ast-shape` — the AST decoded from tsgo (default libraries, declarations in unserved files) against stock's parse of the same texts, over all library files and a syntax fixture: kind, range, child properties and child order per node, each remaining difference listed with its reason; and the types of heritage clauses' nodes in open and decoded files (TypeScript 7.1 parses `implements X` and an interface's `extends X` as TypeReference, stock's code reads ExpressionWithTypeArguments)
   - `triage-symbol-global-exports` — `export as namespace` UMD symbol exposes a stock-shaped Map via hasGlobalExports + getGlobalExportsOfSymbol
