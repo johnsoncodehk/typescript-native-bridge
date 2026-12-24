@@ -178,10 +178,6 @@ Compiler API.
   reaches the checker one program late if you read the file through the
   program, and never if you don't (a dependency). Programs without a
   `configFilePath`, language services, tsserver and watch programs are unaffected.
-- **Known gap: a host's text of a file that is only imported.** With a
-  `configFilePath`, a file that is imported but not one of the root files (for a
-  language service: not in `getScriptFileNames`) is read from disk, also when the
-  host's `getScriptSnapshot` has another text for it. List such a file as a root file.
 
 ---
 
