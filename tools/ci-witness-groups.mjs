@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 120;
+const TOTAL = 123;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -101,6 +101,8 @@ const groups = [
 		witnesses: [
 			'triage-f2r6-libref', // ~67s
 			'triage-adv6a-jsx-spelling', // ~61s
+			'triage-symbol-identity', // ~8s
+			'triage-refactor-edits', // ~12s
 		],
 	},
 	{
@@ -141,6 +143,7 @@ const groups = [
 			'triage-f2hl-export-star',
 			'triage-geterr-5823',
 			'triage-defineprops-refs',
+			'triage-program-members', // ~5s (every member of the program object vs stock)
 			'triage-program-info',
 			'triage-ghost-close',
 			'triage-tsserver-in-host', // ~2s (issue #133)
@@ -169,7 +172,7 @@ const groups = [
 			'triage-backslash-getsourcefile',
 			'triage-jsdoc-assignment',
 			'triage-builder-keyform',
-			'triage-incremental-emit',
+			'triage-incremental-emit', // ~10s (53 answers about outputs vs stock)
 			'triage-build-info-version', // ~3s (stock's build-info stamp patched into lib/_tsc.js; -b version-change rows pinned)
 			'triage-win-drive-overlay',
 			'triage-prefetch-inferred',

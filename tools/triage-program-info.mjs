@@ -23,6 +23,9 @@
  *                              (TNB counters are checker-owned zeros by
  *                              design — the delegation, not the value)
  *   getBuildInfo               undefined on a base program (builder installs)
+ *   no host                    createProgram(files, options): the default host
+ *                              — where the errors are, the text, what emit
+ *                              writes
  *
  * Lib files are excluded from every comparison: TNB's bundled libs track the
  * fork (post-6.0.3) while stock is 6.0.3 (lib-delta class L of
@@ -80,6 +83,8 @@ const FIXTURE = {
 	// The import in the body of an ambient module is the only reason the package
 	// is there: explainFiles finds it by its index in the file's imports (#54).
 	'src/ambient.d.ts': 'declare module "ambient" {\n\timport { Dep } from "fake-dep";\n\texport const dep: Dep;\n}\n',
+	'no-host/tsconfig.json': '{ "compilerOptions": { "types": [] }, "files": ["bad.ts"] }',
+	'no-host/bad.ts': 'export const first: number = 1;\n\nexport const s: string = 1;\n',
 	'node_modules/fake-dep/package.json': JSON.stringify({ name: 'fake-dep', types: 'index.d.ts' }),
 	'node_modules/fake-dep/index.d.ts': 'export interface Dep { d: number }\n',
 	'node_modules/@types/fake-types/package.json': JSON.stringify({
@@ -216,6 +221,16 @@ function childMain() {
 		JSON.stringify(program.getRelationCacheSizes()) === JSON.stringify(checker.getRelationCacheSizes()),
 	];
 	out.getBuildInfoIsUndefined = program.getBuildInfo?.() === undefined;
+
+	// ── createProgram without a host ──
+	const bad = path.join(dir, 'no-host', 'bad.ts');
+	const options = { ...parsed.options, outDir: path.join(dir, 'no-host', side), noEmitOnError: false, configFilePath: path.join(dir, 'no-host', 'tsconfig.json') };
+	const alone = ts.createProgram([bad], options);
+	out.withoutHost = {
+		errors: alone.getSemanticDiagnostics().map(d => ({ code: d.code, at: ts.getLineAndCharacterOfPosition(d.file, d.start), text: d.file.text })),
+		reads: alone.fileExists(bad) && alone.readFile(bad) === alone.getSourceFile(bad).text,
+		emitted: (alone.emit(), fs.existsSync(options.outDir) ? fs.readdirSync(options.outDir) : []),
+	};
 
 	console.log(JSON.stringify(out));
 }
