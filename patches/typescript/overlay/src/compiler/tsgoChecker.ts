@@ -46,7 +46,7 @@ interface TnbProgramContext {
         /** The host's root files. The tsconfig expansion may miss some: a language service's getScriptFileNames
          * shims (svelte2tsx globals, glint readDirectory extras). Go drops from the program what a send leaves
          * out, so each one names them all (#5847). */
-        roots?: string[];
+        roots: string[];
     };
     /** Files the host names at the creation: its roots and open files, resolved. */
     hostFiles: ReadonlySet<string>;
@@ -381,7 +381,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
     const changes = {
         openProjects: [file],
         projectOptions: [{ file, ...projectOptions }],
-        ...(additionalFiles?.length ? { additionalFiles } : {}),
+        additionalFiles,
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
     };
@@ -977,7 +977,7 @@ type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>
 type SteadySyncParams = {
     openProject: OpenProjectParam;
     extraFileExtensions?: any[];
-    additionalFiles?: string[];
+    additionalFiles: string[];
 };
 /** The one-shot half: consumed by the send that carries it. */
 /** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
@@ -995,7 +995,7 @@ function steadySyncParams(ctx: TnbProgramContext["overlayHostCtx"]): SteadySyncP
     return {
         openProject: openProjectParam(ctx),
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
-        ...(roots?.length ? { additionalFiles: roots } : {}),
+        additionalFiles: roots,
     };
 }
 
@@ -4272,7 +4272,7 @@ export function createTsgoProgram(
         hostFiles: new Set(Array.from(names, n => resolveHostFileNameMemoized(n, host))),
         ownTextFiles: new Set(),
         heldByService: lsHost !== host,
-        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.() },
+        overlayHostCtx: { host: lsHost, options, projectReferences, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.(), roots: [] },
         diskStampPass: lsHost === host ? { goReadStartMs: Date.now(), stamped: new Set() } : undefined,
     };
     const references = resolveProjectReferences(projectReferences, options, host);

@@ -1573,7 +1573,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
 		}
 	}
-	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
+	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
 		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))
 		for _, f := range changes.AdditionalFiles {
 			files = append(files, f.ToFileName(s.currentDirectory()))
