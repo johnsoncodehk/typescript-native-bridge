@@ -115,11 +115,11 @@ type GetLookupLocationsParams struct {
 // program build probed without the program holding them, those it read, those
 // that only were there and those that were not, and directories it found
 // missing, each as the name it was looked up under (not folded to its path), with the key they hash to
-// and the time the lookups began (milliseconds of the epoch). The rest is
+// and the time the lookups began (milliseconds of the epoch). The lists are
 // absent when the key is the caller's Known one.
 type LookupLocationsResponse struct {
 	Key                string   `json:"key"`
-	Since              int64    `json:"since,omitempty"`
+	Since              int64    `json:"since"`
 	Read               []string `json:"read,omitempty"`
 	Found              []string `json:"found,omitempty"`
 	Missing            []string `json:"missing,omitempty"`

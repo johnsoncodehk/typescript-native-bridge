@@ -1899,7 +1899,7 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	}
 	locations := proj.LookupLocations()
 	if locations.Key == params.Known {
-		return &LookupLocationsResponse{Key: locations.Key}, nil
+		return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli()}, nil
 	}
 	return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli(), Read: locations.Read, Found: locations.Found, Missing: locations.Missing, MissingDirectories: locations.MissingDirectories}, nil
 }
