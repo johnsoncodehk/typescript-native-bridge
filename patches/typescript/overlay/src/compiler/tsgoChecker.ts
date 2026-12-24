@@ -4620,8 +4620,8 @@ export function createTsgoProgram(
         // here — whole-program walks (getSourceFiles / getSourceFileByPath)
         // are served light stubs, so this parses ~the one file a watch
         // generation lints. Lib files keep the shell below (LS token walks
-        // only, never ESTree conversion).
-        if (!isHostLibFile(hostFileName)) {
+        // only, never ESTree conversion), while tsgo has the program.
+        if (!isHostLibFile(hostFileName) || owner!.closed) {
             // #49: registering a per-file watcher restores stock's trigger
             // for hosts that top-fire FileWatcherEventKind.Changed on files
             // with a registered watcher (typescript-estree's

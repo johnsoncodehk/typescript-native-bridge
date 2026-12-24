@@ -179,6 +179,7 @@ try {
 			return [
 				viewOf(first, fixture.dir).map(({ name, text, statements }) => [name, text, statements]),
 				library.statements.some(statement => statement.name?.getText(library) === 'parseInt'),
+				first.getSourceFile(library.fileName) === library,
 			];
 		};
 		assert.deepStrictEqual(answers(sides.tnb), answers(sides.stock), `${way}: a program after it was closed`);
