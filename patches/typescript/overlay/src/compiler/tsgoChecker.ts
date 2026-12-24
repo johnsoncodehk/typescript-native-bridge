@@ -20,10 +20,10 @@ import * as ts from "./_namespaces/ts.js";
 import * as performance from "./_namespaces/ts.performance.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { CheckFlags, ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
-import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
+import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
 import { getParseTreeNode, isFunctionLike, isFunctionLikeKind, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
 import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
@@ -2192,7 +2192,7 @@ function installTypePredicates(target: any, s: any): void {
     if (!target.isBooleanLiteral) target.isBooleanLiteral = has(TF.BooleanLiteral);
     if (!target.isBigIntLiteral) target.isBigIntLiteral = has(TF.BigIntLiteral);
     if (!target.isEnumLiteral) target.isEnumLiteral = has(TF.EnumLiteral);
-    if (!target.isLiteral) target.isLiteral = has(TF.StringLiteral | TF.NumberLiteral | TF.BigIntLiteral | TF.BooleanLiteral);
+    if (!target.isLiteral) target.isLiteral = has(TF.StringLiteral | TF.NumberLiteral | TF.BigIntLiteral);
     if (!target.isUnion) target.isUnion = has(TF.Union);
     if (!target.isIntersection) target.isIntersection = has(TF.Intersection);
     if (!target.isUnionOrIntersection) target.isUnionOrIntersection = has(TF.UnionOrIntersection);
@@ -2312,8 +2312,9 @@ function patchTypeProto(sample: any, s: any): void {
         return checkerForBridgeObject(this)?.getAugmentedPropertiesOfType(this) ?? [];
     });
     defineProtoMethod(proto, "getBaseTypes", function () {
-        return checkerForBridgeObject(this)?.getBaseTypes(this) ?? [];
+        return this.isClassOrInterface() ? checkerForBridgeObject(this)?.getBaseTypes(this) : undefined;
     });
+    defineNestedTypes(proto);
     defineProtoMethod(proto, "getNonNullableType", function () {
         const checker = checkerForBridgeObject(this);
         if (!checker) return this;
@@ -2439,7 +2440,7 @@ function patchSignatureFlagsRemap(s: any, project: any): void {
     };
     // The native-preview Signature getters read `this.flags` against the
     // TSGO enum; keep them correct off the raw stored value.
-    const tsgoSF = loadTsgoEnums().SignatureFlags;
+    const tsgoSF = loadTsgoEnum("SignatureFlags");
     const rawFlagsOf = (self: any): number => _sigRawFlags.get(self) ?? self?.flags ?? 0;
     for (const [getterName, bit] of [
         ["hasRestParameter", tsgoSF.HasRestParameter],
@@ -2477,29 +2478,53 @@ const convertedWireObjects = new WeakSet<object>();
 // namespace`): the client's Symbol drops the field.
 const _symbolsWithGlobalExports = new WeakSet<object>();
 
-// [stock property, client wire-id field, registry fetch method] — the client
-// keeps a type's references as ids under `<name>Handle(s)` and answers the
-// stock name with a getter that fetches on every read; the loops below lay a
-// memoizing accessor over the stock name, reading only the id field (reading
-// the stock name here would fire the fetch at wrap time).
-const NESTED_TYPE_SINGLE: ReadonlyArray<readonly [string, string, string]> = [
-    ["target", "targetHandle", "getTargetOfType"],
-    ["thisType", "thisTypeHandle", "getThisTypeOfType"],
-    ["freshType", "freshTypeHandle", "getFreshTypeOfType"],
-    ["regularType", "regularTypeHandle", "getRegularTypeOfType"],
-    ["objectType", "objectTypeHandle", "getObjectTypeOfType"],
-    ["indexType", "indexTypeHandle", "getIndexTypeOfType"],
-    ["checkType", "checkTypeHandle", "getCheckTypeOfType"],
-    ["extendsType", "extendsTypeHandle", "getExtendsTypeOfType"],
-    ["baseType", "baseTypeHandle", "getBaseTypeOfType"],
-    ["substConstraint", "substConstraintHandle", "getConstraintOfType"],
+/**
+ * The types that a type names: stock's property, the client's field with their ids, the request that fetches them, and
+ * the types that have them. Stock's property is absent on every other type.
+ */
+const nestedTypes: readonly (readonly [property: string, ids: string, method: string, on: TypeFlags])[] = [
+    ["target", "targetHandle", "getTargetOfType", TypeFlags.Object],
+    // `keyof T` and `Uppercase<T>`.
+    ["type", "targetHandle", "getTargetOfType", TypeFlags.Index | TypeFlags.StringMapping],
+    ["thisType", "thisTypeHandle", "getThisTypeOfType", TypeFlags.Object],
+    ["typeParameters", "typeParameterHandles", "getTypeParametersOfType", TypeFlags.Object],
+    ["outerTypeParameters", "outerTypeParameterHandles", "getOuterTypeParametersOfType", TypeFlags.Object],
+    ["localTypeParameters", "localTypeParameterHandles", "getLocalTypeParametersOfType", TypeFlags.Object],
+    ["typeParameter", "typeParameterHandle", "getTypeParameterOfMappedType", TypeFlags.Object],
+    ["constraintType", "constraintTypeHandle", "getConstraintTypeOfMappedType", TypeFlags.Object],
+    ["nameType", "nameTypeHandle", "getNameTypeOfMappedType", TypeFlags.Object],
+    ["templateType", "templateTypeHandle", "getTemplateTypeOfMappedType", TypeFlags.Object],
+    ["freshType", "freshTypeHandle", "getFreshTypeOfType", TypeFlags.Freshable],
+    ["regularType", "regularTypeHandle", "getRegularTypeOfType", TypeFlags.Freshable],
+    ["origin", "originHandle", "getOriginOfType", TypeFlags.Union],
+    ["objectType", "objectTypeHandle", "getObjectTypeOfType", TypeFlags.IndexedAccess],
+    ["indexType", "indexTypeHandle", "getIndexTypeOfType", TypeFlags.IndexedAccess],
+    ["checkType", "checkTypeHandle", "getCheckTypeOfType", TypeFlags.Conditional],
+    ["extendsType", "extendsTypeHandle", "getExtendsTypeOfType", TypeFlags.Conditional],
+    ["baseType", "baseTypeHandle", "getBaseTypeOfType", TypeFlags.Substitution],
+    // A type parameter's is `getConstraint()`.
+    ["constraint", "substConstraintHandle", "getConstraintOfType", TypeFlags.Substitution],
+    ["aliasTypeArguments", "aliasTypeArgumentHandles", "getAliasTypeArgumentsOfType", -1 as TypeFlags],
 ];
-const NESTED_TYPE_ARRAY: ReadonlyArray<readonly [string, string, string]> = [
-    ["typeParameters", "typeParameterHandles", "getTypeParametersOfType"],
-    ["outerTypeParameters", "outerTypeParameterHandles", "getOuterTypeParametersOfType"],
-    ["localTypeParameters", "localTypeParameterHandles", "getLocalTypeParametersOfType"],
-    ["aliasTypeArguments", "aliasTypeArgumentHandles", "getAliasTypeArgumentsOfType"],
-];
+
+/** Fetched when it is read, and then the object's own. */
+function defineNestedTypes(proto: any): void {
+    const define = (property: string, read: (type: any) => any) =>
+        Object.defineProperty(proto, property, { configurable: true, get(this: any) { return memoizedOwnValue(this, property, read(this)); } });
+    for (const [property, ids, method, on] of nestedTypes) {
+        define(property, type => {
+            const id = type.flags & on ? type[ids] : undefined;
+            if (Array.isArray(id)) return id.length ? fixupType(type.objectRegistry.fetchTypes(type, method, id)) : undefined;
+            return id && fixupType(type.objectRegistry.fetchType(type, method, id));
+        });
+    }
+    define("typeArguments", type => getObjectFlags(type) & ObjectFlags.Reference ? checkerForBridgeObject(type).getTypeArguments(type) : undefined);
+    define("root", type => {
+        if (!(type.flags & TypeFlags.Conditional)) return undefined;
+        const { alias, inferTypeParameters, ...root } = type.getRoot();
+        return { ...root, inferTypeParameters: inferTypeParameters.length ? inferTypeParameters : undefined, aliasSymbol: publicSymbols(alias && [alias.symbol], type)?.[0], aliasTypeArguments: alias?.typeArguments };
+    });
+}
 
 function memoizedOwnValue(obj: any, prop: string, value: any): any {
     Object.defineProperty(obj, prop, { configurable: true, enumerable: true, writable: true, value });
@@ -2514,8 +2539,7 @@ function convertTypeWireShape(t: any): void {
     // pass, so types that never touch the adapter (getBaseTypes
     // elements) get the same treatment.
     if (typeof t.objectFlags === "number") t.objectFlags = remapObjectFlags(t.objectFlags);
-    const registry = t.objectRegistry;
-    if (!registry) return;
+    if (typeof t.value === "bigint") t.value = parseValidBigInt(String(t.value));
     // Stock derives minLength/combinedFlags/hasRestElement from elementFlags
     // at tuple creation (createTupleTargetType); tsgo carries elementFlags
     // only, so the public TupleType scalars read back undefined (issue #53).
@@ -2533,52 +2557,6 @@ function convertTypeWireShape(t: any): void {
         t.combinedFlags = combinedFlags;
         t.hasRestElement = (combinedFlags & Variable) !== 0;
     }
-    const descs: Record<string, PropertyDescriptor> = {};
-    for (const [prop, field, method] of NESTED_TYPE_SINGLE) {
-        const raw = t[field];
-        if (typeof raw !== "number") continue;
-        descs[prop] = {
-            configurable: true,
-            enumerable: true,
-            get() {
-                return memoizedOwnValue(t, prop, fixupType(registry.fetchType(t, method, raw)));
-            },
-        };
-    }
-    for (const [prop, field, method] of NESTED_TYPE_ARRAY) {
-        const raw = t[field];
-        // Empty: the client's getter answers (aliasTypeArguments undefined,
-        // like stock — an empty array would suppress rule helpers'
-        // `type.aliasTypeArguments ?? checker.getTypeArguments(type)`).
-        if (!Array.isArray(raw) || raw.length === 0) continue;
-        descs[prop] = {
-            configurable: true,
-            enumerable: true,
-            get() {
-                return memoizedOwnValue(t, prop, fixupType(registry.fetchTypes(t, method, raw)));
-            },
-        };
-    }
-    Object.defineProperties(t, descs);
-    // SubstitutionType.constraint (public d.ts): tsgo's wire field for the
-    // same slot crosses as substConstraint, so a direct `type.constraint`
-    // read got undefined. Expose the stock name as a resolving alias — same
-    // fetch the NESTED loop uses for substConstraint. TypeParameter.constraint
-    // stays on the getConstraint() contract (issue #23): this alias fires
-    // only on Substitution flags. No audit fixture triggers SubstitutionType
-    // (no reliable source-level trigger — see triage-type-field-audit notes),
-    // so this is code-path parity without gate coverage.
-    if ((t.flags & ts.TypeFlags.Substitution) !== 0 && typeof t.substConstraintHandle === "number") {
-        const method = "getConstraintOfType";
-        descs.constraint = {
-            configurable: true,
-            enumerable: true,
-            get() {
-                return memoizedOwnValue(t, "constraint", fixupType(registry.fetchType(t, method, t.substConstraintHandle)));
-            },
-        };
-    }
-    Object.defineProperties(t, descs);
 }
 
 // Wrap the client's creation points so every bridge object is converted
@@ -2698,14 +2676,12 @@ function attachTypeParameterNameSymbols(typeNode: any, typeParameters: readonly 
     const symByName = new Map<string, any>();
     for (const tp of typeParameters) {
         const sym = tp?.symbol ?? tp;
-        const name = symbolDisplayNameOf(sym);
-        if (name) symByName.set(name, sym);
+        if (sym) symByName.set(sym.escapedName, sym);
     }
     const visit = (node: any): void => {
         if (!node) return;
         if (node.kind === SyntaxKind.Identifier && !node.symbol) {
-            const name = node.escapedText ?? node.text;
-            const sym = symByName.get(String(name));
+            const sym = symByName.get(node.escapedText);
             if (sym) node.symbol = sym;
         }
         ts.forEachChild(node, visit);
@@ -2724,8 +2700,7 @@ function attachTypeReferenceSymbols(checker: any, type: any, typeNode: any): voi
     const ident = nameNode?.kind === SyntaxKind.QualifiedName ? nameNode.right : nameNode;
     if (ident?.kind === SyntaxKind.Identifier && !ident.symbol) {
         const sym = type.aliasSymbol ?? type.symbol;
-        const name = String(ident.escapedText ?? ident.text ?? "");
-        if (sym && symbolDisplayNameOf(sym) === name) ident.symbol = sym;
+        if (sym?.escapedName === ident.escapedText) ident.symbol = sym;
     }
     const argNodes = typeNode.typeArguments;
     if (!argNodes?.length) return;
@@ -2872,268 +2847,6 @@ function bridgeTypePredicateToHostNode(predicate: any, typeNode: any): any {
         : factory.createThisTypeNode();
     return factory.createTypePredicateNode(assertsModifier, parameterName, typeNode);
 }
-/** Map tsgo internal symbol markers to stock display names (ast.EscapeAllInternalSymbolNames). */
-function unescapeTsgoSymbolName(name: string): string {
-    if (name.length === 0) return name;
-    const lead = name.charCodeAt(0);
-    // tsgo prefixes internal symbols with lone 0xFE; bridge UTF-8 may surface it as U+FFFD.
-    if (lead === 0x00FE || lead === 0xFFFD) return "__" + name.slice(1);
-    return name;
-}
-/** Unescaped display name — uniform over host SymbolObject and bridge Symbol. */
-function symbolDisplayNameOf(symbol: any): string {
-    if (!symbol) return "";
-    const raw = symbol.name ?? symbol.escapedName;
-    if (raw == null) return "";
-    const name = unescapeTsgoSymbolName(String(raw));
-    return (ts as any).unescapeLeadingUnderscores?.(name) ?? name;
-}
-
-function stripQuotedModuleName(escaped: string): string {
-    if (
-        escaped.length >= 2
-        && escaped.charCodeAt(0) === 0x22 /* " */
-        && escaped.charCodeAt(escaped.length - 1) === 0x22
-    ) {
-        return escaped.slice(1, -1);
-    }
-    return escaped;
-}
-
-function normalizePackageJsonRelativePath(p: string): string {
-    let s = p.replace(/\\/g, "/");
-    if (s.startsWith("./")) s = s.slice(2);
-    // package.json targets may carry emit extensions; binder module names do not.
-    s = s.replace(/\.(d\.)?[cm]?tsx?$/i, "").replace(/\.(mjs|cjs|js)$/i, "");
-    if (s.endsWith("/index")) s = s.slice(0, -"/index".length);
-    return s;
-}
-
-function collectPackageExportTargets(value: unknown, out: string[]): void {
-    if (typeof value === "string") {
-        out.push(value);
-        return;
-    }
-    if (Array.isArray(value)) {
-        for (const v of value) collectPackageExportTargets(v, out);
-        return;
-    }
-    if (value && typeof value === "object") {
-        for (const v of Object.values(value as Record<string, unknown>)) {
-            collectPackageExportTargets(v, out);
-        }
-    }
-}
-
-/**
- * Stock `symbolToString` → node builder `getSpecifierForModuleSymbol` maps a
- * file-path external module (`"…/node_modules/vue/dist/vue"`) back to the
- * package / relative specifier (`"vue"`, `"vue/server-renderer"`, `"./b"`).
- * FQN keeps the absolute binder name — only display mapping lives here.
- */
-function tryPackageSpecifierFromNodeModulesPath(barePath: string): string | undefined {
-    const nm = "/node_modules/";
-    const idx = barePath.lastIndexOf(nm);
-    if (idx < 0) return undefined;
-    const after = barePath.slice(idx + nm.length);
-    // Last segment must be a real package dir, not pnpm's `.pnpm` virtual store.
-    if (!after || after.charCodeAt(0) === 0x2E /* . */) return undefined;
-    const parsed = (ts as any).parsePackageName(after) as { packageName: string; rest: string };
-    if (!parsed?.packageName) return undefined;
-    const packageName = (ts as any).getPackageNameFromTypesPackageName(parsed.packageName) as string;
-    const packageRoot = barePath.slice(0, idx + nm.length + parsed.packageName.length);
-    const fileRel = normalizePackageJsonRelativePath(parsed.rest ?? "");
-
-    let pj: any;
-    try {
-        const text = (ts as any).sys?.readFile?.(packageRoot + "/package.json");
-        if (text) pj = JSON.parse(text);
-    }
-    catch {
-        pj = undefined;
-    }
-
-    if (pj?.exports != null) {
-        if (typeof pj.exports === "string") {
-            if (!fileRel || normalizePackageJsonRelativePath(pj.exports) === fileRel) {
-                return packageName;
-            }
-        }
-        else if (typeof pj.exports === "object") {
-            for (const key of Object.keys(pj.exports)) {
-                if (key === "./package.json") continue;
-                const targets: string[] = [];
-                collectPackageExportTargets(pj.exports[key], targets);
-                for (const t of targets) {
-                    if (normalizePackageJsonRelativePath(t) !== fileRel) continue;
-                    if (key === ".") return packageName;
-                    if (key.startsWith("./")) return packageName + key.slice(1);
-                }
-            }
-        }
-    }
-    for (const field of [pj?.types, pj?.typings, pj?.main, pj?.module]) {
-        if (typeof field === "string" && normalizePackageJsonRelativePath(field) === fileRel) {
-            return packageName;
-        }
-    }
-    if (!fileRel || fileRel === "index") return packageName;
-    return `${packageName}/${fileRel}`;
-}
-
-function tryRelativeModuleSpecifier(barePath: string, enclosing: any): string | undefined {
-    const sf = enclosing?.kind === SyntaxKind.SourceFile
-        ? enclosing
-        : enclosing?.getSourceFile?.();
-    const fromFile = sf?.fileName as string | undefined;
-    if (!fromFile || typeof (ts as any).getRelativePathFromFile !== "function") return undefined;
-    // Binder module names drop the extension; try the bare path first, then
-    // common declaration suffixes so getRelativePathFromFile can resolve.
-    const candidates = [barePath, barePath + ".ts", barePath + ".tsx", barePath + ".d.ts", barePath + ".js"];
-    const getCanon = (f: string) => f;
-    for (const to of candidates) {
-        try {
-            let rel = (ts as any).getRelativePathFromFile(fromFile, to, getCanon) as string;
-            if (!rel) continue;
-            rel = (ts as any).removeFileExtension?.(rel) ?? rel;
-            if (typeof (ts as any).ensurePathIsNonModuleName === "function") {
-                rel = (ts as any).ensurePathIsNonModuleName(rel);
-            }
-            if (rel && (rel.startsWith("./") || rel.startsWith("../"))) return rel;
-        }
-        catch {
-            /* try next */
-        }
-    }
-    return undefined;
-}
-
-/** Stock getSpecifierForModuleSymbol display form, or undefined to keep binder name. */
-function moduleSymbolDisplaySpecifier(symbol: any, enclosing?: any): string | undefined {
-    if (!enclosing || !isExternalModuleLikeSymbol(symbol)) return undefined;
-    const escaped = externalModuleEscapedName(symbol);
-    if (!isFilePathModuleName(escaped)) return undefined;
-    const bare = stripQuotedModuleName(escaped).replace(/\\/g, "/");
-    if (!bare) return undefined;
-    const pkg = tryPackageSpecifierFromNodeModulesPath(bare);
-    if (pkg) return `"${pkg}"`;
-    const rel = tryRelativeModuleSpecifier(bare, enclosing);
-    if (rel) return `"${rel}"`;
-    return undefined;
-}
-
-
-
-/** Parent symbol — host symbols hold the object; bridge symbols fetch by handle. */
-function symbolParentOf(symbol: any): any {
-    if (!symbol) return undefined;
-    const parent = symbol.parent;
-    if (parent && typeof parent === "object") return parent;
-    if (parent != null && typeof symbol.getParent === "function") {
-        try { return symbol.getParent(); } catch { return undefined; }
-    }
-    return undefined;
-}
-
-/**
- * Stock symbolToString/writeSymbol include the accessible parent chain only
- * when an enclosingDeclaration is provided (node builder: chain is built iff
- * `context.enclosingDeclaration || UseFullyQualifiedType`) and
- * DoNotIncludeSymbolChain is not set. Quickinfo passes the source file →
- * "Indexed.prop" / "Color.Red"; renameInfo and fixAddMissingMember pass
- * nothing (or DoNotIncludeSymbolChain) → bare "Foo" / "Red". Skip
- * SourceFile / module containers — stock's node builder omits those for
- * property display. Enum parents ARE included for EnumMember (quickinfo
- * `(enum member) Color.Red = 1`); bare calls stay bare so
- * `createPropertyAccessExpression(enumExpr, symbolToString(member))` in
- * fixAddMissingMember does not become an illegal Identifier.
- */
-
-// Stock getNameOfSymbolAsWritten (checker.ts:11293-11310): for a symbol whose
-// first named declaration has a ComputedPropertyName, the display name is the
-// declaration's name TEXT (`[key]`) when the symbol is late-bound
-// (CheckFlags.Late) or never received a usable literal name (escapedName
-// `__computed`); binder-literal names (`["kk"]` → symbol "kk") keep the symbol
-// name. The bridge otherwise reduces every name to the unescaped escapedName
-// (`kk`), diverging from stock quickinfo `(property) [key]: T`. The gate
-// (Late | __computed) keeps the host-declaration lookup off the hot path for
-// ordinary symbols.
-function symbolDisplayNameWithComputedDecl(symbol: any, getHostSf?: (fileName: string) => any | undefined): string {
-    const fallback = symbolDisplayNameOf(symbol);
-    if (!fallback || !getHostSf) return fallback;
-    const rawName = String(symbol?.escapedName ?? symbol?.name ?? "");
-    const lateLike = (remapCheckFlags(symbol?.checkFlags ?? 0) & CheckFlags.Late) !== 0 || rawName === "__computed";
-    let decls: readonly any[];
-    try {
-        decls = symbol?.declarations;
-    }
-    catch {
-        return fallback;
-    }
-    if (!decls?.length) return fallback;
-    for (const decl of decls) {
-        const hostDecl = remapDeclarationToHost(decl, getHostSf);
-        const name = hostDecl ? (ts as any).getNameOfDeclaration?.(hostDecl) : undefined;
-        if (!name) continue;
-        if (lateLike) {
-            return (ts as any).isComputedPropertyName?.(name)
-                ? ((ts as any).declarationNameToString?.(name) ?? fallback)
-                : fallback;
-        }
-        // Stock getNameOfSymbolAsWritten: a name written as a string/template
-        // literal prints as-written (quotes included) — 'data-test-id', 'foo',
-        // "onUpdate:modelValue". Bridge printed the bare unescaped name.
-        if ((ts as any).isStringLiteral?.(name) || (ts as any).isNoSubstitutionTemplateLiteral?.(name)) {
-            return (ts as any).declarationNameToString?.(name) ?? fallback;
-        }
-        return fallback;
-    }
-    return fallback;
-}
-
-function symbolToStringWithChain(symbol: any, enclosing?: any, flags?: number, getHostSf?: (fileName: string) => any | undefined): string {
-    // With enclosingDeclaration, stock's node builder remaps file-path module
-    // symbols to package/relative specifiers (QI: module "vue"); without it
-    // (and FQN) the absolute binder name is preserved.
-    if (enclosing) {
-        const moduleDisplay = moduleSymbolDisplaySpecifier(symbol, enclosing);
-        if (moduleDisplay) return moduleDisplay;
-    }
-    const name = symbolDisplayNameWithComputedDecl(symbol, getHostSf);
-    if (!name) return "";
-    if (!enclosing) {
-        return name;
-    }
-    if (flags != null && (flags & SymbolFormatFlags.DoNotIncludeSymbolChain)) {
-        return name;
-    }
-    // EnumMember is not Property-flagged; include it so enclosing quickinfo
-    // can form `Color.Red`. Module parents stay omitted below.
-    const propertyLike = SymbolFlags.Property | SymbolFlags.Method | SymbolFlags.Accessor
-        | SymbolFlags.GetAccessor | SymbolFlags.SetAccessor | SymbolFlags.EnumMember;
-    if (!((symbol.flags ?? 0) & propertyLike)) {
-        return name;
-    }
-    const parent = symbolParentOf(symbol);
-    if (!parent) return name;
-    // Module/source-file parents: stock omits them for property FQN display.
-    // Enum parents are kept for EnumMember (see above).
-    if (parent.flags & (SymbolFlags.Module | SymbolFlags.ValueModule | SymbolFlags.NamespaceModule)) {
-        return name;
-    }
-    const parentName = symbolDisplayNameOf(parent);
-    if (!parentName || parentName.startsWith('"') || parentName.startsWith("'")) {
-        return name;
-    }
-    // Internal container names (__object, __type, ...) are excluded from the
-    // stock symbol chain (rename displayName is bare "aaaBbb"); only
-    // getFullyQualifiedName includes them. Same "__"-not-"___" shape test as
-    // isReservedExportMemberName.
-    if (isReservedExportMemberName(parentName)) {
-        return name;
-    }
-    return `${parentName}.${name}`;
-}
 function isReservedExportMemberName(name: string): boolean {
     return name.length >= 2 && name.charCodeAt(0) === 95 /* _ */ && name.charCodeAt(1) === 95 && name.charCodeAt(2) !== 95;
 }
@@ -3165,7 +2878,7 @@ function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind)
     let found: any;
     const visit = (node: any): boolean => {
         if (node.pos > start || node.end < end) return false;
-        if (node.kind === kind && node.end === end && ts.getTokenPosOfNode(node, sf) === start) {
+        if (sameDeclarationKind(node.kind, kind) && node.end === end && ts.getTokenPosOfNode(node, sf) === start) {
             found = node;
             return true;
         }
@@ -3231,6 +2944,11 @@ function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | un
     }
     return undefined;
 }
+/** `@typedef` and `@callback` declare a type: the host's parser has the tag for it, TypeScript 7's makes a type alias with the same text. */
+function sameDeclarationKind(hostKind: SyntaxKind, tsgoKind: SyntaxKind): boolean {
+    return hostKind === tsgoKind
+        || tsgoKind === SyntaxKind.TypeAliasDeclaration && (hostKind === SyntaxKind.JSDocTypedefTag || hostKind === SyntaxKind.JSDocCallbackTag);
+}
 /**
  * The host's node for a node of Go's tree. The two parsers make the same nodes from the
  * same text; a node that only Go's parser makes (from a JSDoc comment) stays as it is.
@@ -3241,87 +2959,15 @@ function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any 
     if (!hostSf || decl.kind === SyntaxKind.SourceFile) return hostSf ?? decl;
     return hostNodeWithSpan(hostSf, decl.getStart(), decl.getEnd(), decl.kind) ?? decl;
 }
-/** tsgo RemoteSourceFile declarations → host bindSourceFile nodes for LS navigation. */
-/** Install a getter returning a fixed value, in isolation. The getter's V8
- * context holds only `value` and chains to the module frame — a getter
- * created inside a helper whose frame also references generation-scoped
- * callbacks (e.g. remapSymbolDeclarationsToHost's getHostSf) would pin that
- * whole generation island through the context chain for as long as `obj`
- * lives, and registry-memoized symbols outlive their birth generation
- * (projects are cached across program generations). */
-function defineValueGetter(obj: any, prop: string, value: any): boolean {
-    try {
-        Object.defineProperty(obj, prop, {
-            configurable: true,
-            enumerable: true,
-            get() { return value; },
-        });
-        return true;
-    } catch { return false; }
-}
-
+/** The client's Symbol reads its declarations through getters: the host's nodes become the symbol's own values. */
 function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string) => any | undefined): any {
-    if (!symbol) return symbol;
-    // Hydrate bridge symbols; findAllReferences/rename read valueDeclaration on the
-    // shorthand-property fallback path even when declarations[] is empty.
-    let valDecl: any;
-    try { valDecl = symbol.valueDeclaration; } catch { valDecl = undefined; }
-    if (valDecl) {
-        const mappedVal = remapDeclarationToHost(valDecl, getHostSf);
-        if (mappedVal !== valDecl) {
-            try { symbol.valueDeclaration = mappedVal; }
-            catch {
-                defineValueGetter(symbol, "valueDeclaration", mappedVal);
-            }
-        }
-    }
-    let decls: readonly any[];
-    try { decls = symbol.declarations; } catch { return symbol; }
-    if (!decls?.length) return symbol;
-    let changed = false;
-    const mapped = symbol.declarations.map((decl: any) => {
-        const next = remapDeclarationToHost(decl, getHostSf);
-        if (next !== decl) changed = true;
-        return next;
-    });
-    if (!changed) return symbol;
-    try {
-        symbol.declarations = mapped;
-    } catch {
-        // tsgo symbol objects may be read-only; best-effort only.
-    }
-    try {
-        if (symbol.declarations !== mapped) {
-            defineValueGetter(symbol, "declarations", mapped);
-        }
-    } catch {
-        // read-only symbol object; best-effort only.
-    }
+    const { valueDeclaration, declarations } = symbol;
+    const hostValue = remapDeclarationToHost(valueDeclaration, getHostSf);
+    const hosts = ts.sameMap(declarations, (decl: any) => remapDeclarationToHost(decl, getHostSf));
+    if (hostValue !== valueDeclaration) memoizedOwnValue(symbol, "valueDeclaration", hostValue);
+    if (hosts !== declarations) memoizedOwnValue(symbol, "declarations", hosts);
     return symbol;
 }
-/**
- * True for external-module symbols: stock `isExternalModuleSymbol` requires
- * Module flags and an escapedName that starts with `"`.
- */
-function isExternalModuleLikeSymbol(sym: any): boolean {
-    if (!sym || !((sym.flags ?? 0) & SymbolFlags.Module)) return false;
-    const name = String(sym.escapedName ?? sym.name ?? "");
-    return name.length > 0 && name.charCodeAt(0) === 0x22; /* " */
-}
-
-function externalModuleEscapedName(sym: any): string {
-    return String(sym?.escapedName ?? sym?.name ?? "");
-}
-
-function isFilePathModuleName(escaped: string): boolean {
-    if (!escaped) return false;
-    const bare = escaped.charCodeAt(0) === 0x22 && escaped.charCodeAt(escaped.length - 1) === 0x22
-        ? escaped.slice(1, -1)
-        : escaped;
-    return bare.includes("/") || bare.includes("\\")
-        || /\.(ts|tsx|js|jsx|mts|cts|d\.ts|vue)$/i.test(bare);
-}
-
 /**
  * Stock's getScriptKind (services/utilities.ts): the host says, else the file
  * name. A name the compiler does not know, an extra extension that the host may
@@ -3522,203 +3168,90 @@ function canonicalSourceFilePath(filePath: string): string {
 //     complete (divergent + exposed enums must be remapped here or exempt).
 //
 // Sources at runtime:
-//   • fork enums — the runtime enum objects on the `ts` namespace. The fork
+//   • fork enums — the runtime enum objects. The fork
 //     compiles with preserveConstEnums, so SyntaxKind/NodeFlags/ObjectFlags
 //     exist as name→value objects (the same objects Debug.format* reads);
 //   • tsgo enums — the client package's generated enum modules (enums/*).
 
-// Lazily-required tsgo enum objects (the client package's enums/). Resolved from the
-// vendored copy under vendor/native-preview/.
-let _tsgoEnums: { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } | undefined;
-function loadTsgoEnums(): { SyntaxKind: any; NodeFlags: any; ObjectFlags: any; SignatureFlags: any; CheckFlags: any } {
-    if (_tsgoEnums) return _tsgoEnums;
+type RemappedEnum = "SyntaxKind" | "NodeFlags" | "ObjectFlags" | "SignatureFlags" | "CheckFlags";
+// Const enums: the type checker lets no expression take one whole, although preserveConstEnums keeps their objects.
+const forkEnums: Record<RemappedEnum, Record<string, number | undefined>> = {
+    SyntaxKind: (ts as any).SyntaxKind,
+    NodeFlags: (ts as any).NodeFlags,
+    ObjectFlags: (ts as any).ObjectFlags,
+    SignatureFlags: (ts as any).SignatureFlags,
+    CheckFlags: (ts as any).CheckFlags,
+};
+
+function loadTsgoEnum(name: RemappedEnum): Record<string, number> {
     const path = require("path") as typeof import("path");
-    const enumsDir = path.join(getNativePreviewDir(), "enums");
-    const load = (file: string, name: string) => require(path.join(enumsDir, file))[name];
-    _tsgoEnums = {
-        SyntaxKind: load("syntaxKind.js", "SyntaxKind"),
-        NodeFlags: load("nodeFlags.js", "NodeFlags"),
-        ObjectFlags: load("objectFlags.js", "ObjectFlags"),
-        SignatureFlags: load("signatureFlags.js", "SignatureFlags"),
-        CheckFlags: load("checkFlags.js", "CheckFlags"),
-    };
-    return _tsgoEnums;
+    return require(path.join(getNativePreviewDir(), "enums", `${name[0].toLowerCase()}${name.slice(1)}.js`))[name];
 }
 
-// Forward (name→value) numeric entries of a runtime enum object, in declaration
-// order. A transpiled numeric enum also carries reverse (value→name) entries;
-// the `typeof v === "number"` filter keeps only the forward ones, and
-// non-integer string keys preserve insertion (declaration) order, so the FIRST
-// name seen for a value is the canonical member.
-function enumForwardEntries(enumObj: any): Array<[string, number]> {
-    const out: Array<[string, number]> = [];
-    if (!enumObj) return out;
-    for (const name in enumObj) {
-        const v = enumObj[name];
-        if (typeof v === "number") out.push([name, v]);
-    }
-    return out;
-}
+/** The members that only TypeScript 7 has: what they are for the fork, or `undefined` for nothing. */
+const tsgoOnlyMembers: Record<RemappedEnum, Record<string, string | undefined>> = {
+    SyntaxKind: {
+        EndOfFile: "EndOfFileToken",
+        // `import source x from`
+        SourceKeyword: "Unknown",
+        JSDocUnknownTag: "JSDocTag",
+        // The statements that TypeScript 7 makes of `@typedef`, `@callback` and `@import`.
+        JSTypeAliasDeclaration: "TypeAliasDeclaration",
+        JSImportDeclaration: "ImportDeclaration",
+    },
+    NodeFlags: { Reparsed: undefined, HasJSDoc: undefined, PossiblyContainsDeprecatedTag: undefined, ReparserTransformedLiteral: undefined },
+    ObjectFlags: { MembersResolved: undefined, FromTypeNode: undefined },
+    // Stock has it in SignatureKind.
+    SignatureFlags: { Construct: undefined },
+    CheckFlags: {
+        ContainsWritePublic: undefined,
+        ContainsWriteProtected: undefined,
+        ContainsWritePrivate: undefined,
+        IsDiscriminantComputed: undefined,
+        IsDiscriminant: undefined,
+        IndexSymbol: undefined,
+    },
+};
 
-const _isPow2 = (v: number): boolean => v !== 0 && (v & (v - 1)) === 0;
-
-// Build a scalar tsgo→fork value map by member name. First name wins per tsgo
-// value, so a canonical kind (declared first) beats trailing marker aliases
-// (FirstX/LastX) that reuse the same value. Identity entries are omitted, so
-// the map is empty for an identical enum and remapKind becomes a pass-through.
-function buildScalarRemapByName(tsgoEnum: any, forkEnum: any): Map<number, number> {
-    const remap = new Map<number, number>();
-    const seen = new Set<number>();
-    for (const [name, tsgoVal] of enumForwardEntries(tsgoEnum)) {
-        if (seen.has(tsgoVal)) continue;
-        seen.add(tsgoVal);
-        const forkVal = forkEnum?.[name];
-        if (typeof forkVal === "number" && forkVal !== tsgoVal) remap.set(tsgoVal, forkVal);
-    }
-    return remap;
-}
-
-// Build [tsgoBit, forkBit] pairs for single-bit flags present (by name) in BOTH
-// enums. First name wins per tsgo bit, so the canonical flag beats later
-// aliases that repurpose the same bit (e.g. NodeFlags.OptionalChain over the
-// trailing NestedNamespace alias). tsgo-only bits (no fork member of that name)
-// are dropped so they don't light up an unrelated fork bit; identical enums
-// yield identity-only pairs, making remapFlagsByPairs a no-op.
-function buildFlagPairsByName(tsgoEnum: any, forkEnum: any): Array<[number, number]> {
-    const pairs: Array<[number, number]> = [];
-    const seen = new Set<number>();
-    for (const [name, tsgoVal] of enumForwardEntries(tsgoEnum)) {
-        if (!_isPow2(tsgoVal) || seen.has(tsgoVal)) continue;
-        seen.add(tsgoVal);
-        const forkVal = forkEnum?.[name];
-        if (typeof forkVal === "number" && _isPow2(forkVal)) pairs.push([tsgoVal, forkVal]);
+/**
+ * [TypeScript 7's value, the fork's] for each member, matched by name. The first name of a value is its member, the
+ * later ones are aliases (`FirstX`, `LastX`, a bit with a second meaning). Of flags, the single bits.
+ */
+function enumPairs(name: RemappedEnum, single: (value: number) => boolean): Map<number, number> {
+    const pairs = new Map<number, number>();
+    for (const [member, value] of Object.entries(loadTsgoEnum(name))) {
+        if (typeof value !== "number" || pairs.has(value) || !single(value)) continue;
+        const forkMember = member in tsgoOnlyMembers[name] ? tsgoOnlyMembers[name][member] : member;
+        const forkValue = forkMember === undefined ? 0 : forkEnums[name][forkMember];
+        if (forkValue === undefined) throw new Error(`TypeScript 7's ${name}.${member} has no counterpart: add it to tsgoOnlyMembers`);
+        pairs.set(value, forkValue);
     }
     return pairs;
 }
 
-function remapFlagsByPairs(tsgoFlags: number, pairs: ReadonlyArray<readonly [number, number]>): number {
-    let out = 0;
-    for (let i = 0; i < pairs.length; i++) {
-        const pair = pairs[i];
-        if (tsgoFlags & pair[0]) out |= pair[1];
-    }
-    return out;
+// Distinct flags values are few, so a memo keeps the cost of a read to one lookup.
+function flagsRemap(name: RemappedEnum): (tsgoFlags: number) => number {
+    const memo = new Map<number, number>();
+    let pairs: Map<number, number> | undefined;
+    return tsgoFlags => {
+        let flags = memo.get(tsgoFlags);
+        if (flags === undefined) {
+            flags = 0;
+            for (const [bit, forkBit] of pairs ??= enumPairs(name, value => value > 0 && (value & (value - 1)) === 0)) if (tsgoFlags & bit) flags |= forkBit;
+            memo.set(tsgoFlags, flags);
+        }
+        return flags;
+    };
 }
 
-// ── SyntaxKind remap (tsgo → fork), by member name ──
-// `node.kind` (and the scalar SyntaxKind token getters operator/token/…) are
-// read straight off the tsgo blob as RAW tsgo kinds; estree/`ts.isXxx`
-// type-guards compare against fork kind values. The fork has extra kinds that
-// shift later values, so the maps differ by ~200 members — all derived here.
+const remapNodeFlags = flagsRemap("NodeFlags");
+const remapObjectFlags = flagsRemap("ObjectFlags");
+const remapSignatureFlags = flagsRemap("SignatureFlags");
+const remapCheckFlags = flagsRemap("CheckFlags");
+
 let _kindRemap: Map<number, number> | undefined;
-
-function buildKindRemap(): Map<number, number> {
-    const tsgo = loadTsgoEnums();
-    return buildScalarRemapByName(tsgo.SyntaxKind, (ts as any).SyntaxKind);
-}
-
 function remapKind(tsgoKind: number): number {
-    if (!_kindRemap) return tsgoKind;
-    return _kindRemap.get(tsgoKind) ?? tsgoKind;
-}
-
-// ── NodeFlags remap (tsgo bit layout → fork bit layout), by member name ──
-// `node.flags` is read off the binary blob and consumed by estree
-// (OptionalChain) and rules (Ambient/AwaitContext/…), compared against fork
-// `ts.NodeFlags.*`. The bit layouts diverge (e.g. tsgo OptionalChain bit5 vs
-// fork bit6, tsgo Ambient bit23 vs fork bit25), so the per-bit map is derived
-// by name. Distinct flags values are few, so a memo keeps the per-read cost to
-// one Map lookup.
-let _nodeFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _nodeFlagsRemapCache = new Map<number, number>();
-
-function nodeFlagsPairs(): ReadonlyArray<readonly [number, number]> {
-    if (!_nodeFlagsPairs) {
-        const tsgo = loadTsgoEnums();
-        _nodeFlagsPairs = buildFlagPairsByName(tsgo.NodeFlags, (ts as any).NodeFlags);
-    }
-    return _nodeFlagsPairs;
-}
-
-function remapNodeFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _nodeFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    const out = remapFlagsByPairs(tsgoFlags, nodeFlagsPairs());
-    _nodeFlagsRemapCache.set(tsgoFlags, out);
-    return out;
-}
-
-// ── ObjectFlags remap (tsgo bit layout → fork bit layout), by member name ──
-// Low bits (Class…CouldContainTypeVariables) are identical and map to
-// themselves; the high cache bits diverge. The one that reaches consumers is
-// InstantiationExpressionType (no-misused-spread reads
-// `type.objectFlags & ts.ObjectFlags.InstantiationExpressionType`) — tsgo bit24
-// vs fork bit23. Derived by name, so each tsgo bit lands on its fork-named home.
-let _objectFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _objectFlagsRemapCache = new Map<number, number>();
-
-function objectFlagsPairs(): ReadonlyArray<readonly [number, number]> {
-    if (!_objectFlagsPairs) {
-        const tsgo = loadTsgoEnums();
-        _objectFlagsPairs = buildFlagPairsByName(tsgo.ObjectFlags, (ts as any).ObjectFlags);
-    }
-    return _objectFlagsPairs;
-}
-
-function remapObjectFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _objectFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    const out = remapFlagsByPairs(tsgoFlags, objectFlagsPairs());
-    _objectFlagsRemapCache.set(tsgoFlags, out);
-    return out;
-}
-
-// ── SignatureFlags remap (tsgo bit layout → fork bit layout), by member name ──
-// tsgo inserts a Construct bit (1<<2) the fork does not have (construct-ness
-// lives in SignatureKind there), shifting Abstract (tsgo 1<<3 vs fork 1<<2)
-// and every bit above it. vendor Signature.flags carries the RAW tsgo layout
-// (constructor: `this.flags = data.flags`), but fork services read it against
-// the FORK enum — symbolDisplay.ts prints `abstract` for alias construct
-// signatures when `signature.flags & SignatureFlags.Abstract` (fork 1<<2) is
-// set, which the tsgo Construct bit lights up on every construct signature.
-// buildFlagPairsByName drops the tsgo-only Construct bit and lands each named
-// bit on its fork home.
-let _signatureFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _signatureFlagsRemapCache = new Map<number, number>();
-
-function signatureFlagsPairs(): ReadonlyArray<readonly [number, number]> {
-    if (!_signatureFlagsPairs) {
-        const tsgo = loadTsgoEnums();
-        _signatureFlagsPairs = buildFlagPairsByName(tsgo.SignatureFlags, (ts as any).SignatureFlags);
-    }
-    return _signatureFlagsPairs;
-}
-
-// CheckFlags: TypeScript 7.1 inserted ContainsWrite{Public,Protected,Private}
-// at bits 11-13 and shifted every later bit by three (Late, ReverseMapped,
-// Mapped, RestParameter, …), so a bridge symbol's raw checkFlags no longer
-// reads right against the fork's CheckFlags (stock getCheckFlags via links).
-let _checkFlagsPairs: ReadonlyArray<readonly [number, number]> | undefined;
-const _checkFlagsRemapCache = new Map<number, number>();
-function remapCheckFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _checkFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    _checkFlagsPairs ??= buildFlagPairsByName(loadTsgoEnums().CheckFlags, (ts as any).CheckFlags);
-    const out = remapFlagsByPairs(tsgoFlags, _checkFlagsPairs);
-    _checkFlagsRemapCache.set(tsgoFlags, out);
-    return out;
-}
-
-function remapSignatureFlags(tsgoFlags: number): number {
-    if (!tsgoFlags) return 0;
-    const cached = _signatureFlagsRemapCache.get(tsgoFlags);
-    if (cached !== undefined) return cached;
-    const out = remapFlagsByPairs(tsgoFlags, signatureFlagsPairs());
-    _signatureFlagsRemapCache.set(tsgoFlags, out);
-    return out;
+    return (_kindRemap ??= enumPairs("SyntaxKind", () => true)).get(tsgoKind)!;
 }
 
 /**
@@ -3733,8 +3266,7 @@ function remapSignatureFlags(tsgoFlags: number): number {
  * without this an open file's heritage type found the wrong node.
  */
 function patchHeritageTypeShape(sampleNode: any): void {
-    const { SyntaxKind: TsgoSyntaxKind } = loadTsgoEnums();
-    const { TypeReference, QualifiedName, HeritageClause } = TsgoSyntaxKind;
+    const { TypeReference, QualifiedName, HeritageClause } = loadTsgoEnum("SyntaxKind");
     const isHeritageType = (node: any): boolean => node._rawKind === TypeReference && node.parent?._rawKind === HeritageClause;
     const isHeritageQualifiedName = (node: any): boolean => {
         if (node._rawKind !== QualifiedName) return false;
@@ -3768,8 +3300,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     const proc = tnbBridgeProcessState();
     if (proc.kindRemapApplied) return;
     proc.kindRemapApplied = true;
-    _kindRemap = buildKindRemap();
-    if (_kindRemap.size === 0 || !sampleNode) return;
+    if (!sampleNode) return;
 
     // Patch the kind getter to remap tsgo→fork kind values for external
     // consumers (lazy-estree, ts.forEachChild, ts.isXxx). tsgo internal
@@ -3828,6 +3359,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     // remapNodeFlags above). Remap it for external consumers; tsgo internal
     // dispatchers read `_rawFlags` (patched in node.generated.ts) so they keep
     // the raw value.
+    const { ModuleDeclaration } = loadTsgoEnum("SyntaxKind");
     const patchFlagsGetter = () => {
         let proto: any = Object.getPrototypeOf(sampleNode);
         while (proto && proto !== Object.prototype) {
@@ -3837,8 +3369,13 @@ function patchRemoteNodeKinds(sampleNode: any): void {
                 Object.defineProperty(proto, "flags", {
                     configurable: true,
                     get(this: any) {
-                        const v = origGet.call(this);
-                        return typeof v === "number" ? remapNodeFlags(v) : v;
+                        const flags = remapNodeFlags(origGet.call(this));
+                        if (this._rawKind !== ModuleDeclaration) return flags;
+                        // TypeScript 7 has no flags for these; the client's `keyword` is `module` for `declare global`.
+                        return flags
+                            | (this.parent._rawKind === ModuleDeclaration ? NodeFlags.NestedNamespace : 0)
+                            | (this.keyword === SyntaxKind.NamespaceKeyword ? NodeFlags.Namespace :
+                                this.name.kind === SyntaxKind.Identifier && this.name.text === "global" ? NodeFlags.GlobalAugmentation : 0);
                     },
                 });
                 return;
@@ -4019,24 +3556,6 @@ function installRemoteNodeTraversalHooks(s: any): void {
             configurable: true,
             get(this: any) {
                 return this.kind === SyntaxKind.ImportAttributes ? this.attributes : origElementsGet.call(this);
-            },
-        });
-    }
-    // tsgo's nodebuilder leaves RawText empty on synthesized TemplateHead/
-    // Middle/Tail; the decoder surfaces that as rawText="" (present, not
-    // undefined). Stock getLiteralText prefers rawText over text with `??`,
-    // so "" shadows the cooked text and template literal prefixes vanish
-    // (`on${Capitalize<...>}` printed as `${Capitalize<...>}` — issue #4).
-    // Empty raw text means "no raw form": surface it as undefined so stock
-    // printing falls back to the cooked text.
-    const rawTextDesc = Object.getOwnPropertyDescriptor(RemoteNode.prototype, "rawText");
-    const origRawTextGet = rawTextDesc?.get;
-    if (origRawTextGet) {
-        Object.defineProperty(RemoteNode.prototype, "rawText", {
-            configurable: true,
-            get(this: any) {
-                const v = origRawTextGet.call(this);
-                return v === "" ? undefined : v;
             },
         });
     }
@@ -6756,7 +6275,6 @@ function installNodeHandleHooks(s: any): void {
     // hook we install here. RemoteNode.kind is remapped via patchRemoteNodeKinds;
     // this keeps NodeHandle.kind consistent so `ts.isXxx(handle)` type-guards
     // (which compare against fork kind values) fire correctly.
-    if (!_kindRemap) _kindRemap = buildKindRemap();
     s.setNodeHandleKindRemap(remapKind);
     proc.nodeHandlePatched = true;
 }
@@ -7169,7 +6687,7 @@ export function createTsgoChecker(program: any): any {
         if (!node || nodeTest && !nodeTest(node)) return undefined;
         const fileName = ts.getSourceFileOfNode(node)?.fileName;
         const sf = fileName && getTsgoSourceFile(fileName);
-        return node.kind === SyntaxKind.SourceFile ? sf : sf?.nodeWithSpan(node.pos, node.end, node.kind);
+        return node.kind === SyntaxKind.SourceFile ? sf : sf?.nodeWithSpan(node.pos, node.end, ts.isJSDocTypeAlias(node) ? SyntaxKind.TypeAliasDeclaration : node.kind);
     }
 
     /** Where a node of the host's is in Go's tree, for a question about a scope: the nearest node around it that is in both. */
@@ -7931,9 +7449,8 @@ export function createTsgoChecker(program: any): any {
             if (!rpcSym) {
                 // A host-bound symbol with no counterpart in the tsgo program (a
                 // package.json auto-import candidate's export, read from a light
-                // stub) has no node for Go to build: its name, as before.
-                const text = symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
-                if (text) writer.writeSymbol(text, symbol);
+                // stub) has no node for Go to build: its name.
+                writer.writeSymbol(symbol.name, symbol);
                 return;
             }
             // A host binder symbol carrying exportSymbol is the module-local
@@ -7959,26 +7476,13 @@ export function createTsgoChecker(program: any): any {
             const written = project.checker.writeSignature(signature, tsgoPlaceOf(enclosing), flags, kind, maximumLength, verbosityLevel);
             writeDisplayPartsOnto(writer, written, out);
         },
-        // tsgo has no symbolToString/getFullyQualifiedName RPC. Stock semantics
-        // for the common LS consumers (renameInfo displayName/fullDisplayName,
-        // definition names) reduce to the unescaped symbol name qualified by
-        // the parent chain — both symbol kinds (host SymbolObject and bridge
-        // Symbol) carry name/parent, so this is served uniformly in JS.
-        symbolToString(symbol: any, enclosing?: any, _meaning?: number, flags?: number): string {
-            return symbolToStringWithChain(symbol, enclosing, flags, getHostBoundSf);
+        symbolToString(symbol: any, enclosing?: any, meaning?: number, flags?: number): string {
+            return usingSingleLineStringWriter(writer => checkerProxyRef.writeSymbol(symbol, enclosing, meaning, flags, writer));
         },
         getFullyQualifiedName(symbol: any): string {
-            let name = symbolDisplayNameOf(symbol);
-            const seen = new Set<any>();
-            let parent = symbolParentOf(symbol);
-            while (parent && !seen.has(parent)) {
-                seen.add(parent);
-                const parentName = symbolDisplayNameOf(parent);
-                if (!parentName) break;
-                name = `${parentName}.${name}`;
-                parent = symbolParentOf(parent);
-            }
-            return name;
+            ensureProject();
+            const rpcSym = symbol.parent && resolveRpcSymbol(symbol);
+            return rpcSym ? project.checker.getFullyQualifiedName(rpcSym) : checkerProxyRef.symbolToString(symbol, undefined, undefined, SymbolFormatFlags.DoNotIncludeSymbolChain | SymbolFormatFlags.AllowAnyNodeKind);
         },
         signatureToString(signature: any, enclosingDeclaration?: any, flags?: number, kind?: number): string {
             ensureProject();
@@ -8149,7 +7653,7 @@ export function createTsgoChecker(program: any): any {
         },
         getBigIntLiteralType(value: any): any {
             ensureProject();
-            const t = project.checker.getBigIntLiteralType(value);
+            const t = project.checker.getBigIntLiteralType(BigInt(pseudoBigIntToString(value)));
             if (t) fixupType(t);
             return t;
         },
