@@ -6,56 +6,10 @@ package project
 import (
 	"slices"
 
-	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/project/dirty"
 	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
-
-// resolveWireOptionPaths normalizes the path-valued compiler options a client
-// may legitimately send in relative form (a hand-rolled LanguageService host
-// passes tsconfig text values verbatim — e.g. tsBuildInfoFile "./.tsbuildinfo")
-// against the config directory, mirroring what Go's own tsconfig parse does
-// with IsFilePath options (normalizeNonListOptionValue). Stock parseCommandLine
-// output is already absolute and passes through unchanged. Field list mirrors
-// the IsFilePath declarations in tsoptions (scalar + list-element paths);
-// mapRoot/sourceRoot stay verbatim, as in both parsers.
-func resolveWireOptionPaths(options *core.CompilerOptions, configFileName tspath.RootedFilePath) *core.CompilerOptions {
-	configDir := configFileName.Directory()
-	dir := func(value tspath.RootedDirectoryPath) tspath.RootedDirectoryPath {
-		if value == "" {
-			return value
-		}
-		return configDir.ResolveDirectory(string(value))
-	}
-	file := func(value tspath.RootedFilePath) tspath.RootedFilePath {
-		if value == "" {
-			return value
-		}
-		return configDir.ResolveFile(string(value))
-	}
-	dirs := func(values []tspath.RootedDirectoryPath) []tspath.RootedDirectoryPath {
-		if values == nil {
-			return nil
-		}
-		out := make([]tspath.RootedDirectoryPath, len(values))
-		for i, v := range values {
-			out[i] = dir(v)
-		}
-		return out
-	}
-	options.ConfigFilePath = configFileName
-	options.OutDir = dir(options.OutDir)
-	options.RootDir = dir(options.RootDir)
-	options.DeclarationDir = dir(options.DeclarationDir)
-	options.OutFile = file(options.OutFile)
-	options.TsBuildInfoFile = file(options.TsBuildInfoFile)
-	options.BaseUrl = dir(options.BaseUrl)
-	options.PathsBasePath = dir(options.PathsBasePath)
-	options.TypeRoots = dirs(options.TypeRoots)
-	options.RootDirs = dirs(options.RootDirs)
-	return options
-}
 
 // loadAPIRequestProjects builds the programs of the projects the request opens,
 // then the extra roots of every API-opened project: which files are extra, and

@@ -922,15 +922,19 @@ const _wireOptionEnumRemap: Record<string, Record<number, number>> = {
 
 /** Effective options → Go core.CompilerOptions JSON. Only explicitly-set
  * fields cross (undefined dropped): tsgo applies strict-family implications
- * and defaults at use time exactly like its own tsconfig parse. Path options
- * (outDir/rootDir/pathsBasePath/…) are already absolute in stock's parse —
- * the same form Go's own config parse produces. */
-function toWireCompilerOptions(options: any): Record<string, any> {
+ * and defaults at use time exactly like its own tsconfig parse. Every path is
+ * absolute there. A tool that writes options itself may give a relative one,
+ * which is relative to the host's current directory, as in stock, whatever
+ * directory the config is in; so is `paths` without a base. */
+function toWireCompilerOptions(options: any, host: any): Record<string, any> {
+    const toAbsolutePath = (path: string) => resolveHostFileName(path, host);
+    const absolute = ts.convertToOptionsWithAbsolutePaths(options, toAbsolutePath) as any;
+    if (options.paths) absolute.pathsBasePath = toAbsolutePath(options.pathsBasePath || ".");
     const out: Record<string, any> = {};
-    for (const key of Object.keys(options)) {
+    for (const key of Object.keys(absolute)) {
         // configFile is a SourceFile (circular); tscBuild is the fork's marker.
         if (key === "configFile" || key === "tscBuild") continue;
-        const value = options[key];
+        const value = absolute[key];
         if (value === undefined) continue;
         const remap = _wireOptionEnumRemap[key];
         out[key] = remap !== undefined ? (remap[value] ?? value) : value;
@@ -947,12 +951,12 @@ function toWireCompilerOptions(options: any): Record<string, any> {
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
 function openProjectParam({ host, configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
-    const compilerOptions = toWireCompilerOptions(options);
+    const compilerOptions = toWireCompilerOptions(options, host);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
     return {
         fileName: configFilePath,
         compilerOptions,
-        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path, host) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
         importedExtensions: _importedExtensions.get(options),
         // Only a project of tsserver that acquires types has one.
         typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
@@ -5614,10 +5618,18 @@ export function createTsgoProgram(
             // Match stock emitter.ts — see emitBuildInfo comment above.
             const emittedFiles: string[] | undefined = options.listEmittedFiles ? [] : undefined;
             const writeErrors: Diagnostic[] = [];
+            // tsgo gives absolute names. Stock names an output from the directory as the
+            // option writes it, and a tool that gave "." or "dist" looks for that.
+            const asWritten = (directory: string | undefined) => {
+                if (!directory) return (fileName: string) => fileName;
+                const resolved = ts.ensureTrailingDirectorySeparator(resolveHostFileName(directory, host));
+                return (fileName: string) => fileName.startsWith(resolved) ? ts.combinePaths(directory, fileName.slice(resolved.length)) : fileName;
+            };
+            const inOutDir = asWritten(options.outDir), inDeclarationDir = asWritten(options.declarationDir || options.outDir);
             for (const o of outputs) {
-                // Go-computed output path — crosses the wire boundary before
-                // reaching writeFile/emittedFiles consumers.
-                const outFileName = wireFileNameToHost(o.fileName);
+                const absoluteName = wireFileNameToHost(o.fileName);
+                const isDeclaration = ts.isDeclarationFileName(ts.removeSuffix(absoluteName, ".map"));
+                const outFileName = (isDeclaration ? inDeclarationDir : inOutDir)(absoluteName);
                 // Like stock, a write names the one program file it was
                 // emitted from (tsgo has no outFile bundle): the builder keys
                 // declaration signatures on it, and @volar/typescript maps a
@@ -5709,9 +5721,8 @@ export function createTsgoProgram(
             const outputs = res?.outputFiles ?? [];
             const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
-                const outFileName = wireFileNameToHost(o.fileName);
-                if (write) writeOutput(write, writeErrors, outFileName, o, undefined, { buildInfo: JSON.parse(o.text) });
-                emittedFiles?.push(outFileName);
+                if (write) writeOutput(write, writeErrors, buildInfoPath, o, undefined, { buildInfo: JSON.parse(o.text) });
+                emittedFiles?.push(buildInfoPath);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? true,
