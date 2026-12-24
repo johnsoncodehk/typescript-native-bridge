@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -1555,6 +1556,33 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 	return extras, nil
 }
 
+func (s *Session) apiReferences(params []ReferencedProjectParams) (map[tspath.PathKey]*project.APIReference, error) {
+	if len(params) == 0 {
+		return nil, nil
+	}
+	if s.referenceOptions == nil {
+		s.referenceOptions = make(map[tspath.PathKey]*project.APIReference)
+	}
+	references := make(map[tspath.PathKey]*project.APIReference, len(params))
+	for _, p := range params {
+		fileName := p.File.ToFileName(s.currentDirectory())
+		path := s.pathKey(fileName)
+		held := s.referenceOptions[path]
+		if p.CompilerOptions != nil {
+			p.CompilerOptions.ConfigFilePath = fileName
+			// The same options stay the same reference: another one rebuilds the programs.
+			if held == nil || !reflect.DeepEqual(held.Options, p.CompilerOptions) {
+				held = &project.APIReference{Options: p.CompilerOptions}
+				s.referenceOptions[path] = held
+			}
+		} else if held == nil {
+			return nil, fmt.Errorf("%w: referencedProjects: no options were given for %s", ErrClientError, fileName)
+		}
+		references[path] = held
+	}
+	return references, nil
+}
+
 // addBridgeSnapshotRequest adds what the bridge's requests carry beyond
 // upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
@@ -1571,14 +1599,9 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
-		var references map[tspath.PathKey]*core.CompilerOptions
-		if len(p.ReferencedProjects) > 0 {
-			references = make(map[tspath.PathKey]*core.CompilerOptions, len(p.ReferencedProjects))
-			for _, reference := range p.ReferencedProjects {
-				fileName := reference.File.ToFileName(s.currentDirectory())
-				reference.CompilerOptions.ConfigFilePath = fileName
-				references[s.pathKey(fileName)] = reference.CompilerOptions
-			}
+		references, err := s.apiReferences(p.ReferencedProjects)
+		if err != nil {
+			return err
 		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
 			CompilerOptions:     p.CompilerOptions,

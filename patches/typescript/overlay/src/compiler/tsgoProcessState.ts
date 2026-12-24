@@ -68,6 +68,8 @@ export type TnbBridgeProcessState = {
     syncedOverlayContentByFile?: Map<string, string>;
     /** Delta-push count per file the bridge session has applied. */
     syncedOverlayVersionByFile?: Map<string, number>;
+    /** The options that the bridge session holds for a referenced project, by its config. */
+    syncedReferenceOptions?: Map<string, object>;
     /** Host edit deltas (ScriptInfo.editContent) awaiting the next overlay sync. */
     pendingOverlayEditsByFile?: Map<string, { start: number; deleteLength: number; insertText: string }[]>;
     /** Files an external-change signal fired on since the last overlay
