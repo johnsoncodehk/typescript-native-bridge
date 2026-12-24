@@ -1117,6 +1117,8 @@ type TnbProgramInfo = {
     /** Wrapper because the fetched value itself can be undefined (tristate). */
     usesUriStyle?: { value: boolean | undefined };
     includeReasons?: any;
+    /** The files that are modules; set with includeReasons. */
+    modulePaths?: Set<string>;
     resolutions?: {
         modules: Map<string, any>;
         typeRefs: Map<string, any>;
@@ -4444,8 +4446,10 @@ export function createTsgoProgram(
         const info = programInfo();
         if (!info.includeReasons) {
             const map = ts.createMultiMap();
+            info.modulePaths = new Set();
             for (const entry of proj.program.getFileIncludeReasons()) {
                 const key = canonicalSourceFilePath(wireFileNameToHost(entry.file));
+                if (entry.isModule) info.modulePaths.add(key);
                 for (const r of entry.reasons) {
                     const reason: any = { kind: r.kind };
                     if (r.file !== undefined) {
@@ -5807,7 +5811,15 @@ export function createTsgoProgram(
         getFileIncludeReasons,
         // As in TypeScript 7: the program's files, and among them the other copies of a package's file.
         getFilesToExplain: () => {
-            const files = [...thinProgram.getSourceFiles()];
+            getFileIncludeReasons();
+            const { modulePaths } = programInfo();
+            // A file of the program that is asked whether it is a module is parsed, and is kept as long as the program.
+            const files = thinProgram.getSourceFiles().map((file: any) =>
+                Object.create(file, {
+                    externalModuleIndicator: { value: modulePaths!.has(file.path) || undefined },
+                    commonJsModuleIndicator: { value: undefined },
+                })
+            );
             for (const [path, { fileName, target, index }] of getDuplicatePackageFiles()) {
                 files.splice(index, 0, { fileName, originalFileName: fileName, path, resolvedPath: path, redirectInfo: { redirectTarget: { fileName: target } } });
             }

@@ -178,8 +178,13 @@ function childMain() {
 	out.fileIncludeReasons = reasons;
 
 	// ── explainFiles end-to-end (reason lines only) ──
-	const explainLines = [];
+	const explainLines = [], readFile = ts.sys.readFile, read = [];
+	ts.sys.readFile = (name, ...rest) => (name.endsWith('package.json') || read.push(path.basename(name)), readFile(name, ...rest));
 	ts.explainFiles(program, s => explainLines.push(s));
+	ts.sys.readFile = readFile;
+	// A file that is read here is parsed too, and is kept: with every file of
+	// VS Code that is more than the heap has.
+	out.filesReadByExplainFiles = read;
 	const sections = [];
 	let current = undefined;
 	for (const line of explainLines) {

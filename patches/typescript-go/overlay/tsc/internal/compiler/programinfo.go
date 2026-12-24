@@ -77,17 +77,20 @@ type FileIncludeReasonWire struct {
 	PackageId     *PackageIdWire `json:"packageId,omitempty"`
 }
 
-// FileIncludeReasonsForFileWire pairs one included file with its reasons.
+// FileIncludeReasonsForFileWire pairs one included file with its reasons, and
+// says whether it is a module: `tsc --explainFiles` prints both for every file.
 type FileIncludeReasonsForFileWire struct {
-	File    string                   `json:"file"`
-	Reasons []*FileIncludeReasonWire `json:"reasons" nonnil:"true"`
+	File     string                   `json:"file"`
+	IsModule bool                     `json:"isModule,omitempty"`
+	Reasons  []*FileIncludeReasonWire `json:"reasons" nonnil:"true"`
 }
 
 // FileIncludeReasonsWire flattens the program's fileIncludeReasons.
 func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
 	out := make([]*FileIncludeReasonsForFileWire, 0, len(p.fileIncludeReasons))
 	for path, reasons := range p.fileIncludeReasons {
-		entry := &FileIncludeReasonsForFileWire{File: string(path)}
+		file := p.filesByPath[path]
+		entry := &FileIncludeReasonsForFileWire{File: string(path), IsModule: file != nil && ast.IsExternalOrCommonJSModule(file)}
 		for _, r := range reasons {
 			w := &FileIncludeReasonWire{}
 			switch r.kind {
