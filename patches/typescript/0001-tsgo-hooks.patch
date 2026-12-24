@@ -12,10 +12,10 @@ index bd9684e481..74b178d66f 100644
  export * from "../sourcemap.js";
  export * from "../transformers/utilities.js";
 diff --git a/src/compiler/builder.ts b/src/compiler/builder.ts
-index 34adf6e49b..4048af803d 100644
+index 34adf6e49b..141ae30e14 100644
 --- a/src/compiler/builder.ts
 +++ b/src/compiler/builder.ts
-@@ -260,6 +260,17 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
+@@ -260,6 +260,32 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
      /** Already seen program emit */
      seenProgramEmit: BuilderFileEmit | undefined;
      hasErrorsFromOldState?: boolean;
@@ -30,10 +30,25 @@ index 34adf6e49b..4048af803d 100644
 +     * Used to skip that walk, which is O(files x reverse-edges) on full builds.
 +     */
 +    allFilesChangedOnCreate?: boolean;
++    /**
++     * Where the last search of affectedFilesPendingEmit ended. With `noEmit` a
++     * file stays in that list after the check of its declarations, so a search
++     * from the start for every file is O(files x files).
++     */
++    pendingEmitSearch?: PendingEmitSearch;
++}
++
++/** The files before `path` have nothing pending of the kind that was asked for. */
++interface PendingEmitSearch {
++    files: Map<Path, BuilderFileEmit>;
++    emitOnlyDtsFiles: boolean | undefined;
++    isForDtsErrors: boolean;
++    paths: MapIterator<Path>;
++    path: IteratorResult<Path, undefined>;
  }
  
  interface BuilderProgramStateWithDefinedProgram extends BuilderProgramState {
-@@ -369,6 +380,7 @@ function createBuilderProgramState(
+@@ -369,6 +395,7 @@ function createBuilderProgramState(
      else {
          // We arent using old state, so atleast emit buildInfo with current information
          state.buildInfoEmitPending = isIncrementalCompilation(compilerOptions);
@@ -41,7 +56,44 @@ index 34adf6e49b..4048af803d 100644
      }
  
      // Update changed files and copy semantic diagnostics if we can
-@@ -826,6 +838,12 @@ function handleDtsMayChangeOfAffectedFile(
+@@ -753,12 +780,22 @@ function getNextAffectedFilePendingEmit(
+     emitOnlyDtsFiles: boolean | undefined,
+     isForDtsErrors: boolean,
+ ) {
+-    if (!state.affectedFilesPendingEmit?.size) return undefined;
+-    return forEachEntry(state.affectedFilesPendingEmit, (emitKind, path) => {
++    const files = state.affectedFilesPendingEmit;
++    if (!files?.size) return undefined;
++    let search = state.pendingEmitSearch;
++    if (search?.files !== files || search.emitOnlyDtsFiles !== emitOnlyDtsFiles || search.isForDtsErrors !== isForDtsErrors) {
++        const paths = files.keys();
++        state.pendingEmitSearch = search = { files, emitOnlyDtsFiles, isForDtsErrors, paths, path: paths.next() };
++    }
++    // The file found last is looked at again: its emit may have been cancelled.
++    for (; !search.path.done; search.path = search.paths.next()) {
++        const path = search.path.value;
++        const emitKind = files.get(path);
++        if (!emitKind) continue;
+         const affectedFile = state.program.getSourceFileByPath(path);
+         if (!affectedFile || !sourceFileMayBeEmitted(affectedFile, state.program)) {
+-            state.affectedFilesPendingEmit!.delete(path);
+-            return undefined;
++            files.delete(path);
++            continue;
+         }
+         const seenKind = state.seenEmittedFiles?.get(affectedFile.resolvedPath);
+         const pendingKind = getPendingEmitKindWithSeen(
+@@ -768,7 +805,8 @@ function getNextAffectedFilePendingEmit(
+             isForDtsErrors,
+         );
+         if (pendingKind) return { affectedFile, emitKind: pendingKind };
+-    });
++    }
++    state.pendingEmitSearch = undefined;
+ }
+ 
+ function getNextPendingEmitDiagnosticsFile(
+@@ -826,6 +864,12 @@ function handleDtsMayChangeOfAffectedFile(
          return;
      }
      if (state.compilerOptions.assumeChangesOnlyAffectDirectDependencies) return;
@@ -54,7 +106,7 @@ index 34adf6e49b..4048af803d 100644
      handleDtsMayChangeOfReferencingExportOfAffectedFile(
          state,
          affectedFile,
-@@ -1406,8 +1424,15 @@ function getBuildInfo(state: BuilderProgramStateWithDefinedProgram): BuildInfo {
+@@ -1406,8 +1450,15 @@ function getBuildInfo(state: BuilderProgramStateWithDefinedProgram): BuildInfo {
      }
  
      function tryAddRoot(path: Path, fileId: IncrementalBuildInfoFileId) {
@@ -72,6 +124,14 @@ index 34adf6e49b..4048af803d 100644
          // First fileId as is
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
+@@ -2222,6 +2273,7 @@ function addToAffectedFilesPendingEmit(
+ ) {
+     const existingKind = state.affectedFilesPendingEmit?.get(affectedFilePendingEmit) || BuilderFileEmit.None;
+     (state.affectedFilesPendingEmit ??= new Map()).set(affectedFilePendingEmit, existingKind | kind);
++    state.pendingEmitSearch = undefined;
+     state.emitDiagnosticsPerFile?.delete(affectedFilePendingEmit);
+ }
+ 
 diff --git a/src/compiler/builderState.ts b/src/compiler/builderState.ts
 index 625a64e266..14339c0733 100644
 --- a/src/compiler/builderState.ts
