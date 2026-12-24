@@ -366,10 +366,7 @@ function loadBridgeDeps(): void {
  * be sent over the bridge.
  */
 function isTsgoBridgeSymbol(symbol: any): boolean {
-    if (!symbol || typeof symbol.id !== "number" || symbol.id === 0) return false;
-    const BridgeSymbol = _sync?.Symbol;
-    if (BridgeSymbol && symbol instanceof BridgeSymbol) return true;
-    return symbol.objectRegistry != null;
+    return !!_sync && symbol instanceof _sync.Symbol;
 }
 
 // Module-level session pool — one NAPI bridge client + tsgo API per process,
@@ -1263,10 +1260,10 @@ function hostForOverlaySync(): any {
 /** Active checker query depth — skip updateSnapshot while > 0 (avoids LS reentrancy). */
 let _checkerQueryDepth = 0;
 /**
- * Bumped when overlay content refresh clears symbol caches. Parent memo on
- * Symbol.prototype must not survive a new snapshot generation (direction E).
+ * Bumped when overlay content refresh clears symbol caches: a symbol's tables
+ * hold symbols of the host's trees, and an edit replaces those.
  */
-let _tnbParentMemoEpoch = 0;
+let _symbolTableEpoch = 0;
 /** Host text last pushed to tsgo per file — skip redundant updateSnapshot.
  * Process-global: it mirrors the shared tsgo session's overlay state. */
 const _syncedOverlayContentByFile: Map<string, string> = tnbBridgeProcessState().syncedOverlayContentByFile ??= new Map();
@@ -1846,12 +1843,12 @@ function traceSym(message: string): void {
 }
 const _traceThrowEnabled = process.env.TNB_TRACE_THROW === "1";
 const _traceThrowFile = process.env.TNB_TRACE_THROW_FILE;
-function traceThrow(kind: "TypeChecker" | "Program", method: string): void {
+function traceMissing(method: string): void {
     if (!_traceThrowEnabled) return;
     try {
         const raw = new Error().stack ?? "";
         const frames = raw.split("\n").slice(2, 7).map(s => s.trim()).filter(Boolean);
-        const line = JSON.stringify({ kind, method, stack: frames }) + "\n";
+        const line = JSON.stringify({ kind: "TypeChecker", method, stack: frames }) + "\n";
         if (_traceThrowFile) {
             const fs = require("fs") as typeof import("fs");
             fs.appendFileSync(_traceThrowFile, line, "utf8");
@@ -2359,7 +2356,7 @@ function installTypePredicates(target: any, s: any): void {
 // then dies with "type handle N not found in project registry". Prefer the
 // object's own project when it exposes one.
 function projectForBridgeObject(obj: any): any {
-    return obj?.objectRegistry?.project;
+    return (obj?.objectRegistry ?? obj?.storage?.registry)?.project;
 }
 
 // The checker proxy createTsgoChecker hands to the program, stashed on its
@@ -2378,6 +2375,28 @@ function checkerForBridgeObject(obj: any): any {
 // already stock-shaped here no matter which RPC delivered it — including
 // the getBaseTypes()/getTarget() results that never pass an adapter method
 // (issue #35). What remains per adapter pass is the prototype hook.
+/** A property that is fetched when it is read. Stock property reads never throw. */
+function defineFetched(proto: object, name: string, read: (this: any) => any): void {
+    Object.defineProperty(proto, name, {
+        configurable: true,
+        get(this: any) {
+            try { return read.call(this); }
+            catch (e) {
+                if (_traceThrowEnabled) throw e;
+                return undefined;
+            }
+        },
+    });
+}
+/** A property that answers symbols, as the checker's methods answer them. */
+function definePublicSymbol(proto: object, name: string, read: (this: any) => any): void {
+    defineFetched(proto, name, function () { return publicSymbols(read.call(this), this); });
+}
+/** The live checker's answer for the symbols that an object of the bridge holds. */
+function publicSymbols(symbols: any, owner = symbols): any {
+    return symbols && (checkerForBridgeObject(owner)?.__tnbPublicSymbols(symbols) ?? symbols);
+}
+
 function fixupType(t: any): any {
     if (Array.isArray(t)) { for (const i of t) fixupType(i); return t; }
     if (t && typeof t === "object") patchTypeProto(t, tnbBridgeProcessState().sync);
@@ -2393,6 +2412,9 @@ function patchTypeProto(sample: any, s: any): void {
     }
     proc.typeProtoPatched = true;
     installTypePredicates(proto, s);
+    definePublicSymbol(proto, "symbol", function () { return this.objectRegistry.fetchSymbol(this, "getSymbolOfType", this.symbolReference); });
+    definePublicSymbol(proto, "aliasSymbol", function () { return this.objectRegistry.fetchSymbol(this, "getAliasSymbolOfType", this.aliasSymbolReference); });
+    defineProtoMethod(proto, "getSymbol", function () { return this.symbol; });
     if (!Object.getOwnPropertyDescriptor(proto, "types")) {
         Object.defineProperty(proto, "types", {
             configurable: true,
@@ -2490,6 +2512,17 @@ function patchSignatureProto(s: any): void {
     if (!SignatureCtor?.prototype) return;
     const proto = SignatureCtor.prototype;
     proc.signatureProtoPatched = true;
+    definePublicSymbol(proto, "parameters", function () { return this.objectRegistry.fetchSymbols(this, "getParametersOfSignature", this.parameterReferences); });
+    definePublicSymbol(proto, "thisParameter", function () { return this.objectRegistry.fetchSymbol(this, "getThisParameterOfSignature", this.thisParameterReference); });
+    defineProtoMethod(proto, "getParameters", function () { return this.parameters; });
+    const declaration = Object.getOwnPropertyDescriptor(proto, "declaration")!.get!;
+    Object.defineProperty(proto, "declaration", {
+        configurable: true,
+        get(this: any) {
+            const handle = declaration.call(this);
+            return handle && (checkerForBridgeObject(this)?.__tnbHostDeclaration(handle) ?? handle);
+        },
+    });
     // getReturnType — delegate to checker.getReturnTypeOfSignature (the
     // adapter applies fixupType and the `.symbol` backfill).
     defineProtoMethod(proto, "getReturnType", function () {
@@ -2616,11 +2649,9 @@ function patchSignatureFlagsRemap(s: any, project: any): void {
 // never throw, so neither do these.
 const convertedWireObjects = new WeakSet<object>();
 
-// Raw wire payload stash for symbols. convertSymbolWireShape needs a field
-// the client's Symbol drops (hasGlobalExports). The entry is replaced on
-// every payload the client applies to the symbol (creation and a full
-// payload completing a light-first symbol), so a later payload upgrades it.
-const _symbolRawPayload = new WeakMap<object, any>();
+// Symbols whose payload says that they have global exports (`export as
+// namespace`): the client's Symbol drops the field.
+const _symbolsWithGlobalExports = new WeakSet<object>();
 
 // [stock property, client wire-id field, registry fetch method] — the client
 // keeps a type's references as ids under `<name>Handle(s)` and answers the
@@ -2726,26 +2757,6 @@ function convertTypeWireShape(t: any): void {
             },
         };
     }
-    const aliasSym = t.aliasSymbolReference;
-    if (aliasSym !== undefined) {
-        descs.aliasSymbol = {
-            configurable: true,
-            enumerable: true,
-            get() {
-                let resolved: any;
-                try { resolved = registry.fetchSymbol(t, "getAliasSymbolOfType", aliasSym); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                return memoizedOwnValue(t, "aliasSymbol", resolved);
-            },
-        };
-    }
     Object.defineProperties(t, descs);
     // SubstitutionType.constraint (public d.ts): tsgo's wire field for the
     // same slot crosses as substConstraint, so a direct `type.constraint`
@@ -2777,69 +2788,6 @@ function convertTypeWireShape(t: any): void {
         };
     }
     Object.defineProperties(t, descs);
-}
-
-function convertSymbolWireShape(sym: any): void {
-    const data = _symbolRawPayload.get(sym);
-
-    // exportSymbol — descriptor-based incremental install (no WeakSet gate).
-    // The client keeps the wire reference in exportSymbolReference (a
-    // light-first symbol gains it from the full payload that completes it)
-    // and answers the stock name with an unmemoized getter that throws on a
-    // failed fetch; the accessor installed here memoizes a success and keeps
-    // a failed read live (undefined, retried on the next read). An installed
-    // accessor or a resolved value is left alone.
-    if (sym.exportSymbolReference !== undefined && !Object.prototype.hasOwnProperty.call(sym, "exportSymbol")) {
-        Object.defineProperty(sym, "exportSymbol", {
-            configurable: true,
-            enumerable: true,
-            get() {
-                let resolved: any;
-                try { resolved = sym.getExportSymbol(); }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                return memoizedOwnValue(sym, "exportSymbol", resolved);
-            },
-        });
-    }
-
-    // globalExports — same incremental mechanism, installed only when the
-    // wire payload flags it (stock sets file.symbol.globalExports only for
-    // `export as namespace` UMD modules; tsgo keeps the table on the
-    // SourceFile). The vendored ctor never writes the field, so absence of an
-    // own property is the install condition; the accessor stays until its
-    // first successful read memoizes the stock-shaped Map keyed by escaped
-    // name (consumers use `.get(name)`).
-    if (data?.hasGlobalExports && !Object.prototype.hasOwnProperty.call(sym, "globalExports")) {
-        Object.defineProperty(sym, "globalExports", {
-            configurable: true,
-            enumerable: true,
-            get() {
-                let resolved: any;
-                try {
-                    // The client's own fetch: it interns by the symbol's owner (file or snapshot).
-                    resolved = sym.fetchSymbols("getGlobalExportsOfSymbol");
-                }
-                catch (e) {
-                    // A failed RPC must not memoize: it would pin a transient
-                    // registry failure as the permanent value. Keep the
-                    // accessor live (next read retries); TNB_TRACE_THROW
-                    // rethrows for diagnosis.
-                    if (_traceThrowEnabled) throw e;
-                    return undefined;
-                }
-                const table = new Map();
-                for (const s of resolved ?? []) table.set(s.escapedName, s);
-                return memoizedOwnValue(sym, "globalExports", table);
-            },
-        });
-    }
 }
 
 // Wrap the client's creation points so every bridge object is converted
@@ -2874,15 +2822,13 @@ function patchSymbolProto(s: any): void {
     const origCreate = SymbolCtor.create;
     SymbolCtor.create = function (this: any, data: any, ...rest: any[]) {
         const sym = origCreate.call(this, data, ...rest);
-        _symbolRawPayload.set(sym, data);
-        convertSymbolWireShape(sym);
+        if (data.hasGlobalExports) _symbolsWithGlobalExports.add(sym);
         return sym;
     };
     const origApplyDeclarationPayload = proto.applyDeclarationPayload;
     proto.applyDeclarationPayload = function (this: any, data: any) {
         origApplyDeclarationPayload.call(this, data);
-        if (data) _symbolRawPayload.set(this, data);
-        convertSymbolWireShape(this);
+        if (data?.hasGlobalExports) _symbolsWithGlobalExports.add(this);
     };
     if (!proto.getName) proto.getName = function () { return this.name; };
     if (!proto.getEscapedName) proto.getEscapedName = function () { return this.escapedName; };
@@ -2891,81 +2837,27 @@ function patchSymbolProto(s: any): void {
     if (!Object.getOwnPropertyDescriptor(proto, "escapedName")) {
         Object.defineProperty(proto, "escapedName", { configurable: true, get() { return this.name; } });
     }
-    // Stock EnumLike defaulting (tryGetValueFromType) reads `type.symbol.exports`
-    // as a Map and picks the first member via `.values()`. Bridge Symbol only
-    // exposes getExports(); materialize a Map lazily.
-    if (!Object.getOwnPropertyDescriptor(proto, "exports")) {
-        Object.defineProperty(proto, "exports", {
-            configurable: true,
-            get() {
-                if (Object.prototype.hasOwnProperty.call(this, "__tnbExports")) return this.__tnbExports;
-                try {
-                    const list = typeof this.getExports === "function" ? this.getExports() : undefined;
-                    // getExports() returns a ReadonlyMap already in the
-                    // checker's canonical (declaration) order — use it directly.
-                    if (list && typeof list.get === "function" && typeof list.values === "function") {
-                        this.__tnbExports = list.size ? list : undefined;
-                        return this.__tnbExports;
-                    }
-                    this.__tnbExports = undefined;
-                    return undefined;
-                } catch {
-                    this.__tnbExports = undefined;
-                    return undefined;
-                }
-            },
-        });
-    }
-    // Memoize Symbol.parent across repeated reads in one snapshot epoch; a
-    // failed fetch reads undefined (stock property reads never throw).
-    // Invalidate on: a parent reference gained from a later payload (ph key)
-    // or overlay content refresh (_tnbParentMemoEpoch). Soft-P′ instance data
-    // properties still shadow this getter.
-    // Wrapped exactly once (the proc gate above): a second wrap would
-    // capture the previous wrap's getter closure and pin its defining
-    // scope through the closure context chain.
-    const parentDesc = Object.getOwnPropertyDescriptor(proto, "parent");
-    if (parentDesc?.get) {
-        const rawGet = parentDesc.get;
-        Object.defineProperty(proto, "parent", {
-            configurable: true,
-            enumerable: parentDesc.enumerable ?? true,
-            get() {
-                const ph = this.parentReference?.id ?? 0;
-                if (
-                    Object.prototype.hasOwnProperty.call(this, "__tnbParentMemo")
-                    && this.__tnbParentMemoPh === ph
-                    && this.__tnbParentMemoEpoch === _tnbParentMemoEpoch
-                ) {
-                    return this.__tnbParentMemo;
-                }
-                let result: any;
-                try { result = rawGet.call(this); }
-                catch { result = undefined; }
-                try {
-                    Object.defineProperty(this, "__tnbParentMemo", {
-                        value: result,
-                        writable: true,
-                        configurable: true,
-                    });
-                    Object.defineProperty(this, "__tnbParentMemoPh", {
-                        value: ph,
-                        writable: true,
-                        configurable: true,
-                    });
-                    Object.defineProperty(this, "__tnbParentMemoEpoch", {
-                        value: _tnbParentMemoEpoch,
-                        writable: true,
-                        configurable: true,
-                    });
-                }
-                catch {
-                    this.__tnbParentMemo = result;
-                    this.__tnbParentMemoPh = ph;
-                    this.__tnbParentMemoEpoch = _tnbParentMemoEpoch;
-                }
-                return result;
-            },
+    // The client answers a reference it has seen without a request.
+    const parent = Object.getOwnPropertyDescriptor(proto, "parent")!.get!;
+    definePublicSymbol(proto, "parent", function () { return parent.call(this); });
+    definePublicSymbol(proto, "exportSymbol", function () { return this.exportSymbolReference && this.getExportSymbol(); });
+    // Stock's services read a symbol's tables: EnumLike defaulting
+    // (tryGetValueFromType) `type.symbol.exports`, find-all-references at the
+    // `constructor` keyword a class's `members`.
+    const tables: Record<string, (symbol: any) => Iterable<any>> = {
+        members: symbol => symbol.getMembers().values(),
+        exports: symbol => symbol.getExports().values(),
+        globalExports: symbol => _symbolsWithGlobalExports.has(symbol) ? symbol.fetchSymbols("getGlobalExportsOfSymbol") : [],
+    };
+    for (const name in tables) {
+        const memo = `__tnb_${name}`;
+        defineFetched(proto, name, function () {
+            if (this[memo]?.epoch !== _symbolTableEpoch) {
+                const symbols: any[] = publicSymbols([...tables[name](this)], this);
+                // Stock: a symbol without members has no table.
+                this[memo] = { epoch: _symbolTableEpoch, table: symbols.length ? new Map(symbols.map(s => [s.escapedName, s])) : undefined };
+            }
+            return this[memo].table;
         });
     }
 
@@ -3496,82 +3388,12 @@ function symbolParentOf(symbol: any): any {
     return undefined;
 }
 
-/** Own sealed `.parent` data property only — does not invoke lazy getters (no FFI). */
-function symbolOwnSealedParent(symbol: any): any {
-    if (!symbol) return undefined;
-    const own = Object.getOwnPropertyDescriptor(symbol, "parent");
-    if (!own || own.get || own.set) return undefined;
-    const parent = own.value;
-    return parent && typeof parent === "object" ? parent : undefined;
-}
-
 /** native-preview Symbol with a snapshot registry (wire id > 0). */
 function isBridgeWireSymbol(symbol: any): boolean {
     return !!symbol
         && typeof symbol.id === "number"
         && symbol.id > 0
         && !!symbol.objectRegistry;
-}
-
-/** True when a bridge symbol's wire decls live in a host-parsed SF (overlay-bound .vue, or a soft-bound .d.ts getHostBoundSf hands out). */
-function bridgeSymbolNeedsHostDeclRemap(
-    symbol: any,
-    getHostSf: (fileName: string) => any | undefined,
-): boolean {
-    if (!symbol || typeof symbol.hasDeclarationsResolved !== "function") return false;
-    if (!symbol.hasDeclarationsResolved()) return false;
-    let decls: any[] | undefined;
-    try { decls = symbol.declarations as any[]; }
-    catch { return false; }
-    if (!decls?.length) return false;
-    for (const d of decls) {
-        const path = d?.path ?? d?.fileName;
-        if (!path || typeof path !== "string") continue;
-        try {
-            const host = getHostSf(wireFileNameToHost(path)) ?? getHostSf(path);
-            if (isHostParsedSourceFile(host)) return true;
-        }
-        catch { /* continue */ }
-    }
-    return false;
-}
-
-/** True when a wire decl path is lib / node_modules / bundled .d.ts only. */
-function bridgeDeclPathIsLibOnly(path: string): boolean {
-    const p = path.replace(/\\/g, "/");
-    if (!p.endsWith(".d.ts")) return false;
-    return p.includes("/node_modules/") || isHostLibFile(p);
-}
-
-/**
- * Completion Soft-P′ light-skip gate: only true when decls are resolved, live
- * entirely in lib/node_modules .d.ts, and need no host remap.
- *
- * Do NOT treat "not a .vue host-bound decl" as lib-only — project .ts symbols
- * (MyEvents in my-events.ts) would skip Soft-P′ while Alias import sites take
- * the full path, breaking FAR identity (xfile onlySTK at the defining .ts).
- * Unresolved decls must NOT skip — locals keep RemoteSourceFile decls and
- * symbolHasDeclarationInSourceFile (===) marks them GlobalsOrKeywords (15).
- */
-function bridgeSymbolConfirmedLibOnlyNoHostRemap(
-    symbol: any,
-    getHostSf: (fileName: string) => any | undefined,
-): boolean {
-    if (!symbol || typeof symbol.hasDeclarationsResolved !== "function") return false;
-    if (!symbol.hasDeclarationsResolved()) return false;
-    if (bridgeSymbolNeedsHostDeclRemap(symbol, getHostSf)) return false;
-    let decls: any[] | undefined;
-    try { decls = symbol.declarations as any[]; }
-    catch { return false; }
-    if (!decls?.length) return false;
-    for (const d of decls) {
-        const path = d?.path ?? d?.fileName;
-        if (!path || typeof path !== "string") return false;
-        if (!bridgeDeclPathIsLibOnly(path) && !bridgeDeclPathIsLibOnly(wireFileNameToHost(path))) {
-            return false;
-        }
-    }
-    return true;
 }
 
 /**
@@ -3732,28 +3554,6 @@ function moduleSymbolSourceFileName(moduleSymbol: any): string | undefined {
     if (decl?.kind !== SyntaxKind.SourceFile && decl?.kind !== SyntaxKind.ModuleDeclaration) return undefined;
     return decl.getSourceFile?.()?.fileName;
 }
-function isModuleDefaultExportMemberName(name: string | undefined): boolean {
-    return name === "default" || name === "export=";
-}
-function moduleDefaultExportDeclarationFileName(symbol: any): string | undefined {
-    // Fallback when symbol.parent is absent: only ExportAssignment/ExportSpecifier
-    // declarations identify a module default export.
-    for (const decl of symbol?.declarations ?? []) {
-        if (decl.kind === SyntaxKind.ExportAssignment || decl.kind === SyntaxKind.ExportSpecifier) {
-            return decl.getSourceFile?.()?.fileName;
-        }
-    }
-    return undefined;
-}
-function hostDefaultExportSymbolForFile(fileName: string, getHostSf: (fileName: string) => any | undefined): any | undefined {
-    const sf = getHostSf(fileName);
-    if (!sf) return undefined;
-    // Stock checker identity for a module default export is the ExportAssignment
-    // symbol (escapedName "default", carries the `export` modifier for
-    // getSymbolModifiers). Host-bound files always go through bindSourceFile,
-    // so the statement's symbol is present whenever the statement exists.
-    return findHostExportDefaultStatement(sf)?.symbol;
-}
 /** Resolve alias chain on host-bound symbols (bindSourceFile), before tsgo RPC. */
 function resolveHostAliasedSymbol(symbol: any): any {
     if (!symbol) return symbol;
@@ -3767,35 +3567,6 @@ function resolveHostAliasedSymbol(symbol: any): any {
         current = target;
     }
     return current ?? symbol;
-}
-function findHostExportDefaultStatement(sf: any): any | undefined {
-    if (!sf?.__tnbHostBound) return undefined;
-    for (const stmt of sf.statements ?? []) {
-        if (stmt.kind === SyntaxKind.ExportAssignment && !stmt.isExportEquals) {
-            return stmt;
-        }
-    }
-    return undefined;
-}
-/** tsgo module default-export member symbols → host bindSourceFile default-export symbol. */
-function resolveHostExportDefaultSymbol(symbol: any, getHostSf: (fileName: string) => any | undefined): any {
-    if (!symbol) return symbol;
-    // Note: module symbols themselves (declarations = [SourceFile]) are NOT
-    // redirected here — stock getSymbolAtLocation on a module specifier returns
-    // the module symbol, and its SourceFile declaration produces the whole-file
-    // definition span that downstream mappers rely on. Only degenerate
-    // default-export *member* symbols (tsgo RPC loses their declaration chain)
-    // are re-anchored to the host binder's ExportAssignment symbol.
-    const memberName = (symbol.escapedName ?? symbol.name) as string | undefined;
-    if (isModuleDefaultExportMemberName(memberName)) {
-        const fileName = moduleSymbolSourceFileName(symbol.parent)
-            ?? moduleDefaultExportDeclarationFileName(symbol);
-        if (fileName) {
-            const hostSym = hostDefaultExportSymbolForFile(fileName, getHostSf);
-            if (hostSym) return hostSym;
-        }
-    }
-    return symbol;
 }
 function resolveNameOnHostBoundAst(name: string, location: any): any | undefined {
     if (!location || typeof location.getStart !== "function") return undefined;
@@ -4003,92 +3774,6 @@ function getHostSymbolsInScope(location: any, meaning: number): any[] {
     symbols.delete("this");
     return [...symbols.values()];
 }
-/** tsgo getSymbolsInScope can miss host-bound import bindings (e.g. type-only namespace aliases). */
-function mergeHostLocalScopeSymbols(tsgoSymbols: any[], location: any, meaning: number): any[] {
-    const sf = location?.getSourceFile?.();
-    // Soft-P′ disk files use __tnbSoftBound; overlays use __tnbHostBound. Both are
-    // host-parsed so declaration identity (=== sourceFile) must prefer host.
-    if (!isHostParsedSourceFile(sf)) return tsgoSymbols;
-    // getHostSymbolsInScope currently gates on __tnbHostBound; for soft-bound SFs
-    // walk locals via the same binder tables when present.
-    let hostLocals = getHostSymbolsInScope(location, meaning);
-    if (!hostLocals.length && sf.__tnbSoftBound) {
-        hostLocals = getHostSymbolsInScopeSoft(location, meaning);
-    }
-    if (!hostLocals.length) return tsgoSymbols;
-    const hostLocalByName = new Map<string, any>();
-    for (const sym of hostLocals) {
-        const id = sym.escapedName ?? sym.name;
-        if (!id) continue;
-        const decls = sym.declarations ?? (sym.valueDeclaration ? [sym.valueDeclaration] : undefined);
-        if (!decls?.some((d: any) => d.getSourceFile?.() === sf)) continue;
-        hostLocalByName.set(String(id), sym);
-    }
-    if (!hostLocalByName.size) return tsgoSymbols;
-    const seen = new Set<string>();
-    const merged: any[] = [];
-    // Prefer host binder identity for file-locals so stock
-    // symbolHasDeclarationInSourceFile (===) assigns LocationPriority sortText.
-    for (const sym of tsgoSymbols) {
-        const id = sym.escapedName ?? sym.name;
-        const key = id ? String(id) : "";
-        const host = key ? hostLocalByName.get(key) : undefined;
-        if (host) {
-            if (!seen.has(key)) {
-                merged.push(host);
-                seen.add(key);
-            }
-            continue;
-        }
-        merged.push(sym);
-        if (key) seen.add(key);
-    }
-    for (const [key, sym] of hostLocalByName) {
-        if (seen.has(key)) continue;
-        merged.unshift(sym);
-        seen.add(key);
-    }
-    return merged;
-}
-
-/** Soft-bound SF local walk (same as host-bound, without __tnbHostBound gate). */
-function getHostSymbolsInScopeSoft(location: any, meaning: number): any[] {
-    const sf = location?.getSourceFile?.();
-    if (!isHostParsedSourceFile(sf)) return [];
-    if (location.flags & NodeFlags.InWithStatement) return [];
-    const symbols = new Map<string, any>();
-    let node = location;
-    while (node) {
-        if (node.locals) {
-            copyScopeSymbolsFromTable(node.locals, meaning, symbols);
-        }
-        switch (node.kind) {
-            case SyntaxKind.SourceFile: {
-                if (sf.externalModuleIndicator || sf.commonJsModuleIndicator) {
-                    copyLocallyVisibleExportSymbolsFromTable(
-                        sf.symbol?.exports,
-                        meaning & SymbolFlags.ModuleMember,
-                        symbols,
-                    );
-                }
-                break;
-            }
-            case SyntaxKind.ModuleDeclaration:
-                copyLocallyVisibleExportSymbolsFromTable(
-                    node.symbol?.exports,
-                    meaning & SymbolFlags.ModuleMember,
-                    symbols,
-                );
-                break;
-            case SyntaxKind.EnumDeclaration:
-                copyScopeSymbolsFromTable(node.symbol?.exports, meaning & SymbolFlags.EnumMember, symbols);
-                break;
-        }
-        node = node.parent;
-    }
-    symbols.delete("this");
-    return [...symbols.values()];
-}
 /** Lexical resolve on host-bound AST (mirrors checker.resolveEntityName for LS paths). */
 function resolveEntityNameOnHostBoundAst(name: string, location: any, meaning: number): any | undefined {
     if (!location?.getSourceFile?.()?.__tnbHostBound || !name) return undefined;
@@ -4102,44 +3787,29 @@ function resolveEntityNameOnHostBoundAst(name: string, location: any, meaning: n
     }
     return fallback;
 }
-function symbolFromHostDeclarationNode(decl: any): any | undefined {
-    if (!decl?.getSourceFile?.()?.__tnbHostBound) return undefined;
-    switch (decl.kind) {
-        case SyntaxKind.VariableDeclaration:
-        case SyntaxKind.FunctionDeclaration:
-        case SyntaxKind.ClassDeclaration:
-        case SyntaxKind.Parameter:
-        case SyntaxKind.PropertyDeclaration:
-        case SyntaxKind.MethodDeclaration:
-        case SyntaxKind.EnumMember:
-        case SyntaxKind.PropertyAssignment:
-        case SyntaxKind.ShorthandPropertyAssignment:
-        case SyntaxKind.BindingElement:
-            return decl.symbol;
-        case SyntaxKind.ImportSpecifier:
-        case SyntaxKind.ExportSpecifier:
-            if (decl.name) return getHostBoundSymbolAtLocation(decl.name);
-            break;
+/** The kinds of symbol a declaration makes; the bits above them say how, not what. */
+const DECLARED_SYMBOL_KINDS = SymbolFlags.Optional - 1;
+/**
+ * The host binder's symbol of a symbol Go's binder made. Both binders bind a file
+ * the host has parsed, so its declarations have two symbols, and stock's services
+ * and tools compare the checker's answer with `declaration.symbol`. A declaration
+ * may make more than one (an export and its local side, a parameter property and
+ * its parameter): the kind tells them apart.
+ */
+function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | undefined): any | undefined {
+    const file = symbol.reference?.file;
+    // Without an owning file the checker made it: merged, instantiated or synthesized.
+    if (!file || !getHostSf(wireFileNameToHost(file.fileName))) return undefined;
+    // None for the local side of an exported interface or type.
+    const kinds = symbol.flags & DECLARED_SYMBOL_KINDS;
+    for (const decl of symbol.declarations ?? []) {
+        const hostDecl = remapDeclarationToHost(decl, getHostSf);
+        if (hostDecl === decl) continue;
+        for (const candidate of [hostDecl.symbol, hostDecl.localSymbol, hostDecl.parent?.locals?.get(symbol.escapedName)]) {
+            if (candidate && (kinds ? candidate.flags & kinds : !(candidate.flags & DECLARED_SYMBOL_KINDS))) return candidate;
+        }
     }
-    if (decl.name?.kind === SyntaxKind.Identifier) {
-        return getHostBoundSymbolAtLocation(decl.name);
-    }
-    return decl.symbol;
-}
-/** findAllReferences/rename compare symbols with ===; return host binder SymbolObject when possible. */
-function canonicalizeSymbolToHostIdentity(symbol: any, getHostSf: (fileName: string) => any | undefined): any {
-    if (!symbol || !isTsgoBridgeSymbol(symbol)) return symbol;
-    // Property/type symbols keep tsgo identity (rename displayName from checker).
-    const localFlags = SymbolFlags.FunctionScopedVariable | SymbolFlags.BlockScopedVariable | SymbolFlags.Alias;
-    if (!((symbol.flags ?? 0) & localFlags)) return symbol;
-    let decl: any;
-    try { decl = symbol.valueDeclaration ?? symbol.declarations?.[0]; } catch { return symbol; }
-    // A variable declared by a SourceFile is CommonJS's `module`/`exports`:
-    // the host binder's symbol of that node is the file's module, not it.
-    if (!decl || decl.kind === SyntaxKind.SourceFile) return symbol;
-    const hostDecl = remapDeclarationToHost(decl, getHostSf);
-    const hostSym = symbolFromHostDeclarationNode(hostDecl);
-    return hostSym ?? symbol;
+    return undefined;
 }
 function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any | undefined): any {
     if (!decl || !declarationNeedsHostRemap(decl)) return decl;
@@ -4267,231 +3937,8 @@ function isExternalModuleLikeSymbol(sym: any): boolean {
     return name.length > 0 && name.charCodeAt(0) === 0x22; /* " */
 }
 
-function hostModuleSymbolFromSourceFileName(
-    fileName: string | undefined,
-    getHostSf: (fileName: string) => any | undefined,
-): any | undefined {
-    if (!fileName) return undefined;
-    const hostSf = getHostSf(fileName);
-    if (hostSf?.symbol && isExternalModuleLikeSymbol(hostSf.symbol)) return hostSf.symbol;
-    return undefined;
-}
-
-/**
- * Climb to an enclosing `declare module "X"` / augmentation. Ambient exports
- * (e.g. `GlobalComponents` under `"vue"`) must parent to that module — not
- * the containing SourceFile's file-path module.
- */
-function enclosingStringAmbientModuleSymbol(node: any): any | undefined {
-    for (let cur = node; cur; cur = cur.parent) {
-        if (cur.kind === SyntaxKind.ModuleDeclaration) {
-            const name = cur.name;
-            if (name && name.kind === SyntaxKind.StringLiteral) {
-                const modSym = cur.symbol;
-                if (modSym && isExternalModuleLikeSymbol(modSym)) return modSym;
-                // Binder may lag; synthesize nothing — fall through to file.
-                if (modSym) return modSym;
-            }
-        }
-        if (cur.kind === SyntaxKind.SourceFile) break;
-    }
-    return undefined;
-}
-
 function externalModuleEscapedName(sym: any): string {
     return String(sym?.escapedName ?? sym?.name ?? "");
-}
-
-/** True when two external-module symbols name the same logical module. */
-function sameExternalModuleIdentity(a: any, b: any): boolean {
-    if (!a || !b) return false;
-    if (a === b) return true;
-    if (a.id != null && b.id != null && a.id === b.id) return true;
-    const an = externalModuleEscapedName(a);
-    const bn = externalModuleEscapedName(b);
-    return an.length > 0 && an === bn;
-}
-
-/** Top-level `declare module "X"` scan; statements decode without a parent climb. */
-function sourceFileStatementsHaveStringAmbientModule(sf: any): boolean {
-    try {
-        for (const s of sf?.statements ?? []) {
-            if (s?.kind === SyntaxKind.ModuleDeclaration && s.name?.kind === SyntaxKind.StringLiteral) return true;
-        }
-        return false;
-    }
-    catch { return true; } // fail open — keep the climb
-}
-// "File contains a string ambient module" memo. node_modules declarations are
-// path-keyed (content-stable in a session; the client's SourceFileCache reuses their
-// decoded objects on the same assumption). Everything else keys on the
-// SourceFile object so edited project files can never serve a stale flag.
-const _stringAmbientByPath = new Map<string, boolean>();
-const _stringAmbientBySf = new WeakMap<object, boolean>();
-
-/**
- * Resolve the exporting module's host symbol from a symbol's declarations.
- * Prefer enclosing string ambient modules over the containing SourceFile
- * (augmentation parents are `"vue"`, not `"…/fixture.vue"`). Falls back to
- * escapedName path forms for bare module symbols whose declarations are remote.
- */
-function resolveHostExternalModuleSymbol(
-    symbol: any,
-    getHostSf: (fileName: string) => any | undefined,
-): any | undefined {
-    if (!symbol) return undefined;
-    try {
-        const decls: readonly any[] | undefined = symbol.declarations;
-        if (decls?.length) {
-            for (const d of decls) {
-                // Bridge NodeHandles carry their file path on the wire. Use it
-                // to gate the remote work: resolving a remote node's SourceFile
-                // or climbing .parent decodes ancestor nodes one by one, and
-                // refineNavSymbol funnels ~2k scope symbols through here per
-                // completion keystroke.
-                const wireRaw = d?.kind !== SyntaxKind.SourceFile ? (d?.path ?? d?.fileName) : undefined;
-                if (typeof wireRaw === "string" && wireRaw.length) {
-                    const wirePath = wireFileNameToHost(wireRaw);
-                    if (isHostLibFile(wirePath) || isBundledLibPath(wirePath) || wireRaw.includes("bundled://")) {
-                        // Default-lib declaration: default libs contain no
-                        // string ambient modules and are never host-parsed.
-                        continue;
-                    }
-                    const isNm = wirePath.includes("/node_modules/");
-                    let sfLazy: any;
-                    let hasAmbient = isNm ? _stringAmbientByPath.get(wirePath) : undefined;
-                    if (hasAmbient === undefined) {
-                        sfLazy = d?.getSourceFile?.();
-                        if (!isNm && sfLazy) hasAmbient = _stringAmbientBySf.get(sfLazy);
-                        if (hasAmbient === undefined) {
-                            hasAmbient = sfLazy ? sourceFileStatementsHaveStringAmbientModule(sfLazy) : true;
-                            if (sfLazy) {
-                                if (isNm) _stringAmbientByPath.set(wirePath, hasAmbient);
-                                else _stringAmbientBySf.set(sfLazy, hasAmbient);
-                            }
-                        }
-                    }
-                    if (hasAmbient) {
-                        const ambient = enclosingStringAmbientModuleSymbol(d);
-                        if (ambient && isExternalModuleLikeSymbol(ambient)) return ambient;
-                    }
-                    // Host lookup must use the SourceFile's own fileName: the
-                    // wire path is a canonical (lowercased on case-insensitive
-                    // hosts) tsgo path, which misses the host's script table
-                    // and re-parses the file under a duplicate identity.
-                    sfLazy ??= d?.getSourceFile?.();
-                    const hostMod = hostModuleSymbolFromSourceFileName(sfLazy?.fileName, getHostSf);
-                    if (hostMod) return hostMod;
-                    if (sfLazy?.symbol && isExternalModuleLikeSymbol(sfLazy.symbol)) return sfLazy.symbol;
-                    continue;
-                }
-                const ambient = enclosingStringAmbientModuleSymbol(d);
-                if (ambient && isExternalModuleLikeSymbol(ambient)) return ambient;
-                const sf = d?.kind === SyntaxKind.SourceFile ? d : d?.getSourceFile?.();
-                const hostMod = hostModuleSymbolFromSourceFileName(sf?.fileName, getHostSf);
-                if (hostMod) return hostMod;
-                if (sf?.symbol && isExternalModuleLikeSymbol(sf.symbol)) return sf.symbol;
-            }
-        }
-    }
-    catch { /* best-effort */ }
-    if (isExternalModuleLikeSymbol(symbol)) {
-        const raw = String(symbol.escapedName ?? symbol.name ?? "");
-        if (raw.length >= 2 && raw.charCodeAt(0) === 0x22 && raw.charCodeAt(raw.length - 1) === 0x22) {
-            const bare = raw.slice(1, -1);
-            // Package / ambient names (`"vue"`) are not disk paths — do not
-            // invent host file modules for them.
-            if (!bare.includes("/") && !bare.includes("\\") && !/\.(ts|tsx|js|jsx|mts|cts|d\.ts)$/.test(bare)) {
-                return undefined;
-            }
-            for (const candidate of [bare, bare + ".ts", bare + ".tsx", bare + ".d.ts", bare + ".js", bare + ".jsx"]) {
-                const hostMod = hostModuleSymbolFromSourceFileName(candidate, getHostSf);
-                if (hostMod) return hostMod;
-            }
-        }
-    }
-    return undefined;
-}
-
-/**
- * True when a declaration is itself an export form or carries the Export
- * modifier — stock `getImportOrExportSymbol` uses the same signals.
- */
-function declarationHasExportModifier(decl: any): boolean {
-    if (!decl) return false;
-    const kind = decl.kind;
-    if (
-        kind === SyntaxKind.ExportSpecifier
-        || kind === SyntaxKind.ExportAssignment
-        || kind === SyntaxKind.NamespaceExport
-        || kind === SyntaxKind.ExportDeclaration
-    ) {
-        return true;
-    }
-    try {
-        if (typeof (ts as any).hasSyntacticModifier === "function"
-            && (ts as any).hasSyntacticModifier(decl, ModifierFlags.Export)) {
-            return true;
-        }
-    }
-    catch { /* best-effort */ }
-    const mods = decl.modifiers;
-    if (mods) {
-        for (const m of mods) {
-            if (m.kind === SyntaxKind.ExportKeyword) return true;
-        }
-    }
-    const cached = decl.modifierFlagsCache;
-    if (typeof cached === "number" && (cached & ModifierFlags.Export)) return true;
-    return false;
-}
-
-/** True when `symbol` is the (or the local side of the) export named in `moduleSym.exports`. */
-function symbolIsInModuleExportsTable(moduleSym: any, symbol: any): boolean {
-    if (!moduleSym?.exports || !symbol) return false;
-    const key = symbol.escapedName ?? symbol.name;
-    if (key == null || key === "") return false;
-    let entry: any;
-    try {
-        entry = typeof moduleSym.exports.get === "function" ? moduleSym.exports.get(key) : undefined;
-    }
-    catch { return false; }
-    if (!entry) return false;
-    if (entry === symbol) return true;
-    const es = symbol.exportSymbol;
-    if (es && typeof es === "object" && es === entry) return true;
-    if (entry.exportSymbol === symbol) return true;
-    if (entry.id != null && symbol.id != null && entry.id === symbol.id) return true;
-    return false;
-}
-
-/**
- * Narrowed S′ gate: only module exports get parent forced to the external
- * module symbol. Properties / locals keep stock parents (`__type`, `__object`,
- * class/interface containers) so rename fullDisplayName stays correct.
- */
-function isModuleExportForParentRewrite(symbol: any, moduleSym: any | undefined): boolean {
-    const es = symbol.exportSymbol;
-    if (es && typeof es === "object") return true;
-    for (const decl of symbol.declarations ?? []) {
-        if (declarationHasExportModifier(decl)) return true;
-    }
-    if (moduleSym && symbolIsInModuleExportsTable(moduleSym, symbol)) return true;
-    return false;
-}
-
-/**
- * Package / ambient module names (`"vue"`) vs file-path modules
- * (`"…/fixture.vue"`). Used to allow correcting mistaken Soft-P′ parents for
- * `declare module` augmentations without permitting the reverse rewrite.
- */
-function isPackageAmbientModuleName(escaped: string): boolean {
-    if (escaped.length < 3 || escaped.charCodeAt(0) !== 0x22 /* " */) return false;
-    const bare = escaped.charCodeAt(escaped.length - 1) === 0x22
-        ? escaped.slice(1, -1)
-        : escaped.slice(1);
-    return !!bare && !bare.includes("/") && !bare.includes("\\")
-        && !/\.(ts|tsx|js|jsx|mts|cts|d\.ts|vue)$/i.test(bare);
 }
 
 function isFilePathModuleName(escaped: string): boolean {
@@ -4501,163 +3948,6 @@ function isFilePathModuleName(escaped: string): boolean {
         : escaped;
     return bare.includes("/") || bare.includes("\\")
         || /\.(ts|tsx|js|jsx|mts|cts|d\.ts|vue)$/i.test(bare);
-}
-
-/**
- * May we set `symbol.parent = moduleSym`?
- * - Non-module parents (`__type` / `__object` / class / interface): never.
- * - Existing external-module parent: only same-identity host canonicalize
- *   (`"vue"` must not become `"…/fixture.vue"`), except correcting a file-path
- *   parent up to an enclosing package ambient (`GlobalComponents` under
- *   `declare module 'vue'`).
- * - Otherwise only true module exports (see isModuleExportForParentRewrite).
- */
-function mayRewriteSymbolParentToModule(symbol: any, moduleSym: any): boolean {
-    if (!moduleSym || !isModuleExportForParentRewrite(symbol, moduleSym)) return false;
-    const parent = symbolOwnSealedParent(symbol);
-    if (parent && typeof parent === "object") {
-        if (!isExternalModuleLikeSymbol(parent)) return false;
-        if (!sameExternalModuleIdentity(parent, moduleSym)) {
-            // Augmentation exports must parent to `"vue"`, not the host .vue SF
-            // module. Soft-P′ / bind order sometimes stamps the file module first.
-            if (
-                !(
-                    isPackageAmbientModuleName(externalModuleEscapedName(moduleSym))
-                    && isFilePathModuleName(externalModuleEscapedName(parent))
-                )
-            ) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-/**
- * S′: restore stock invariants that `importTracker.getExportInfo` / FAR
- * `searchForImportsOfExport` rely on:
- * - `symbol.exportSymbol` must be an object or undefined (NOT a numeric wire handle —
- *   a truthy number makes getImportOrExportSymbol call getExportInfo(number) → fail).
- * - exported symbol's `.parent` must be the external module symbol, and that
- *   identity must match `getSymbolAtLocation(moduleSpecifier)` (prefer host `sf.symbol`).
- * Parent rewrite is gated: only true module exports; never overwrite non-module
- * containers; never replace an ambient module parent with a different module.
- */
-function ensureExportedSymbolModuleParent(
-    symbol: any,
-    getHostSf: (fileName: string) => any | undefined,
-): any {
-    if (!symbol) return symbol;
-
-    // Numeric wire handle: resolve via getExportSymbol() or clear so stock
-    // falls through to the hasSyntacticModifier(Export) path on `symbol` itself.
-    const rawExport = symbol.exportSymbol;
-    if (typeof rawExport === "number") {
-        let resolved: any;
-        try {
-            if (typeof symbol.getExportSymbol === "function") resolved = symbol.getExportSymbol();
-        }
-        catch { resolved = undefined; }
-        const value = resolved && typeof resolved === "object" ? resolved : undefined;
-        // Class-field `exportSymbol: number` must be deleted before redefine;
-        // a failed defineProperty leaves a truthy number and S′ stays broken.
-        try { delete (symbol as any).exportSymbol; } catch { /* best-effort */ }
-        try {
-            Object.defineProperty(symbol, "exportSymbol", {
-                value,
-                configurable: true,
-                enumerable: true,
-                writable: true,
-            });
-        }
-        catch {
-            try { symbol.exportSymbol = value; } catch { /* read-only */ }
-        }
-        // If the field is still a number, S′ wiring cannot help this symbol —
-        // callers should prefer host binder identity when available.
-        if (typeof symbol.exportSymbol === "number") {
-            if (_traceSymEnabled) {
-                traceSym(`ensureExportedSymbolModuleParent exportSymbol-still-number id=${symbol.id}`);
-            }
-        }
-    }
-
-    const exportSymObj = (() => {
-        const es = symbol.exportSymbol;
-        return es && typeof es === "object" ? es : undefined;
-    })();
-
-    let moduleSym =
-        resolveHostExternalModuleSymbol(symbol, getHostSf)
-        ?? resolveHostExternalModuleSymbol(exportSymObj, getHostSf);
-    if (!moduleSym) {
-        const parent = symbolOwnSealedParent(symbol) ?? (exportSymObj ? symbolOwnSealedParent(exportSymObj) : undefined);
-        if (parent && isExternalModuleLikeSymbol(parent)) {
-            moduleSym = resolveHostExternalModuleSymbol(parent, getHostSf) ?? parent;
-        }
-    }
-
-    if (moduleSym && mayRewriteSymbolParentToModule(symbol, moduleSym)) {
-        try {
-            Object.defineProperty(symbol, "parent", { value: moduleSym, configurable: true });
-        }
-        catch { /* best-effort */ }
-        if (exportSymObj && mayRewriteSymbolParentToModule(exportSymObj, moduleSym)) {
-            try {
-                Object.defineProperty(exportSymObj, "parent", { value: moduleSym, configurable: true });
-            }
-            catch { /* best-effort */ }
-        }
-    }
-
-    // Module symbols themselves (module-specifier lookups): canonicalize to
-    // host sf.symbol so getSymbolId matches exportSymbol.parent. Ambient /
-    // package names must not be remapped onto an unrelated file module.
-    if (isExternalModuleLikeSymbol(symbol)) {
-        const hostMod = resolveHostExternalModuleSymbol(symbol, getHostSf);
-        if (hostMod && hostMod !== symbol && sameExternalModuleIdentity(symbol, hostMod)) {
-            mergeAmbientModuleDeclarationsIntoHostModule(symbol, hostMod);
-            return hostMod;
-        }
-    }
-
-    return symbol;
-}
-
-/**
- * Stock's checker merges `declare module "X"` augmentations into the module
- * symbol's declarations; FAR's getReferencedSymbolsForModule then highlights
- * each augmentation name literal (references/documentHighlights on any 'vue'
- * module string) and definition lists the augmentation beside the module
- * file. The tsgo module symbol carries the augmentation ModuleDeclaration,
- * but canonicalizing to the host sf.symbol drops it (the host binder bound
- * the module file alone). Re-attach the host-mapped augmentation declarations
- * so FAR/definition see them — declarations arrive here already remapped by
- * remapSymbolDeclarationsToHost; skip any that stayed remote.
- */
-function mergeAmbientModuleDeclarationsIntoHostModule(fromSymbol: any, hostMod: any): void {
-    let decls: readonly any[] | undefined;
-    try { decls = fromSymbol?.declarations; } catch { return; }
-    if (!decls?.length) return;
-    let hostDecls: any[] | undefined;
-    try { hostDecls = hostMod?.declarations; } catch { return; }
-    if (!Array.isArray(hostDecls)) return;
-    for (const decl of decls) {
-        if (decl?.kind !== SyntaxKind.ModuleDeclaration) continue;
-        if (declarationNeedsHostRemap(decl)) continue; // still remote — not host-navigable
-        if (!decl.name) continue;
-        if (hostDecls.includes(decl)) continue;
-        try { hostDecls.push(decl); } catch { return; }
-    }
-}
-
-function refineHostNavigationSymbol(symbol: any, getHostSf: (fileName: string) => any | undefined): any {
-    if (!symbol) return symbol;
-    let refined = resolveHostExportDefaultSymbol(symbol, getHostSf);
-    refined = remapSymbolDeclarationsToHost(refined, getHostSf);
-    refined = canonicalizeSymbolToHostIdentity(refined, getHostSf);
-    refined = ensureExportedSymbolModuleParent(refined, getHostSf);
-    return refined;
 }
 
 /**
@@ -5870,7 +5160,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             // As in stock: `.`, `,` and `;` are part of a string and of a word that is only a guess.
             ...(e.elementKind === "string" || e.elementKind === "warning" ? { commitCharacters: [] } : {}),
             ...(e.data !== undefined ? { data: e.data } : {}),
-            ...(e.symbol !== undefined ? { symbol: objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol) } : {}),
+            ...(e.symbol !== undefined ? { symbol: publicSymbols(objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol)) } : {}),
             ...(e.hasAction ? { hasAction: true } : {}),
             ...(e.source !== undefined ? { source: e.source } : {}),
             ...(e.sourceDisplay !== undefined ? { sourceDisplay: e.sourceDisplay } : {}),
@@ -6291,10 +5581,8 @@ export function createTsgoProgram(
                 ...(r.packageId ? { packageId: r.packageId } : {}),
             }
             : undefined,
-        // tsgo's resolver does not retain failed lookup locations (its
-        // invalidation is by content epoch); the field keeps the stock shape
-        // and is always empty.
-        failedLookupLocations: [],
+        // Without failedLookupLocations: tsgo's resolver does not retain them
+        // (its invalidation is by content epoch).
     });
 
     const getProgramResolutions = (): {
@@ -6321,11 +5609,10 @@ export function createTsgoProgram(
                                 extension: r.extension,
                                 isExternalLibraryImport: !!r.isExternalLibraryImport,
                                 ...(r.packageId ? { packageId: r.packageId } : {}),
-                                ...(r.resolvedUsingTsExtension ? { resolvedUsingTsExtension: true } : {}),
-                                ...(r.alternateResult ? { alternateResult: r.alternateResult } : {}),
+                                resolvedUsingTsExtension: !!r.resolvedUsingTsExtension,
                             }
                             : undefined,
-                        failedLookupLocations: [],
+                        ...(r.alternateResult ? { alternateResult: wireFileNameToHost(r.alternateResult) } : {}),
                     });
                 }
                 modules.set(canonicalSourceFilePath(wireFileNameToHost(f.file)), cache);
@@ -7067,64 +6354,6 @@ export function createTsgoProgram(
         return rootPathSetCache.has(String(path));
     };
 
-    // Stock Program learns realpath→symlinked-dir mappings as a byproduct of
-    // JS module resolution, and Project.getSymlinkCache seeds itself from
-    // program.forEachResolvedModule (setSymlinksFromResolutions →
-    // guessDirectorySymlink). That cache is how module-specifier computation
-    // maps a pnpm realpath (…/node_modules/.pnpm/<key>/node_modules/vue/…)
-    // back to the importable specifier "vue". Our resolutions live on the Go
-    // side, leaving the cache empty — and with no symlinked candidate,
-    // tryGetModuleNameAsNodeModule mis-parses the realpath into a garbage
-    // ".pnpm/<key>/node_modules/vue" specifier, tripping
-    // Debug.assert(moduleSpecifier === data.moduleSpecifier) in
-    // getCompletionEntryCodeActionsAndSourceDisplay (auto-import completion
-    // details, volar #4577). Synthesize the same (resolvedFileName,
-    // originalPath) pairs from the pnpm layout instead: a package in the
-    // store <root>/node_modules/.pnpm/… may be linked from <root>/node_modules
-    // (single-package layout) or from any workspace package's node_modules
-    // (e.g. <root>/test-workspace/node_modules), so probe every ancestor
-    // directory of the program's non-store files and keep candidates that
-    // host.realpath proves are symlinks to the store package dir.
-    const pnpmOriginalPkgDirByRealDir = new Map<string, string>(); // "" = probed, no symlink
-    let symlinkProbeDirs: string[] | undefined;
-    const getSymlinkProbeDirs = (): string[] => {
-        if (symlinkProbeDirs) return symlinkProbeDirs;
-        const dirs = new Set<string>();
-        for (const fileName of getSourceFileNames()) {
-            if (fileName.includes("/node_modules/.pnpm/")) continue;
-            for (let d = fileName.slice(0, fileName.lastIndexOf("/")); d.length > 1; d = d.slice(0, d.lastIndexOf("/"))) {
-                if (dirs.has(d)) break; // already walked from a sibling file
-                dirs.add(d);
-            }
-        }
-        return symlinkProbeDirs = [...dirs];
-    };
-    const pnpmOriginalPathFor = (fileName: string): string | undefined => {
-        const m = /^(.*)\/node_modules\/\.pnpm\/[^/]+\/node_modules\/((?:@[^/]+\/)?[^/]+)(\/.*)$/.exec(fileName);
-        if (!m) return undefined;
-        const realPkgDir = fileName.slice(0, fileName.length - m[3].length);
-        let originalPkgDir = pnpmOriginalPkgDirByRealDir.get(realPkgDir);
-        if (originalPkgDir === undefined) {
-            originalPkgDir = "";
-            const storeRoot = m[1];
-            const candidates = getSymlinkProbeDirs()
-                .filter((d) => d === storeRoot || d.startsWith(storeRoot + "/"))
-                .sort((a, b) => a.length - b.length); // prefer shallow (stock's module-path sort does the same)
-            for (const d of candidates) {
-                const candidate = `${d}/node_modules/${m[2]}`;
-                try {
-                    const real = host?.realpath?.(candidate);
-                    if (real ? canonicalSourceFilePath(real) === canonicalSourceFilePath(realPkgDir) : !!host?.directoryExists?.(candidate)) {
-                        originalPkgDir = candidate;
-                        break;
-                    }
-                } catch { /* best-effort: try the next candidate */ }
-            }
-            pnpmOriginalPkgDirByRealDir.set(realPkgDir, originalPkgDir);
-        }
-        return originalPkgDir === "" ? undefined : originalPkgDir + m[3];
-    };
-
     /** Stock program diagnostics container, created lazily per program instance (see getProgramDiagnosticsContainer). */
     let diagnosticsContainer: any;
     /** Per-program symlink cache for hosts without one (see getSymlinkCache). */
@@ -7180,6 +6409,38 @@ export function createTsgoProgram(
             if (sf) files.push(sf);
         }
         return { names, stubEvictions: _lightStubEvictions, files, hostContent };
+    };
+
+    const forEachResolution = (resolutions: Map<string, any>, callback: any, file: any): void => {
+        const ofFile = (cache: any, path: string) => cache.forEach((resolution: any, name: string, mode: any) => callback(resolution, name, mode, path));
+        if (!file) resolutions.forEach(ofFile);
+        else if (resolutions.has(file.path)) ofFile(resolutions.get(file.path), file.path);
+    };
+
+    // Stock's packages: name → whether it brings its own types, and the file → package names.
+    let packages: Map<string, boolean> | undefined;
+    const packagesMap = (): Map<string, boolean> => {
+        if (packages) return packages;
+        packages = new Map();
+        thinProgram.resolvedModules.forEach((resolutions: any) =>
+            resolutions.forEach(({ resolvedModule }: any) => {
+                const name = resolvedModule?.packageId?.name;
+                if (name) packages!.set(name, resolvedModule.extension === ts.Extension.Dts || !!packages!.get(name));
+            })
+        );
+        return packages;
+    };
+    let packageNameByFile: Map<string, string> | undefined;
+    const collectPackageNames = (): Map<string, string> => {
+        const names = new Map<string, string>();
+        const collect = (resolved: any) => {
+            if (!resolved?.packageId || !programContainsFile(resolved.resolvedFileName)) return;
+            names.set(canonicalSourceFilePath(resolved.resolvedFileName), ts.packageIdToPackageName(resolved.packageId));
+        };
+        thinProgram.resolvedModules.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedModule)));
+        thinProgram.resolvedTypeReferenceDirectiveNames.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedTypeReferenceDirective)));
+        thinProgram.getAutomaticTypeDirectiveResolutions().forEach((r: any) => collect(r.resolvedTypeReferenceDirective));
+        return names;
     };
 
     const thinProgram: any = {
@@ -7460,16 +6721,13 @@ export function createTsgoProgram(
         // and tsserver install file watchers from this list
         // (updateMissingFilePathsWatch), and isProgramUptoDate re-checks them.
         getMissingFilePaths: () => getMissingFilePaths(),
-        // Vestigial: stock's creation-pipeline name→file lookup. TNB's file
-        // lookups go through getSourceFile/getSourceFileByPath (Go is the
-        // membership authority); nothing on a TNB path consults this map, and
-        // filling it would mean materializing every program SourceFile.
-        getFilesByNameMap: () => new Map(),
+        getFilesByNameMap: () => new Map(thinProgram.getSourceFiles().map((file: any) => [file.path, file])),
         // Go binder-collected classifiable-name union (batch RPC,
         // epoch-memoized): the v1 semantic classifier's identifier pre-filter
         // (services getEncodedSemanticClassifications, Original format).
         getClassifiableNames: () => getClassifiableNames(),
-        getCommonSourceDirectory: () => "",
+        // A program with a config file never infers it from its files.
+        getCommonSourceDirectory: () => ts.getCommonSourceDirectory(options, () => ts.Debug.fail("no config file"), thinProgram.getCurrentDirectory(), thinProgram.getCanonicalFileName),
         getCurrentDirectory: () => host?.getCurrentDirectory?.() ?? process.cwd(),
         // Same canonicalization rule as canonicalSourceFilePath — the builder
         // uses this for toPath on root names and buildinfo-relative paths, so
@@ -7793,11 +7051,8 @@ export function createTsgoProgram(
         // ── ModuleSpecifierResolutionHost / project metadata ──
         useCaseSensitiveFileNames: () => host?.useCaseSensitiveFileNames?.() ?? false,
         fileExists: (fileName: string) => !!(host?.fileExists?.(fileName) ?? host?.fileExists?.(toHostFileName(fileName))),
-        // Stock: the updateHostForUseSourceOfProjectReferenceRedirect wrapper
-        // falls back to plain host passthrough when the program does not use
-        // source-of-project-reference redirects — the thin program never does,
-        // so host passthrough is stock's behavior verbatim.
-        directoryExists: (path: string) => !!host?.directoryExists?.(path),
+        // Absent when the host cannot tell; readers check for it.
+        directoryExists: ts.maybeBind(host, host?.directoryExists),
         readFile: (path: string) => host?.readFile?.(path),
         // Stock binds host.realpath (leaving the property undefined when the
         // host lacks one); every consumer applies its own `?? path`, so the
@@ -7865,11 +7120,8 @@ export function createTsgoProgram(
             }
             return false;
         },
-        // Vestigial: only consulted by the stock checker's module-not-found
-        // message elaboration (createModuleNotFoundChain); TNB diagnostics are
-        // Go-produced, so no TNB path reads the packages map.
-        typesPackageExists: () => false,
-        packageBundlesTypes: () => false,
+        typesPackageExists: (packageName: string) => packagesMap().has(ts.getTypesPackageName(packageName)),
+        packageBundlesTypes: (packageName: string) => !!packagesMap().get(packageName),
         // Stock delegates the counters to the checker; so does the thin
         // program — the tsgo checker adapter owns the (currently zero) values.
         // tsc --diagnostics reads them off the program.
@@ -7894,25 +7146,9 @@ export function createTsgoProgram(
         // the same data stock's resolvedModules cache answers.
         getResolvedModule: (file: any, moduleName: string, mode: any) =>
             getProgramResolutions().modules.get(file?.path)?.get(moduleName, mode),
-        // No resolution cache on the thin program; resolve through the checker
-        // (tsgo RPC) so services' getReferenceAtPosition can produce stock's
-        // file-start definition for module specifiers.
-        getResolvedModuleFromModuleSpecifier: (moduleSpecifier: any, _sourceFile?: any) => {
-            try {
-                const sym = checker.resolveExternalModuleName?.(moduleSpecifier);
-                const decl = sym?.declarations?.[0];
-                const sf = decl && (decl.kind === ts.SyntaxKind.SourceFile ? decl : decl.getSourceFile?.());
-                const fileName = sf?.fileName;
-                if (typeof fileName !== "string" || !fileName) return undefined;
-                return {
-                    resolvedModule: {
-                        resolvedFileName: fileName,
-                        extension: extensionFromPathOrTs(fileName),
-                        isExternalLibraryImport: fileName.includes("/node_modules/"),
-                    },
-                    failedLookupLocations: [],
-                };
-            } catch { return undefined; }
+        getResolvedModuleFromModuleSpecifier: (moduleSpecifier: any, sourceFile?: any) => {
+            const file = sourceFile ?? ts.getSourceFileOfNode(moduleSpecifier);
+            return thinProgram.getResolvedModule(file, moduleSpecifier.text, thinProgram.getModeForUsageLocation(file, moduleSpecifier));
         },
         // Reads the lazily materialized type-reference resolution map.
         getResolvedTypeReferenceDirective: (file: any, typeDirectiveName: string, mode: any) =>
@@ -7949,14 +7185,11 @@ export function createTsgoProgram(
         // reuseStateFromOldProgram — give them the stock one per program
         // instance instead of throwing.
         getProgramDiagnosticsContainer: () => (diagnosticsContainer ??= ts.createProgramDiagnostics(() => undefined)),
-        // Vestigial: only feeds typesPackageExists/packageBundlesTypes (see
-        // above) — no TNB path reads the packages map.
-        getCurrentPackagesMap: () => undefined,
+        getCurrentPackagesMap: () => packagesMap(),
         structureIsReused,
-        // Vestigial: stock populates this during JS module resolution and reads
-        // it back only from stock's structure-reuse path — neither runs for a
-        // tsgo-backed program.
-        sourceFileToPackageName: new Map(),
+        get sourceFileToPackageName() {
+            return (packageNameByFile ??= collectPackageNames());
+        },
         // Lazily materialized from the Go resolution batch on first access
         // (never at program creation — it is a whole-program dump). tsgo does
         // not retain failed lookup locations; entries keep the stock shape
@@ -7981,48 +7214,8 @@ export function createTsgoProgram(
         // BuilderProgram support
         structureIsChanged: () => false,
         getFilesWithInvalidatedResolutions: () => new Set(),
-        forEachResolvedModule: (callback: any, file?: any) => {
-            // Stock contract (program.ts forEachResolution): with a file
-            // argument, iterate only THAT file's resolved modules. tsserver's
-            // auto-import scan (extractUnresolvedImportsFromSourceFile) calls
-            // this once per program file, so a whole-program sweep here is
-            // O(files²) with the pnpm path mapping in the inner loop (~2.6s on
-            // hoppscotch-common's 2722 files, measured 2026-07-31).
-            if (file) {
-                getProgramResolutions().modules.get(file.path)?.forEach(
-                    (resolution: any, moduleName: string, mode: any) => callback(resolution, moduleName, mode, file.path),
-                );
-                return;
-            }
-            // No file argument: the whole-program form only feeds
-            // Project.getSymlinkCache (setSymlinksFromResolutions reads just
-            // resolution.resolvedModule; the module-name argument is unused
-            // there). Seed it with the pnpm symlink pairs stock resolution
-            // would have produced (see pnpmOriginalPathFor above) — one sweep
-            // per program, not per caller.
-            for (const fileName of getSourceFileNames()) {
-                const originalPath = pnpmOriginalPathFor(fileName);
-                if (originalPath === undefined) continue;
-                callback({
-                    resolvedModule: {
-                        resolvedFileName: fileName,
-                        originalPath,
-                        extension: extensionFromPathOrTs(fileName),
-                    },
-                }, /*moduleName*/ "");
-            }
-        },
-        // Stock forEachResolution over the lazily materialized type-reference
-        // map (Project.getSymlinkCache seeds from these).
-        forEachResolvedTypeReferenceDirective: (callback: any, file?: any) => {
-            const typeRefs = getProgramResolutions().typeRefs;
-            if (file) {
-                typeRefs.get(file.path)?.forEach((resolution: any, name: string, mode: any) => callback(resolution, name, mode, file.path));
-            }
-            else {
-                typeRefs.forEach((resolutions, filePath) => resolutions.forEach((resolution: any, name: string, mode: any) => callback(resolution, name, mode, filePath)));
-            }
-        },
+        forEachResolvedModule: (callback: any, file?: any) => forEachResolution(getProgramResolutions().modules, callback, file),
+        forEachResolvedTypeReferenceDirective: (callback: any, file?: any) => forEachResolution(getProgramResolutions().typeRefs, callback, file),
         // Mode-aware cache of the automatic (@types / types-list) directive
         // resolutions, from the Go resolution batch.
         getAutomaticTypeDirectiveResolutions: () => getProgramResolutions().automaticTypeDirectiveResolutions,
@@ -8032,25 +7225,12 @@ export function createTsgoProgram(
     programCtx.thinProgram = thinProgram;
     _hostProgramRef = thinProgram;
 
-    const proxy = new Proxy(thinProgram, {
-        get(target: any, prop: string | symbol, receiver: any) {
-            if (prop in target) return Reflect.get(target, prop, receiver);
-            if (typeof prop !== "string") return undefined;
-            return (..._args: any[]) => {
-                traceThrow("Program", prop);
-                throw new Error(`tsgoChecker: Program.${prop} is not implemented on the tsgo-backed program`);
-            };
-        },
-        has: (target: any, p) => p in target,
-        ownKeys: () => Object.keys(thinProgram),
-        getOwnPropertyDescriptor: (target: any, p) => Object.getOwnPropertyDescriptor(target, p),
-    });
     // Stock BuilderProgram.getProgram/getProgramOrUndefined return the current
-    // program (undefined after release); the tsgo-backed proxy IS that program
-    // and has no release semantics.
-    thinProgram.getProgram = () => proxy;
-    thinProgram.getProgramOrUndefined = () => proxy;
-    return proxy;
+    // program (undefined after release); the thin program IS that program and
+    // has no release semantics.
+    thinProgram.getProgram = () => thinProgram;
+    thinProgram.getProgramOrUndefined = () => thinProgram;
+    return thinProgram;
 }
 
 /**
@@ -8221,23 +7401,6 @@ function ensureContainerDeclarationOnSymbol(parentSym: any, parent: any): void {
             }
         }
     } catch { /* best-effort */ }
-}
-
-/** Ensure Class/Interface symbols keep a fork-kind class-like declaration. */
-function ensureClassLikeSymbolDeclarations(sym: any): any {
-    if (!sym) return sym;
-    const flags = sym.flags ?? 0;
-    if (!(flags & (SymbolFlags.Class | SymbolFlags.Interface))) return sym;
-    try {
-        const decl = sym.valueDeclaration ?? sym.declarations?.[0];
-        if (decl) ensureContainerDeclarationOnSymbol(sym, decl);
-        // Stock reads a class's constructor through symbol.members
-        // (find-all-references at the `constructor` keyword); a wire class
-        // symbol has none, and its remapped host declaration's binder
-        // symbol holds them.
-        if (flags & SymbolFlags.Class && sym.members === undefined && decl?.symbol?.members) defineValueGetter(sym, "members", decl.symbol.members);
-    } catch { /* best-effort */ }
-    return sym;
 }
 
 function namelessSignatureSymbolShim(n: any, parentSym: any, flags: number, name: string): any {
@@ -8560,13 +7723,13 @@ function installNodeHandleHooks(s: any): void {
                             // isClassDeclaration filter keeps the class-name span.
                             if (sym) {
                                 ensureContainerDeclarationOnSymbol(sym, n);
-                                return sym;
+                                return publicSymbols(sym);
                             }
                             // Named binding miss (e.g. generated __VLS_export behind
                             // wrappers): still recover nameless function shims.
                         }
                         const shim = resolveNamelessDeclarationSymbol(n, project);
-                        return shim;
+                        return publicSymbols(shim);
                     } catch {
                         // Best-effort: a failed symbol resolution must not crash the getter.
                     }
@@ -8877,6 +8040,7 @@ export function createTsgoChecker(program: any): any {
         ambientModuleExportBatchCache: undefined as any,
         /** Host→tsgo resolution memo (see rpc()). */
         rpcSymbolCache: new Map<any, any>(),
+        mergedSymbolCache: new Map<any, any>(),
         nodeTypeCache: new Map<any, any>(),
         typeOfSymbolCache: new Map<any, any>(),
         propertiesCache: new Map<any, any>(),
@@ -9249,7 +8413,7 @@ export function createTsgoChecker(program: any): any {
         );
         gen = newSnapshotCaches();
         // Symbol.parent memos are stamped on instances that outlive gen.
-        _tnbParentMemoEpoch++;
+        _symbolTableEpoch++;
     }
 
     function getAmbientModuleBatch(): any {
@@ -9606,6 +8770,9 @@ export function createTsgoChecker(program: any): any {
     function resolveRpcSymbol(symbol: any): any {
         if (!symbol) return undefined;
         if (isTsgoBridgeSymbol(symbol)) return symbol;
+        // The local side of an export (what a module's scope holds) names no
+        // type: a checker shows `any` for it. It stands for the export.
+        if (symbol.exportSymbol) return resolveRpcSymbol(symbol.exportSymbol);
         if (gen.rpcSymbolCache.has(symbol)) return gen.rpcSymbolCache.get(symbol);
         let resolved: any;
         const decls = symbol.declarations?.length
@@ -9638,30 +8805,15 @@ export function createTsgoChecker(program: any): any {
                 const val = target[prop];
                 if (typeof val !== "function") return val;
                 const fn = (...args: any[]) => {
-                    // original-by-resolved: when the checker echoes a resolved
-                    // symbol back (self-root, non-export= module, …), hand the
-                    // caller its own object so identity comparisons at
-                    // reference sites keep working.
-                    let originalByResolved: Map<any, any> | undefined;
                     for (let i = 0; i < args.length; i++) {
                         if (isSymbolArg(args[i])) {
-                            const resolved = resolveRpcSymbol(args[i]);
+                            args[i] = resolveRpcSymbol(args[i]);
                             // A symbol with no tsgo counterpart has no answer
                             // on this checker; undefined is the RPC "no result".
-                            if (resolved === undefined) return undefined;
-                            if (resolved !== args[i]) {
-                                (originalByResolved ??= new Map()).set(resolved, args[i]);
-                                args[i] = resolved;
-                            }
+                            if (args[i] === undefined) return undefined;
                         }
                     }
-                    const result = val.apply(target, args);
-                    if (!originalByResolved) return result;
-                    if (originalByResolved.has(result)) return originalByResolved.get(result);
-                    if (Array.isArray(result)) {
-                        return result.map(r => originalByResolved!.get(r) ?? r);
-                    }
-                    return result;
+                    return val.apply(target, args);
                 };
                 wrappedByProp.set(prop, fn);
                 return fn;
@@ -9980,7 +9132,7 @@ export function createTsgoChecker(program: any): any {
         return sf;
     };
     const refineNavSymbol = (sym: any) => {
-        if (!sym) return sym;
+        if (!sym || !isTsgoBridgeSymbol(sym)) return sym;
         const cached = gen.refinedSymBySym.get(sym);
         if (cached !== undefined) return cached;
         const outer = refineMisses;
@@ -9997,35 +9149,19 @@ export function createTsgoChecker(program: any): any {
         }
     };
     const refineNavSymbolUncached = (sym: any) => {
-        // Completion pulls ~1000 getSymbolsInScope globals per keystroke.
-        // Pure lib/ambient symbols with no
-        // exportSymbol/Alias and confirmed-no host-bound decls skip Soft-P′ —
-        // that was getSourceFile×N. Unresolved decls must take the full path so
-        // locals keep stock sortText (symbolHasDeclarationInSourceFile ===).
-        if (
-            isBridgeWireSymbol(sym)
-            && !sym.exportSymbol
-            && !((sym.flags ?? 0) & SymbolFlags.Alias)
-            && bridgeSymbolConfirmedLibOnlyNoHostRemap(sym, getHostBoundSf)
-        ) {
-            // Pure lib/ambient globals under a vue/host-bound project.
-            // Still apply S′: skipping Soft-P′ remap is fine for completion
-            // (no host decls), but FAR `getExportInfo` needs `.parent` as the
-            // external module (`exportSymbol.parent`). Without S′, package
-            // re-exports (vue→reactivity `ref`) lose cross-`.vue` import refs.
-            const light = ensureExportedSymbolModuleParent(
-                ensureSymbolContextualDocCompat(sym),
-                getHostBoundSf,
-            );
-            gen.refinedSymBySym.set(sym, light);
-            return light;
-        }
-        const refined = ensureClassLikeSymbolDeclarations(
-            ensureSymbolContextualDocCompat(refineHostNavigationSymbol(sym, getHostBoundSf)),
-        );
+        const host = hostBinderSymbol(sym, getHostBoundSf);
+        // The way back is exact, and costs no request.
+        if (host) gen.rpcSymbolCache.set(host, sym);
+        const refined = host ?? remapSymbolDeclarationsToHost(sym, getHostBoundSf);
         if (_traceSymEnabled) traceSym(`refineNavSymbol in=${traceSymSymbol(sym)} out=${traceSymSymbol(refined)}`);
         gen.refinedSymBySym.set(sym, refined);
         return refined;
+    };
+    /** Every answer of this checker that is a symbol, or a list of symbols, passes here. */
+    const publicSymbolsOf = (answer: any): any => {
+        if (!Array.isArray(answer)) return refineNavSymbol(answer);
+        const [first] = answer;
+        return Array.isArray(first) || isTsgoBridgeSymbol(first) ? answer.map(publicSymbolsOf) : answer;
     };
 
     // Stock checker.getSymbolAtLocation keyword switch: most keywords →
@@ -10151,17 +9287,6 @@ export function createTsgoChecker(program: any): any {
     }
 
     function getMemberInModuleExportsRaw(memberName: any, moduleSymbol: any): any {
-        if (moduleSymbol?.exports) {
-            const sym = moduleSymbol.exports.get(memberName);
-            if (sym) return sym;
-            // Fall through on miss: the raw host table holds direct members only,
-            // while stock's getExportsOfModule (checker.ts:5155) also resolves
-            // `export *` chains — let the Go side answer those. Returning
-            // undefined here broke completionEntryDetails fast-path resolution
-            // for star-exported members (e.g. `ref` from 'vue' via runtime-dom),
-            // dropping into the slow path and tripping stock's collectAutoImports
-            // assert ("faster path is available via `data`").
-        }
         ensureProject();
         try {
             return rpc().getMemberInModuleExports(moduleSymbol, memberName);
@@ -10313,11 +9438,8 @@ export function createTsgoChecker(program: any): any {
                 // position 0 would poison lookups for any real node at pos 0.
                 // This branch already short-circuits every SourceFile query, so a
                 // cache is unnecessary anyway.
-                // Do not refineNavSymbol here — resolveHostExportDefaultSymbol would
-                // replace the module symbol with the codegen export const, breaking
-                // getExportsOfModule (component-meta needs the module + default export).
                 if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=sourcefile sym=${traceSymSymbol(sf.symbol)}`);
-                return finish(sf.symbol);
+                return finish(adapter.getMergedSymbol(sf.symbol));
             }
             const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
             const cacheName = symCacheFileName(sf.fileName);
@@ -10337,37 +9459,14 @@ export function createTsgoChecker(program: any): any {
                     _stats.getSymRpcCount++;
                 }
             };
-            // findAllReferences/rename match symbols by object identity
-            // (search.includes → contains). On Volar host-bound virtual files the
-            // binder SymbolObject is the canonical identity; tsgo bridge Symbol
-            // instances for the same site break getRelatedSymbol.
-            // Always run refineNavSymbol (remap + canonicalizeSymbolToHostIdentity):
-            // returning raw rpc-canonical locals while getRootSymbols() refinesthem
-            // to host identity makes search.includes(root) fail (destruct refs /
-            // extract free-var).
             if (sf.__tnbHostBound && !isCrossFileImportExportName(node)) {
                 const hostSym = getHostBoundSymbolAtLocation(node);
                 if (hostSym) {
-                    // Prefer tsgo bridge identity when available so FAR
-                    // search.includes / getRelatedSymbol stay coherent across
-                    // import (RPC) ↔ local (host-first) sites. Preferring bare
-                    // host SymbolObject here made fromUse miss the def span
-                    // (bridge root ≠ host binder). S′ is restored by
-                    // refineNavSymbol → ensureExportedSymbolModuleParent
-                    // (numeric exportSymbol cleared/resolved; parent = host
-                    // module symbol matching moduleSpecifier getSymbolAtLocation).
-                    const rpcSym = resolveRpcSymbol(hostSym);
-                    const refined = refineNavSymbol(rpcSym ?? hostSym);
-                    storeSymCache(cacheName, start, end, refined);
+                    const sym = adapter.getMergedSymbol(hostSym);
+                    storeSymCache(cacheName, start, end, sym);
                     recordHit();
-                    if (_traceSymEnabled) {
-                        traceSym(
-                            `getSymbolAtLocation return path=host-first `
-                            + `source=${rpcSym ? "rpc-canonical" : "host-only"} `
-                            + `sym=${traceSymSymbol(refined)}`,
-                        );
-                    }
-                    return finish(refined);
+                    if (_traceSymEnabled) traceSym(`getSymbolAtLocation return path=host-first sym=${traceSymSymbol(sym)}`);
+                    return finish(sym);
                 }
             }
             const resolveSymbolRpc = (): any => {
@@ -11823,12 +10922,9 @@ export function createTsgoChecker(program: any): any {
                     );
                     materialized.push(typed);
                 }
-                else if (p && typeof p.id === "number") {
-                    materialized.push(p);
-                }
-                else if (p) {
+                else {
                     const rpcSym = resolveRpcSymbol(p);
-                    if (rpcSym && typeof rpcSym.id === "number") materialized.push(rpcSym);
+                    if (rpcSym) materialized.push(rpcSym);
                 }
             }
             const typeParamHandles: any[] = [];
@@ -11837,14 +10933,7 @@ export function createTsgoChecker(program: any): any {
                     if (tp && typeof tp.id === "number") typeParamHandles.push(tp);
                 }
             }
-            let thisParamRemote: any;
-            if (thisParameter) {
-                if (typeof thisParameter.id === "number") thisParamRemote = thisParameter;
-                else {
-                    const rpcSym = resolveRpcSymbol(thisParameter);
-                    if (rpcSym && typeof rpcSym.id === "number") thisParamRemote = rpcSym;
-                }
-            }
+            const thisParamRemote = resolveRpcSymbol(thisParameter);
             void declaration;
             void typePredicate;
             const sig = project.checker.createSignatureFromParts(
@@ -11879,19 +10968,11 @@ export function createTsgoChecker(program: any): any {
                             m.links?.type,
                         ));
                     }
-                    else if (typeof m.id === "number") {
-                        memberSyms.push(m);
-                    }
                     else {
                         const rpcSym = resolveRpcSymbol(m);
-                        if (rpcSym && typeof rpcSym.id === "number") memberSyms.push(rpcSym);
+                        if (rpcSym) memberSyms.push(rpcSym);
                     }
                 }
-            }
-            let owner: any;
-            if (symbol) {
-                if (typeof symbol.id === "number") owner = symbol;
-                else owner = resolveRpcSymbol(symbol);
             }
             const indexParts = (indexInfos ?? []).map((info: any) => ({
                 keyType: info.keyType,
@@ -11899,7 +10980,7 @@ export function createTsgoChecker(program: any): any {
                 isReadonly: !!info.isReadonly,
             }));
             const t = project.checker.createAnonymousTypeFromParts(
-                owner && typeof owner.id === "number" ? owner : undefined,
+                resolveRpcSymbol(symbol),
                 memberSyms,
                 callSignatures ?? [],
                 constructSignatures ?? [],
@@ -11984,11 +11065,6 @@ export function createTsgoChecker(program: any): any {
         },
         getModuleSymbolForSourceFile(sourceFile: any): any {
             if (!sourceFile) return undefined;
-            // Registry proxies are id-keyed singletons, so they compare === to
-            // checker-RPC results (export-info maps). A host-binder facade does
-            // not; fall through to the RPC so strict-identity export-info
-            // matching (completion entry details) holds.
-            if (sourceFile.symbol?.objectRegistry) return sourceFile.symbol;
             ensureProject();
             const host = hostForOverlaySyncLocal();
             const hostFile = resolveHostFileName(sourceFile.fileName, host);
@@ -12007,17 +11083,13 @@ export function createTsgoChecker(program: any): any {
             forEachExportAndPropertyOfModuleWorker(moduleSymbol, cb, fileName);
         },
         getExportsOfModule(moduleSymbol: any): readonly any[] {
-            if (!moduleSymbol) return [];
-            if (moduleSymbolUsesHostExportTable(moduleSymbol)) {
-                let hostExports = collectNamedExportsFromModuleSymbol(moduleSymbol);
-                if (!hostExports.length) {
-                    const hostFileName = moduleSymbolSourceFileName(moduleSymbol);
-                    if (hostFileName) hostExports = resolveHostModuleNamedExports(hostFileName);
-                }
-                if (hostExports.length) return hostExports;
-            }
-            const mod = resolveExportMapModuleSymbol(moduleSymbol);
-            return getRpcExportsOfModule(mod);
+            const exports = getRpcExportsOfModule(moduleSymbol);
+            if (!moduleSymbol?.exports || isTsgoBridgeSymbol(moduleSymbol)) return exports;
+            // Go lists them as they are written, the host's binder takes the
+            // functions first; what comes through `export *` follows.
+            const order = new Map([...moduleSymbol.exports.keys()].map((name, i) => [name, i]));
+            const at = (symbol: any) => order.get(symbol.escapedName) ?? order.size;
+            return [...exports].sort((a, b) => at(a) - at(b));
         },
 
         // ── Diagnostics ──
@@ -12111,13 +11183,6 @@ export function createTsgoChecker(program: any): any {
                 const raw = project.checker.getSymbolsInScopeDedup(tsgoNode, meaning >>> 0) ?? [];
                 hydrateScopeSymbolParents(objectRegistryOf(project.checker), raw);
                 let result = raw.map(refineNavSymbol);
-                // Host-bound overlays and Soft-P′ soft-bound open files: prefer
-                // host binder locals so completion sortText uses === sourceFile.
-                if (isHostParsedSourceFile(sf)) {
-                    result = mergeHostLocalScopeSymbols(result, location, meaning).map(sym =>
-                        gen.refinedSymBySym.has(sym) ? sym : refineNavSymbol(sym),
-                    );
-                }
                 // Stock never puts module-default / re-export aliases into scope;
                 // filtering them restores the `default` keyword completion slot.
                 result = result.filter((sym: any) => !isStolenDefaultKeywordScopeSymbol(sym));
@@ -12158,18 +11223,8 @@ export function createTsgoChecker(program: any): any {
                         if (decl?.symbol) sym = decl.symbol;
                     }
                     if (sym) {
-                        const rpcSym = resolveRpcSymbol(sym);
-                        // Same as getSymbolAtLocation host-first: must canonicalize
-                        // to host binder identity so findAllReferences search.includes
-                        // matches getRootSymbols/refineNavSymbol results.
-                        const refined = refineNavSymbol(rpcSym ?? sym);
-                        if (_traceSymEnabled) {
-                            traceSym(
-                                `getShorthandAssignmentValueSymbol path=host-fast source=${rpcSym ? "rpc-canonical" : "host-only"} `
-                                + `sym=${traceSymSymbol(refined)}`,
-                            );
-                        }
-                        return refined;
+                        if (_traceSymEnabled) traceSym(`getShorthandAssignmentValueSymbol path=host-fast sym=${traceSymSymbol(sym)}`);
+                        return adapter.getMergedSymbol(sym);
                     }
                     traceSym("getShorthandAssignmentValueSymbol path=host-fast sym=undefined");
                 }
@@ -12231,8 +11286,14 @@ export function createTsgoChecker(program: any): any {
         resolveExternalModuleSymbol(moduleSymbol: any): any {
             return refineNavSymbol(resolveExternalModuleSymbolImpl(moduleSymbol));
         },
-        // Merging is a TS-specific concern; tsgo symbols are already merged.
-        getMergedSymbol: (s: any) => s,
+        getMergedSymbol(symbol: any): any {
+            // Only the export is merged, never its local side.
+            if (!symbol || symbol.exportSymbol) return symbol;
+            ensureProject();
+            return memoGet(gen.mergedSymbolCache, symbol, () => rpc().getMergedSymbol(symbol) ?? symbol);
+        },
+        __tnbPublicSymbols: publicSymbolsOf,
+        __tnbHostDeclaration: (declaration: any) => remapDeclarationToHost(declaration, getHostBoundSf),
         getSymbolFlags(symbol: any, excludeLocalMeanings?: boolean): number {
             return getSymbolFlagsImpl(symbol, excludeLocalMeanings);
         },
@@ -12482,8 +11543,6 @@ export function createTsgoChecker(program: any): any {
             // (Alias included) → [symbol] by identity. Transient (mapped/union
             // synthetic) walks. Bridge: FFI only when flags need tsgo-side walk —
             // Transient always, Alias always (aliased/root resolution).
-            // Non-Transient|Alias: skip FFI; still Soft-P′+S′ via refineNavSymbol
-            // (bare ensureExportedSymbolModuleParent alone dropped Soft-P′).
             const flags = (symbol.flags ?? 0) as number;
             if (!(flags & (SymbolFlags.Transient | SymbolFlags.Alias))) {
                 return [refineNavSymbol(symbol)];
@@ -12498,14 +11557,7 @@ export function createTsgoChecker(program: any): any {
         // carry exportSymbol as a lazy id resolved via Symbol.getExportSymbol();
         // host-bound symbols expose exportSymbol directly.
         getExportSymbolOfSymbol(symbol: any): any {
-            if (!symbol) return symbol;
-            if (typeof symbol.getExportSymbol === "function") {
-                try {
-                    return refineNavSymbol(symbol.getExportSymbol());
-                } catch { /* fall through to exportSymbol field */ }
-            }
-            const exportSym = symbol.exportSymbol;
-            return refineNavSymbol(exportSym && exportSym !== symbol ? exportSym : symbol);
+            return symbol && adapter.getMergedSymbol(symbol.exportSymbol ?? symbol);
         },
         // tsgo bridge-specific symbol RPCs (no stock TS counterpart, no host
         // callers today). Covered explicitly so the unknown-method forward
@@ -12620,8 +11672,7 @@ export function createTsgoChecker(program: any): any {
         },
     };
 
-    // Proxy: unknown methods → forward to native checker when present, else throw
-    // so missing adapter coverage fails loudly instead of returning undefined.
+    // Proxy: what the adapter has no method for is forwarded to the native checker.
     ensureProject();
 
     const wrapCheckerCall = <T extends (...args: any[]) => any>(fn: T): T => {
@@ -12629,7 +11680,7 @@ export function createTsgoChecker(program: any): any {
             _checkerQueryDepth++;
             pushActiveProject(project);
             try {
-                return fn(...args);
+                return publicSymbolsOf(fn(...args));
             } finally {
                 popActiveProject();
                 _checkerQueryDepth--;
@@ -12656,13 +11707,11 @@ export function createTsgoChecker(program: any): any {
                 // checker hot path during whole-program lint).
                 return wrapCheckerCall(forward.bind(project.checker));
             }
-            // Missing on both adapter and native checker — throw instead of
-            // silently returning undefined (which hid quick-fix gaps like
-            // getSymbolFlags / tryGetMemberInModuleExportsAndProperties).
-            return (..._args: any[]) => {
-                traceThrow("TypeChecker", prop);
-                throw new Error(`tsgoChecker: TypeChecker.${prop} is not implemented in the tsgo adapter`);
-            };
+            // No member of stock's checker (the coverage table below): undefined
+            // as on stock's object, so that `await checker` and feature
+            // detection work.
+            traceMissing(prop);
+            return undefined;
         },
         has(target: any, p) { return p in target; },
     });
@@ -12684,14 +11733,10 @@ export function createTsgoChecker(program: any): any {
 //               through the rpc() facade; node-based calls map positions).
 //   "tsgo"    — no adapter entry; the checker proxy forwards the call to the
 //               native tsgo checker client (symbol-free by construction).
-//   "throw"   — implemented by neither; the proxy throws
-//               "not implemented in the tsgo adapter" at the call site.
-//               Never downgrade a "throw" to a silent no-op — implement it
-//               (adapter and/or Go RPC) and reclassify.
 //
 // This table is documentation plus a compile aid; the runtime source of truth
 // remains the adapter object and the proxy in createTsgoCheckerAdapter.
-type TnbCheckerCoverage = "adapter" | "tsgo" | "throw";
+type TnbCheckerCoverage = "adapter" | "tsgo";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const _tnbCheckerCoverage = {
     getTypeOfSymbolAtLocation: "adapter",
@@ -12878,8 +11923,7 @@ const _tnbCheckerCoverage = {
 //               on a tsgo-backed program) and no TNB JS path consults it. Every
 //               "stub" entry carries an inline justification below and a fuller
 //               comment at the implementation site.
-//   "throw"   — must not be called on supported paths; proxy throws if missing.
-type TnbProgramCoverage = "adapter" | "stub" | "throw";
+type TnbProgramCoverage = "adapter" | "stub";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const _tnbProgramCoverage = {
     getCompilerOptions: "adapter",
@@ -12892,9 +11936,7 @@ const _tnbProgramCoverage = {
     // Vestigial: resolution happens in Go; JS consumers pass this only as an
     // optional memo cache (undefined recomputes).
     getModuleResolutionCache: "stub",
-    // Vestigial: stock's creation-pipeline lookup; TNB file lookups go through
-    // getSourceFile(ByPath), and filling it would materialize every SourceFile.
-    getFilesByNameMap: "stub",
+    getFilesByNameMap: "adapter",
     resolvedModules: "adapter",
     resolvedTypeReferenceDirectiveNames: "adapter",
     getResolvedModule: "adapter",
@@ -12941,8 +11983,7 @@ const _tnbProgramCoverage = {
     structureIsReused: "adapter",
     getSourceFileFromReference: "adapter",
     getLibFileFromReference: "adapter",
-    // Vestigial: only stock's structure-reuse path reads it back.
-    sourceFileToPackageName: "stub",
+    sourceFileToPackageName: "adapter",
     // Vestigial: thin file sets carry no redirects (LS never redirects, thin
     // SourceFiles never carry redirectInfo) — empty is truthful.
     redirectTargetsMap: "stub",
@@ -12951,8 +11992,7 @@ const _tnbProgramCoverage = {
     // reuse, and getLibFileFromReference resolves libs directly.
     resolvedLibReferences: "stub",
     getProgramDiagnosticsContainer: "adapter",
-    // Vestigial: only feeds typesPackageExists/packageBundlesTypes.
-    getCurrentPackagesMap: "stub",
+    getCurrentPackagesMap: "adapter",
     isEmittedFile: "adapter",
     getFileIncludeReasons: "adapter",
     useCaseSensitiveFileNames: "adapter",
@@ -12980,8 +12020,6 @@ const _tnbProgramCoverage = {
     trace: "adapter",
     writeFile: "adapter",
     getEmitSyntaxForUsageLocation: "adapter",
-    // Vestigial: only the stock checker's module-not-found elaboration reads
-    // these; TNB diagnostics are Go-produced.
-    typesPackageExists: "stub",
-    packageBundlesTypes: "stub",
+    typesPackageExists: "adapter",
+    packageBundlesTypes: "adapter",
 } as const satisfies Record<keyof Program, TnbProgramCoverage>;
