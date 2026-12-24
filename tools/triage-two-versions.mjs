@@ -21,7 +21,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// The package of the bundle: CI runs the tools from a copy whose lib/ is a link.
+const repoRoot = path.dirname(fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib')));
 const { version, ...pkg } = require(path.join(repoRoot, 'package.json'));
 const otherVersion = '0.0.0-another-release';
 
