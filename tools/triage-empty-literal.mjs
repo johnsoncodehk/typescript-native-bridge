@@ -12,7 +12,10 @@
  * querying `true` first plants a 1 that a later `false` then reads back. The
  * tLit-then-fLit order below is what makes the stale byte deterministic.
  *
- * Usage: node tools/triage-empty-literal.mjs
+ * Leading U+FEFF: a text decoder takes it for a byte order mark and drops it,
+ * so "\uFEFF" had the value "" and a property named with it another name.
+ *
+ * Usage: node tools/triage-empty-literal.mjs [path/to/typescript.js]
  */
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
@@ -20,7 +23,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const ts = require('../lib/typescript.js');
+const ts = require(path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '..', 'lib', 'typescript.js')));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-empty-lit-'));
 fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({
@@ -33,6 +36,9 @@ export declare const lead: \`\${string}b\`;
 export declare const trail: \`a\${string}\`;
 export declare const tLit: true;
 export declare const fLit: false;
+export declare const bomLit: "\\uFEFF";
+export declare const bomText: \`\\uFEFF\${string}\`;
+export declare const bomName: { "\\uFEFFa": 1 };
 `;
 fs.writeFileSync(path.join(dir, 'src.ts'), srcText);
 
@@ -69,6 +75,15 @@ const visit = node => {
 		const t = checker.getTypeAtLocation(node.name);
 		const want = node.name.text === 'tLit';
 		if (t.value !== want) failures.push(`${node.name.text} bool literal: got value=${JSON.stringify(t.value)}, want ${want}`);
+	}
+	if (ts.isVariableDeclaration(node) && node.name.text.startsWith('bom')) {
+		const t = checker.getTypeAtLocation(node.name);
+		const [got, want] = {
+			bomLit: () => [t.value, '\uFEFF'],
+			bomText: () => [t.texts?.[0], '\uFEFF'],
+			bomName: () => [t.getProperties().map(p => p.name).join(), '\uFEFFa'],
+		}[node.name.text]();
+		if (got !== want) failures.push(`${node.name.text}: got ${escape(got)}, want ${escape(want)}`);
 	}
 	ts.forEachChild(node, visit);
 };

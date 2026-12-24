@@ -117,6 +117,7 @@ jobs:
           npm run check:enums
           npm run check:go-as-guards
           npm run check:bridge-runtime
+          npm run check:sourcefile-guard
 
       # V8-sandbox failure class: the bridge's binary path must work under
       # Electron (VS Code's tsserver host) — invisible to every Node-only gate
@@ -163,11 +164,6 @@ jobs:
           cd "$RUNNER_TEMP/volar-stock"
           npm pack typescript@6.0.3 --silent
           tar -xzf typescript-6.0.3.tgz
-
-      - name: sourcefile-guard
-        env:
-          VOLAR_ROOT: ${{ runner.temp }}/volar
-        run: npm run check:sourcefile-guard
 
       - name: Upload built outputs
         uses: actions/upload-artifact@v7

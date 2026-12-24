@@ -30,7 +30,7 @@ import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
-import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
+import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import type { SymbolReference as TsgoSymbolReference } from "../../../vendor/native-preview/dist/api/proto.js";
@@ -1036,6 +1036,32 @@ function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean
  * completions (volar ghost "Foo" after the tab closed). */
 const _sessionSentOpenTabs = new Set<string>();
 
+/**
+ * The tabs the client closed since the last sync, for that sync's closeFiles;
+ * from here on Go reads them from disk. Every sync asks: an edit can reach Go
+ * with a request that keeps the program, so a program rebuild alone does not
+ * see each tab that was sent. The tracker is session-wide (the bridge session
+ * is per process), so any project's sync releases the close for every project
+ * in one snapshot.
+ */
+function releaseClosedTabs(syncHost: any): string[] {
+    const tabRegistry = syncHost?.projectService;
+    if (!tabRegistry?.openFiles?.forEach) return [];
+    const openTabs = new Set<string>();
+    tabRegistry.openFiles.forEach((_root: string, p: string) => {
+        const info = tabRegistry.getScriptInfoForPath(p);
+        if (info?.isScriptOpen?.() && info.fileName) openTabs.add(resolveHostFileName(info.fileName, syncHost));
+    });
+    const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f));
+    _sessionSentOpenTabs.clear();
+    for (const f of openTabs) _sessionSentOpenTabs.add(f);
+    // Go drops these overlays with the close — the synced-content memo
+    // must forget them too, or the mirror==host skip stops re-pushing a
+    // file the bridge no longer has (cross-project "not a module").
+    for (const f of closed) forgetSyncedOverlay(f);
+    return closed;
+}
+
 /** Per-program fallback list: old generations keep their own names — their snapshots are disposed. */
 const _namesByProj = new WeakMap<object, { epoch: number | undefined; proj: TsgoSync.Project; names: string[]; nameSet: Set<string>; canonicalToHost: Map<string, string>; sortedNames: string[] }>();
 
@@ -1991,13 +2017,20 @@ let _nodeFsCache: typeof import("fs") | undefined;
 function nodeFs(): typeof import("fs") {
     return _nodeFsCache ??= require("fs");
 }
-function isOverlayCandidatePath(fileName: string): boolean {
-    if (isBundledLibPath(fileName)) return false;
+/**
+ * Whether a file's symbols are the ones the binder made for its host AST. Not
+ * for the default libraries and the files of installed packages, which keep
+ * the RPC symbols also where the host's AST of them is in use. It says nothing
+ * about the text: that is the host's for every file (shouldSendHostOverlay).
+ *
+ * @internal
+ */
+export function hasHostBoundSymbols(fileName: string): boolean {
     // Extra extensions carry host-virtual content (SFC transforms) that only
-    // the host can serve, wherever the file lives — the disk shortcuts below
-    // must not shadow it (#47: vendor .vue under node_modules checked raw).
+    // the host can serve, wherever the file lives (#47: vendor .vue under
+    // node_modules checked raw).
     if (isExtraExtensionFileName(fileName)) return true;
-    return !fileName.includes("/lib.") && !fileName.includes("/node_modules/");
+    return !isHostLibFile(fileName) && !fileName.includes("/node_modules/");
 }
 /** Resolve tsconfig path for tsgo — relative paths from tsserver use the host cwd. */
 function resolveTsconfigPath(configFilePath: string, host?: { getCurrentDirectory?: () => string }): string {
@@ -2148,8 +2181,8 @@ function ensureHostSourceFileBound(sf: any, options: any): void {
     // FAR getReferencesAtExportSpecifier Debug.checkDefined crashes and
     // importTracker.getContainingModuleSymbol → getDirectImports(undefined)
     // reads .id on undefined. Bind those files for binder fields only — do NOT
-    // brand __tnbHostBound (non-candidates keep RPC symbol identity).
-    if (!isOverlayCandidatePath(sf.fileName)) {
+    // brand __tnbHostBound (they keep RPC symbol identity).
+    if (!hasHostBoundSymbols(sf.fileName)) {
         if (sf.__tnbSoftBound) return;
         sf.__tnbSoftBound = true;
         if (sf.symbol === undefined) {
@@ -3484,11 +3517,7 @@ function bridgeSymbolNeedsHostDeclRemap(
 function bridgeDeclPathIsLibOnly(path: string): boolean {
     const p = path.replace(/\\/g, "/");
     if (!p.endsWith(".d.ts")) return false;
-    return p.includes("/node_modules/")
-        || p.includes("bundled://")
-        || p.includes("/lib.")
-        || isBundledLibPath(p)
-        || isHostLibFile(p);
+    return p.includes("/node_modules/") || isHostLibFile(p);
 }
 
 /**
@@ -4745,7 +4774,6 @@ function resolveLanguageServiceScriptKind(
 }
 /** Host text differs from disk (or disk lacks the file) — see planOverlayPush. */
 function shouldSendHostOverlay(fileName: string, hostText: string): boolean {
-    if (!isOverlayCandidatePath(fileName)) return false;
     if (!fileExistsOnDisk(fileName)) return true;
     const disk = readDiskTextForOverlayCompare(fileName);
     return disk !== hostText;
@@ -4883,7 +4911,7 @@ function _maybePrintStats(): void {
         ` symHit=${_stats.getSymHitCount} symRpc=${_stats.getSymRpcCount}` +
         ` indexBuild=${_stats.indexBuildCount}/${_stats.indexBuildMs.toFixed(0)}ms` +
         ` rpc=${rpcProfile.count}/${rpcProfile.ms.toFixed(0)}ms` +
-        ` getSourceFileRpc=${guardStats.getSourceFileRpcCount}` +
+        ` getSourceFileRpc=${rpcProfile.byMethod.get("getSourceFile")?.count ?? 0}` +
         (topRpc ? ` topRpc={${topRpc}}` : "") +
         `\n`,
     );
@@ -5721,7 +5749,7 @@ function liveProjectOf(configFilePath: string): TsgoSync.Project {
  * names, come from the project returned here, not from one read before.
  */
 function syncedProjectForQuery(configFilePath: string, fileName: string): TsgoSync.Project {
-    if (isOverlayCandidatePath(fileName)) _overlaySyncByConfig.get(configFilePath)?.(fileName);
+    _overlaySyncByConfig.get(configFilePath)?.(fileName);
     return liveProjectOf(configFilePath);
 }
 
@@ -5772,24 +5800,34 @@ export function tsgoGetSignatureHelp(program: any, fileName: string, position: n
     });
 }
 
+/**
+ * Stock's format settings and preferences as TypeScript 7 takes them:
+ * lsutil.UserPreferences decodes stock's names from an `unstable` section
+ * (UnmarshalJSONFrom); its generated type names only the parsed fields.
+ */
+function toTsgoUserPreferences(preferences: any, formatOptions: any): TsgoSync.UserPreferences {
+    return {
+        unstable: {
+            ...formatOptions,
+            ...preferences,
+            // Absent is off in stock and on in TypeScript 7.
+            includeCompletionsForModuleExports: !!preferences?.includeCompletionsForModuleExports,
+            includeCompletionsForImportStatements: !!preferences?.includeCompletionsForImportStatements,
+        },
+    } as TsgoSync.UserPreferences;
+}
+
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */
-export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, options: any): any {
+export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, preferences: any, triggerCharacter: string | undefined, includeSymbol: boolean | undefined, formatOptions: any): any {
     const proj = syncedProjectForQuery(program.getCompilerOptions().configFilePath, fileName);
     const r = proj.request("getCompletionsAtPosition", {
         file: toTsgoFileName(fileName),
         position,
-        ...(options?.triggerCharacter != null ? { triggerCharacter: options.triggerCharacter } : {}),
-        ...(options?.includeSymbol ? { includeSymbol: true } : {}),
-        preferences: {
-            // Always sent: stock reads an absent value as off (services.ts
-            // `options.includeCompletionsForModuleExports || …`), where Go
-            // falls back to the session's preference, on by default.
-            includeCompletionsForModuleExports: !!(options?.includeCompletionsForModuleExports || options?.includeExternalModuleExports),
-            includeCompletionsForImportStatements: options?.includeCompletionsForImportStatements,
-            includeAutomaticOptionalChainCompletions: options?.includeAutomaticOptionalChainCompletions,
-            includeCompletionsWithClassMemberSnippets: options?.includeCompletionsWithClassMemberSnippets,
-            includeCompletionsWithObjectLiteralMethodSnippets: options?.includeCompletionsWithObjectLiteralMethodSnippets,
-        },
+        ...(triggerCharacter != null ? { triggerCharacter } : {}),
+        ...(includeSymbol ? { includeSymbol } : {}),
+        ...(preferences.includeCompletionsWithSnippetText ? { snippetText: true } : {}),
+        ...(preferences.useLabelDetailsInCompletionEntries ? { labelDetails: true } : {}),
+        preferences: toTsgoUserPreferences(preferences, formatOptions),
     });
     if (r == null) return undefined;
     // An isPackageJsonImport entry sends stock's details path to the host's
@@ -5822,6 +5860,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.sourceDisplay !== undefined ? { sourceDisplay: e.sourceDisplay } : {}),
             ...(e.isPackageJsonImport ? { isPackageJsonImport: true } : {}),
             ...(e.isRecommended ? { isRecommended: true } : {}),
+            ...(e.isSnippet ? { isSnippet: true } : {}),
             ...(e.labelDetails !== undefined ? { labelDetails: e.labelDetails } : {}),
         })),
         defaultCommitCharacters: r.defaultCommitCharacters,
@@ -6000,8 +6039,7 @@ export function createTsgoProgram(
             for (const n of names) {
                 // Raw absolute name for the gate scan (per-name resolution
                 // dominated the walk): glint-style virtual files are absolute
-                // and absent on disk; bundled:// libs are not disk paths and
-                // are never overlay candidates. A relative name can only
+                // and absent on disk. A relative name can only
                 // false-open the gate, which the per-file compare closes.
                 if (isExtraExtensionFileName(n) || ((n.startsWith("/") || /^[A-Za-z]:[\\/]/.test(n)) && !fileExistsOnDisk(n))) { collectNeeded = true; break; }
             }
@@ -6017,7 +6055,6 @@ export function createTsgoProgram(
             const resolvedFn = resolveHostFileNameMemoized(fn, host);
             if (seenResolved.has(resolvedFn)) continue;
             seenResolved.add(resolvedFn);
-            if (!isOverlayCandidatePath(fn)) continue;
             // #49: an externally-rewritten file must be re-compared even when the
             // divergence heuristics below would skip it (e.g. markdown/md - the
             // eslint repro rewrites a .md-adjacent .ts through the plain-disk path).
@@ -7287,9 +7324,7 @@ export function createTsgoProgram(
             const proj = liveProject();
             const result = proj.request("resolveCompletionItem", {
                 data: { fileName: tsgoFileArg(fileName), position, name, source, ...data },
-                // lsutil.UserPreferences decodes stock's raw `unstable` section
-                // (UnmarshalJSONFrom); its generated type names only the parsed fields.
-                preferences: { unstable: { ...formatOptions, ...preferences } } as TsgoSync.UserPreferences,
+                preferences: toTsgoUserPreferences(preferences, formatOptions),
             });
             if (!result) throw new Error(`resolveCompletionItem: file not found: ${fileName}`);
             return {
@@ -8619,13 +8654,9 @@ export function createTsgoChecker(program: any): any {
         ensureBridgeSession();
         bridgeAddon = _bridgeAddon; sync = _sync; bridgeFns = _bridgeFns;
 
-        // Collect host file content to feed as tsgo overlays — makes the fork
-        // host the single source of truth (avoids tsgo double disk read, and
-        // enables Volar virtual TS content injection for .vue/.mdx). Only user
-        // files are overlaid; lib/node_modules files are read from disk by tsgo
-        // (unchanged content, avoids serializing megabytes of lib.d.ts).
-        // _pendingOverlays is pre-collected from the host by createTsgoProgram
-        // (only files missing on disk — typically Volar virtual documents).
+        // The host's text of the files where it is not what is on disk, for Go
+        // to read instead of its own disk read: the host is the single source
+        // of truth. createTsgoProgram collected it.
         const openFilesWithContent: any[] = [];
         if (programCtx?.pendingOverlays) {
             openFilesWithContent.push(...programCtx.pendingOverlays);
@@ -8656,29 +8687,7 @@ export function createTsgoChecker(program: any): any {
 
         const syncHost = hostForOverlaySyncLocal();
         const openFiles = syncHost ? collectTsgoOpenFileNames(syncHost) : [];
-        // Release tabs the client closed since the last updateSnapshot: the
-        // session's OpenFiles handling only adds refs, so without closeFiles
-        // a closed tab keeps its overlay content and its program-root slot
-        // (updateAPIRootFiles) indefinitely. The tracker is session-wide (the
-        // bridge session is per process), so any project's refresh releases
-        // the close for every project in one snapshot.
-        let closedTabs: string[] | undefined;
-        const tabRegistry = (syncHost as any)?.projectService;
-        if (tabRegistry?.openFiles?.forEach) {
-            const openTabs = new Set<string>();
-            tabRegistry.openFiles.forEach((_root: string, p: string) => {
-                const info = tabRegistry.getScriptInfoForPath(p);
-                if (info?.isScriptOpen?.() && info.fileName) openTabs.add(resolveHostFileName(info.fileName, syncHost));
-            });
-            const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f));
-            if (closed.length) closedTabs = closed;
-            _sessionSentOpenTabs.clear();
-            for (const f of openTabs) _sessionSentOpenTabs.add(f);
-            // Go drops these overlays with the close — the synced-content memo
-            // must forget them too, or the mirror==host skip stops re-pushing a
-            // file the bridge no longer has (cross-project "not a module").
-            for (const f of closed) forgetSyncedOverlay(f);
-        }
+        const closedTabs = releaseClosedTabs(syncHost);
         // Build mode: close the previous solution-build project in the same
         // updateSnapshot call that opens this one (see beginBuildProject).
         const buildClose = (options as any).tscBuild
@@ -8691,7 +8700,7 @@ export function createTsgoChecker(program: any): any {
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
         const steady = steadySyncParams(configFilePath!, options, !!programCtx?.overlayHostCtx.useSourceOfProjectReferenceRedirect, openFiles);
-        const closeFiles = [...closedTabs ?? [], ...overlayCloses ?? [], ...buildClose.closeParams?.closeFiles ?? []];
+        const closeFiles = [...closedTabs, ...overlayCloses ?? [], ...buildClose.closeParams?.closeFiles ?? []];
         const synced = syncSnapshot(configFilePath!, steady, {
             openFilesWithContent,
             ...(externalChanges ? { fileChanges: externalChanges } : {}),
@@ -8726,7 +8735,6 @@ export function createTsgoChecker(program: any): any {
             const lateStampMoved = new Set(lateDiskChanged);
             const collected = programCtx?.overlayCollected;
             for (const hostFileName of programNames) {
-                if (!isOverlayCandidatePath(hostFileName)) continue;
                 const synced = _syncedOverlayContentByFile.has(hostFileName);
                 const redecide = !!stampPass && !collected?.has(hostFileName) && (synced || lateStampMoved.has(hostFileName));
                 if (!redecide && (synced || !isExtraExtensionFileName(hostFileName))) continue;
@@ -8980,7 +8988,7 @@ export function createTsgoChecker(program: any): any {
         const overlayCtx = programCtx?.overlayHostCtx;
         const host = hostForOverlaySyncLocal();
         const options = overlayCtx?.options;
-        if (!host || !options || !isOverlayCandidatePath(hostFileName)) return [];
+        if (!host || !options || !hasHostBoundSymbols(hostFileName)) return [];
         pushHostOverlayToTsgo(hostFileName);
         const snapSf = sourceFileFromHostSnapshot(host, hostFileName, hostFileName, options.target ?? 99);
         if (!snapSf) return [];
@@ -8990,7 +8998,7 @@ export function createTsgoChecker(program: any): any {
 
     function moduleSymbolUsesHostExportTable(moduleSymbol: any): boolean {
         const hostFileName = moduleSymbolSourceFileName(moduleSymbol);
-        if (!hostFileName || !isOverlayCandidatePath(hostFileName)) return false;
+        if (!hostFileName || !hasHostBoundSymbols(hostFileName)) return false;
         for (const decl of moduleSymbol?.declarations ?? []) {
             if (decl?.getSourceFile?.()?.__tnbHostBound) return true;
         }
@@ -9010,7 +9018,7 @@ export function createTsgoChecker(program: any): any {
     function resolveExportMapModuleSymbol(moduleSymbol: any, moduleFileName?: string): any {
         const fileName = moduleFileName ?? moduleSymbolSourceFileName(moduleSymbol);
         if (moduleSymbolUsesHostExportTable(moduleSymbol)) return moduleSymbol;
-        if (fileName && !isOverlayCandidatePath(fileName)) {
+        if (fileName && !hasHostBoundSymbols(fileName)) {
             ensureProject();
             pushHostOverlayToTsgo(fileName);
             const tsgoFile = toTsgoFileName(fileName);
@@ -9156,9 +9164,8 @@ export function createTsgoChecker(program: any): any {
         const externalChanges = drainExternalFileChanges()?.fileChanges;
         const openFiles = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
         const openFilesWithContent: any[] = [];
-        const closeFiles: string[] = [];
+        const closeFiles = releaseClosedTabs(syncHost);
         for (const hostFileName of openFiles) {
-            if (!isOverlayCandidatePath(hostFileName)) continue;
             const { entry, close } = planOverlayPush(hostFileName, getHostScriptContent(syncHost, hostFileName, ctx.options));
             if (entry) openFilesWithContent.push(entry);
             if (close) closeFiles.push(hostFileName);
@@ -9899,7 +9906,7 @@ export function createTsgoChecker(program: any): any {
         // SourceFile identity), so documentHighlights there was empty.
         if (hostFileName.endsWith(".d.ts")
             && !(programCtx?.hostServesOpenFiles
-                && isOverlayCandidatePath(hostFileName)
+                && hasHostBoundSymbols(hostFileName)
                 && (hostHasScriptSnapshot(hostForOverlaySyncLocal(), hostFileName, hostFileName)
                     || _syncedOverlayContentByFile.has(hostFileName)))) {
             const held = programCtx?.thinProgram?.__tnbPeekHostSourceFile(fileName);

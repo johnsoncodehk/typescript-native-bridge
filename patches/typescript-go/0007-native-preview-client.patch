@@ -1,5 +1,5 @@
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..75d186ab25 100644
+index ace52ce7ef..7a5d58f8b4 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -1512,7 +1512,7 @@ index ace52ce7ef..75d186ab25 100644
 +        }
 +        rawModules[i] = { symbol, nameId, fileNameId, defaultExport, namedExports };
 +    }
-+    const decoder = new TextDecoder();
++    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 +    const strs = new Array<string>(strCount);
 +    for (let i = 0; i < strCount; i++) {
 +        const len = u32();

@@ -112,31 +112,10 @@ index d79eb9c3c2..e55cd06761 100644
  				missingFiles.Add(path)
  				continue
 diff --git a/tsc/internal/compiler/program.go b/tsc/internal/compiler/program.go
-index 350b461de2..006b050195 100644
+index 350b461de2..e464788d91 100644
 --- a/tsc/internal/compiler/program.go
 +++ b/tsc/internal/compiler/program.go
-@@ -146,6 +146,20 @@ type Program struct {
- 	// Cached map of package names to whether they bundle types
- 	packagesMapOnce sync.Once
- 	packagesMap     map[string]bool
-+
-+	// resolvedPropertiesCache is shared across checker lifetimes so a union or
-+	// intersection type's member list materialized by one checker (diagnostics)
-+	// is reused by another (API), instead of being recomputed once per lifetime.
-+	resolvedPropertiesCache *checker.ResolvedPropertiesCache
-+}
-+
-+// GetResolvedPropertiesCache implements the checker.resolvedPropertiesCacheProvider
-+// interface, exposing the program-level union/intersection member-list memo.
-+func (p *Program) GetResolvedPropertiesCache() *checker.ResolvedPropertiesCache {
-+	if p.resolvedPropertiesCache == nil {
-+		p.resolvedPropertiesCache = &checker.ResolvedPropertiesCache{}
-+	}
-+	return p.resolvedPropertiesCache
- }
- 
- // FileExists implements checker.Program.
-@@ -285,7 +299,8 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
+@@ -285,7 +285,8 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
  	// Still, without the failed lookup reporting that only the loader does, this isn't terribly complicated
  
  	fileName := origin.FileName().Directory().ResolveFile(ref.FileName)
@@ -146,7 +125,7 @@ index 350b461de2..006b050195 100644
  	supportedExtensions := tsoptions.GetSupportedExtensionsWithJsonIfResolveJsonModule(p.Options(), supportedExtensionsBase)
  	allowNonTsExtensions := p.Options().AllowNonTsExtensions.IsTrue()
  	if fileName.HasExtension() {
-@@ -836,27 +851,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
+@@ -836,27 +837,66 @@ func (p *Program) collectCheckerDiagnosticsFromFiles(ctx context.Context, source
  			diagnostics[fileIndex] = collect(ctx, c, file)
  		})
  	} else {
@@ -227,7 +206,7 @@ index 350b461de2..006b050195 100644
  	}
  	return diagnostics
  }
-@@ -966,7 +1020,7 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
+@@ -966,7 +1006,7 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
  // file's cached diagnostics and leaves noEmit filtering to the builder.
  func (p *Program) GetSemanticDiagnosticsForIncremental(ctx context.Context, sourceFiles []*ast.SourceFile) map[*ast.SourceFile][]*ast.Diagnostic {
  	allDiags := p.collectCheckerDiagnosticsFromFiles(ctx, sourceFiles, func(ctx context.Context, c *checker.Checker, file *ast.SourceFile) []*ast.Diagnostic {
@@ -236,7 +215,7 @@ index 350b461de2..006b050195 100644
  	})
  	result := make(map[*ast.SourceFile][]*ast.Diagnostic, len(sourceFiles))
  	for i, diags := range allDiags {
-@@ -1666,9 +1720,9 @@ func (p *Program) GetGlobalDiagnostics(ctx context.Context) []*ast.Diagnostic {
+@@ -1666,9 +1706,9 @@ func (p *Program) GetGlobalDiagnostics(ctx context.Context) []*ast.Diagnostic {
  		}
  		return p.compilerCheckerPool.GetGlobalDiagnostics()
  	}
@@ -249,7 +228,7 @@ index 350b461de2..006b050195 100644
  }
  
  func (p *Program) GetDeclarationDiagnostics(ctx context.Context, sourceFile *ast.SourceFile) []*ast.Diagnostic {
-@@ -1686,7 +1740,7 @@ func FilterNoEmitSemanticDiagnostics(diagnostics []*ast.Diagnostic, options *cor
+@@ -1686,7 +1726,7 @@ func FilterNoEmitSemanticDiagnostics(diagnostics []*ast.Diagnostic, options *cor
  
  func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *checker.Checker, sourceFile *ast.SourceFile) []*ast.Diagnostic {
  	return core.Concatenate(
@@ -258,7 +237,7 @@ index 350b461de2..006b050195 100644
  		p.GetIncludeProcessorDiagnostics(sourceFile),
  	)
  }
-@@ -1694,33 +1748,16 @@ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *chec
+@@ -1694,33 +1734,16 @@ func (p *Program) getSemanticDiagnosticsWithChecker(ctx context.Context, c *chec
  // getBindAndCheckDiagnosticsWithChecker gets semantic diagnostics for a single file using a
  // caller-provided checker, including bind diagnostics, checker diagnostics, and handling
  // of @ts-ignore/@ts-expect-error directives.
@@ -1075,7 +1054,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..8ce5f5ff63 100644
+index e51e9c79c8..7c13e8a557 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1116,7 +1095,7 @@ index e51e9c79c8..8ce5f5ff63 100644
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
-@@ -397,6 +409,10 @@ type ResourceRequest struct {
+@@ -397,6 +409,15 @@ type ResourceRequest struct {
  	ProjectTree *ProjectTreeRequest
  	// AutoImports is the document URI for which auto imports should be prepared.
  	AutoImports lsproto.DocumentUri
@@ -1124,10 +1103,15 @@ index e51e9c79c8..8ce5f5ff63 100644
 +	// means the document's default project.
 +	// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
 +	AutoImportsProject ID
++	// AutoImportsPreferences are the preferences AutoImports is prepared with;
++	// nil means those the registry was prepared with before. They are the
++	// request's own, so the snapshot does not keep them.
++	// Ledger(tsgo-autoimport-request-preferences) — README behavior table row.
++	AutoImportsPreferences *lsutil.UserPreferences
  }
  
  type SnapshotChange struct {
-@@ -476,7 +492,7 @@ func (s *Snapshot) Clone(
+@@ -476,7 +497,7 @@ func (s *Snapshot) Clone(
  		}
  		switch change.reason {
  		case UpdateReasonDidOpenFile:
@@ -1136,7 +1120,7 @@ index e51e9c79c8..8ce5f5ff63 100644
  		case UpdateReasonDidCloseFile:
  			logger.Logf("Reason: DidCloseFile - %v", change.fileChanges.Closed)
  		case UpdateReasonDidChangeCompilerOptionsForInferredProjects:
-@@ -520,6 +536,18 @@ func (s *Snapshot) Clone(
+@@ -520,6 +541,18 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
@@ -1155,7 +1139,7 @@ index e51e9c79c8..8ce5f5ff63 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,6 +575,7 @@ func (s *Snapshot) Clone(
+@@ -547,6 +580,7 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1163,7 +1147,7 @@ index e51e9c79c8..8ce5f5ff63 100644
  		store.parseCache,
  		store.contentMappedParseCache,
  		store.extendedConfigCache,
-@@ -618,8 +647,8 @@ func (s *Snapshot) Clone(
+@@ -618,8 +652,8 @@ func (s *Snapshot) Clone(
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
  	shouldCleanFileCache := change.cleanFileCache ||
@@ -1174,7 +1158,7 @@ index e51e9c79c8..8ce5f5ff63 100644
  		change.fileChanges.Closed.Len() > 0 ||
  		change.fileChanges.Deleted.Len() > 0
  	if shouldCleanFileCache {
-@@ -660,9 +689,13 @@ func (s *Snapshot) Clone(
+@@ -660,24 +694,33 @@ func (s *Snapshot) Clone(
  	}
  	var prepareAutoImports tspath.PathKey
  	var prepareAutoImportsFileName tspath.RootedFilePath
@@ -1188,7 +1172,13 @@ index e51e9c79c8..8ce5f5ff63 100644
  	}
  	oldAutoImports := s.AutoImports
  	if oldAutoImports == nil {
-@@ -672,6 +705,7 @@ func (s *Snapshot) Clone(
+ 		oldAutoImports = autoimport.NewRegistry(store.caseSensitivity, s.userPreferences)
+ 	}
++	autoImportsPreferences := change.newConfig
++	if change.ResourceRequest.AutoImportsPreferences != nil {
++		autoImportsPreferences = change.ResourceRequest.AutoImportsPreferences
++	}
+ 	var autoImportsWatch *WatchedFiles[map[tspath.PathKey]tspath.RootedDirectoryPath]
  	autoImports, err := oldAutoImports.Clone(ctx, autoimport.RegistryChange{
  		RequestedFile:     prepareAutoImports,
  		RequestedFileName: prepareAutoImportsFileName,
@@ -1196,6 +1186,13 @@ index e51e9c79c8..8ce5f5ff63 100644
  		OpenFiles:         openFiles,
  		Changed:           change.fileChanges.Changed,
  		Created:           change.fileChanges.Created,
+ 		Deleted:           change.fileChanges.Deleted,
+ 		RebuiltPrograms:   projectsWithNewProgramStructure,
+-		UserPreferences:   change.newConfig,
++		UserPreferences:   autoImportsPreferences,
+ 	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
+ 	if err == nil {
+ 		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
 index 6553749c90..7cc4e5de38 100644
 --- a/tsc/internal/project/snapshotfs.go
@@ -1260,7 +1257,7 @@ index 6553749c90..7cc4e5de38 100644
  	return exists
  }
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..0aa8512d0e 100644
+index 7ca6e02444..d2f7e2df91 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -5,6 +5,7 @@ import (
@@ -1300,27 +1297,30 @@ index 7ca6e02444..0aa8512d0e 100644
  }
  
  type SourceFileLease struct {
-@@ -141,6 +157,15 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
+@@ -141,6 +157,17 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
  // CloneSnapshotWithAutoImports derives a snapshot with auto-import preparation without
  // adopting the clone in the background.
  func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, logger logging.Logger) *Snapshot {
-+	return s.CloneSnapshotWithAutoImportsForProject(ctx, baseSnapshot, uri, "", logger)
++	return s.CloneSnapshotWithAutoImportsForProject(ctx, baseSnapshot, uri, "", nil, logger)
 +}
 +
 +// CloneSnapshotWithAutoImportsForProject prepares uri's auto-imports for the
-+// given project rather than the file's default project: an API request names
-+// its project, and a registry prepared for another project leaves the request
-+// unprepared (ErrNeedsAutoImports after the retry).
++// given project rather than the file's default project, and with the given
++// preferences rather than the snapshot's: an API request names its project and
++// carries its preferences, and a registry prepared for another project or with
++// other exclusions leaves the request unprepared (ErrNeedsAutoImports after the
++// retry).
 +// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-+func (s *SnapshotHost) CloneSnapshotWithAutoImportsForProject(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, project ID, logger logging.Logger) *Snapshot {
++func (s *SnapshotHost) CloneSnapshotWithAutoImportsForProject(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, project ID, preferences *lsutil.UserPreferences, logger logging.Logger) *Snapshot {
  	change := SnapshotChange{
  		reason:             UpdateReasonRequestedLanguageServiceWithAutoImports,
  		fs:                 baseSnapshot.fs.fs,
-@@ -148,6 +173,7 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
+@@ -148,6 +175,8 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
  		ResourceRequest:    baseSnapshot.resourceRequestForDocument(uri),
  	}
  	change.AutoImports = uri
 +	change.AutoImportsProject = project
++	change.AutoImportsPreferences = preferences
  	return baseSnapshot.Clone(ctx, change, baseSnapshot.overlays(), logger, nil)
  }
  
