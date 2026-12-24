@@ -17,11 +17,6 @@ export type TnbBridgeProcessState = {
     useCaseSensitive?: boolean;
     version?: string;
     debugAnnounced?: boolean;
-    /** Process-global RPC counters for the sourcefile guard. Both bundle
-     * copies register an exit hook that writes `${out}.<pid>`, and the last
-     * writer wins — a per-copy counter would let the non-counting copy
-     * clobber the totals with its own zeros. */
-    guardStats?: { totalRpcCount: number; getSourceFileRpcCount: number };
     /** tsgo Project per resolved tsconfig path. Projects are snapshots of the
      * process-wide bridge session, so a per-bundle cache would let the two
      * bundles hold diverging Project snapshots for the same tsconfig. */
