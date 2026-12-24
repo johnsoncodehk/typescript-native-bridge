@@ -1014,8 +1014,6 @@ function openProjectParam(configFilePath: string, options: any, useSourceOfProje
     return { fileName: configFilePath, compilerOptions };
 }
 
-/** Per-generation getCompilerOptionsForFile memo, keyed by the live vendored project wrapper — see optionsForFile (no-project-references fast path). */
-const _optionsForFileMemo = new WeakMap<any, any>();
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -5233,6 +5231,7 @@ function normalizeExportMapWireNames(batch: any): any {
  */
 function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined, oldProgram: Program | undefined) {
     const byPath = new Map<Path, ts.ResolvedProjectReference | undefined>();
+    const missing = new Map<Path, string>();
     const toPath = (fileName: string) => canonicalSourceFilePath(resolveHostFileName(fileName, host)) as Path;
     const resolve = (ref: ts.ProjectReference): ts.ResolvedProjectReference | undefined => {
         const fileName = ts.resolveProjectReferencePath(ref);
@@ -5248,7 +5247,10 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
             const configFile = compilerHost.getSourceFile(fileName, ts.ScriptTarget.JSON) as ts.TsConfigSourceFile | undefined;
             commandLine = configFile && ts.parseJsonSourceFileConfigFileContent(configFile, ts.parseConfigHostFromCompilerHostLike(compilerHost), ts.getDirectoryPath(resolveHostFileName(fileName, compilerHost)), /*existingOptions*/ undefined, fileName);
         }
-        if (!commandLine) return undefined;
+        if (!commandLine) {
+            missing.set(path, fileName);
+            return undefined;
+        }
         const sourceFile = ts.Debug.checkDefined(commandLine.options.configFile);
         sourceFile.fileName = sourceFile.originalFileName = fileName;
         sourceFile.path = sourceFile.resolvedPath = path;
@@ -5264,7 +5266,29 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
             if (!byPath.has(toPath(fileName))) host!.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
         });
     }
-    return { resolved, byPath };
+    // Stock's mapSourceFileToResolvedRef and mapOutputFileToResolvedRef.
+    const redirects = ts.memoize(() => {
+        const fromSource = new Map<Path, ts.ResolvedRefAndOutputDts>();
+        const fromOutput = new Map<Path, ts.ResolvedRefAndSource>();
+        byPath.forEach(resolvedRef => {
+            if (!resolvedRef || resolvedRef.sourceFile === options.configFile) return;
+            const { commandLine } = resolvedRef;
+            const ignoreCase = !host!.useCaseSensitiveFileNames();
+            const outFile = commandLine.options.outFile && ts.changeExtension(commandLine.options.outFile, ts.Extension.Dts);
+            if (outFile) fromOutput.set(toPath(outFile), { resolvedRef });
+            const getCommonSourceDirectory = ts.memoize(() => ts.getCommonSourceDirectoryOfConfig(commandLine, ignoreCase));
+            for (const fileName of commandLine.fileNames) {
+                let outputDts: string | undefined;
+                if (!ts.isDeclarationFileName(fileName) && !ts.fileExtensionIs(fileName, ts.Extension.Json)) {
+                    outputDts = outFile || ts.getOutputDeclarationFileName(fileName, commandLine, ignoreCase, getCommonSourceDirectory);
+                    if (!outFile) fromOutput.set(toPath(outputDts), { resolvedRef, source: fileName });
+                }
+                fromSource.set(toPath(fileName), { resolvedRef, outputDts });
+            }
+        });
+        return { fromSource, fromOutput };
+    });
+    return { resolved, byPath, missing, toPath, redirects };
 }
 
 /** @internal */
@@ -6281,31 +6305,27 @@ export function createTsgoProgram(
         if (!sf || typeof usage.getStart !== "function") return undefined;
         try { return usage.getStart(sf); } catch { return undefined; }
     };
-    // Project-reference-aware per-file options via tsgo program RPC.
-    const optionsForFile = (file?: any) => {
-        if (!file) return options;
-        const id = programFileId(file);
-        if (!id) return options;
-        // Stock (program.ts:3800-3802) varies the answer per file only through
-        // project-reference redirects; with no references every file answers
-        // the program options, so one RPC per project generation suffices
-        // (module resolution asks once per program file — 1,064 RPCs on the
-        // 1k-file ESLint corpus). Keyed on the live project wrapper so the
-        // memo dies with its snapshot generation (#41); with references the
-        // per-file RPC stays (a redirected file answers its referenced
-        // project's options).
-        if (projectReferences?.length) {
-            try { return goProgram()?.getCompilerOptionsForFile?.(id) ?? options; } catch { return options; }
-        }
-        try {
-            const proj = liveProject();
-            let memo = _optionsForFileMemo.get(proj);
-            if (memo === undefined) {
-                memo = proj.program?.getCompilerOptionsForFile?.(id) ?? options;
-                _optionsForFileMemo.set(proj, memo);
+    const useSourceOfReferences = !!references.resolved && !options.disableSourceOfProjectReferenceRedirect && programCtx.overlayHostCtx.useSourceOfProjectReferenceRedirect;
+    // The program has the source of a referenced project under the name of its
+    // output too, as in stock's filesByName.
+    const sourceOfReferencedOutput = (fileName: string): string | undefined => {
+        const source = useSourceOfReferences ? references.redirects().fromOutput.get(references.toPath(fileName))?.source : undefined;
+        return source && programContainsFile(source) ? source : undefined;
+    };
+    // Stock's getCompilerOptionsForFile: a file of a referenced project, its
+    // source or its output, has the options of that project.
+    const optionsForFile = (file: any): ts.CompilerOptions => {
+        if (!references.resolved) return options;
+        const { fromSource, fromOutput } = references.redirects();
+        const fileName: string = file.originalFileName ?? file.fileName;
+        let redirect: ts.ResolvedRefAndOutputDts | ts.ResolvedRefAndSource | undefined = fromSource.get(references.toPath(fileName));
+        if (!redirect && ts.isDeclarationFileName(fileName)) {
+            redirect = fromOutput.get(references.toPath(fileName));
+            if (!redirect && options.preserveSymlinks && fileName.includes(ts.nodeModulesPathPart) && host?.realpath) {
+                redirect = fromOutput.get(references.toPath(host.realpath(fileName)));
             }
-            return memo;
-        } catch { return options; }
+        }
+        return redirect?.resolvedRef.commandLine.options ?? options;
     };
     const shouldTransformImportCallForFile = (file: any): boolean => {
         if (!file) return false;
@@ -6434,8 +6454,8 @@ export function createTsgoProgram(
     const collectPackageNames = (): Map<string, string> => {
         const names = new Map<string, string>();
         const collect = (resolved: any) => {
-            if (!resolved?.packageId || !programContainsFile(resolved.resolvedFileName)) return;
-            names.set(canonicalSourceFilePath(resolved.resolvedFileName), ts.packageIdToPackageName(resolved.packageId));
+            const fileName = resolved?.packageId && (programContainsFile(resolved.resolvedFileName) ? resolved.resolvedFileName : sourceOfReferencedOutput(resolved.resolvedFileName));
+            if (fileName) names.set(canonicalSourceFilePath(fileName), ts.packageIdToPackageName(resolved.packageId));
         };
         thinProgram.resolvedModules.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedModule)));
         thinProgram.resolvedTypeReferenceDirectiveNames.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedTypeReferenceDirective)));
@@ -6536,7 +6556,8 @@ export function createTsgoProgram(
             // file. Lib files keep the permissive path (host lib paths differ
             // from tsgo's bundled libs).
             if (!isHostLibFile(toHostFileName(fileName)) && !programContainsFile(fileName)) {
-                return undefined;
+                const source = sourceOfReferencedOutput(fileName);
+                return source && getOrCreateSourceFile(source);
             }
             return getOrCreateSourceFile(fileName);
         },
@@ -6558,7 +6579,8 @@ export function createTsgoProgram(
             // source file". Lib files keep the permissive path, mirroring
             // getSourceFile above.
             if (!isHostLibFile(toHostFileName(pathStr)) && !programContainsFile(pathStr)) {
-                return undefined;
+                const source = sourceOfReferencedOutput(pathStr);
+                return source && thinProgram.getSourceFileByPath(references.toPath(source));
             }
             // Pure-disk lint: the builder's affected-file drain calls this once
             // per changed file (and per graph node on incremental runs). A
@@ -6720,8 +6742,9 @@ export function createTsgoProgram(
         // Go-reported missing paths (batch RPC, epoch-memoized): tsc --watch
         // and tsserver install file watchers from this list
         // (updateMissingFilePathsWatch), and isProgramUptoDate re-checks them.
-        getMissingFilePaths: () => getMissingFilePaths(),
-        getFilesByNameMap: () => new Map(thinProgram.getSourceFiles().map((file: any) => [file.path, file])),
+        // tsgo has a missing config of a reference as an error only.
+        getMissingFilePaths: () => references.missing.size ? new Map([...getMissingFilePaths(), ...references.missing]) : getMissingFilePaths(),
+        getFilesByNameMap: () => new Map([...thinProgram.getSourceFiles(), ...ts.mapDefinedIterator(references.byPath.values(), ref => ref?.sourceFile)].map((file: any) => [file.path, file])),
         // Go binder-collected classifiable-name union (batch RPC,
         // epoch-memoized): the v1 semantic classifier's identifier pre-filter
         // (services getEncodedSemanticClassifications, Original format).
@@ -7084,13 +7107,9 @@ export function createTsgoProgram(
         trace: (s: string) => { host?.trace?.(s); },
         getProjectReferences: () => projectReferences,
         getResolvedProjectReferences: () => references.resolved,
-        // Vestigial: thin file sets carry no redirects (see redirectTargetsMap
-        // above) — undefined/false are the truthful answers, and the LS
-        // redirect probes (documentHighlights, sourcemaps) behave as stock
-        // does for redirect-free programs.
-        getRedirectFromSourceFile: () => undefined,
-        getRedirectFromOutput: () => undefined,
-        isSourceOfProjectReferenceRedirect: () => false,
+        getRedirectFromSourceFile: (fileName: string) => references.resolved && references.redirects().fromSource.get(references.toPath(fileName)),
+        getRedirectFromOutput: (path: Path) => references.resolved && references.redirects().fromOutput.get(path),
+        isSourceOfProjectReferenceRedirect: (fileName: string) => useSourceOfReferences && !!thinProgram.getRedirectFromSourceFile(fileName),
         // Pure-JS port of stock Program.isEmittedFile: output-location logic
         // over options + program membership. Consulted by the watch-mode
         // resolutionCache invalidation path (isEmittedFileOfProgram).
@@ -11999,12 +12018,11 @@ const _tnbProgramCoverage = {
     getCanonicalFileName: "adapter",
     getProjectReferences: "adapter",
     getResolvedProjectReferences: "adapter",
-    // Vestigial: no redirects in thin file sets (see redirectTargetsMap).
-    getRedirectFromSourceFile: "stub",
+    getRedirectFromSourceFile: "adapter",
     forEachResolvedProjectReference: "adapter",
     getResolvedProjectReferenceByPath: "adapter",
-    getRedirectFromOutput: "stub",
-    isSourceOfProjectReferenceRedirect: "stub",
+    getRedirectFromOutput: "adapter",
+    isSourceOfProjectReferenceRedirect: "adapter",
     getCompilerOptionsForFile: "adapter",
     getBuildInfo: "adapter",
     emitBuildInfo: "adapter",

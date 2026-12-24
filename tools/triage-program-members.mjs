@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 if (process.argv[2] === '--child') {
-	const [tsPath, dir] = process.argv.slice(3);
+	const [tsPath, dir, sources] = process.argv.slice(3);
 	const ts = createRequire(import.meta.url)(tsPath);
 	const at = name => path.join(dir, name).replaceAll('\\', '/');
 	const libFolder = path.dirname(fs.realpathSync(tsPath)).replaceAll('\\', '/');
@@ -27,10 +27,12 @@ if (process.argv[2] === '--child') {
 	const written = [];
 	const host = ts.createCompilerHost(parsed.options);
 	host.getCurrentDirectory = () => dir.replaceAll('\\', '/');
+	host.useSourceOfProjectReferenceRedirect = () => !!sources;
 	host.writeFile = name => written.push(relative(name));
 	const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host, configFileParsingDiagnostics: parsed.errors });
 	const main = program.getSourceFile(at('src/main.ts'));
 	const js = program.getSourceFile(at('src/plain.js'));
+	const linked = program.getSourceFile(at(sources ? 'packages/linked/src/index.ts' : 'packages/linked/dist/index.d.ts'));
 	const specifiers = main.imports;
 	const wrote = result => ({ ...result, written: written.splice(0).sort() });
 	const sorted = calls => calls.sort((a, b) => `${a}` < `${b}` ? -1 : 1);
@@ -66,13 +68,13 @@ if (process.argv[2] === '--child') {
 		getClassifiableNames: p => p.getClassifiableNames(),
 		getCommonSourceDirectory: p => p.getCommonSourceDirectory(),
 		getCompilerOptions: p => p.getCompilerOptions().outDir,
-		getCompilerOptionsForFile: p => p.getCompilerOptionsForFile(main).outDir,
+		getCompilerOptionsForFile: p => [main, linked].map(file => p.getCompilerOptionsForFile(file).outDir),
 		getConfigFileParsingDiagnostics: p => p.getConfigFileParsingDiagnostics(),
 		getCurrentDirectory: p => p.getCurrentDirectory(),
 		getCurrentPackagesMap: p => p.getCurrentPackagesMap(),
 		getDeclarationDiagnostics: p => p.getDeclarationDiagnostics(main),
-		getDefaultResolutionModeForFile: p => [main, js].map(file => p.getDefaultResolutionModeForFile(file)),
-		getEmitModuleFormatOfFile: p => [main, js].map(file => p.getEmitModuleFormatOfFile(file)),
+		getDefaultResolutionModeForFile: p => [main, js, linked].map(file => p.getDefaultResolutionModeForFile(file)),
+		getEmitModuleFormatOfFile: p => [main, js, linked].map(file => p.getEmitModuleFormatOfFile(file)),
 		getEmitSyntaxForUsageLocation: p => specifiers.map(specifier => p.getEmitSyntaxForUsageLocation(main, specifier)),
 		getFileIncludeReasons: p => p.getFileIncludeReasons(),
 		getFileProcessingDiagnostics: p => p.getFileProcessingDiagnostics()?.length,
@@ -80,7 +82,7 @@ if (process.argv[2] === '--child') {
 		getGlobalDiagnostics: p => p.getGlobalDiagnostics(),
 		getGlobalTypingsCacheLocation: p => p.getGlobalTypingsCacheLocation?.(),
 		getIdentifierCount: p => p.getIdentifierCount() > 0,
-		getImpliedNodeFormatForEmit: p => [main, js].map(file => p.getImpliedNodeFormatForEmit(file)),
+		getImpliedNodeFormatForEmit: p => [main, js, linked].map(file => p.getImpliedNodeFormatForEmit(file)),
 		getInstantiationCount: p => p.getInstantiationCount() > 0,
 		getLibFileFromReference: p => [...main.libReferenceDirectives, { fileName: 'nothing' }].map(ref => p.getLibFileFromReference(ref)),
 		getMissingFilePaths: p => p.getMissingFilePaths(),
@@ -92,19 +94,19 @@ if (process.argv[2] === '--child') {
 		getProgramDiagnostics: p => p.getProgramDiagnostics(main),
 		getProgramDiagnosticsContainer: p => !!p.getProgramDiagnosticsContainer(),
 		getProjectReferences: p => p.getProjectReferences(),
-		getRedirectFromOutput: p => p.getRedirectFromOutput(at('out/src/util.d.ts')),
-		getRedirectFromSourceFile: p => p.getRedirectFromSourceFile(at('src/util.ts')),
+		getRedirectFromOutput: p => ['out/src/util.d.ts', 'packages/linked/dist/index.d.ts'].map(name => p.getRedirectFromOutput(ts.toPath(at(name), '', p.getCanonicalFileName))),
+		getRedirectFromSourceFile: p => ['src/util.ts', 'packages/linked/src/index.ts'].map(name => p.getRedirectFromSourceFile(at(name))),
 		getRelationCacheSizes: p => p.getRelationCacheSizes().assignable > 0,
 		getResolvedModule: p => [...specifiers.map(specifier => specifier.text), 'nothing'].map(name => p.getResolvedModule(main, name, p.getModeForUsageLocation(main, specifiers[0]))),
 		getResolvedModuleFromModuleSpecifier: p => specifiers.map(specifier => p.getResolvedModuleFromModuleSpecifier(specifier, main)),
-		getResolvedProjectReferenceByPath: p => ['tsconfig.json', 'nothing.json'].map(name => p.getResolvedProjectReferenceByPath(ts.toPath(at(name), '', p.getCanonicalFileName))?.sourceFile),
+		getResolvedProjectReferenceByPath: p => ['tsconfig.json', 'packages/linked/tsconfig.json'].map(name => p.getResolvedProjectReferenceByPath(ts.toPath(at(name), '', p.getCanonicalFileName))?.sourceFile),
 		getResolvedProjectReferences: p => p.getResolvedProjectReferences()?.map(ref => ref && [ref.sourceFile, ref.commandLine.fileNames]),
 		getResolvedTypeReferenceDirective: p => ['directive', 'nothing'].map(name => p.getResolvedTypeReferenceDirective(main, name, p.getDefaultResolutionModeForFile(main))),
 		getResolvedTypeReferenceDirectiveFromTypeReferenceDirective: p => main.typeReferenceDirectives.map(ref => p.getResolvedTypeReferenceDirectiveFromTypeReferenceDirective(ref, main)),
 		getRootFileNames: p => p.getRootFileNames(),
 		getSemanticDiagnostics: p => p.getSemanticDiagnostics(main),
-		getSourceFile: p => ['src/main.ts', 'nothing.ts'].map(name => p.getSourceFile(at(name))),
-		getSourceFileByPath: p => ['src/main.ts', 'nothing.ts'].map(name => p.getSourceFileByPath(ts.toPath(at(name), '', p.getCanonicalFileName))),
+		getSourceFile: p => ['src/main.ts', 'packages/linked/src/index.ts', 'packages/linked/dist/index.d.ts', 'nothing.ts'].map(name => p.getSourceFile(at(name))),
+		getSourceFileByPath: p => ['src/main.ts', 'packages/linked/src/index.ts', 'packages/linked/dist/index.d.ts', 'nothing.ts'].map(name => p.getSourceFileByPath(ts.toPath(at(name), '', p.getCanonicalFileName))),
 		getSourceFileFromReference: p => main.referencedFiles.map(ref => p.getSourceFileFromReference(main, ref)),
 		getSourceFiles: p => p.getSourceFiles(),
 		getSuggestionDiagnostics: p => p.getSuggestionDiagnostics(js),
@@ -116,7 +118,7 @@ if (process.argv[2] === '--child') {
 		isEmittedFile: p => ['src/out/src/main.js', 'out/src/main.js', 'src/main.ts'].map(name => p.isEmittedFile(at(name))),
 		isSourceFileDefaultLibrary: p => p.getSourceFiles().filter(file => p.isSourceFileDefaultLibrary(file)),
 		isSourceFileFromExternalLibrary: p => p.getSourceFiles().filter(file => p.isSourceFileFromExternalLibrary(file)),
-		isSourceOfProjectReferenceRedirect: p => ['src/util.ts', 'src/main.ts'].map(name => p.isSourceOfProjectReferenceRedirect(at(name))),
+		isSourceOfProjectReferenceRedirect: p => ['src/util.ts', 'packages/linked/src/index.ts'].map(name => p.isSourceOfProjectReferenceRedirect(at(name))),
 		packageBundlesTypes: p => ['typed', 'untyped'].map(name => p.packageBundlesTypes(name)),
 		readFile: p => p.readFile(at('src/util.ts')),
 		realpath: p => p.realpath(at('src/util.ts')),
@@ -124,7 +126,7 @@ if (process.argv[2] === '--child') {
 		resolvedLibReferences: p => p.resolvedLibReferences && [...p.resolvedLibReferences.keys()].sort(),
 		resolvedModules: p => p.resolvedModules,
 		resolvedTypeReferenceDirectiveNames: p => p.resolvedTypeReferenceDirectiveNames,
-		shouldTransformImportCall: p => [main, js].map(file => p.shouldTransformImportCall(file)),
+		shouldTransformImportCall: p => [main, js, linked].map(file => p.shouldTransformImportCall(file)),
 		sourceFileToPackageName: p => p.sourceFileToPackageName,
 		structureIsReused: p => p.structureIsReused,
 		typesPackageExists: p => ['auto', 'nothing'].map(name => p.typesPackageExists(name)),
@@ -149,7 +151,7 @@ if (process.argv[2] === '--child') {
 			value.forEach((v, key, mode) => entries.push([show(key), ...(typeof mode === 'number' ? [mode] : []), show(v, depth + 1)]));
 			return entries.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
 		}
-		return Object.fromEntries(Object.entries(value).filter(([k, v]) => v !== undefined && !notKept.has(k)).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, show(v, depth + 1)]));
+		return Object.fromEntries(Object.entries(value).filter(([k, v]) => v !== undefined && !notKept.has(k)).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [relative(k), show(v, depth + 1)]));
 	};
 	const members = Object.keys(program);
 	console.log(JSON.stringify(['no member', ['then', 'getProgramm'].map(name => [name in program, typeof program[name], name in program.getTypeChecker(), typeof program.getTypeChecker()[name]])]));
@@ -172,6 +174,7 @@ const files = {
 	'tsconfig.json': {
 		compilerOptions: { target: 'es2022', lib: ['es5'], module: 'esnext', moduleResolution: 'bundler', rootDir: '.', outDir: 'out', declaration: true, sourceMap: true, strict: true, allowJs: true, resolveJsonModule: true, noUnusedLocals: true, types: ['auto'] },
 		include: ['src'],
+		references: [{ path: 'packages/linked' }],
 	},
 	'src/main.ts': [
 		'/// <reference path="./globals.d.ts" />',
@@ -192,8 +195,10 @@ const files = {
 	'src/plain.js': 'const typed = require("typed");\nfunction Old() {}\nOld.prototype.m = function () {};\nmodule.exports = { Old, typed };\n',
 	'src/globals.d.ts': 'declare const someGlobal: number;\n',
 	'src/data.json': '{ "a": 1 }\n',
-	'packages/linked/package.json': { name: 'linked', version: '5.0.0', types: './index.d.ts' },
-	'packages/linked/index.d.ts': 'export declare const linked: number;\n',
+	'packages/linked/package.json': { name: 'linked', version: '5.0.0', types: './dist/index.d.ts' },
+	'packages/linked/tsconfig.json': { compilerOptions: { composite: true, module: 'commonjs', rootDir: 'src', outDir: 'dist', types: [] }, include: ['src'] },
+	'packages/linked/src/index.ts': 'export const linked: number = 1;\n',
+	'packages/linked/dist/index.d.ts': 'export declare const linked: number;\n',
 	'node_modules/typed/package.json': { name: 'typed', version: '1.0.0', main: './index.js', types: './index.d.ts' },
 	'node_modules/typed/index.d.ts': 'export declare const typed: number;\n',
 	'node_modules/untyped/package.json': { name: 'untyped', version: '2.0.0', main: './index.js' },
@@ -203,21 +208,17 @@ const files = {
 	'node_modules/@types/directive/package.json': { name: '@types/directive', version: '4.0.0', types: 'index.d.ts' },
 	'node_modules/@types/directive/index.d.ts': 'declare const directive: number;\n',
 };
-function answers(side, lib) {
-	const dir = path.join(root, side);
+function answers(side, lib, sources) {
+	const dir = path.join(root, side + sources);
 	for (const [name, content] of Object.entries(files)) {
 		fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
 		fs.writeFileSync(path.join(dir, name), typeof content === 'string' ? content : JSON.stringify(content));
 	}
 	fs.symlinkSync(path.join(dir, 'packages/linked'), path.join(dir, 'node_modules/linked'), 'junction');
-	const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', path.join(lib, 'typescript.js'), dir], { encoding: 'utf8' });
+	const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--child', path.join(lib, 'typescript.js'), dir, sources], { encoding: 'utf8' });
 	if (child.status !== 0) console.error(`${side}: exit ${child.status ?? child.signal}\n${child.stderr.slice(-2000)}`);
 	return new Map(child.stdout.split('\n').filter(l => l.startsWith('[')).map(l => JSON.parse(l)));
 }
-const stock = answers('stock', path.dirname(process.env.STOCK_TSSERVER_PATH));
-const fork = answers('fork', path.resolve(import.meta.dirname, '../lib'));
-fs.rmSync(root, { recursive: true, force: true });
-
 // The answer of the fork where it is not stock's, and why.
 const libraries = files => files.filter(file => !file.startsWith('file <lib>'));
 const differs = {
@@ -227,6 +228,8 @@ const differs = {
 	isSourceFileDefaultLibrary: libraries,
 	// The host's answer; stock has the member only where it reads the sources of references.
 	directoryExists: () => [true, false],
+	// Reading the sources of references, stock keeps every folder it looked at; the others are no links.
+	getSymlinkCache: links => links.filter(([folder]) => folder === 'node_modules/linked/'),
 	// "Not kept": the caller computes it, or asks elsewhere.
 	getModuleResolutionCache: () => false,
 	getCachedSemanticDiagnostics: () => null,
@@ -242,15 +245,22 @@ const differs = {
 	getInstantiationCount: () => false,
 	getRelationCacheSizes: () => false,
 };
-let failed = 0;
-for (const [member, answer] of stock) {
-	const want = JSON.stringify(member in differs ? differs[member](answer) : answer), got = JSON.stringify(fork.get(member));
-	if (want === got && answer !== 'no question') continue;
-	failed++;
-	console.error(`FAIL ${member}\n  stock ${want}\n  fork  ${got}`);
+let failed = 0, asked = 0;
+// The files of a referenced project are its outputs, or its sources as in an editor.
+for (const sources of ['', 'sources']) {
+	const stock = answers('stock', path.dirname(process.env.STOCK_TSSERVER_PATH), sources);
+	const fork = answers('fork', path.resolve(import.meta.dirname, '../lib'), sources);
+	for (const [member, answer] of stock) {
+		asked++;
+		const want = JSON.stringify(member in differs ? differs[member](answer) : answer), got = JSON.stringify(fork.get(member));
+		if (want === got && answer !== 'no question') continue;
+		failed++;
+		console.error(`FAIL ${member} ${sources && '(sources)'}\n  stock ${want}\n  fork  ${got}`);
+	}
 }
-if (failed || !stock.size) {
-	console.error(`FAIL ${failed} of ${stock.size} members`);
+fs.rmSync(root, { recursive: true, force: true });
+if (failed || !asked) {
+	console.error(`FAIL ${failed} of ${asked} answers`);
 	process.exit(1);
 }
-console.log(`PASS: ${stock.size} members`);
+console.log(`PASS: ${asked} answers`);

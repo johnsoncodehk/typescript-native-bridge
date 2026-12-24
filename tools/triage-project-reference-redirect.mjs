@@ -26,7 +26,9 @@
  * three projects. A program answers with the resolved references: without them
  * a language service and a watch made a new program for every getProgram(), and
  * tsserver, which finds the projects of a solution through them, left the ones
- * that were not open out of references and rename.
+ * that were not open out of references and rename. And "Add import" of a name
+ * from a referenced package has to know the output that a source file stands
+ * for: the package is imported by its name, not by the path of its source.
  *
  * Stock side: STOCK_TYPESCRIPT_PATH, else derived from STOCK_TSSERVER_PATH
  * (CI), else /tmp/stock-ts-p3/package/lib/typescript.js.
@@ -162,7 +164,8 @@ if (process.argv[2] === '--references') {
 	const print = (name, answer) => console.log(JSON.stringify([name, answer]));
 	const cfg = parse(appConfig);
 
-	print('createProgram', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences: cfg.projectReferences })));
+	const program = ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, projectReferences: cfg.projectReferences });
+	print('createProgram', { ...describe(program), missing: [...program.getMissingFilePaths().values()].map(rel).sort() });
 	print('createProgram without references', describe(ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options })));
 
 	const versions = new Map();
@@ -294,17 +297,22 @@ function solution(name) {
 	const files = {
 		'tsconfig.json': { files: [], references: [{ path: './shared' }, { path: './app' }] },
 		'base/tsconfig.json': config(undefined),
+		'base/package.json': { name: 'base-package', types: './dist/src/base.d.ts' },
 		'base/src/base.ts': 'export const base = 1;\n',
 		'shared/tsconfig.json': config([{ path: '../base' }]),
 		'shared/src/hello.ts': 'export function hello() { return 1; }\n',
 		'shared/more/more.ts': 'export const more = 1;\n',
 		'app/tsconfig.json': config([{ path: '../shared' }, { path: '../missing' }]),
-		'app/src/main.ts': 'import { hello } from "../../shared/src/hello";\nhello();\n',
+		'app/package.json': { name: 'app', dependencies: { 'base-package': '*' } },
+		'app/src/main.ts': 'import { hello } from "../../shared/src/hello";\nhello();\nimport "base-package";\n',
+		'app/src/add.ts': 'base;\n',
 	};
 	for (const [rel, content] of Object.entries(files)) {
 		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
 		fs.writeFileSync(path.join(dir, rel), typeof content === 'string' ? content : JSON.stringify(content));
 	}
+	fs.mkdirSync(path.join(dir, 'node_modules'));
+	fs.symlinkSync(path.join(dir, 'base'), path.join(dir, 'node_modules/base-package'), 'junction');
 	return dir;
 }
 function answersAboutReferences(tsPath, side) {
@@ -315,8 +323,12 @@ function answersAboutReferences(tsPath, side) {
 	// tsserver with only hello.ts open: app has to be found through the solution.
 	const dir = solution(`server-${side}`);
 	const file = path.join(dir, 'shared/src/hello.ts');
+	const add = path.join(dir, 'app/src/add.ts');
 	const at = { file, line: 1, offset: 'export function h'.length };
-	const requests = [['open', { file }], ['references', at], ['rename', at], ['fileReferences', { file }]];
+	const requests = [
+		['open', { file }], ['references', at], ['rename', at], ['fileReferences', { file }],
+		['open', { file: add }], ['getCodeFixes', { file: add, startLine: 1, startOffset: 1, endLine: 1, endOffset: 5, errorCodes: [2304] }],
+	];
 	const server = spawnSync(process.execPath, [path.join(path.dirname(tsPath), 'tsserver.js'), '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], {
 		encoding: 'utf8',
 		input: requests.map(([command, args], i) => JSON.stringify({ seq: i + 1, type: 'request', command, arguments: args })).join('\n') + '\n',
@@ -325,15 +337,15 @@ function answersAboutReferences(tsPath, side) {
 	const rel = f => path.relative(dir, f).replaceAll('\\', '/');
 	const place = ref => `${rel(ref.file)}:${ref.start.line}:${ref.start.offset}`;
 	for (const { command, body, message } of responses) {
-		answers.push([`tsserver ${command}`, message ?? (body.refs?.map(place) ?? body.locs.map(l => `${rel(l.file)} x${l.locs.length}`)).sort()]);
+		answers.push([`tsserver ${command}`, message ?? (command === 'getCodeFixes' ? body.map(fix => fix.changes[0].textChanges.map(change => change.newText).join()) : body.refs?.map(place) ?? body.locs.map(l => `${rel(l.file)} x${l.locs.length}`)).sort()]);
 	}
 	return new Map(answers);
 }
-const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'tsserver references', 'tsserver rename', 'tsserver fileReferences'];
+const wantAnswers = ['createProgram', 'createProgram without references', 'language service', 'watch', 'tsserver references', 'tsserver rename', 'tsserver fileReferences', 'tsserver getCodeFixes'];
 const [stockAnswers, forkAnswers] = [[stockTs, 'stock'], [forkTs, 'fork']].map(args => answersAboutReferences(...args));
 for (const name of wantAnswers) {
 	const [stock, fork] = [stockAnswers, forkAnswers].map(answers => JSON.stringify(answers.get(name)));
-	if (stock !== undefined && fork === stock) {
+	if (stock !== undefined && stock !== '[]' && fork === stock) {
 		console.log(`ok ${name} ${stock.slice(0, 200)}`);
 		continue;
 	}
