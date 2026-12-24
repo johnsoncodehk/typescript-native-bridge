@@ -333,7 +333,8 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
 class ArenaClient {
     private readonly buf: Buffer;
     private readonly view: DataView;
-    private readonly dec = new TextDecoder();
+    // A string starts where Go says; U+FEFF at its start is a character of it.
+    private readonly dec = new TextDecoder("utf-8", { ignoreBOM: true });
     private readonly strTab: string[] = [""]; // id 0 = absent
 
     constructor(private readonly handle: number, private readonly fns: any, private readonly unpackSourceFileDescriptor: (packed: string) => any) {
