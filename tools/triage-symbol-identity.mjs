@@ -11,10 +11,13 @@
  *
  * The program has every kind of declaration, merged ones across files, an
  * augmentation, `declare global` and JavaScript; one file exists only in the
- * editor. Both compilers name, for every way, the first way that gave
- * that object, before and after an edit. The names have to agree, and so have
- * the declarations of each symbol. KNOWN lists the ways that do not, one by
- * one; an entry that agrees again fails.
+ * editor. One is a declaration file that nobody opened, so its nodes are not
+ * the host's: there, `node.symbol` of a call signature was the symbol of the
+ * construct signature beside it, and that of an index signature was missing.
+ * Both compilers name, for every way, the first way that gave that object,
+ * before and after an edit. The names have to agree, and so have the
+ * declarations of each symbol. KNOWN lists the ways that do not, one by one; an
+ * entry that agrees again fails.
  *
  * Usage: STOCK_TSSERVER_PATH=... node tools/triage-symbol-identity.mjs
  * Exit: 0 = PASS, 1 = FAIL.
@@ -62,7 +65,22 @@ import { Extra, Opt } from './lib1'; let ex: Extra; ex!.e; let op: Opt; op!.more
 `,
 	'g1.ts': `interface GlobalI { one: 1 }\nvar shared: GlobalI;\nfunction gfun() { return shared.one; }\n`,
 	'g2.ts': `interface GlobalI { two: 2 }\nvar shared: GlobalI;\nnamespace gfun { export const z = 1; }\nshared.two; gfun(); gfun.z;\n`,
+	'use.ts': `import { ctor, lit, f, K, NS } from './unopened';
+ctor('x'); new ctor(1); ctor.any; lit(1); lit.nested(); f(1); new K(1).m(1); K.s(); new NS.Inner(1); NS.h();
+class Sub extends K<string> { constructor() { super('a'); } }
+new Sub(); new Map<string, number>().set('a', 1);
+`,
 	'js.js': `/** @typedef {{ t: number }} TD */\nexport class JC { constructor() { this.f = 1; } m() { return this.f; } }\nexport function jf(/** @type {TD} */ x) { return x.t; }\njf.prop = 2; jf.prop; new JC().m();\n`,
+};
+const UNOPENED = {
+	'unopened.d.ts': `export declare class K<T = string> { constructor(a?: T); m(a: T): void; static s(): number; }
+export interface Ctor { new (a: number): K<number>; (b: string): string; readonly [k: string]: any; }
+export declare const ctor: Ctor;
+export declare const lit: { (x: number): number; nested: () => void };
+export type F = (q: number) => string;
+export declare const f: F;
+export declare namespace NS { class Inner { constructor(z: number); } function h(): void; }
+`,
 };
 const OPTIONS = { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2022', lib: ['es2015', 'dom'], types: [], allowJs: true, checkJs: true, noEmit: true };
 const IN_EDITOR_ONLY = 'm.ts';
@@ -76,6 +94,7 @@ const KNOWN = new Map([
 	["m.ts:566:Identifier'local' signature.declaration.symbol", ARROW],
 	["declarations of m.ts:566:Identifier'local' signature.declaration.symbol", ARROW],
 	["m.ts:757:Identifier'local' signature.declaration.symbol", ARROW],
+	["m.ts:757:CallExpression resolvedSignature.declaration.symbol", ARROW],
 	["m.ts:574:ArrowFunction node.symbol", ARROW],
 	["m.ts:247 completion d", INHERITED],
 	["declarations of m.ts:247 completion d", INHERITED],
@@ -129,10 +148,11 @@ function child(tsPath, dir) {
 		const checker = program.getTypeChecker();
 		const ways = {};
 		const firstWay = new Map();
-		const inProgram = d => texts.has(d.getSourceFile().fileName);
+		const inProgram = d => path.dirname(d.getSourceFile().fileName) === dir;
 		const declarationOf = d => {
 			const sf = d.getSourceFile();
-			return `${path.basename(sf.fileName)}:${d.getStart(sf)}:${K[d.kind]}${sf === program.getSourceFile(sf.fileName) ? '' : ' (another tree)'}`;
+			const itsTree = !texts.has(sf.fileName) || sf === program.getSourceFile(sf.fileName);
+			return `${path.basename(sf.fileName)}:${d.getStart(sf)}:${K[d.kind]}${itsTree ? '' : ' (another tree)'}`;
 		};
 		const say = (way, get) => {
 			let symbol;
@@ -152,6 +172,12 @@ function child(tsPath, dir) {
 			say(`${f} node.symbol`, () => sf.symbol);
 			say(`${f} merged(node.symbol)`, () => sf.symbol && checker.getMergedSymbol(sf.symbol));
 			say(`${f} at`, () => checker.getSymbolAtLocation(sf));
+			const sayNodeSymbols = (way, node) => {
+				if (!node) return;
+				say(`${way}.symbol`, () => node.symbol);
+				say(`${way}.symbol.parent`, () => node.symbol?.parent);
+				say(`${way}.parent.symbol`, () => node.parent.symbol);
+			};
 			const visit = node => {
 				const at = `${f}:${node.getStart(sf)}:${K[node.kind]}`;
 				if (node.symbol && node !== sf) {
@@ -160,6 +186,10 @@ function child(tsPath, dir) {
 					say(`${at} merged(node.symbol)`, () => checker.getMergedSymbol(node.symbol));
 				}
 				if (ts.isIdentifier(node) || ts.isStringLiteral(node) && ts.isImportDeclaration(node.parent)) visitName(node, `${at}'${node.text}'`);
+				if (ts.isCallOrNewExpression(node)) sayNodeSymbols(`${at} resolvedSignature.declaration`, checker.getResolvedSignature(node).declaration);
+				if (ts.isPropertyAccessExpression(node)) {
+					for (const { declaration } of checker.getIndexInfosOfType(checker.getTypeAtLocation(node.expression))) sayNodeSymbols(`${at} indexInfo.declaration`, declaration);
+				}
 				ts.forEachChild(node, visit);
 			};
 			visit(sf);
@@ -231,7 +261,7 @@ function main() {
 	};
 	let stock, tnb;
 	try {
-		for (const [f, text] of Object.entries(FILES)) if (f !== IN_EDITOR_ONLY) fs.writeFileSync(path.join(dir, f), text);
+		for (const [f, text] of Object.entries({ ...FILES, ...UNOPENED })) if (f !== IN_EDITOR_ONLY) fs.writeFileSync(path.join(dir, f), text);
 		fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: OPTIONS }));
 		stock = ask(path.join(path.dirname(stockTsserver), 'typescript.js'));
 		tnb = ask(path.join(repoRoot, 'lib', 'typescript.js'));
