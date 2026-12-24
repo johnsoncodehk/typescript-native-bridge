@@ -22,15 +22,15 @@ import { createSourceFile, isExternalModule } from "./parser.js";
 import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
-import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall } from "./utilities.js";
+import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile } from "./utilities.js";
 import { getParseTreeNode, isFunctionLike, isFunctionLikeKind, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
 import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
-import { getModeForResolutionAtIndex } from "./program.js";
+import { getDefaultResolutionModeForFileWorker, getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
-import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
+import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import type { SymbolReference as TsgoSymbolReference } from "../../../vendor/native-preview/dist/api/proto.js";
@@ -91,7 +91,6 @@ interface TnbProgramContext {
      * its frozen first-read disk view and re-reads, or forgets a deleted file
      * (issue #49). */
     pendingExternalChanges?: DiskFileChanges;
-    pendingReferencedProjects?: string[];
     /** Set for a direct createProgram (no language service): stock re-reads
      * disk for every such program, so its files are disk-stamped
      * (_diskStampByFile). A language service's program instead follows its
@@ -189,8 +188,21 @@ function getNativePreviewDir(): string {
  * every other copy must adopt ALL of them — a partial copy leaves _bridgeAddon/
  * _sync/_bridgeFns undefined in the second bundle, breaking patchSymbolProto
  * and instanceof checks.
+ *
+ * The first copy may be of another release (two packages of a repository that
+ * lock different versions, loaded by one ESLint or one editor). A second bridge
+ * beside it is no way out: Go does not support two of its runtimes in one
+ * process (golang/go#65050; on macOS the second one can end the process).
  */
 function hydrateBridgeModuleLocals(proc: TnbBridgeProcessState): void {
+    const version = bundleVersion();
+    if (proc.bridgeAddon.version !== version) {
+        throw new Error(
+            `tsgoChecker: this process already runs typescript-native-bridge ${proc.bridgeAddon.version || "(unstamped)"}, ` +
+                `and ${getTnbPackageRoot()} is ${version}\n` +
+                `  One process can run one version. Install the same version in every package that it loads \`typescript\` from.`,
+        );
+    }
     _bridgeAddon = proc.bridgeAddon;
     _sync = proc.sync!;
     _bridgeFns = proc.bridgeFns;
@@ -200,6 +212,12 @@ function hydrateBridgeModuleLocals(proc: TnbBridgeProcessState): void {
     _tsgoUseCaseSensitive = proc.useCaseSensitive!;
     _tsgoVersion = proc.version;
     if (proc.debugAnnounced) _tnbDebugAnnounced = true;
+}
+
+/** The release this bundle is of. */
+function bundleVersion(): string {
+    const path = require("path") as typeof import("path");
+    return require(path.join(getTnbPackageRoot(), "package.json")).version;
 }
 
 /** True when this process is a tsserver entry (IDE / harness), not tsc/vue-tsc. */
@@ -302,7 +320,7 @@ function loadBridgeDeps(): void {
     // A bridge from another release speaks another wire format and fails far
     // from the cause (a stale platform package in a pnpm store paired with a
     // newer bundle surfaced as an ArenaClient.readHandle error).
-    const expectedVersion: string = require(path.join(packageRoot, "package.json")).version;
+    const expectedVersion = bundleVersion();
     if (addon.version !== expectedVersion) {
         throw new Error(
             `tsgoChecker: ${resolvedBridge} was built for typescript-native-bridge ${addon.version || "(unstamped)"}, ` +
@@ -1054,6 +1072,32 @@ function sameSteadySyncParams(a: SteadySyncParams, b: SteadySyncParams): boolean
  * completions (volar ghost "Foo" after the tab closed). */
 const _sessionSentOpenTabs = new Set<string>();
 
+/**
+ * The tabs the client closed since the last sync, for that sync's closeFiles;
+ * from here on Go reads them from disk. Every sync asks: an edit can reach Go
+ * with a request that keeps the program, so a program rebuild alone does not
+ * see each tab that was sent. The tracker is session-wide (the bridge session
+ * is per process), so any project's sync releases the close for every project
+ * in one snapshot.
+ */
+function releaseClosedTabs(syncHost: any): string[] {
+    const tabRegistry = syncHost?.projectService;
+    if (!tabRegistry?.openFiles?.forEach) return [];
+    const openTabs = new Set<string>();
+    tabRegistry.openFiles.forEach((_root: string, p: string) => {
+        const info = tabRegistry.getScriptInfoForPath(p);
+        if (info?.isScriptOpen?.() && info.fileName) openTabs.add(resolveHostFileName(info.fileName, syncHost));
+    });
+    const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f));
+    _sessionSentOpenTabs.clear();
+    for (const f of openTabs) _sessionSentOpenTabs.add(f);
+    // Go drops these overlays with the close — the synced-content memo
+    // must forget them too, or the mirror==host skip stops re-pushing a
+    // file the bridge no longer has (cross-project "not a module").
+    for (const f of closed) forgetSyncedOverlay(f);
+    return closed;
+}
+
 /** Per-program fallback list: old generations keep their own names — their snapshots are disposed. */
 const _namesByProj = new WeakMap<object, TnbProgramNames>();
 
@@ -1186,7 +1230,6 @@ let _tnbDebugAnnounced = false;
 // is empty, so ensureProject reads from this instead.
 let _pendingOverlays: any[] | undefined;
 let _pendingExtraFileExtensions: any[] | undefined;
-let _pendingReferencedProjects: string[] | undefined;
 /** Last extraFileExtensions sent to tsgo — reused when syncing late host overlays. */
 let _lastExtraFileExtensions: any[] | undefined;
 /**
@@ -2006,13 +2049,20 @@ let _nodeFsCache: typeof import("fs") | undefined;
 function nodeFs(): typeof import("fs") {
     return _nodeFsCache ??= require("fs");
 }
-function isOverlayCandidatePath(fileName: string): boolean {
-    if (isBundledLibPath(fileName)) return false;
+/**
+ * Whether a file's symbols are the ones the binder made for its host AST. Not
+ * for the default libraries and the files of installed packages, which keep
+ * the RPC symbols also where the host's AST of them is in use. It says nothing
+ * about the text: that is the host's for every file (shouldSendHostOverlay).
+ *
+ * @internal
+ */
+export function hasHostBoundSymbols(fileName: string): boolean {
     // Extra extensions carry host-virtual content (SFC transforms) that only
-    // the host can serve, wherever the file lives — the disk shortcuts below
-    // must not shadow it (#47: vendor .vue under node_modules checked raw).
+    // the host can serve, wherever the file lives (#47: vendor .vue under
+    // node_modules checked raw).
     if (isExtraExtensionFileName(fileName)) return true;
-    return !fileName.includes("/lib.") && !fileName.includes("/node_modules/");
+    return !isHostLibFile(fileName) && !fileName.includes("/node_modules/");
 }
 /** Resolve tsconfig path for tsgo — relative paths from tsserver use the host cwd. */
 function resolveTsconfigPath(configFilePath: string, host?: { getCurrentDirectory?: () => string }): string {
@@ -2163,8 +2213,8 @@ function ensureHostSourceFileBound(sf: any, options: any): void {
     // FAR getReferencesAtExportSpecifier Debug.checkDefined crashes and
     // importTracker.getContainingModuleSymbol → getDirectImports(undefined)
     // reads .id on undefined. Bind those files for binder fields only — do NOT
-    // brand __tnbHostBound (non-candidates keep RPC symbol identity).
-    if (!isOverlayCandidatePath(sf.fileName)) {
+    // brand __tnbHostBound (they keep RPC symbol identity).
+    if (!hasHostBoundSymbols(sf.fileName)) {
         if (sf.__tnbSoftBound) return;
         sf.__tnbSoftBound = true;
         if (sf.symbol === undefined) {
@@ -3499,11 +3549,7 @@ function bridgeSymbolNeedsHostDeclRemap(
 function bridgeDeclPathIsLibOnly(path: string): boolean {
     const p = path.replace(/\\/g, "/");
     if (!p.endsWith(".d.ts")) return false;
-    return p.includes("/node_modules/")
-        || p.includes("bundled://")
-        || p.includes("/lib.")
-        || isBundledLibPath(p)
-        || isHostLibFile(p);
+    return p.includes("/node_modules/") || isHostLibFile(p);
 }
 
 /**
@@ -4760,7 +4806,6 @@ function resolveLanguageServiceScriptKind(
 }
 /** Host text differs from disk (or disk lacks the file) — see planOverlayPush. */
 function shouldSendHostOverlay(fileName: string, hostText: string): boolean {
-    if (!isOverlayCandidatePath(fileName)) return false;
     if (!fileExistsOnDisk(fileName)) return true;
     const disk = readDiskTextForOverlayCompare(fileName);
     return disk !== hostText;
@@ -4898,7 +4943,7 @@ function _maybePrintStats(): void {
         ` symHit=${_stats.getSymHitCount} symRpc=${_stats.getSymRpcCount}` +
         ` indexBuild=${_stats.indexBuildCount}/${_stats.indexBuildMs.toFixed(0)}ms` +
         ` rpc=${rpcProfile.count}/${rpcProfile.ms.toFixed(0)}ms` +
-        ` getSourceFileRpc=${guardStats.getSourceFileRpcCount}` +
+        ` getSourceFileRpc=${rpcProfile.byMethod.get("getSourceFile")?.count ?? 0}` +
         (topRpc ? ` topRpc={${topRpc}}` : "") +
         `\n`,
     );
@@ -5736,7 +5781,7 @@ function liveProjectOf(configFilePath: string): TsgoSync.Project {
  * names, come from the project returned here, not from one read before.
  */
 function syncedProjectForQuery(configFilePath: string, fileName: string): TsgoSync.Project {
-    if (isOverlayCandidatePath(fileName)) _overlaySyncByConfig.get(configFilePath)?.(fileName);
+    _overlaySyncByConfig.get(configFilePath)?.(fileName);
     return liveProjectOf(configFilePath);
 }
 
@@ -5750,12 +5795,15 @@ export function tsgoLsApiRequest<K extends LsFileMethod>(program: any, method: K
 
 /** @internal — Go-computed stock-shaped RenameInfo (issue #12 batch 2). */
 export function tsgoGetRenameInfo(program: any, fileName: string, position: number, preferences: any): any {
-    return tsgoLsApiRequest(program, "getRenameInfo", {
+    const info = tsgoLsApiRequest(program, "getRenameInfo", {
         file: fileName,
         position,
         ...(preferences?.allowRenameOfImportPath !== undefined ? { allowRenameOfImportPath: preferences.allowRenameOfImportPath } : {}),
         ...(preferences?.providePrefixAndSuffixTextForRename !== undefined ? { providePrefixAndSuffixTextForRename: preferences.providePrefixAndSuffixTextForRename } : {}),
     });
+    if (info.fileToRename === undefined) return info;
+    const fileToRename = wireFileNameToHost(info.fileToRename);
+    return { ...info, fileToRename, displayName: fileToRename };
 }
 
 /** @internal — Go-computed stock-shaped rename locations (issue #12 batch 2). */
@@ -5769,9 +5817,7 @@ export function tsgoGetEditsForRename(program: any, fileName: string, position: 
     });
     if (r == null) return undefined;
     return r.map((e: any) => ({
-        fileName: e.fileName,
-        textSpan: { start: e.start, length: e.length },
-        ...(e.contextStart !== undefined ? { contextSpan: { start: e.contextStart, length: e.contextLength } } : {}),
+        ...lsNavDocumentSpanToStock(e),
         ...(e.prefixText !== undefined ? { prefixText: e.prefixText } : {}),
         ...(e.suffixText !== undefined ? { suffixText: e.suffixText } : {}),
     }));
@@ -5784,27 +5830,37 @@ export function tsgoGetSignatureHelp(program: any, fileName: string, position: n
         file: fileName,
         position,
         ...(typeof kind === "string" ? { triggerReason: kind } : {}),
-    });
+    }) ?? undefined;
+}
+
+/**
+ * Stock's format settings and preferences as TypeScript 7 takes them:
+ * lsutil.UserPreferences decodes stock's names from an `unstable` section
+ * (UnmarshalJSONFrom); its generated type names only the parsed fields.
+ */
+function toTsgoUserPreferences(preferences: any, formatOptions: any): TsgoSync.UserPreferences {
+    return {
+        unstable: {
+            ...formatOptions,
+            ...preferences,
+            // Absent is off in stock and on in TypeScript 7.
+            includeCompletionsForModuleExports: !!preferences?.includeCompletionsForModuleExports,
+            includeCompletionsForImportStatements: !!preferences?.includeCompletionsForImportStatements,
+        },
+    } as TsgoSync.UserPreferences;
 }
 
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */
-export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, options: any): any {
+export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, preferences: any, triggerCharacter: string | undefined, includeSymbol: boolean | undefined, formatOptions: any): any {
     const proj = syncedProjectForQuery(program.getCompilerOptions().configFilePath, fileName);
     const r = proj.request("getCompletionsAtPosition", {
         file: toTsgoFileName(fileName),
         position,
-        ...(options?.triggerCharacter != null ? { triggerCharacter: options.triggerCharacter } : {}),
-        ...(options?.includeSymbol ? { includeSymbol: true } : {}),
-        preferences: {
-            // Always sent: stock reads an absent value as off (services.ts
-            // `options.includeCompletionsForModuleExports || …`), where Go
-            // falls back to the session's preference, on by default.
-            includeCompletionsForModuleExports: !!(options?.includeCompletionsForModuleExports || options?.includeExternalModuleExports),
-            includeCompletionsForImportStatements: options?.includeCompletionsForImportStatements,
-            includeAutomaticOptionalChainCompletions: options?.includeAutomaticOptionalChainCompletions,
-            includeCompletionsWithClassMemberSnippets: options?.includeCompletionsWithClassMemberSnippets,
-            includeCompletionsWithObjectLiteralMethodSnippets: options?.includeCompletionsWithObjectLiteralMethodSnippets,
-        },
+        ...(triggerCharacter != null ? { triggerCharacter } : {}),
+        ...(includeSymbol ? { includeSymbol } : {}),
+        ...(preferences.includeCompletionsWithSnippetText ? { snippetText: true } : {}),
+        ...(preferences.useLabelDetailsInCompletionEntries ? { labelDetails: true } : {}),
+        preferences: toTsgoUserPreferences(preferences, formatOptions),
     });
     if (r == null) return undefined;
     // An isPackageJsonImport entry sends stock's details path to the host's
@@ -5829,7 +5885,8 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.insertText !== undefined ? { insertText: e.insertText } : {}),
             ...(e.filterText !== undefined ? { filterText: e.filterText } : {}),
             ...(e.replacementStart !== undefined ? { replacementSpan: { start: e.replacementStart, length: e.replacementLength } } : {}),
-            ...(e.commitCharacters !== undefined ? { commitCharacters: e.commitCharacters } : {}),
+            // As in stock: `.`, `,` and `;` are part of a string and of a word that is only a guess.
+            ...(e.elementKind === "string" || e.elementKind === "warning" ? { commitCharacters: [] } : {}),
             ...(e.data !== undefined ? { data: e.data } : {}),
             ...(e.symbol !== undefined ? { symbol: objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol) } : {}),
             ...(e.hasAction ? { hasAction: true } : {}),
@@ -5837,6 +5894,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.sourceDisplay !== undefined ? { sourceDisplay: e.sourceDisplay } : {}),
             ...(e.isPackageJsonImport ? { isPackageJsonImport: true } : {}),
             ...(e.isRecommended ? { isRecommended: true } : {}),
+            ...(e.isSnippet ? { isSnippet: true } : {}),
             ...(e.labelDetails !== undefined ? { labelDetails: e.labelDetails } : {}),
         })),
         defaultCommitCharacters: r.defaultCommitCharacters,
@@ -5893,6 +5951,50 @@ function normalizeExportMapWireNames(batch: any): any {
     return out ? { ...batch, modules: out } : batch;
 }
 
+/**
+ * The program's project references as stock's createProgram resolves them
+ * (parseProjectReferenceConfigFile), and the release of the command lines only
+ * the old program held. tsgo reads the referenced configs itself; these are for
+ * the callers of the program: isProgramUptoDate, the watch host's and tsserver's
+ * config watches, tsserver's search for the projects of a solution. Resolved
+ * while the program is created, a language service's host answers only then.
+ */
+function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined, oldProgram: Program | undefined) {
+    const byPath = new Map<Path, ts.ResolvedProjectReference | undefined>();
+    const toPath = (fileName: string) => canonicalSourceFilePath(resolveHostFileName(fileName, host)) as Path;
+    const resolve = (ref: ts.ProjectReference): ts.ResolvedProjectReference | undefined => {
+        const fileName = ts.resolveProjectReferencePath(ref);
+        const path = toPath(fileName);
+        if (byPath.has(path)) return byPath.get(path);
+        byPath.set(path, undefined);
+        const compilerHost = host ??= ts.createCompilerHost(options);
+        let commandLine: ts.ParsedCommandLine | undefined;
+        if (compilerHost.getParsedCommandLine) {
+            commandLine = compilerHost.getParsedCommandLine(fileName);
+        }
+        else {
+            const configFile = compilerHost.getSourceFile(fileName, ts.ScriptTarget.JSON) as ts.TsConfigSourceFile | undefined;
+            commandLine = configFile && ts.parseJsonSourceFileConfigFileContent(configFile, ts.parseConfigHostFromCompilerHostLike(compilerHost), ts.getDirectoryPath(resolveHostFileName(fileName, compilerHost)), /*existingOptions*/ undefined, fileName);
+        }
+        if (!commandLine) return undefined;
+        const sourceFile = ts.Debug.checkDefined(commandLine.options.configFile);
+        sourceFile.fileName = sourceFile.originalFileName = fileName;
+        sourceFile.path = sourceFile.resolvedPath = path;
+        const resolved: ts.ResolvedProjectReference = { commandLine, sourceFile };
+        byPath.set(path, resolved);
+        if (options.configFile !== sourceFile) resolved.references = commandLine.projectReferences?.map(resolve);
+        return resolved;
+    };
+    const resolved = projectReferences?.map(resolve);
+    if (oldProgram && host?.onReleaseParsedCommandLine) {
+        ts.forEachProjectReference(oldProgram.getProjectReferences(), oldProgram.getResolvedProjectReferences(), (oldResolvedRef, parent, index) => {
+            const fileName = ts.resolveProjectReferencePath((parent?.commandLine.projectReferences ?? oldProgram.getProjectReferences()!)[index]);
+            if (!byPath.has(toPath(fileName))) host!.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
+        });
+    }
+    return { resolved, byPath };
+}
+
 /** @internal */
 export function createTsgoProgram(
     rootNames: readonly string[],
@@ -5900,6 +6002,7 @@ export function createTsgoProgram(
     host: any,
     projectReferences?: readonly any[],
     configFileParsingDiagnostics?: readonly any[],
+    oldProgram?: Program,
 ): any {
     const _tp0 = rpcTraceEnabled ? Date.now() : 0;
     let configFilePath = options.configFilePath as string;
@@ -6015,8 +6118,7 @@ export function createTsgoProgram(
             for (const n of names) {
                 // Raw absolute name for the gate scan (per-name resolution
                 // dominated the walk): glint-style virtual files are absolute
-                // and absent on disk; bundled:// libs are not disk paths and
-                // are never overlay candidates. A relative name can only
+                // and absent on disk. A relative name can only
                 // false-open the gate, which the per-file compare closes.
                 if (isExtraExtensionFileName(n) || ((n.startsWith("/") || /^[A-Za-z]:[\\/]/.test(n)) && !fileExistsOnDisk(n))) { collectNeeded = true; break; }
             }
@@ -6032,7 +6134,6 @@ export function createTsgoProgram(
             const resolvedFn = resolveHostFileNameMemoized(fn, host);
             if (seenResolved.has(resolvedFn)) continue;
             seenResolved.add(resolvedFn);
-            if (!isOverlayCandidatePath(fn)) continue;
             // #49: an externally-rewritten file must be re-compared even when the
             // divergence heuristics below would skip it (e.g. markdown/md - the
             // eslint repro rewrites a .md-adjacent .ts through the plain-disk path).
@@ -6074,17 +6175,7 @@ export function createTsgoProgram(
         options.allowArbitraryExtensions = true;
     }
 
-    // Collect referenced project paths for tsgo to open alongside the main
-    // project — tsgo needs all referenced tsconfigs to resolve imports
-    // across project boundaries (the full TS createProgram does this via
-    // projectReferences; the thin path uses tsgo's openProjects).
-    if (projectReferences && projectReferences.length > 0) {
-        programCtx.pendingReferencedProjects = projectReferences
-            .map((ref: any) => resolveTsconfigPath(ref.path as string, host))
-            .filter((p: string) => typeof p === "string" && p.length > 0);
-    } else {
-        programCtx.pendingReferencedProjects = undefined;
-    }
+    const references = resolveProjectReferences(projectReferences, options, host, oldProgram);
 
     // Eagerly create the tsgo project (shared bridge client, kind remap, etc.)
     // by calling createTsgoChecker which sets up ensureProject + overlays.
@@ -6804,11 +6895,8 @@ export function createTsgoProgram(
     // whole-program result regardless of the file argument), so one RPC per
     // project replaces thousands of identical ones.
     let programDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
-    // Build-mode (tsc -b) global diagnostics: the solution builder asks twice
-    // per project (emitFilesAndReportErrors + buildInfo hasSyntaxOrGlobalErrors).
-    // The wire call joins the whole-program pass updateSnapshot's prefetch
-    // already started (Go singleflight) and memoizes it — the warm memo is
-    // what getDiagnosticsBatch and emitBuildInfo then consume.
+    // A builder asks twice per project (emitFilesAndReportErrors + buildInfo
+    // hasSyntaxOrGlobalErrors).
     let globalDiagnosticsCache: { proj: TsgoSync.Project; result: readonly any[] } | undefined;
     // Declaration diagnostics: the builder asks per file (buildinfo state) and
     // once whole-program (emitFilesAndReportErrors). One whole-program RPC —
@@ -6937,7 +7025,7 @@ export function createTsgoProgram(
         // memo dies with its snapshot generation (#41); with references the
         // per-file RPC stays (a redirected file answers its referenced
         // project's options).
-        if (projectReferences?.length || options.projectReferences?.length) {
+        if (projectReferences?.length) {
             try { return goProgram()?.getCompilerOptionsForFile?.(id) ?? options; } catch { return options; }
         }
         try {
@@ -7305,9 +7393,7 @@ export function createTsgoProgram(
             const proj = liveProject();
             const result = proj.request("resolveCompletionItem", {
                 data: { fileName: tsgoFileArg(fileName), position, name, source, ...data },
-                // lsutil.UserPreferences decodes stock's raw `unstable` section
-                // (UnmarshalJSONFrom); its generated type names only the parsed fields.
-                preferences: { unstable: { ...formatOptions, ...preferences } } as TsgoSync.UserPreferences,
+                preferences: toTsgoUserPreferences(preferences, formatOptions),
             });
             if (!result) throw new Error(`resolveCompletionItem: file not found: ${fileName}`);
             return {
@@ -7322,7 +7408,7 @@ export function createTsgoProgram(
             };
         },
         getConfigFileParsingDiagnostics: () => configDiags,
-        getOptionsDiagnostics: () => [],
+        getOptionsDiagnostics: () => thinProgram.getProgramDiagnostics(),
         getSemanticDiagnostics: (sourceFile?: any) => {
             const proj = liveProject();
             if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
@@ -7333,37 +7419,18 @@ export function createTsgoProgram(
             if (sourceFile?.fileName) return getSyntacticDiagnosticsForFile(proj, sourceFile.fileName);
             return mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile);
         },
-        // Stock contract: options/global-level diagnostics with NO per-file
-        // semantic pass — stock returns the checker's deferred global
-        // collection, which is options-level on a cold program and only grows
-        // with globals discovered by checks already run. The tsgo wire
-        // getGlobalDiagnostics forces a whole-program semantic pass (upstream
-        // engine design, api/session.go handleGetGlobalDiagnostics — not ours
-        // to override), and tsserver calls this on every cold configured-
-        // project load via sendConfigFileDiagEvent, so the full pass was paid
-        // on a path stock serves for free (~1.5s on hoppscotch-common). tsgo's
-        // cheap equivalent is GetProgramDiagnostics (options + program-level
-        // diagnostics), memoized by the sibling method. Residual gap: file-less
-        // globals tsgo discovers while checking files are not included — the
-        // wire has no cheap "pool globals so far" read.
-        //
-        // Build mode (tsc -b) takes the wire call instead: the builder's two
-        // asks per project arrive after updateSnapshot's prefetch has already
-        // started the whole-program pass, so the RPC joins it (singleflight)
-        // instead of running a second pass — and the memo it seeds is what
-        // getDiagnosticsBatch (warm ~3ms vs ~2s cold) and emitBuildInfo
-        // (seeded ~11ms vs ~900ms re-check) consume. Delegating here stranded
-        // that memo chain: the pass ran twice and elk's vue-tsc -b went 3.5s
-        // -> 5.8s wall (bridge.8 regression).
-        getGlobalDiagnostics: (options as any).tscBuild
-            ? () => {
-                const proj = liveProject();
-                if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
-                    globalDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getGlobalDiagnostics?.(), getDiagnosticSourceFile)] };
-                }
-                return globalDiagnosticsCache.result;
+        // Stock contract: the errors without a file that exist before any file
+        // is checked (a missing global type every program needs). The ones a
+        // file's check finds (`Disposable` for a `using`) are in that file's
+        // semantic diagnostics, so no pass runs here: tsserver asks on every
+        // project load (sendConfigFileDiagEvent).
+        getGlobalDiagnostics: () => {
+            const proj = liveProject();
+            if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
+                globalDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getGlobalDiagnostics(), getDiagnosticSourceFile) };
             }
-            : () => thinProgram.getProgramDiagnostics(),
+            return globalDiagnosticsCache.result;
+        },
         getSuggestionDiagnostics: (sourceFile?: any) => {
             const raw = sourceFile?.fileName
                 ? liveProject().program?.getSuggestionDiagnostics?.(tsgoFileArg(sourceFile.fileName))
@@ -7443,16 +7510,17 @@ export function createTsgoProgram(
         // Batch auto-import module specifier resolution (collectAutoImports cold path).
         // moduleSymbols === undefined resolves the export map's whole module set
         // Go-side, so the map itself never crosses the wire just to feed ids back.
-        getModuleSpecifiersBatch: (importingFileName: string, moduleSymbols: readonly any[] | undefined, preferences: any) => {
+        getModuleSpecifiersBatch: (importingFile: any, moduleSymbols: readonly any[] | undefined, preferences: any) => {
             const proj = liveProject();
             return proj.checker.getModuleSpecifiersBatch(
-                toTsgoFileName(importingFileName),
+                toTsgoFileName(importingFile.fileName),
                 moduleSymbols,
                 preferences && {
                     importModuleSpecifierPreference: preferences.importModuleSpecifierPreference,
                     importModuleSpecifierEnding: preferences.importModuleSpecifierEnding,
                     autoImportSpecifierExcludeRegexes: preferences.autoImportSpecifierExcludeRegexes,
                 },
+                isFullSourceFile(importingFile) ? undefined : getDefaultResolutionModeForFileWorker(importingFile, options),
             );
         },
         // LS nav bridge (issue #12 batch 1): Go-computed, stock-services-shaped
@@ -7777,15 +7845,8 @@ export function createTsgoProgram(
         getNearestAncestorDirectoryWithPackageJson: (fileName: string, rootDir?: string) =>
             host?.getNearestAncestorDirectoryWithPackageJson?.(fileName, rootDir),
         trace: (s: string) => { host?.trace?.(s); },
-        getProjectReferences: () => options.projectReferences,
-        // Vestigial: project references are resolved by the tsgo session /
-        // build orchestrator; the JS program never holds stock
-        // ResolvedProjectReference objects. The one JS consumer that needed
-        // them (AutoImportProviderProject) synthesizes its own from
-        // hostProject.getParsedCommandLine, and Go's include-reason model has
-        // no redirect kinds, so --explainFiles never reaches the
-        // getResolvedProjectReferences branch of fileIncludeReasonToDiagnostics.
-        getResolvedProjectReferences: () => undefined,
+        getProjectReferences: () => projectReferences,
+        getResolvedProjectReferences: () => references.resolved,
         // Vestigial: thin file sets carry no redirects (see redirectTargetsMap
         // above) — undefined/false are the truthful answers, and the LS
         // redirect probes (documentHighlights, sourcemaps) behave as stock
@@ -7898,10 +7959,8 @@ export function createTsgoProgram(
             if (!programContainsFile(candidate)) return undefined;
             return getOrCreateSourceFile(candidate);
         },
-        // Vestigial: no JS-side ResolvedProjectReference objects exist (see
-        // getResolvedProjectReferences), so there is nothing to iterate.
-        forEachResolvedProjectReference: () => undefined,
-        getResolvedProjectReferenceByPath: () => undefined,
+        forEachResolvedProjectReference: (cb: (ref: ts.ResolvedProjectReference) => unknown) => ts.forEachResolvedProjectReference(references.resolved, cb),
+        getResolvedProjectReferenceByPath: (path: Path) => references.byPath.get(path),
         // Stock container (config/file-processing diagnostics + common source
         // directory + builder reuseStateFromOldProgram). tsgo owns semantic
         // diagnostics, but builder consumers need a working container for
@@ -8656,13 +8715,9 @@ export function createTsgoChecker(program: any): any {
         ensureBridgeSession();
         bridgeAddon = _bridgeAddon; sync = _sync; bridgeFns = _bridgeFns;
 
-        // Collect host file content to feed as tsgo overlays — makes the fork
-        // host the single source of truth (avoids tsgo double disk read, and
-        // enables Volar virtual TS content injection for .vue/.mdx). Only user
-        // files are overlaid; lib/node_modules files are read from disk by tsgo
-        // (unchanged content, avoids serializing megabytes of lib.d.ts).
-        // _pendingOverlays is pre-collected from the host by createTsgoProgram
-        // (only files missing on disk — typically Volar virtual documents).
+        // The host's text of the files where it is not what is on disk, for Go
+        // to read instead of its own disk read: the host is the single source
+        // of truth. createTsgoProgram collected it.
         const openFilesWithContent: any[] = [];
         if (programCtx?.pendingOverlays) {
             openFilesWithContent.push(...programCtx.pendingOverlays);
@@ -8693,29 +8748,7 @@ export function createTsgoChecker(program: any): any {
 
         const syncHost = hostForOverlaySyncLocal();
         const openFiles = syncHost ? collectTsgoOpenFileNames(syncHost) : [];
-        // Release tabs the client closed since the last updateSnapshot: the
-        // session's OpenFiles handling only adds refs, so without closeFiles
-        // a closed tab keeps its overlay content and its program-root slot
-        // (updateAPIRootFiles) indefinitely. The tracker is session-wide (the
-        // bridge session is per process), so any project's refresh releases
-        // the close for every project in one snapshot.
-        let closedTabs: string[] | undefined;
-        const tabRegistry = (syncHost as any)?.projectService;
-        if (tabRegistry?.openFiles?.forEach) {
-            const openTabs = new Set<string>();
-            tabRegistry.openFiles.forEach((_root: string, p: string) => {
-                const info = tabRegistry.getScriptInfoForPath(p);
-                if (info?.isScriptOpen?.() && info.fileName) openTabs.add(resolveHostFileName(info.fileName, syncHost));
-            });
-            const closed = [..._sessionSentOpenTabs].filter(f => !openTabs.has(f));
-            if (closed.length) closedTabs = closed;
-            _sessionSentOpenTabs.clear();
-            for (const f of openTabs) _sessionSentOpenTabs.add(f);
-            // Go drops these overlays with the close — the synced-content memo
-            // must forget them too, or the mirror==host skip stops re-pushing a
-            // file the bridge no longer has (cross-project "not a module").
-            for (const f of closed) forgetSyncedOverlay(f);
-        }
+        const closedTabs = releaseClosedTabs(syncHost);
         // Build mode: close the previous solution-build project in the same
         // updateSnapshot call that opens this one (see beginBuildProject).
         const buildClose = (options as any).tscBuild
@@ -8723,12 +8756,12 @@ export function createTsgoChecker(program: any): any {
             : { closeParams: undefined, staleSnapshots: undefined };
         // Build mode: ask tsgo to start the whole-program semantic pass in the
         // background as soon as the project opens — it overlaps with the JS
-        // builder's work between this call and getGlobalDiagnostics, which
+        // builder's work between this call and getDiagnosticsBatch, which
         // then joins the in-flight pass (Go-side singleflight). Never set for
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
         const steady = steadySyncParams(configFilePath!, options, !!programCtx?.overlayHostCtx.useSourceOfProjectReferenceRedirect, openFiles);
-        const closeFiles = [...closedTabs ?? [], ...overlayCloses ?? [], ...buildClose.closeParams?.closeFiles ?? []];
+        const closeFiles = [...closedTabs, ...overlayCloses ?? [], ...buildClose.closeParams?.closeFiles ?? []];
         const synced = syncSnapshot(configFilePath!, steady, {
             openFilesWithContent,
             ...(externalChanges ? { fileChanges: externalChanges } : {}),
@@ -8736,7 +8769,6 @@ export function createTsgoChecker(program: any): any {
             ...(closeFiles.length ? { closeFiles } : {}),
             prefetchDiagnostics,
         });
-        if (programCtx) programCtx.pendingReferencedProjects = undefined;
         project = synced.project;
         releaseStaleBuildSnapshots(buildClose.staleSnapshots);
         // Program files outside the overlay collect (imports, not roots) are
@@ -8763,7 +8795,6 @@ export function createTsgoChecker(program: any): any {
             const lateStampMoved = new Set(lateDiskChanged);
             const collected = programCtx?.overlayCollected;
             for (const hostFileName of programNames) {
-                if (!isOverlayCandidatePath(hostFileName)) continue;
                 const synced = _syncedOverlayContentByFile.has(hostFileName);
                 const redecide = !!stampPass && !collected?.has(hostFileName) && (synced || lateStampMoved.has(hostFileName));
                 if (!redecide && (synced || !isExtraExtensionFileName(hostFileName))) continue;
@@ -8784,7 +8815,7 @@ export function createTsgoChecker(program: any): any {
                 // snapshot's in-flight pass — re-request it here so the
                 // whole-program check restarts on the virtual-content
                 // state and overlaps the remaining builder work instead
-                // of running synchronously inside getGlobalDiagnostics.
+                // of running synchronously inside getDiagnosticsBatch.
                 const late = syncSnapshot(configFilePath!, steady, {
                     openFilesWithContent: lateOverlays,
                     ...(lateChanges ? { fileChanges: lateChanges } : {}),
@@ -9017,7 +9048,7 @@ export function createTsgoChecker(program: any): any {
         const overlayCtx = programCtx?.overlayHostCtx;
         const host = hostForOverlaySyncLocal();
         const options = overlayCtx?.options;
-        if (!host || !options || !isOverlayCandidatePath(hostFileName)) return [];
+        if (!host || !options || !hasHostBoundSymbols(hostFileName)) return [];
         pushHostOverlayToTsgo(hostFileName);
         const snapSf = sourceFileFromHostSnapshot(host, hostFileName, hostFileName, options.target ?? 99);
         if (!snapSf) return [];
@@ -9027,7 +9058,7 @@ export function createTsgoChecker(program: any): any {
 
     function moduleSymbolUsesHostExportTable(moduleSymbol: any): boolean {
         const hostFileName = moduleSymbolSourceFileName(moduleSymbol);
-        if (!hostFileName || !isOverlayCandidatePath(hostFileName)) return false;
+        if (!hostFileName || !hasHostBoundSymbols(hostFileName)) return false;
         for (const decl of moduleSymbol?.declarations ?? []) {
             if (decl?.getSourceFile?.()?.__tnbHostBound) return true;
         }
@@ -9047,7 +9078,7 @@ export function createTsgoChecker(program: any): any {
     function resolveExportMapModuleSymbol(moduleSymbol: any, moduleFileName?: string): any {
         const fileName = moduleFileName ?? moduleSymbolSourceFileName(moduleSymbol);
         if (moduleSymbolUsesHostExportTable(moduleSymbol)) return moduleSymbol;
-        if (fileName && !isOverlayCandidatePath(fileName)) {
+        if (fileName && !hasHostBoundSymbols(fileName)) {
             ensureProject();
             pushHostOverlayToTsgo(fileName);
             const tsgoFile = toTsgoFileName(fileName);
@@ -9193,9 +9224,8 @@ export function createTsgoChecker(program: any): any {
         const externalChanges = drainExternalFileChanges()?.fileChanges;
         const openFiles = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
         const openFilesWithContent: any[] = [];
-        const closeFiles: string[] = [];
+        const closeFiles = releaseClosedTabs(syncHost);
         for (const hostFileName of openFiles) {
-            if (!isOverlayCandidatePath(hostFileName)) continue;
             const { entry, close } = planOverlayPush(hostFileName, getHostScriptContent(syncHost, hostFileName, ctx.options));
             if (entry) openFilesWithContent.push(entry);
             if (close) closeFiles.push(hostFileName);
@@ -9936,7 +9966,7 @@ export function createTsgoChecker(program: any): any {
         // SourceFile identity), so documentHighlights there was empty.
         if (hostFileName.endsWith(".d.ts")
             && !(programCtx?.hostServesOpenFiles
-                && isOverlayCandidatePath(hostFileName)
+                && hasHostBoundSymbols(hostFileName)
                 && (hostHasScriptSnapshot(hostForOverlaySyncLocal(), hostFileName, hostFileName)
                     || _syncedOverlayContentByFile.has(hostFileName)))) {
             const held = programCtx?.thinProgram?.__tnbPeekHostSourceFile(fileName);
@@ -12946,15 +12976,11 @@ const _tnbProgramCoverage = {
     useCaseSensitiveFileNames: "adapter",
     getCanonicalFileName: "adapter",
     getProjectReferences: "adapter",
-    // Vestigial: references are resolved by the tsgo session/build
-    // orchestrator; no JS-side ResolvedProjectReference objects exist (the
-    // AutoImportProvider synthesizes its own from the host project).
-    getResolvedProjectReferences: "stub",
+    getResolvedProjectReferences: "adapter",
     // Vestigial: no redirects in thin file sets (see redirectTargetsMap).
     getRedirectFromSourceFile: "stub",
-    // Vestigial: nothing to iterate while getResolvedProjectReferences is.
-    forEachResolvedProjectReference: "stub",
-    getResolvedProjectReferenceByPath: "stub",
+    forEachResolvedProjectReference: "adapter",
+    getResolvedProjectReferenceByPath: "adapter",
     getRedirectFromOutput: "stub",
     isSourceOfProjectReferenceRedirect: "stub",
     getCompilerOptionsForFile: "adapter",

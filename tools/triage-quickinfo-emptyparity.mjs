@@ -21,6 +21,8 @@ const stockPath = process.env.STOCK_TSSERVER_PATH ?? '/tmp/stock-ts-p3/package/l
 const aPath = '/tmp/tnb-sweep-fixtures/a.ts';
 const bPath = '/tmp/tnb-sweep-fixtures/b.tsx';
 const positions = [
+	// The one place with a hover: without it a server that knows nothing passes.
+	{ file: aPath, line: 27, offset: 17, hover: 'documentedAdd' },
 	{ file: aPath, line: 27, offset: 35 },
 	{ file: aPath, line: 67, offset: 38 },
 	{ file: aPath, line: 67, offset: 43 },
@@ -47,7 +49,7 @@ async function run(label, tsserverPath, env) {
 		const out = [];
 		for (const pos of positions) {
 			let r;
-			try { r = await send('quickinfo', pos, 30_000); } catch (e) { r = { success: false, message: String(e?.message ?? e) }; }
+			try { r = await send('quickinfo', { file: pos.file, line: pos.line, offset: pos.offset }, 30_000); } catch (e) { r = { success: false, message: String(e?.message ?? e) }; }
 			out.push({ pos, success: !!r?.success, display: r?.body?.displayString ?? null });
 		}
 		return out;
@@ -59,7 +61,8 @@ const stock = await run('STOCK', stockPath, process.env);
 let diff = 0;
 for (let i = 0; i < positions.length; i++) {
 	const p = positions[i];
-	const match = tnb[i].success === stock[i].success && tnb[i].display === stock[i].display;
+	const match = tnb[i].success === stock[i].success && tnb[i].display === stock[i].display
+		&& (p.hover ? stock[i].display?.includes(p.hover) : !stock[i].success);
 	if (!match) diff++;
 	console.log(`${path.basename(p.file)}:${p.line}:${p.offset} ${match ? 'MATCH' : 'DIFF'} tnb=${tnb[i].success}/${JSON.stringify(tnb[i].display)} stock=${stock[i].success}/${JSON.stringify(stock[i].display)}`);
 }

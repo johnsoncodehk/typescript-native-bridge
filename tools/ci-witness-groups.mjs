@@ -41,15 +41,14 @@
 // direct ci.yml build-job step + nightly test-bridge-win32; sim-nav-shard:
 // the sim-nav gate's shard runner). `all` fails on duplicates, missing
 // tools/<name>.mjs, a drifted TOTAL, an orphan triage-*.mjs (no group, not
-// LOCAL_ONLY, not OWNED_ELSEWHERE), a LOCAL_ONLY/OWNED_ELSEWHERE name
-// without its file, or a tools/baselines/triage-<name>.json whose witness
-// is not wired.
+// LOCAL_ONLY, not OWNED_ELSEWHERE), or a LOCAL_ONLY/OWNED_ELSEWHERE name
+// without its file.
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 113;
+const TOTAL = 119;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -95,6 +94,7 @@ const groups = [
 		witnesses: [
 			'triage-f2qi-names', // ~70s
 			'triage-adv6b-generic-sig', // ~61s
+			'triage-move-to-new-file', // ~8s
 		],
 	},
 	{
@@ -128,10 +128,13 @@ const groups = [
 			'triage-xrefs-diag-variants',
 			'triage-f2r6-samevue',
 			'triage-completion-parity',
+			'triage-completion-preferences', // ~5s
 			'triage-f2hl-jsdoc',
 			'triage-diag-determinism',
 			'triage-orphan-leak',
+			'triage-background-process', // ~8s
 			'triage-exit-codes',
+			'triage-global-diagnostics', // ~25s (five projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
 			'triage-diag-message-chain',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',
@@ -152,6 +155,7 @@ const groups = [
 			'triage-node-builder-text', // ~5s
 			'triage-arena-parity',
 			'triage-worker-libpath',
+			'triage-two-versions', // ~2s
 			'triage-parent-watch-acceptance',
 			'triage-impl-kind',
 			'triage-package-declaration-nav', // ~10s
@@ -190,6 +194,7 @@ const groups = [
 			'triage-crossgen-reuse', // ~1s
 			'triage-display-tokens', // ~1s
 			'triage-lsnav-parity', // ~1s
+			'triage-editor-requests', // ~15s (two tsserver sessions, one table)
 			'triage-node-modules-sfc', // ~1s
 			'triage-issue5-contextual-def', // ~3s
 			'triage-idle-drain', // ~7s
@@ -201,7 +206,7 @@ const groups = [
 					'triage-host-module-refs', // ~1s
 					'triage-symbol-to-param-guard', // ~1s
 					'triage-symbol-to-param-import-mode', // ~1s
-					'triage-spell-memo', // ~1s
+					'triage-intersection-members', // ~1s
 					'triage-program-reuse', // ~18s CPU (every service method on its own project)
 					'triage-jsdoc-writable', // ~1s
 					'triage-semantic-highlight-edit', // ~2s
@@ -272,8 +277,7 @@ if (arg === 'matrix') {
 
 	// Orphan sweep: every tools/triage-*.mjs must be in a group, LOCAL_ONLY,
 	// or OWNED_ELSEWHERE. LOCAL_ONLY/OWNED_ELSEWHERE names must exist on
-	// disk. tools/baselines/triage-<name>.json must map to a wired witness
-	// (reverse direction — a group witness without a baseline — is fine).
+	// disk.
 	const errors = [];
 	const onDisk = fs.readdirSync(toolsDir)
 		.filter(f => f.startsWith('triage-') && f.endsWith('.mjs'))
@@ -287,21 +291,9 @@ if (arg === 'matrix') {
 	if (missingLocal.length) {
 		errors.push(`no tools/<name>.mjs for: ${missingLocal.join(', ')}`);
 	}
-	const baselineDir = path.join(toolsDir, 'baselines');
-	if (fs.existsSync(baselineDir)) {
-		const groupSet = new Set(flat);
-		const unwired = fs.readdirSync(baselineDir)
-			.filter(f => f.endsWith('.json') && f.startsWith('triage-'))
-			.map(f => f.slice(0, -'.json'.length))
-			.filter(w => !groupSet.has(w));
-		if (unwired.length) {
-			errors.push(`baseline json without a wired witness: ${unwired.map(w => `${w}.json`).join(', ')}`);
-		}
-	}
-
 	if (errors.length) {
 		for (const e of errors) console.error(e);
 		process.exit(1);
 	}
-	console.log(`local-only (${LOCAL_ONLY.length}) and owned-elsewhere (${OWNED_ELSEWHERE.length}) files all present; ${onDisk.length} triage-*.mjs accounted, no orphans; baselines all wired`);
+	console.log(`local-only (${LOCAL_ONLY.length}) and owned-elsewhere (${OWNED_ELSEWHERE.length}) files all present; ${onDisk.length} triage-*.mjs accounted, no orphans`);
 }

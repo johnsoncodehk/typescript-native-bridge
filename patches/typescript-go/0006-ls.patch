@@ -46,7 +46,7 @@ index a3377f2d9c..216be47a25 100644
  
  	if symbol.Name() == ast.InternalSymbolNameDefault || symbol.Name() == ast.InternalSymbolNameExportEquals {
 diff --git a/tsc/internal/ls/autoimport/registry.go b/tsc/internal/ls/autoimport/registry.go
-index ec92e50b18..f64eba9445 100644
+index ec92e50b18..7bb4db26cc 100644
 --- a/tsc/internal/ls/autoimport/registry.go
 +++ b/tsc/internal/ls/autoimport/registry.go
 @@ -248,6 +248,12 @@ type RegistryBucket struct {
@@ -99,20 +99,32 @@ index ec92e50b18..f64eba9445 100644
  }
  
  func NewRegistry(caseSensitivity tspath.CaseSensitivity, preferences lsutil.UserPreferences) *Registry {
-@@ -359,6 +374,12 @@ func (r *Registry) IsPreparedForImportingFile(fileName tspath.RootedFilePath, pr
+@@ -359,6 +374,14 @@ func (r *Registry) IsPreparedForImportingFile(fileName tspath.RootedFilePath, pr
  		return false
  	}
  	path := r.caseSensitivity.PathKey(tspath.RootedPath(fileName))
 +	// A kept bucket (requestedProjects) serves files no request prepared yet;
 +	// such a file has no specifier cache, which the importing view requires.
 +	// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-+	if _, ok := r.specifierCache[path]; !ok {
++	// The cached specifiers were computed with the registry's preferences.
++	// Ledger(tsgo-autoimport-request-preferences) — README behavior table row.
++	if _, ok := r.specifierCache[path]; !ok || !sameSpecifierPreferences(r.userPreferences, preferences) {
 +		return false
 +	}
  	if projectBucket.state.possiblyNeedsRebuildForFile(path, preferences) {
  		return false
  	}
-@@ -495,6 +516,10 @@ type RegistryChange struct {
+@@ -397,7 +420,8 @@ func (r *Registry) Clone(ctx context.Context, change RegistryChange, host Regist
+ 	builder := newRegistryBuilder(r, host, currentDirectory)
+ 	if change.UserPreferences != nil {
+ 		builder.userPreferences = *change.UserPreferences
+-		if !core.UnorderedEqual(builder.userPreferences.AutoImportSpecifierExcludeRegexes, r.userPreferences.AutoImportSpecifierExcludeRegexes) {
++		// Ledger(tsgo-autoimport-request-preferences) — README behavior table row.
++		if !sameSpecifierPreferences(builder.userPreferences, r.userPreferences) {
+ 			builder.specifierCache.Clear()
+ 		}
+ 	}
+@@ -495,6 +519,10 @@ type RegistryChange struct {
  	//   - false: the program was rebuilt but the set of file names is unchanged
  	RebuiltPrograms map[ProjectID]bool
  	UserPreferences *lsutil.UserPreferences
@@ -123,7 +135,7 @@ index ec92e50b18..f64eba9445 100644
  }
  
  type RegistryCloneHost interface {
-@@ -520,6 +545,8 @@ type registryBuilder struct {
+@@ -520,6 +548,8 @@ type registryBuilder struct {
  
  	uniquePackageCount int
  	entrypoints        *dirty.MapBuilder[tspath.PathKey, []*module.ResolvedEntrypoint, []*module.ResolvedEntrypoint]
@@ -132,7 +144,7 @@ index ec92e50b18..f64eba9445 100644
  }
  
  func newRegistryBuilder(registry *Registry, host RegistryCloneHost, currentDirectory tspath.RootedDirectoryPath) *registryBuilder {
-@@ -548,6 +575,7 @@ func (b *registryBuilder) Build() *Registry {
+@@ -548,6 +578,7 @@ func (b *registryBuilder) Build() *Registry {
  		specifierCache:     core.FirstResult(b.specifierCache.Build()),
  		uniquePackageCount: b.uniquePackageCount,
  		entrypoints:        b.entrypoints.Build(),
@@ -140,7 +152,7 @@ index ec92e50b18..f64eba9445 100644
  	}
  }
  
-@@ -586,11 +614,20 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
+@@ -586,11 +617,20 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
  		}
  	}
  
@@ -162,7 +174,7 @@ index ec92e50b18..f64eba9445 100644
  		if !b.specifierCache.Has(change.RequestedFile) {
  			b.specifierCache.Set(change.RequestedFile, &collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier]{})
  		}
-@@ -793,12 +830,30 @@ func (b *registryBuilder) markBucketsDirty(change RegistryChange, logger *loggin
+@@ -793,12 +833,30 @@ func (b *registryBuilder) markBucketsDirty(change RegistryChange, logger *loggin
  	markFilesDirty(change.Changed.Keys())
  }
  
@@ -197,7 +209,7 @@ index ec92e50b18..f64eba9445 100644
  
  		// For granular updates.
  		isUpdate       bool
-@@ -811,7 +866,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -811,7 +869,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  		discovered            []*discoveredPackage
  	}
  
@@ -206,7 +218,7 @@ index ec92e50b18..f64eba9445 100644
  	if projectID == nil {
  		return
  	}
-@@ -856,7 +911,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -856,7 +914,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  	change.RequestedFile.ForEachAncestorDirectory(func(dirPath tspath.PathKey) (any, bool) {
  		if nodeModulesBucket, ok := b.nodeModules.Get(dirPath); ok {
  			dirName := core.FirstResult(b.directories.Get(dirPath)).Value().name
@@ -215,7 +227,7 @@ index ec92e50b18..f64eba9445 100644
  			bucketState := nodeModulesBucket.Value().state
  			// !!! Optimization: handle different dependency set via granular updates
  			needsFullRebuild := bucketState.multipleFilesDirty ||
-@@ -868,20 +923,22 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -868,20 +926,22 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  
  			if needsFullRebuild {
  				nodeModulesTasks = append(nodeModulesTasks, &nodeModulesBucketTask{
@@ -249,7 +261,7 @@ index ec92e50b18..f64eba9445 100644
  				})
  			}
  		}
-@@ -1024,7 +1081,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -1024,7 +1084,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  				)
  			} else {
  				b.buildNodeModulesBucket(
@@ -258,7 +270,7 @@ index ec92e50b18..f64eba9445 100644
  					targetRecursivePackages, nodeModulesLogger.Fork(task.dirName.AsString()),
  				)
  			}
-@@ -1324,34 +1381,41 @@ func (b *registryBuilder) buildProjectBucket(
+@@ -1324,34 +1384,41 @@ func (b *registryBuilder) buildProjectBucket(
  	}
  }
  
@@ -305,7 +317,7 @@ index ec92e50b18..f64eba9445 100644
  }
  
  // discoveredPackage represents a package found during the discovery phase.
-@@ -1630,6 +1694,7 @@ func (b *registryBuilder) buildNodeModulesBucket(
+@@ -1630,6 +1697,7 @@ func (b *registryBuilder) buildNodeModulesBucket(
  	ctx context.Context,
  	result *bucketBuildResult,
  	dependencies *collections.Set[string],
@@ -313,7 +325,7 @@ index ec92e50b18..f64eba9445 100644
  	dirPath tspath.PathKey,
  	discovered []*discoveredPackage,
  	directoryPackageNames *collections.Set[string],
-@@ -1664,11 +1729,12 @@ func (b *registryBuilder) buildNodeModulesBucket(
+@@ -1664,11 +1732,12 @@ func (b *registryBuilder) buildNodeModulesBucket(
  	}
  
  	result.bucket = &RegistryBucket{
@@ -331,7 +343,7 @@ index ec92e50b18..f64eba9445 100644
  		state: BucketState{
  			buildPreferences:        bucketBuildPreferencesFromUserPreferences(b.userPreferences),
  			recursiveSearchPackages: recursiveSearchPackages.Clone(),
-@@ -1809,11 +1875,12 @@ func (b *registryBuilder) updateNodeModulesBucket(
+@@ -1809,11 +1878,12 @@ func (b *registryBuilder) updateNodeModulesBucket(
  	}
  
  	result.bucket = &RegistryBucket{
@@ -418,7 +430,7 @@ index fc7cd71962..dd9f74dda6 100644
  					continue outer
  				}
 diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
-index b038caf99a..cc6502bcdd 100644
+index b038caf99a..bd8008282e 100644
 --- a/tsc/internal/ls/completions.go
 +++ b/tsc/internal/ls/completions.go
 @@ -29,6 +29,7 @@ import (
@@ -621,7 +633,16 @@ index b038caf99a..cc6502bcdd 100644
  	}
  	return entries
  }
-@@ -5010,7 +5051,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -4963,6 +5004,8 @@ func (l *LanguageService) specificKeywordCompletionInfo(
+ 		IsIncomplete: false,
+ 		ItemDefaults: itemDefaults,
+ 		Items:        items,
++
++		IsNewIdentifierLocation: isNewIdentifierLocation,
+ 	}
+ }
+ 
+@@ -5010,7 +5053,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  	}
  	defaultCommitCharacters := getDefaultCommitCharacters(false /*isNewIdentifierLocation*/)
  
@@ -630,7 +651,7 @@ index b038caf99a..cc6502bcdd 100644
  		ctx,
  		fullClosingTag, /*name*/
  		"",             /*insertText*/
-@@ -5032,9 +5073,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -5032,9 +5075,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  		nil,   /*additionalTextEdits*/
  		nil,   /*detail*/
  	)
@@ -640,7 +661,7 @@ index b038caf99a..cc6502bcdd 100644
  	items := []*CompletionItem{item}
  	itemDefaults := l.setItemDefaults(
  		ctx,
-@@ -5073,7 +5111,7 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5073,7 +5113,7 @@ func (l *LanguageService) createLSPCompletionItem(
  	autoImportFix *lsproto.AutoImportFix,
  	additionalTextEdits *[]*lsproto.TextEdit,
  	detail *string,
@@ -649,7 +670,7 @@ index b038caf99a..cc6502bcdd 100644
  	kind := getCompletionsSymbolKind(elementKind)
  	data := &lsproto.CompletionItemData{
  		FileName:              file.OriginalFileName().AsString(),
-@@ -5130,21 +5168,25 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5130,21 +5170,25 @@ func (l *LanguageService) createLSPCompletionItem(
  		insertTextFormat = new(lsproto.InsertTextFormatSnippet)
  	}
  
@@ -690,7 +711,7 @@ index b038caf99a..cc6502bcdd 100644
  	}
  }
  
-@@ -5214,9 +5256,7 @@ func (l *LanguageService) getLabelStatementCompletions(
+@@ -5214,9 +5258,7 @@ func (l *LanguageService) getLabelStatementCompletions(
  					nil,   /*additionalTextEdits*/
  					nil,   /*detail*/
  				)
@@ -883,10 +904,20 @@ index 0a2a8b0fd7..ff52a13e36 100644
  	predicate := c.GetTypePredicateOfSignature(candidateSignature)
  	if predicate != nil {
 diff --git a/tsc/internal/ls/string_completions.go b/tsc/internal/ls/string_completions.go
-index 5968fec081..5b6c1e4660 100644
+index 5968fec081..8950d7cde1 100644
 --- a/tsc/internal/ls/string_completions.go
 +++ b/tsc/internal/ls/string_completions.go
-@@ -194,9 +194,7 @@ func (l *LanguageService) convertStringLiteralCompletions(
+@@ -145,6 +145,9 @@ func (l *LanguageService) convertStringLiteralCompletions(
+ 			IsIncomplete: false,
+ 			ItemDefaults: itemDefaults,
+ 			Items:        items,
++
++			IsNewIdentifierLocation: completion.hasIndexSignature,
++			OptionalReplacementSpan: optionalReplacementRange,
+ 		}
+ 	case completion.fromTypes != nil:
+ 		completion := completion.fromTypes
+@@ -194,9 +197,7 @@ func (l *LanguageService) convertStringLiteralCompletions(
  				nil,   /*additionalTextEdits*/
  				nil,   /*detail*/
  			)
@@ -897,18 +928,39 @@ index 5968fec081..5b6c1e4660 100644
  		})
  		defaultCommitCharacters := getDefaultCommitCharacters(completion.isNewIdentifier)
  		itemDefaults := l.setItemDefaults(
-@@ -301,9 +299,7 @@ func (l *LanguageService) convertPathCompletions(
+@@ -211,6 +212,9 @@ func (l *LanguageService) convertStringLiteralCompletions(
+ 			IsIncomplete: false,
+ 			ItemDefaults: itemDefaults,
+ 			Items:        items,
++
++			IsNewIdentifierLocation: completion.isNewIdentifier,
++			OptionalReplacementSpan: optionalReplacementRange,
+ 		}
+ 	default:
+ 		return nil
+@@ -301,9 +305,10 @@ func (l *LanguageService) convertPathCompletions(
  			nil,   /*additionalTextEdits*/
  			&detail,
  		)
 -		return &CompletionItem{
 -			CompletionItem: lspItem,
--		}
++		if lspItem.KindModifiers != lsutil.ScriptElementKindModifierNone {
++			lspItem.KindModifiersText = pathCompletion.extension
+ 		}
 +		return lspItem
  	})
  	itemDefaults := l.setItemDefaults(
  		ctx,
-@@ -1126,7 +1122,8 @@ func (l *LanguageService) getExtensionOptions(
+@@ -317,6 +322,8 @@ func (l *LanguageService) convertPathCompletions(
+ 		IsIncomplete: false,
+ 		ItemDefaults: itemDefaults,
+ 		Items:        items,
++
++		IsNewIdentifierLocation: isNewIdentifierLocation,
+ 	}
+ }
+ 
+@@ -1126,7 +1133,8 @@ func (l *LanguageService) getExtensionOptions(
  	mode core.ResolutionMode,
  	checker *checker.Checker,
  ) *extensionOptions {
