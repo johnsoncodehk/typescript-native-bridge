@@ -29,15 +29,15 @@ func (p *ParsedCommandLine) ExtraFileExtensions() []FileExtensionInfo {
 }
 
 // SupportedExtraExtensions is every extension beyond the built-in script ones
-// that a program over this command line takes as a root: its content
-// mappers' and its host's.
+// that a program over this command line can have a file of: its content
+// mappers' and its host's, whether from a root file or from an import.
 func (p *ParsedCommandLine) SupportedExtraExtensions() []string {
-	return withHostExtensions(p.ContentMapperExtensions(), p.CompilerOptions(), p.ExtraFileExtensions())
+	return core.Deduplicate(slices.Concat(withHostExtensions(p.ContentMapperExtensions(), p.CompilerOptions(), p.ExtraFileExtensions()), p.hostExtensions))
 }
 
-// HostExtensions are the extensions that an import resolves to: those of
-// ExtraFileExtensions that the host's own module resolution knows. The others
-// are only input, as for stock.
+// HostExtensions are the extensions that an import resolves to: those that the
+// host's own module resolution knows. One of them is in ExtraFileExtensions
+// only where a root file has it, so that the config includes no file for an import.
 func (p *ParsedCommandLine) HostExtensions() []string {
 	return p.hostExtensions
 }

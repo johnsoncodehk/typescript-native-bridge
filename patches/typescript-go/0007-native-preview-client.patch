@@ -55,7 +55,7 @@ index ab3630c486..1c1d189469
                          transformAsyncSource(source, fileName, /*attachGenerators*/ true),
                      ].join("\n")
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..a0ee3dc6ee 100644
+index ace52ce7ef..97ec30a25d 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -320,7 +320,13 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      /** Find an already-interned symbol and retain its file record for this registry. */
-@@ -1709,6 +1816,7 @@ export class Project<Id extends ProjectId = ProjectId> {
+@@ -1705,10 +1812,13 @@ export class Project<Id extends ProjectId = ProjectId> {
+     readonly currentDirectory: RootedDirectoryPath;
+     readonly dirty: boolean;
+     readonly parsedCommandLine: ParsedCommandLine;
++    /** Files that an import names and that the program does not have, as nothing in tsgo knows their extension: one for each extension. */
++    readonly unknownExtensionFiles: readonly RootedFilePath[];
+ 
      readonly program: Program<Id>;
      readonly checker: Checker;
      readonly languageService: LanguageService;
@@ -328,7 +334,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
  
      /** @internal */
      static create<Id extends ProjectId>(data: ProjectResponse, snapshotId: number, toPath: (fileName: string, basePath?: string) => PathKey, api: API<boolean>, snapshotRegistry: SnapshotObjectRegistry): Project<Id> {
-@@ -1718,6 +1826,7 @@ export class Project<Id extends ProjectId = ProjectId> {
+@@ -1718,6 +1828,7 @@ export class Project<Id extends ProjectId = ProjectId> {
      private constructor(data: ProjectResponse, snapshotId: number, toPath: (fileName: string, basePath?: string) => PathKey, api: API<boolean>, snapshotRegistry: SnapshotObjectRegistry) {
          this.id = data.id as Id;
          this.handle = data.handle;
@@ -336,7 +342,15 @@ index ace52ce7ef..a0ee3dc6ee 100644
          this.api = api;
          this.configFileName = data.configFileName;
          this.currentDirectory = data.currentDirectory;
-@@ -1735,8 +1844,21 @@ export class Project<Id extends ProjectId = ProjectId> {
+@@ -1726,6 +1837,7 @@ export class Project<Id extends ProjectId = ProjectId> {
+             throw new Error(`Project '${data.configFileName}' has no parsed command line`);
+         }
+         this.parsedCommandLine = data.parsedCommandLine;
++        this.unknownExtensionFiles = data.unknownExtensionFiles ?? [];
+         this.program = Program.create(snapshotId, this, toPath);
+         const objectRegistry = new ProjectObjectRegistry(snapshotId, this, snapshotRegistry);
+         this.checker = Checker.create(snapshotId, this, objectRegistry);
+@@ -1735,8 +1847,21 @@ export class Project<Id extends ProjectId = ProjectId> {
      dispose(): void {
          this.checker.dispose();
      }
@@ -358,7 +372,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
  export class LanguageService {
      private snapshotId: number;
      private project: Project;
-@@ -1839,7 +1961,7 @@ export class LanguageService {
+@@ -1839,7 +1964,7 @@ export class LanguageService {
          });
          if (!data) return undefined;
          return {
@@ -367,7 +381,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
              entries: data.entries.map(e => ({
                  ...e,
                  symbol: e.symbol ? this.objectRegistry.getOrCreateSymbol(e.symbol) : undefined,
-@@ -2335,6 +2457,215 @@ export class Program<Id extends ProjectId = ProjectId> implements FormatDiagnost
+@@ -2335,6 +2460,215 @@ export class Program<Id extends ProjectId = ProjectId> implements FormatDiagnost
      getProject(): Project<Id> {
          return this.project;
      }
@@ -547,7 +561,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
 +    /**
 +     * Emit JS/declaration output for a file (or the whole program). Output files
 +     * are returned for the caller to write, so --noEmit and custom writeFile hosts
-+     * stay in control. `emitOnly`: 0=All, 1=Js, 2=Dts; a forced .d.ts is `forceDtsEmit`.
++     * stay in control. `emitOnly`: 0=All, 1=Js, 2=Dts, 3=BuilderSignature; a forced .d.ts is `forceDtsEmit`.
 +     */
 +    async emitToHost(options?: { file?: DocumentIdentifier; emitOnly?: number; forceDtsEmit?: boolean; forBuildInfo?: boolean; force?: boolean; }): Promise<EmitToHostResponse> {
 +        const data = await this.client.apiRequest("emitToHost", {
@@ -583,7 +597,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
  }
  
  export interface BuildOrchestratorOptions {
-@@ -2825,11 +3156,12 @@ export class Checker {
+@@ -2825,11 +3159,12 @@ export class Checker {
          return this.resolveName(text, SymbolFlags.Value | SymbolFlags.ExportValue, node);
      }
  
@@ -597,7 +611,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
          });
          return data ? this.objectRegistry.getOrCreateType(data) : undefined;
      }
-@@ -3630,74 +3962,940 @@ export class Checker {
+@@ -3630,74 +3965,940 @@ export class Checker {
          });
          return data ? data.map(d => this.objectRegistry.getOrCreateType(d)) : [];
      }
@@ -1588,7 +1602,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
       * same path is never substituted.
       */
      async resolve(project: Project | undefined = this.canonicalProject): Promise<T | undefined> {
-@@ -3718,7 +4916,7 @@ export class NodeHandle<out T extends Node = Node> {
+@@ -3718,7 +4919,7 @@ export class NodeHandle<out T extends Node = Node> {
              throw new Error(`Node handle source file is not part of the requested program`);
          }
          const node = sourceFile.getOrCreateNodeAtIndex(this.index);
@@ -1597,7 +1611,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
              throw new Error("Node handle does not identify a node of the expected kind");
          }
          return node as T;
-@@ -3777,21 +4975,26 @@ export class Symbol {
+@@ -3777,21 +4978,26 @@ export class Symbol {
      /** @internal */
      readonly reference: SymbolReference;
      // Declaration handles are kept in their wire form until first accessed.
@@ -1631,7 +1645,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
          if (data.reference.kind !== storage.kind) throw new Error(`Symbol ${data.reference.id} has mismatched ownership and storage`);
          this.storage = storage;
          this.reference = data.reference;
-@@ -3804,16 +5007,31 @@ export class Symbol {
+@@ -3804,16 +5010,31 @@ export class Symbol {
          this.valueDeclarationHandle = data.valueDeclaration;
          this.declarationsCache = undefined;
          this.valueDeclarationCache = undefined;
@@ -1668,7 +1682,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
          if (this.valueDeclarationCache === undefined && this.valueDeclarationHandle) {
              this.valueDeclarationCache = this.createDeclarationHandle(this.valueDeclarationHandle);
          }
-@@ -3828,8 +5046,47 @@ export class Symbol {
+@@ -3828,8 +5049,47 @@ export class Symbol {
      }
  
      async getParent(): Promise<Symbol | undefined> {
@@ -1718,7 +1732,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      /**
-@@ -3858,8 +5115,8 @@ export class Symbol {
+@@ -3858,8 +5118,8 @@ export class Symbol {
      }
  
      async getExportSymbol(): Promise<Symbol> {
@@ -1729,7 +1743,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      async getJsDocTags(checker: Checker): Promise<readonly JSDocTagInfo[]> {
-@@ -3932,59 +5189,59 @@ class TypeObject implements Type {
+@@ -3932,59 +5192,59 @@ class TypeObject implements Type {
      readonly id: number;
      readonly flags: TypeFlags;
      readonly objectFlags!: ObjectFlags;
@@ -1826,7 +1840,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
  
      constructor(data: TypeResponse, objectRegistry: ProjectObjectRegistry) {
          this.objectRegistry = objectRegistry;
-@@ -3992,7 +5249,7 @@ class TypeObject implements Type {
+@@ -3992,7 +5252,7 @@ class TypeObject implements Type {
          this.id = data.id;
          this.flags = data.flags;
          this.objectFlags = data.objectFlags ?? 0;
@@ -1835,7 +1849,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
          const typeValue = data.value;
          if (typeValue != undefined) {
              // BigInt literal values are serialized as decimal strings (e.g. "-123") because
-@@ -4020,17 +5277,17 @@ class TypeObject implements Type {
+@@ -4020,17 +5280,17 @@ class TypeObject implements Type {
          if (data.intrinsicName !== undefined) this.intrinsicName = data.intrinsicName;
          if (data.escapedName !== undefined) this.escapedName = data.escapedName as __String;
          this.isThisType = data.isThisType ?? false;
@@ -1863,7 +1877,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
          if (data.fixedLength !== undefined) {
              this.elementFlags = data.elementFlags ?? [];
              this.fixedLength = data.fixedLength;
-@@ -4040,45 +5297,72 @@ class TypeObject implements Type {
+@@ -4040,45 +5300,72 @@ class TypeObject implements Type {
              this.labeledElementDeclarations = data.labeledElementDeclarations.map(handle => handle ? objectRegistry.createNodeHandle<NamedTupleMember | ParameterDeclaration>(handle) : undefined);
          }
          if (data.texts !== undefined) this.texts = data.texts;
@@ -1968,7 +1982,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      getProperty(propertyName: string): Promise<Symbol | undefined> {
-@@ -4086,37 +5370,37 @@ class TypeObject implements Type {
+@@ -4086,37 +5373,37 @@ class TypeObject implements Type {
      }
  
      async getApparentProperties(): Promise<readonly Symbol[]> {
@@ -2020,7 +2034,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      private async getStringIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4125,10 +5409,10 @@ class TypeObject implements Type {
+@@ -4125,10 +5412,10 @@ class TypeObject implements Type {
      }
  
      async getNumberIndexType(): Promise<Type | undefined> {
@@ -2034,7 +2048,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      private async getNumberIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4137,42 +5421,42 @@ class TypeObject implements Type {
+@@ -4137,42 +5424,42 @@ class TypeObject implements Type {
      }
  
      async getApparentType(): Promise<Type> {
@@ -2089,7 +2103,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      async getTypes(): Promise<readonly Type[] | undefined> {
-@@ -4182,54 +5466,54 @@ class TypeObject implements Type {
+@@ -4182,54 +5469,54 @@ class TypeObject implements Type {
          if (!(this.flags & (TypeFlags.UnionOrIntersection | TypeFlags.TemplateLiteral))) {
              return undefined;
          }
@@ -2158,7 +2172,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      async getRoot(): Promise<ConditionalTypeRoot> {
-@@ -4238,43 +5522,43 @@ class TypeObject implements Type {
+@@ -4238,43 +5525,43 @@ class TypeObject implements Type {
      }
  
      async getCheckType(): Promise<Type> {
@@ -2214,7 +2228,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
          return result;
      }
  
-@@ -4286,10 +5570,10 @@ class TypeObject implements Type {
+@@ -4286,10 +5573,10 @@ class TypeObject implements Type {
          if (!this.isClassOrInterface()) {
              return undefined;
          }
@@ -2228,7 +2242,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      isClassOrInterface(): this is InterfaceType {
-@@ -4487,10 +5771,10 @@ export class Signature {
+@@ -4487,10 +5774,10 @@ export class Signature {
      private readonly project: Project;
      private readonly declarationHandle: string | undefined;
      private declarationCache: NodeHandle<Declaration> | undefined;
@@ -2243,7 +2257,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      private returnType: number | false;
      private typeArguments: readonly number[] | false;
  
-@@ -4506,14 +5790,23 @@ export class Signature {
+@@ -4506,14 +5793,23 @@ export class Signature {
          this.project = project;
          this.declarationHandle = data.declaration;
          this.declarationCache = undefined;
@@ -2271,7 +2285,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      get declaration(): NodeHandle<Declaration> | undefined {
          if (this.declarationCache === undefined && this.declarationHandle) {
              this.declarationCache = this.objectRegistry.createNodeHandle<Declaration>(this.declarationHandle);
-@@ -4522,7 +5815,7 @@ export class Signature {
+@@ -4522,7 +5818,7 @@ export class Signature {
      }
  
      async getTypeParameters(): Promise<readonly TypeParameter[]> {
@@ -2280,7 +2294,7 @@ index ace52ce7ef..a0ee3dc6ee 100644
      }
  
      /** Get inferred or explicit type arguments; empty when this signature has no instantiation. */
-@@ -4533,15 +5826,15 @@ export class Signature {
+@@ -4533,15 +5829,15 @@ export class Signature {
      }
  
      async getParameters(): Promise<readonly Symbol[]> {

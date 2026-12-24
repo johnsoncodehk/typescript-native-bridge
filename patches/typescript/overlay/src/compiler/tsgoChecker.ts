@@ -20,7 +20,7 @@ import * as ts from "./_namespaces/ts.js";
 import * as performance from "./_namespaces/ts.performance.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, EmitOnly, type CancellationToken, type Diagnostic, type DiagnosticWithLocation, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, ensureScriptKind } from "./utilities.js";
@@ -878,15 +878,19 @@ const _wireOptionEnumRemap: Record<string, Record<number, number>> = {
 
 /** Effective options → Go core.CompilerOptions JSON. Only explicitly-set
  * fields cross (undefined dropped): tsgo applies strict-family implications
- * and defaults at use time exactly like its own tsconfig parse. Path options
- * (outDir/rootDir/pathsBasePath/…) are already absolute in stock's parse —
- * the same form Go's own config parse produces. */
-function toWireCompilerOptions(options: any): Record<string, any> {
+ * and defaults at use time exactly like its own tsconfig parse. Every path is
+ * absolute there. A tool that writes options itself may give a relative one,
+ * which is relative to the host's current directory, as in stock, whatever
+ * directory the config is in; so is `paths` without a base. */
+function toWireCompilerOptions(options: any, host: any): Record<string, any> {
+    const toAbsolutePath = (path: string) => resolveHostFileName(path, host);
+    const absolute = ts.convertToOptionsWithAbsolutePaths(options, toAbsolutePath) as any;
+    if (options.paths) absolute.pathsBasePath = toAbsolutePath(options.pathsBasePath || ".");
     const out: Record<string, any> = {};
-    for (const key of Object.keys(options)) {
+    for (const key of Object.keys(absolute)) {
         // configFile is a SourceFile (circular); tscBuild is the fork's marker.
         if (key === "configFile" || key === "tscBuild") continue;
-        const value = options[key];
+        const value = absolute[key];
         if (value === undefined) continue;
         const remap = _wireOptionEnumRemap[key];
         out[key] = remap !== undefined ? (remap[value] ?? value) : value;
@@ -903,13 +907,13 @@ function toWireCompilerOptions(options: any): Record<string, any> {
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
 function openProjectParam({ host, configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
-    const compilerOptions = toWireCompilerOptions(options);
+    const compilerOptions = toWireCompilerOptions(options, host);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
     return {
         fileName: configFilePath,
         compilerOptions,
-        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
-        importedExtensions: _importedExtensions.get(options),
+        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path, host) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+        importedExtensions: _extraExtensions.get(options)?.imported,
         // Only a project of tsserver that acquires types has one.
         typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
     };
@@ -1123,8 +1127,11 @@ function ensureBridgeSession(): void {
 // can always tell their tooling is running on the fork. No banner means stock
 // `typescript` is in use (the override didn't take effect).
 let _tnbDebugAnnounced = false;
-/** The extra extensions that imports resolve to, by the options of the program (see collectExtraFileExtensions). */
-const _importedExtensions = new WeakMap<object, string[]>();
+type ExtraExtensions = { files: any[] | undefined; imported: string[] };
+/** By the options of the program (see collectExtraFileExtensions). */
+const _extraExtensions = new WeakMap<object, ExtraExtensions>();
+/** Per config, and per extension that only imports have: a file that the host's resolution took an import to (learnImportedExtensions). */
+const _importedExtraFiles = new Map<string, Map<string, string>>();
 /** Active checker query depth — skip updateSnapshot while > 0 (avoids LS reentrancy). */
 let _checkerQueryDepth = 0;
 /**
@@ -3047,9 +3054,11 @@ function hostResolvesImportOf(host: any, fileName: string, options: any): boolea
  * including extensions used only by imported files: stock lets the host's
  * module resolution reach those, tsgo resolves only extensions it is given.
  * The others are the extensions of the root files. As for stock, a root file
- * is no reason for an import to find it: that is what the host resolves.
+ * is no reason for an import to find it: that is what the host resolves. An
+ * extension that only imports have comes from `_importedExtraFiles`; it is not
+ * in `files`, with which tsgo would also take the files that the config includes.
  */
-function collectExtraFileExtensions(fileNames: Iterable<string>, options: any, host: any): { files: any[] | undefined; imported: string[] } {
+function collectExtraFileExtensions(configFilePath: string, fileNames: Iterable<string>, options: any, host: any): ExtraExtensions {
     // Explicit opt-out in tsconfig must be respected.
     if (options.allowArbitraryExtensions === false) return { files: undefined, imported: [] };
     const builtin = BUILTIN_SCRIPT_EXTENSIONS;
@@ -3072,11 +3081,37 @@ function collectExtraFileExtensions(fileNames: Iterable<string>, options: any, h
         files.add(ext);
         if (hostResolvesImportOf(host, resolveHostFileName(fn, host), options)) imported.add(ext);
     }
+    for (const [ext, fn] of _importedExtraFiles.get(configFilePath) ?? []) {
+        if (!imported.has(ext) && hostResolvesImportOf(host, fn, options)) imported.add(ext);
+    }
     return {
         // ScriptKind.Deferred — include extension in all project contexts.
         files: files.size ? [...files].map(extension => ({ extension, scriptKind: 7 })) : undefined,
         imported: [...imported],
     };
+}
+
+/**
+ * Takes the extensions of files that an import names and tsgo does not know (Project.unknownExtensionFiles),
+ * where the host's own module resolution takes the import to the file: a .vue file that is no root file, for a
+ * host that calls Volar's proxyCreateProgram itself (unplugin-dts) and so does not register the extension as
+ * runTsc does. Whether there was one, so that the project has to be sent again.
+ */
+function learnImportedExtensions({ configFilePath, options, host }: TnbProgramContext["overlayHostCtx"], fileNames: readonly string[]): boolean {
+    if (options.allowArbitraryExtensions === false) return false;
+    const { files, imported } = _extraExtensions.get(options)!;
+    const learned = new Map<string, string>();
+    for (const fn of fileNames) {
+        const fileName = wireFileNameToHost(fn);
+        const ext = ts.getAnyExtensionFromPath(fileName).toLowerCase();
+        if (!imported.includes(ext) && hostResolvesImportOf(host, fileName, options)) learned.set(ext, fileName);
+    }
+    if (!learned.size) return false;
+    _importedExtraFiles.set(configFilePath, new Map([..._importedExtraFiles.get(configFilePath) ?? [], ...learned]));
+    // A new object: the parameters of the last send hold the old one (sameSteadySyncParams).
+    _extraExtensions.set(options, { files, imported: [...imported, ...learned.keys()] });
+    options.allowArbitraryExtensions = true;
+    return true;
 }
 function _maybePrintStats(): void {
     if (_stats.printed) return;
@@ -3829,9 +3864,9 @@ export function createTsgoProgram(
             tnbNoteExternalFileChange(f);
         }
     }
-    const extraExtensions = collectExtraFileExtensions(names, options, lsHost);
+    const extraExtensions = collectExtraFileExtensions(configFilePath, names, options, lsHost);
     programCtx.overlayHostCtx.extraFileExtensions = extraExtensions.files;
-    _importedExtensions.set(options, extraExtensions.imported);
+    _extraExtensions.set(options, extraExtensions);
     // Host-computed root set (rootNames + LS getScriptFileNames) — tsgo's
     // config expansion may miss entries (injected shim d.ts, readDirectory
     // overrides); Go adds them as program roots (deduped by containment).
@@ -4889,8 +4924,8 @@ export function createTsgoProgram(
             const file = targetSourceFile?.fileName ? tsgoFileArg(targetSourceFile.fileName) : undefined;
             const res = ownProject().program?.emitToHost?.({
                 file,
-                // 0..2 are All/Js/Dts there; a forced declaration emit is forceDtsEmit.
-                emitOnly: emitOnly === EmitOnly.Js ? 1 : emitOnly ? 2 : undefined,
+                // tsgo has All before stock's three; a forced declaration emit is forceDtsEmit.
+                emitOnly: emitOnly === true ? EmitOnly.Dts + 1 : typeof emitOnly === "number" ? emitOnly + 1 : undefined,
                 forceDtsEmit: !!forceDtsEmit,
                 // A builder writes the build info afterwards; in build mode tsgo serializes it.
                 forBuildInfo: !!options.tscBuild && !!skipBuildInfo,
@@ -4901,22 +4936,32 @@ export function createTsgoProgram(
             // Match stock emitter.ts — see emitBuildInfo comment above.
             const emittedFiles: string[] | undefined = options.listEmittedFiles ? [] : undefined;
             const writeErrors: Diagnostic[] = [];
+            // tsgo gives absolute names. Stock names an output from the directory as the
+            // option writes it, and a tool that gave "." or "dist" looks for that.
+            const asWritten = (directory: string | undefined) => {
+                if (!directory) return (fileName: string) => fileName;
+                const resolved = ts.ensureTrailingDirectorySeparator(resolveHostFileName(directory, host));
+                return (fileName: string) => fileName.startsWith(resolved) ? ts.combinePaths(directory, fileName.slice(resolved.length)) : fileName;
+            };
+            const inOutDir = asWritten(options.outDir), inDeclarationDir = asWritten(options.declarationDir || options.outDir);
             for (const o of outputs) {
-                // Go-computed output path — crosses the wire boundary before
-                // reaching writeFile/emittedFiles consumers.
-                const outFileName = wireFileNameToHost(o.fileName);
+                const absoluteName = wireFileNameToHost(o.fileName);
+                const isDeclaration = ts.isDeclarationFileName(ts.removeSuffix(absoluteName, ".map"));
+                const outFileName = (isDeclaration ? inDeclarationDir : inOutDir)(absoluteName);
                 // Like stock, a write names the one program file it was
                 // emitted from (tsgo has no outFile bundle): the builder keys
                 // declaration signatures on it, and @volar/typescript maps a
                 // plugin file's source maps back to its source through it.
                 const sourceFiles = [thinProgram.getSourceFileByPath(canonicalSourceFilePath(wireFileNameToHost(o.sourceFile)))];
-                // Builder wrappers mutate data (data.skippedDtsWrite on the
-                // dts-unchanged skip path in builder.ts), so a data object
-                // must always ride along — stock emitter threads one too.
-                if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, {})) {
+                const data: WriteFileCallbackData = {
+                    sourceMapUrlPos: o.sourceMapUrlPos,
+                    diagnostics: o.diagnostics && mapTsgoDiagnostics(thinProgram, o.diagnostics, getDiagnosticSourceFile) as DiagnosticWithLocation[],
+                };
+                if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, data)) {
                     filesNotWritten.add(o.sourceFile);
                 }
-                emittedFiles?.push(outFileName);
+                // A builder says here that it did not write a declaration file with the same text.
+                if (!data.skippedDtsWrite) emittedFiles?.push(outFileName);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? false,
@@ -4996,9 +5041,8 @@ export function createTsgoProgram(
             const outputs = res?.outputFiles ?? [];
             const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
-                const outFileName = wireFileNameToHost(o.fileName);
-                if (write) writeOutput(write, writeErrors, outFileName, o, undefined, { buildInfo: JSON.parse(o.text) });
-                emittedFiles?.push(outFileName);
+                if (write) writeOutput(write, writeErrors, buildInfoPath, o, undefined, { buildInfo: JSON.parse(o.text) });
+                emittedFiles?.push(buildInfoPath);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? true,
@@ -5345,9 +5389,8 @@ export function createTsgoChecker(program: any): any {
         // then joins the in-flight pass (Go-side singleflight). Never set for
         // interactive hosts: a full check per keystroke would be pure waste.
         const prefetchDiagnostics = !!(options as any).tscBuild;
-        const steady = steadySyncParams(programCtx!.overlayHostCtx);
         const closeFiles = [...hostFiles.closeFiles, ...buildClose.closeParams?.closeFiles ?? []];
-        const synced = syncSnapshot(configFilePath!, steady, {
+        const synced = syncSnapshot(configFilePath!, steadySyncParams(programCtx.overlayHostCtx), {
             ...buildClose.closeParams,
             ...hostFiles,
             closeFiles,
@@ -5359,22 +5402,26 @@ export function createTsgoChecker(program: any): any {
         // from Go's listing, and Go has already read them from disk. Stock's
         // program construction pulls every file through the host, so they take
         // the rule in a follow-up updateSnapshot, like files whose disk stamp
-        // moved past the drain.
-        {
+        // moved past the drain. A text can import files that the one on disk does
+        // not, and the host can resolve an import that Go did not: the listing is
+        // repeated until it has nothing new.
+        for (let listed: ReadonlySet<string> = new Set<string>();;) {
             // names are host-form already (decode-boundary normalized in
             // tsgoSourceFileNames) — no per-entry re-normalization here.
-            const programNames = tsgoSourceFileNames(configFilePath!, project).names;
-            const moved = new Set(programCtx.diskStampPass ? restampDiskFiles(programNames, programCtx.diskStampPass) : []);
-            const late = planHostFiles(programCtx, programNames.filter(f => moved.has(f) || !programCtx.hostFiles.has(f)), { changed: moved, created: [] });
-            if (late.openFilesWithContent.length > 0 || late.closeFiles.length > 0 || late.fileChanges) {
-                // This push supersedes the snapshot that carried the
-                // build-mode prefetch, and Go cancels a superseded
-                // snapshot's in-flight pass — re-request it here so the
-                // whole-program check restarts on the virtual-content
-                // state and overlaps the remaining builder work instead
-                // of running synchronously inside getDiagnosticsBatch.
-                project = syncSnapshot(configFilePath!, steady, { ...late, prefetchDiagnostics }).project;
-            }
+            const { names, nameSet } = tsgoSourceFileNames(configFilePath!, project);
+            const added = names.filter(f => !listed.has(f));
+            listed = nameSet;
+            const moved = new Set(programCtx.diskStampPass ? restampDiskFiles(added, programCtx.diskStampPass) : []);
+            const late = planHostFiles(programCtx, added.filter(f => moved.has(f) || !programCtx.hostFiles.has(f)), { changed: moved, created: [] });
+            const learned = learnImportedExtensions(programCtx.overlayHostCtx, project.unknownExtensionFiles);
+            if (!learned && !late.openFilesWithContent.length && !late.closeFiles.length && !late.fileChanges) break;
+            // This push supersedes the snapshot that carried the
+            // build-mode prefetch, and Go cancels a superseded
+            // snapshot's in-flight pass — re-request it here so the
+            // whole-program check restarts on the virtual-content
+            // state and overlaps the remaining builder work instead
+            // of running synchronously inside getDiagnosticsBatch.
+            project = syncSnapshot(configFilePath!, steadySyncParams(programCtx.overlayHostCtx), { ...late, prefetchDiagnostics }).project;
         }
         _projectCache.set(configFilePath!, project);
         programCtx!.syncHostFiles = syncHostFiles;
