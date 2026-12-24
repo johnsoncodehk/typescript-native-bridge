@@ -588,13 +588,15 @@ function ensureBuilderMetaCurrent(configFilePath: string, proj: TsgoSync.Project
     if (cached && (cached.proj.deref() === proj || (epoch !== undefined && cached.epoch === epoch))) return cached;
     const byPath = new Map<string, TnbBuilderMeta>();
     const byHostFile = new Map<string, TnbBuilderMeta>();
-    for (const e of proj.program.getBuilderFileGraph() ?? []) {
+    const { paths, files } = proj.program.getBuilderFileGraph();
+    const referenced = paths.map(path => canonicalSourceFilePath(wireFileNameToHost(path)));
+    for (const e of files) {
         const hostFileName = wireFileNameToHost(e.fileName);
         const meta: TnbBuilderMeta = {
             version: e.version,
             affectsGlobalScope: e.affectsGlobalScope ? true : undefined,
             impliedFormat: e.impliedNodeFormat || undefined,
-            referencedPaths: e.refs?.map((r: string) => canonicalSourceFilePath(wireFileNameToHost(r))),
+            referencedPaths: e.refs?.map(index => referenced[index]),
         };
         byPath.set(canonicalSourceFilePath(hostFileName), meta);
         byHostFile.set(hostFileName, meta);
