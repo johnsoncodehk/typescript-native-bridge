@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Every member of stock's program object and of the files that it lists, asked on
- * one project with imports, a missing module and an untyped JS package: the
+ * one project with imports, a missing module, an untyped JS package, a missing
+ * project reference and a referenced package (its outputs, then its sources): the
  * tsgo-backed program gives stock's answer, or one of the differences listed with
  * their reason below. A member of
  * stock's object without a question fails, so a new TypeScript version cannot add

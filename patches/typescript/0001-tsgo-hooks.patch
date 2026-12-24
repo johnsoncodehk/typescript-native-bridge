@@ -1635,7 +1635,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..42c1b2b540 100644
+index 9885093ed6..a88b80768d 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -1680,17 +1680,18 @@ index 9885093ed6..42c1b2b540 100644
      UnionOrIntersectionType,
      UnionType,
      updateSourceFile,
-@@ -1723,6 +1731,9 @@ export function createLanguageService(
+@@ -1723,6 +1731,10 @@ export function createLanguageService(
          // so we need to make a copy in case the host mutates the underlying array - otherwise it would look
          // like every program always has the host's current list of root files.
          const rootFileNames = host.getScriptFileNames().slice();
++        const scriptFileNames = new Set(rootFileNames);
 +        for (const fn of tnbCollectOpenRootFileNames(host)) {
-+            if (rootFileNames.indexOf(fn) < 0) rootFileNames.push(fn);
++            if (!scriptFileNames.has(fn)) rootFileNames.push(fn);
 +        }
  
          // Get a fresh cache of the host information
          const newSettings = host.getCompilationSettings() || getDefaultCompilerOptions();
-@@ -1774,6 +1785,7 @@ export function createLanguageService(
+@@ -1774,6 +1786,7 @@ export function createLanguageService(
              getParsedCommandLine,
              jsDocParsingMode: host.jsDocParsingMode,
              getGlobalTypingsCacheLocation: maybeBind(host, host.getGlobalTypingsCacheLocation),
@@ -1698,7 +1699,7 @@ index 9885093ed6..42c1b2b540 100644
          };
  
          const originalGetSourceFile = compilerHost.getSourceFile;
-@@ -1807,7 +1819,17 @@ export function createLanguageService(
+@@ -1807,7 +1820,17 @@ export function createLanguageService(
          let releasedScriptKinds: Set<Path> | undefined = new Set();
  
          // If the program is already up-to-date, we can reuse it
@@ -1717,7 +1718,7 @@ index 9885093ed6..42c1b2b540 100644
              compilerHost = undefined;
              parsedCommandLines = undefined;
              releasedScriptKinds = undefined;
-@@ -1828,6 +1850,7 @@ export function createLanguageService(
+@@ -1828,6 +1851,7 @@ export function createLanguageService(
              projectReferences,
          };
          program = createProgram(options);
@@ -1725,7 +1726,7 @@ index 9885093ed6..42c1b2b540 100644
  
          // 'getOrCreateSourceFile' depends on caching but should be used past this point.
          // After this point, the cache needs to be cleared to allow all collected snapshots to be released
-@@ -1960,6 +1983,17 @@ export function createLanguageService(
+@@ -1960,6 +1984,17 @@ export function createLanguageService(
          }
      }
  
@@ -1743,7 +1744,7 @@ index 9885093ed6..42c1b2b540 100644
      // TODO: GH#18217 frequently asserted as defined
      function getProgram(): Program | undefined {
          if (languageServiceMode === LanguageServiceMode.Syntactic) {
-@@ -2034,9 +2068,16 @@ export function createLanguageService(
+@@ -2034,9 +2069,16 @@ export function createLanguageService(
  
      function cleanupSemanticCache(): void {
          if (program) {
@@ -1763,7 +1764,7 @@ index 9885093ed6..42c1b2b540 100644
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2238,7 +2279,8 @@ export function createLanguageService(
+@@ -2238,7 +2280,8 @@ export function createLanguageService(
              includeCompletionsForModuleExports: options.includeCompletionsForModuleExports || options.includeExternalModuleExports,
              includeCompletionsWithInsertText: options.includeCompletionsWithInsertText || options.includeInsertTextCompletions,
          };
@@ -1773,7 +1774,7 @@ index 9885093ed6..42c1b2b540 100644
          return Completions.getCompletionsAtPosition(
              host,
              program,
-@@ -2261,7 +2303,7 @@ export function createLanguageService(
+@@ -2261,7 +2304,7 @@ export function createLanguageService(
              log,
              getValidSourceFile(fileName),
              position,
@@ -1782,7 +1783,7 @@ index 9885093ed6..42c1b2b540 100644
              host,
              (formattingOptions && formatting.getFormatContext(formattingOptions, host))!, // TODO: GH#18217
              preferences,
-@@ -2271,11 +2313,21 @@ export function createLanguageService(
+@@ -2271,11 +2314,21 @@ export function createLanguageService(
  
      function getCompletionEntrySymbol(fileName: string, position: number, name: string, source?: string, preferences: UserPreferences = emptyOptions): Symbol | undefined {
          synchronizeHostData();
@@ -1806,7 +1807,7 @@ index 9885093ed6..42c1b2b540 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2454,8 @@ export function createLanguageService(
+@@ -2402,7 +2455,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -1816,7 +1817,7 @@ index 9885093ed6..42c1b2b540 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2468,13 @@ export function createLanguageService(
+@@ -2415,7 +2469,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -1831,7 +1832,7 @@ index 9885093ed6..42c1b2b540 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2489,11 @@ export function createLanguageService(
+@@ -2430,7 +2490,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -1844,7 +1845,7 @@ index 9885093ed6..42c1b2b540 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2532,8 @@ export function createLanguageService(
+@@ -2469,7 +2533,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -1854,7 +1855,7 @@ index 9885093ed6..42c1b2b540 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2561,8 @@ export function createLanguageService(
+@@ -2497,7 +2562,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -1864,7 +1865,7 @@ index 9885093ed6..42c1b2b540 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3320,8 @@ export function createLanguageService(
+@@ -3255,7 +3321,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
