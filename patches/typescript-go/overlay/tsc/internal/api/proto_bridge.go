@@ -4,6 +4,8 @@ package api
 // carries only edits to upstream code.
 
 import (
+	"context"
+
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
@@ -576,16 +578,14 @@ type TextEditWire struct {
 	InsertText   string `json:"insertText"`
 }
 
-// CompletionsPreferences mirrors the editor completion preferences the tsserver
-// session forwards (nil fields keep the snapshot defaults). Only the fields the
-// ls pipeline actually reads are wired (insert-text/snippet/package-json behavior
-// is hardcoded in the pipeline and matches editor defaults).
-type CompletionsPreferences struct {
-	IncludeCompletionsForModuleExports                *bool `json:"includeCompletionsForModuleExports,omitempty"`
-	IncludeCompletionsForImportStatements             *bool `json:"includeCompletionsForImportStatements,omitempty"`
-	IncludeAutomaticOptionalChainCompletions          *bool `json:"includeAutomaticOptionalChainCompletions,omitempty"`
-	IncludeCompletionsWithClassMemberSnippets         *bool `json:"includeCompletionsWithClassMemberSnippets,omitempty"`
-	IncludeCompletionsWithObjectLiteralMethodSnippets *bool `json:"includeCompletionsWithObjectLiteralMethodSnippets,omitempty"`
+// withClientCapabilities gives a completion request the capabilities its client
+// states in it; the completion code reads them from the context.
+func (p *GetCompletionsAtPositionParams) withClientCapabilities(ctx context.Context) context.Context {
+	var capabilities lsproto.ResolvedClientCapabilities
+	item := &capabilities.TextDocument.Completion.CompletionItem
+	item.SnippetSupport = p.SnippetText
+	item.LabelDetailsSupport = p.LabelDetails
+	return lsproto.WithClientCapabilities(ctx, &capabilities)
 }
 
 type TnbCompletionDataResponse struct {

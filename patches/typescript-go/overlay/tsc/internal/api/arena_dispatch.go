@@ -12,6 +12,7 @@ import (
 
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
 	"github.com/microsoft/TypeScript/tsc/internal/json"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
 )
 
@@ -425,18 +426,27 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	case MethodGetEditsForRename:
 		return s.handleGetEditsForRename(ctx, &EditsForRenameParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24), FindInStrings: r.u8(28) != 0, FindInComments: r.u8(29) != 0, ProvidePrefixAndSuffixTextForRename: triBool(r.u8(30))})
 	// file str @16, position u32 @24, triggerCharacter str @28, includeSymbol u8 @36,
-	// preference tri-states @40-44 (0=unset, 1=true, 2=false)
+	// snippetText u8 @37, labelDetails u8 @38, preferences str @40 (their JSON, "" = absent)
 	case MethodGetCompletionsAtPosition:
 		var trigger *string
 		if t := r.str(28); t != "" {
 			trigger = &t
 		}
+		var preferences *lsutil.UserPreferences
+		if text := r.str(40); text != "" {
+			preferences = &lsutil.UserPreferences{}
+			if err := json.Unmarshal([]byte(text), preferences); err != nil {
+				return nil, fmt.Errorf("%w: preferences: %w", ErrClientError, err)
+			}
+		}
 		return s.handleGetCompletionsAtPosition(ctx, &GetCompletionsAtPositionParams{
 			Snapshot: snap, Project: proj,
 			File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24),
 			TriggerCharacter: trigger,
-			IncludeSymbol:    r.u32(36) != 0,
-			Preferences:      decodeCompletionsPreferences(&r, 40),
+			IncludeSymbol:    r.u8(36) != 0,
+			SnippetText:      r.u8(37) != 0,
+			LabelDetails:     r.u8(38) != 0,
+			Preferences:      preferences,
 		})
 	}
 	return nil, fmt.Errorf("arena: unhandled capable method %q", method)

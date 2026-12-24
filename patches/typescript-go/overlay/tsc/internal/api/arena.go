@@ -1000,8 +1000,12 @@ func (a *arena) encodeCompletionEntry(off int, r *CompletionEntryResponse) {
 	if r.IsPackageJsonImport != nil && *r.IsPackageJsonImport {
 		flags |= 64
 	}
+	var flags2 byte
+	if r.IsSnippet {
+		flags2 |= 1
+	}
 	a.b(off+64, flags)
-	a.b(off+65, 0)
+	a.b(off+65, flags2)
 	a.b(off+66, 0)
 	a.b(off+67, 0)
 	a.u32(off+68, a.str(dataModuleSpecifier))
@@ -1036,7 +1040,7 @@ func (a *arena) encodeCompletionEntry(off int, r *CompletionEntryResponse) {
 	//   20 filterText / 24 source / 28 detail / 32 labelDetail.detail
 	//   36 labelDetail.description / 40 replacementStart / 44 replacementLength
 	//   48 commitCharacters (ptr,count) / 56 symbolPtr / 60 kindU32 / 64 flags u8
-	//   65-67 pad / 68 dataModuleSpecifier / 72 dataExportName / 76 dataFileName
+	//   65 flags2 u8 (isSnippet) / 66-67 pad / 68 dataModuleSpecifier / 72 dataExportName / 76 dataFileName
 	//   80 sourceDisplay (ptr,count of {text,kind} records)
 	//   88 autoImportFix pointer / 92 dataAmbientModuleName. The packed fix record is:
 	//   0 kind / 4 name / 8 importKind / 12 addAsTypeOnly / 16 importIndex
