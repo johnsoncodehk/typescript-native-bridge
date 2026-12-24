@@ -89,7 +89,6 @@ const EDITED = 'aug.ts';
 const ARROW = "stock's checker clones the symbol of an arrow function that a variable is given; TypeScript 7 hands out the binder's own";
 const EXPANDO = "`jf.prop = 2` declares `prop` with the assignment in TypeScript 7, with its left side in stock";
 const INHERITED = 'stock answers a copy of the inherited property for `this`, TypeScript 7 the property itself';
-const TYPEDEF = 'TypeScript 7 declares a `@typedef` with a node of its own, which the tree of the file does not have';
 const KNOWN = new Map([
 	["m.ts:566:Identifier'local' signature.declaration.symbol", ARROW],
 	["declarations of m.ts:566:Identifier'local' signature.declaration.symbol", ARROW],
@@ -102,8 +101,6 @@ const KNOWN = new Map([
 	["js.js:164:PropertyAccessExpression node.symbol", EXPANDO],
 	["declarations of js.js:164:PropertyAccessExpression node.symbol", EXPANDO],
 	["declarations of js.js:124:Identifier'jf' property prop", EXPANDO],
-	["declarations of js.js:145:Identifier'x' type.aliasSymbol", TYPEDEF],
-	["declarations of js.js scope TD", TYPEDEF],
 ]);
 
 if (process.argv[2] === '--child') child(process.argv[3], process.argv[4]);
