@@ -422,9 +422,9 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	// file str @16, position u32 @24, pref tri bytes @28-29
 	case MethodGetRenameInfo:
 		return s.handleGetRenameInfo(ctx, &RenameInfoParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24), AllowRenameOfImportPath: triBool(r.u8(28)), ProvidePrefixAndSuffixTextForRename: triBool(r.u8(29))})
-	// file str @16, position u32 @24, findInStrings u8 @28, findInComments u8 @29, providePrefixSuffix tri byte @30
+	// file str @16, position u32 @24, findInStrings u8 @28, findInComments u8 @29, providePrefixSuffix tri byte @30, quotePreference str @32
 	case MethodGetEditsForRename:
-		return s.handleGetEditsForRename(ctx, &EditsForRenameParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24), FindInStrings: r.u8(28) != 0, FindInComments: r.u8(29) != 0, ProvidePrefixAndSuffixTextForRename: triBool(r.u8(30))})
+		return s.handleGetEditsForRename(ctx, &EditsForRenameParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24), FindInStrings: r.u8(28) != 0, FindInComments: r.u8(29) != 0, ProvidePrefixAndSuffixTextForRename: triBool(r.u8(30)), QuotePreference: r.str(32)})
 	// file str @16, position u32 @24, triggerCharacter str @28, includeSymbol u8 @36,
 	// snippetText u8 @37, labelDetails u8 @38, preferences str @40 (their JSON, "" = absent)
 	case MethodGetCompletionsAtPosition:
