@@ -49,11 +49,9 @@ import "C"
 
 import (
 	"context"
-	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"time"
 	"unsafe"
 
 	"github.com/microsoft/TypeScript/tsc/internal/api"
@@ -160,32 +158,6 @@ func pinnedParseCacheKey(key project.ParseCacheKey) bool {
 	return api.IsDiskStableDeclarationFileName(key.FileName)
 }
 
-var watchdogOnce sync.Once
-
-// startOrphanWatchdog kills this process if its parent dies. This is the only
-// mechanism that works when the Node main thread is blocked inside a
-// synchronous NAPI call: JS timers and the tinypool IPC-disconnect handler all
-// need the event loop, but this goroutine runs on its own Go thread.
-func startOrphanWatchdog() {
-	watchdogOnce.Do(func() {
-		if os.Getppid() <= 1 {
-			return // already reparented at startup; don't arm
-		}
-		go func() {
-			for {
-				time.Sleep(2 * time.Second)
-				if os.Getppid() == 1 {
-					// Parent died. Hard-kill ourselves: skips Node's atexit
-					// (ResetStdio) entirely, so the storm can never re-arm,
-					// and the OS reclaims all session memory. killSelf is
-					// platform-split (syscall.Kill is Unix-only).
-					killSelf()
-				}
-			}
-		}()
-	})
-}
-
 // bridgeVersion is the typescript-native-bridge package version this binary
 // was built from, stamped by tools/build-bridge.js (-ldflags -X). The JS
 // loader refuses a bridge whose stamp differs from its own package.json: a
@@ -233,8 +205,6 @@ func BridgeSetLibPath(dir *C.char) *C.char {
 //
 //export BridgeNewSession
 func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
-	startOrphanWatchdog()
-
 	cwdStr := C.GoString(cwd)
 
 	caseSensitivity := tspath.CaseInsensitive

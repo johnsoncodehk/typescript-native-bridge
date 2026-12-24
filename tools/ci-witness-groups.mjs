@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 113;
+const TOTAL = 118;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -94,6 +94,7 @@ const groups = [
 		witnesses: [
 			'triage-f2qi-names', // ~70s
 			'triage-adv6b-generic-sig', // ~61s
+			'triage-move-to-new-file', // ~8s
 		],
 	},
 	{
@@ -127,10 +128,13 @@ const groups = [
 			'triage-xrefs-diag-variants',
 			'triage-f2r6-samevue',
 			'triage-completion-parity',
+			'triage-completion-preferences', // ~5s
 			'triage-f2hl-jsdoc',
 			'triage-diag-determinism',
 			'triage-orphan-leak',
+			'triage-background-process', // ~8s
 			'triage-exit-codes',
+			'triage-global-diagnostics', // ~25s (five projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
 			'triage-diag-message-chain',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',
@@ -189,6 +193,7 @@ const groups = [
 			'triage-crossgen-reuse', // ~1s
 			'triage-display-tokens', // ~1s
 			'triage-lsnav-parity', // ~1s
+			'triage-editor-requests', // ~15s (two tsserver sessions, one table)
 			'triage-node-modules-sfc', // ~1s
 			'triage-issue5-contextual-def', // ~3s
 			'triage-idle-drain', // ~7s
@@ -200,7 +205,7 @@ const groups = [
 					'triage-host-module-refs', // ~1s
 					'triage-symbol-to-param-guard', // ~1s
 					'triage-symbol-to-param-import-mode', // ~1s
-					'triage-spell-memo', // ~1s
+					'triage-intersection-members', // ~1s
 					'triage-program-reuse', // ~18s CPU (every service method on its own project)
 					'triage-jsdoc-writable', // ~1s
 					'triage-semantic-highlight-edit', // ~2s
