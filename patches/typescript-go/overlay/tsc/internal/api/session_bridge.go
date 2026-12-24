@@ -1428,7 +1428,7 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 		incrementalProgram = incremental.NewProgramWithOptions(program, oldProgram, incremental.CreateHost(host), config.CompilerOptions())
 
 		// Reuse the whole-program semantic pass already computed on this live
-		// program during this run (getGlobalDiagnostics memoizes it): seed the
+		// program during this run (getDiagnosticsBatch waits for it): seed the
 		// snapshot's per-file diagnostics cache from it instead of re-checking.
 		// GetSemanticDiagnostics below then only performs the incremental
 		// affected-files bookkeeping and fills any files the pass didn't cover.
@@ -1648,7 +1648,7 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 // prefetchDiagnostics starts, for a build-mode client (prefetchDiagnostics),
 // the whole-program semantic pass of the affected projects in the
 // background, so it overlaps with the client's work between this response
-// and its getGlobalDiagnostics RPC (which then joins the in-flight pass via
+// and its getDiagnosticsBatch RPC (which then joins the in-flight pass via
 // fullSemanticPass's singleflight). Non-incremental projects only:
 // incremental ones are served through the buildinfo-backed wrapper, which is
 // not safe to run concurrently.
@@ -1659,7 +1659,7 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 // node_modules .vue files via getSourceFileNames) pushes a follow-up edit
 // snapshot before the first diagnostics producer arrives — prefetching only
 // on project-open would leave that pass to run synchronously inside
-// getGlobalDiagnostics.
+// getDiagnosticsBatch.
 //
 // The previous language-server snapshot's program is dead once this one
 // supersedes it: its in-flight prefetches are cancelled so they stop holding
@@ -1992,12 +1992,12 @@ func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *Ge
 		return nil, err
 	}
 
-	importingSourceFile, err := s.resolveOptionalSourceFile(program, params.File)
+	if params.File == nil {
+		return &ModuleSpecifiersBatchResponse{}, nil
+	}
+	importingSourceFile, host, err := params.importingFile(program)
 	if err != nil {
 		return nil, err
-	}
-	if importingSourceFile == nil {
-		return &ModuleSpecifiersBatchResponse{}, nil
 	}
 
 	var moduleSymbols []*ast.Symbol
@@ -2021,7 +2021,7 @@ func (s *Session) handleGetModuleSpecifiersBatch(ctx context.Context, params *Ge
 	}
 
 	preferences := toModuleSpecifiersUserPreferences(params.Preferences)
-	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, moduleSymbols, preferences, sd, params.Project)
+	return computeModuleSpecifiersBatch(ctx, program, importingSourceFile, host, moduleSymbols, preferences, sd, params.Project)
 }
 
 func resolutionModeResponse(mode core.ResolutionMode) *ResolutionModeResponse {
@@ -2152,27 +2152,6 @@ func (s *Session) handleGetEmitSyntaxForUsageLocation(ctx context.Context, param
 		return resolutionModeResponse(core.ModuleKindNone), nil
 	}
 	return resolutionModeResponse(program.GetEmitSyntaxForUsageLocation(sourceFile, usage)), nil
-}
-
-func (s *Session) handleGetRedirectTargets(ctx context.Context, params *FileQueryParams) (*RedirectTargetsResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-	sourceFile, err := s.resolveOptionalSourceFile(program, params.File)
-	if err != nil || sourceFile == nil {
-		return nil, err
-	}
-	targets := program.GetRedirectTargets(sourceFile.PathKey())
-	result := make([]string, len(targets))
-	for i, t := range targets {
-		result[i] = string(t)
-	}
-	return &RedirectTargetsResponse{Targets: result}, nil
 }
 
 // handleRequiresAddingImplicitUndefined reports whether a parameter needs implicit undefined.
@@ -2903,8 +2882,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetEmitModuleFormatOfFile(ctx, parsed.(*FileQueryParams))
 	case string(MethodGetEmitSyntaxForUsageLocation):
 		return s.handleGetEmitSyntaxForUsageLocation(ctx, parsed.(*GetModeForUsageLocationAtPositionParams))
-	case string(MethodGetRedirectTargets):
-		return s.handleGetRedirectTargets(ctx, parsed.(*FileQueryParams))
 	case string(MethodGetResolvedSignatureForSignatureHelp):
 		return s.handleGetResolvedSignatureForSignatureHelp(ctx, parsed.(*GetResolvedSignatureForSignatureHelpParams))
 	case string(MethodGetExpandedParameters):

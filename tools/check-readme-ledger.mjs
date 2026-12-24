@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * README ledger gate (AGENTS.md: "Every TNB change to tsgo behavior is
- * listed in the README, and the list is gate-enforced against the patch
- * contents").
+ * listed in the README").
  *
  * Mechanism (annotation-driven, by design — heuristic behavior-hunk
  * detection was too noisy to gate on):
@@ -14,7 +13,7 @@
  *   - a Ledger(<key>) annotation with no matching README row;
  *   - a README row key with no Ledger(<key>) annotation in patches/.
  * A `ts7-` key is TypeScript 7's own behavior, not a TNB change: no patch
- * hunk carries it, the witness (tools/triage-*.mjs) that expects the
+ * hunk carries it, the witness (tools/{triage,sweep}-*.mjs) that expects the
  * difference from stock does, at its known entry. Both directions hold there
  * too: no known entry of that kind without a row, no row without its witness.
  * A row whose stopgap gets removed disappears from the table; the gate then
@@ -67,7 +66,7 @@ function walk(dir) {
 }
 walk(path.join(repoRoot, 'patches'));
 const witnessed = new Map(); // ts7- key -> witness
-for (const name of fs.readdirSync(path.join(repoRoot, 'tools')).filter((f) => /^triage-.*\.mjs$/.test(f))) {
+for (const name of fs.readdirSync(path.join(repoRoot, 'tools')).filter((f) => /^(?:triage|sweep)-.*\.mjs$/.test(f))) {
 	const text = fs.readFileSync(path.join(repoRoot, 'tools', name), 'utf8');
 	for (const m of text.matchAll(/Ledger\((ts7-[^)]+)\)/g)) witnessed.set(m[1], path.join('tools', name));
 }
@@ -89,7 +88,7 @@ for (const key of rowKeys) {
 	if (key.startsWith('ts7-')) {
 		if (!witnessed.has(key)) {
 			bad++;
-			console.error(`FAIL: README behavior-table row \`${key}\` has no Ledger(${key}) in a witness (tools/triage-*.mjs) — drop the row or name the check that expects it`);
+			console.error(`FAIL: README behavior-table row \`${key}\` has no Ledger(${key}) in a witness (tools/{triage,sweep}-*.mjs) — drop the row or name the check that expects it`);
 		} else console.log(`ok ${key} — row ↔ ${witnessed.get(key)}`);
 		continue;
 	}

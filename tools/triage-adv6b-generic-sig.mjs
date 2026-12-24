@@ -92,3 +92,5 @@ console.log('STOCK:', JSON.stringify(stock, null, 2));
 console.log('TNB:  ', JSON.stringify(tnb, null, 2));
 console.log(`stockWitness=${stockWitness}`);
 console.log(`verdict=${parity ? 'PARITY' : 'DIFF'}`);
+// Without the fix in stock's answer the comparison is of two nothings.
+process.exit(parity && stockWitness ? 0 : 1);
