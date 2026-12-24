@@ -1151,7 +1151,7 @@ index 56331182c0..2a978c35cb 100644
              this.projectService.logErrorForScriptInfoNotFound(normalizedFile);
              return Errors.ThrowNoProject();
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
-index 6034c9dfc3..4b084334c1 100644
+index 6034c9dfc3..50b88d72a7 100644
 --- a/src/services/codefixes/importFixes.ts
 +++ b/src/services/codefixes/importFixes.ts
 @@ -35,6 +35,7 @@ import {
@@ -1186,15 +1186,7 @@ index 6034c9dfc3..4b084334c1 100644
      isExternalModuleReference,
      isFullSourceFile,
      isIdentifier,
-@@ -111,6 +115,7 @@ import {
-     last,
-     makeImport,
-     makeStringLiteral,
-+    map,
-     mapDefined,
-     memoizeOne,
-     ModuleKind,
-@@ -154,6 +159,7 @@ import {
+@@ -154,6 +158,7 @@ import {
      toSorted,
      tryCast,
      tryGetModuleSpecifierFromDeclaration,
@@ -1202,7 +1194,7 @@ index 6034c9dfc3..4b084334c1 100644
      TypeChecker,
      TypeOnlyAliasDeclaration,
      UserPreferences,
-@@ -962,6 +968,20 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
+@@ -962,6 +967,20 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
      const mergedModuleSymbol = program.getTypeChecker().getMergedSymbol(moduleSymbol);
      const moduleSourceFile = isFileExcluded && mergedModuleSymbol.declarations && getDeclarationOfKind(mergedModuleSymbol, SyntaxKind.SourceFile);
      const moduleSymbolExcluded = moduleSourceFile && isFileExcluded(moduleSourceFile as SourceFile);
@@ -1223,7 +1215,7 @@ index 6034c9dfc3..4b084334c1 100644
      return getExportInfoMap(importingFile, host, program, preferences, cancellationToken)
          .search(importingFile.path, preferCapitalized, name => name === symbolName, info => {
              const checker = getChecker(info[0].isFromPackageJson);
-@@ -1257,13 +1277,14 @@ function getNewImportFixes(
+@@ -1257,13 +1276,14 @@ function getNewImportFixes(
  ): { computedWithoutCacheCount: number; fixes: readonly (FixAddNewImport | FixAddJsdocTypeImport)[]; } {
      const isJs = hasJSFileExtension(sourceFile.fileName);
      const compilerOptions = program.getCompilerOptions();
@@ -1241,7 +1233,7 @@ index 6034c9dfc3..4b084334c1 100644
  
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
-@@ -1371,7 +1392,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
+@@ -1371,7 +1391,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
          return fix && [{ fix, symbolName, errorIdentifierText: symbolToken.text }];
      }
      else {
@@ -1250,7 +1242,7 @@ index 6034c9dfc3..4b084334c1 100644
      }
  
      const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
-@@ -1387,11 +1408,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
+@@ -1387,11 +1407,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
  }
  
  function getFixInfosWithoutDiagnostic(context: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] | undefined {

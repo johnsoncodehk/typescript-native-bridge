@@ -20,14 +20,13 @@ import * as ts from "./_namespaces/ts.js";
 import * as performance from "./_namespaces/ts.performance.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
+import { ObjectFlags, SyntaxKind, TypeFlags, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
-import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
-import { getParseTreeNode, isFunctionLike, isFunctionLikeKind, isExternalModuleNameRelative } from "./utilitiesPublic.js";
+import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, ensureScriptKind } from "./utilities.js";
+import { getParseTreeNode, isFunctionLike, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
-import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
-import { getDefaultResolutionModeForFileWorker, getModeForResolutionAtIndex } from "./program.js";
+import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { type DiskStamp, tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
@@ -1172,10 +1171,6 @@ function ensureBridgeSession(): void {
 // can always tell their tooling is running on the fork. No banner means stock
 // `typescript` is in use (the override didn't take effect).
 let _tnbDebugAnnounced = false;
-// Overlay content collected by createTsgoProgram from the host (before
-// ensureProject runs). In thin-createProgram mode, program.getSourceFiles()
-// is empty, so ensureProject reads from this instead.
-let _pendingOverlays: any[] | undefined;
 /** The extra extensions that imports resolve to, by the options of the program (see collectExtraFileExtensions). */
 const _importedExtensions = new WeakMap<object, string[]>();
 /** Active checker query depth — skip updateSnapshot while > 0 (avoids LS reentrancy). */
@@ -4023,6 +4018,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
             ...(e.replacementStart !== undefined ? { replacementSpan: { start: e.replacementStart, length: e.replacementLength } } : {}),
             // As in stock: `.`, `,` and `;` are part of a string and of a word that is only a guess.
             ...(e.elementKind === "string" || e.elementKind === "warning" ? { commitCharacters: [] } : {}),
+            ...(e.elementKind === "warning" ? { isFromUncheckedFile: true } : {}),
             ...(e.data !== undefined ? { data: e.data } : {}),
             ...(e.symbol !== undefined ? { symbol: publicSymbols(objectRegistryOf(proj.checker).getOrCreateSymbol(e.symbol)) } : {}),
             ...(e.hasAction ? { hasAction: true } : {}),
@@ -4306,7 +4302,6 @@ export function createTsgoProgram(
     // Fresh array per call (stock semantics); elements are already interned,
     // host-form names (see tsgoSourceFileNames).
     const getSourceFileNames = () => ownNames().names.slice();
-    const tsgoGetSourceFile = (fileName: string) => liveProject().program?.getSourceFile?.(toTsgoFileName(fileName));
 
     // ── Program-info payloads (module-level TnbProgramInfo store) ──
     // Stock-shaped Program state materialized from Go on first consultation.
@@ -6014,9 +6009,6 @@ function installNodeHandleHooks(s: any): void {
     // the prototype chain — the classes aren't exported by the sync API.
     const NodeHandle = s.NodeHandle;
     if (!NodeHandle?.prototype) return;
-    // Stash the class (not exported by the sync API) so convertTypeWireShape
-    // can materialize declaration handles carried on type records.
-    proc.NodeHandleCtor ??= NodeHandle;
     const proto = NodeHandle.prototype;
     // Resolve the handle to its full tsgo RemoteNode once, caching on the
     // instance so repeat reads skip the resolve() walk.
@@ -6240,9 +6232,7 @@ export function createTsgoChecker(program: any): any {
     configFilePath = resolveTsconfigPath(configFilePath);
     options.configFilePath = configFilePath;
 
-    let bridgeAddon = _bridgeAddon;
     let sync = _sync;
-    let bridgeFns = _bridgeFns;
     // Set by ensureProject(), which every entry into this checker runs first.
     let project!: TsgoSync.Project;
     /** What Go held for this program after its own last send: the config's content (projectEpoch), its
@@ -6336,7 +6326,7 @@ export function createTsgoChecker(program: any): any {
 
         if (process.env.TSGO_PROFILE === "1") _tsgoLoadStart = Date.now();
         ensureBridgeSession();
-        bridgeAddon = _bridgeAddon; sync = _sync; bridgeFns = _bridgeFns;
+        sync = _sync;
 
         // Build mode: close the previous solution-build project in the same
         // updateSnapshot call that opens this one (see beginBuildProject).
