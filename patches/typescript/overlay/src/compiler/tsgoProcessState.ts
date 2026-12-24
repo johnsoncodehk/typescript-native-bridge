@@ -90,7 +90,7 @@ export type TnbBridgeProcessState = {
     buildModeRef?: { active?: TnbActiveBuildProject };
     /** The programs that the language services of this process hold now: a project of Go is closed with
      * the last one of its config (closeProject). Held weakly: a service can go without a `dispose`. */
-    servicePrograms?: Set<WeakRef<TnbServiceProgram>>;
+    servicePrograms?: Set<{ deref(): TnbServiceProgram | undefined; }>;
 };
 
 export type TnbServiceProgram = {

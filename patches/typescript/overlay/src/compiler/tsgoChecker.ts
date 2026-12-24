@@ -1920,7 +1920,7 @@ function forgetProject(configFilePath: string, closeFiles: string[]): Pick<SyncD
     return { closeProjects: [configFilePath], closeFiles };
 }
 
-const _servicePrograms: Set<WeakRef<TnbServiceProgram>> = tnbBridgeProcessState().servicePrograms ??= new Set();
+const _servicePrograms = tnbBridgeProcessState().servicePrograms ??= new Set();
 
 /** Take `released` from the programs that language services hold. Returns the others. */
 function releaseServiceProgram(released: TnbServiceProgram): TnbServiceProgram[] {
