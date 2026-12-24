@@ -701,14 +701,8 @@ class SharedLightStub {
     readonly path: string;
     readonly resolvedPath: string;
     readonly originalFileName: string;
-    readonly languageVersion: number;
-    readonly languageVariant = 0;
     readonly scriptKind: number;
     readonly isDeclarationFile: boolean;
-    readonly hasNoDefaultLib = false;
-    readonly amdDependencies: readonly any[] = [];
-    readonly moduleAugmentations: readonly any[] = [];
-    readonly commentDirectives: readonly any[] = [];
     readonly pos = 0;
     readonly __tnbConfigFilePath: string;
     /** Builder meta consumed: version is the Go content hash (tnbSharedStubVersion). */
@@ -720,13 +714,12 @@ class SharedLightStub {
     __tnbVersionSeq = -1;
     __tnbVersion = "";
 
-    constructor(hostFileName: string, configFilePath: string, metaEnabled: boolean, languageVersion: number) {
+    constructor(hostFileName: string, configFilePath: string, metaEnabled: boolean) {
         const tsgoPath = canonicalSourceFilePath(hostFileName);
         this.fileName = hostFileName;
         this.path = tsgoPath;
         this.resolvedPath = tsgoPath;
         this.originalFileName = hostFileName;
-        this.languageVersion = languageVersion;
         this.scriptKind = ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
         this.isDeclarationFile = ts.isDeclarationFileName(hostFileName);
         this.__tnbConfigFilePath = configFilePath;
@@ -765,10 +758,6 @@ class SharedLightStub {
             return undefined;
         }
     }
-    __tnbDelegateOr(field: string, fallback: any): any {
-        return this.__tnbFull()?.[field] ?? fallback;
-    }
-
     get text(): string { return this.__tnbTextOf(); }
     // A search of a whole file scans its text from pos to end
     // (find-all-references' getPossibleSymbolReferencePositions), so an end
@@ -789,20 +778,6 @@ class SharedLightStub {
         const hv = _lightStubSourceByConfig.get(this.__tnbConfigFilePath)?.host?.getScriptVersion?.(this.fileName);
         return typeof hv === "string" && hv.length ? hv : "1";
     }
-    get referencedFiles(): any { return this.__tnbDelegateOr("referencedFiles", []); }
-    get typeReferenceDirectives(): any { return this.__tnbDelegateOr("typeReferenceDirectives", []); }
-    get libReferenceDirectives(): any { return this.__tnbDelegateOr("libReferenceDirectives", []); }
-    // imports/ambientModuleNames/statements are always arrays in stock —
-    // an inert stale-generation read must still satisfy array consumers,
-    // so they fall back to [] like statements does. externalModuleIndicator
-    // is optional in stock (Node | true | undefined — undefined means the
-    // file is not an external module), so the delegate's undefined matches it.
-    get imports(): any { return this.__tnbDelegateOr("imports", []); }
-    get ambientModuleNames(): any { return this.__tnbDelegateOr("ambientModuleNames", []); }
-    get externalModuleIndicator(): any { return this.__tnbFull()?.externalModuleIndicator; }
-    get parseDiagnostics(): any { return this.__tnbDelegateOr("parseDiagnostics", []); }
-    get bindDiagnostics(): any { return this.__tnbDelegateOr("bindDiagnostics", []); }
-    get statements(): any { return this.__tnbDelegateOr("statements", []); }
     get endOfFileToken(): any {
         return this.__tnbFull()?.endOfFileToken ?? (this.__tnbEndOfFileToken ??= {
             kind: SyntaxKind.EndOfFileToken,
@@ -849,6 +824,26 @@ class SharedLightStub {
         if (sf) sf.nameTable = value;
         else this.__tnbNameTable = value;
     }
+    update(...args: any[]): any { return this.__tnbFull().update(...args); }
+}
+// What the parse and the bind put on a file. The lists are always there in stock, so a file that cannot be read
+// any more (see __tnbFull) has empty ones.
+for (const field of ["ambientModuleNames", "amdDependencies", "bindDiagnostics", "imports", "libReferenceDirectives", "moduleAugmentations", "parseDiagnostics", "referencedFiles", "statements", "typeReferenceDirectives"]) {
+    delegateToFullFile(field, []);
+}
+for (const field of ["bindSuggestionDiagnostics", "checkJsDirective", "classifiableNames", "commentDirectives", "commonJsModuleIndicator", "emitNode", "endFlowNode", "externalModuleIndicator", "flags", "hasNoDefaultLib", "id", "identifierCount", "identifiers", "jsDocParsingMode", "languageVariant", "languageVersion", "locals", "modifierFlagsCache", "nextContainer", "nodeCount", "pragmas", "setExternalModuleIndicator", "symbol", "symbolCount", "transformFlags"]) {
+    delegateToFullFile(field, /*missing*/ undefined);
+}
+function delegateToFullFile(field: string, missing: readonly any[] | undefined): void {
+    Object.defineProperty(SharedLightStub.prototype, field, {
+        get(this: SharedLightStub) {
+            return this.__tnbFull()?.[field] ?? missing;
+        },
+        set(this: SharedLightStub, value: any) {
+            const file = this.__tnbFull();
+            if (file) file[field] = value;
+        },
+    });
 }
 
 // Canonical string dedup for per-generation RPC name lists: every generation
@@ -1971,7 +1966,7 @@ function resolveTsconfigPath(configFilePath: string, host?: { getCurrentDirector
 function getHostScriptContent(host: any, fileName: string, options: any): { text: string; scriptKind: number; fromHost: boolean } | undefined {
     const snap = host?.getScriptSnapshot?.(fileName);
     if (snap) return { text: snap.getText(0, snap.getLength()), scriptKind: getHostScriptKind(host, fileName), fromHost: true };
-    const sf = host?.getSourceFile?.(fileName, options.target ?? 99);
+    const sf = host?.getSourceFile?.(fileName, ts.getEmitScriptTarget(options));
     if (sf && typeof sf.text === "string") return { text: sf.text, scriptKind: sf.scriptKind ?? getHostScriptKind(host, fileName), fromHost: true };
     const text = host?.readFile?.(fileName);
     if (typeof text === "string") return { text, scriptKind: ensureScriptKind(fileName, /*scriptKind*/ undefined), fromHost: false };
@@ -5064,7 +5059,7 @@ export function createTsgoProgram(
     /** Every host parse of a program file: one SourceFile per file and
      * text for every program that serves that text (_hostSfByName). */
     const parseHostSourceFile = (hostFileName: string, text: string, scriptKind: ScriptKind): any => {
-        const languageVersion = options.target ?? 99;
+        const languageVersion = ts.getEmitScriptTarget(options);
         const held = _hostSfByName.get(hostFileName)?.deref();
         if (held && held.text === text && held.scriptKind === scriptKind && held.languageVersion === languageVersion) return held;
         const sf = attachHostSourceFileMetadata(
@@ -5170,7 +5165,7 @@ export function createTsgoProgram(
                 }
                 const scriptKind = getHostScriptKind(ls, fileName, hostFileName);
                 const sf = attachHostSourceFileMetadata(
-                    createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind),
+                    createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind),
                     hostFileName,
                 );
                 ensureTnbVersion(sf, hostFileName);
@@ -5248,7 +5243,7 @@ export function createTsgoProgram(
         const hostContent = hostContentByFile.get(hostFileName);
         const text = hostContent?.text ?? host?.readFile?.(hostFileName) ?? "";
         const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
-        const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
+        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
         const anySf = sf as any;
         anySf.path = canon;
@@ -5327,7 +5322,7 @@ export function createTsgoProgram(
         const hostContent = hostContentByFile.get(fileName) ?? hostContentByFile.get(hostFileName);
         const text = hostContent?.text ?? syncedOverlayTextOf(hostFileName) ?? host?.readFile?.(fileName) ?? "";
         const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
-        const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
+        const sf = createSkeletonSourceFile(hostFileName, text, ts.getEmitScriptTarget(options), scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
         const anyDiagSf = sf as any;
         anyDiagSf.path = canon;
@@ -5378,6 +5373,8 @@ export function createTsgoProgram(
         // silently drifting the BuilderState fileInfos key (Axis C).
         return lightStubForHostFile(hostNameForQuery(resolveHostFileNameMemoized(fileName, host)));
     };
+    // They have the methods of a file. Not said on the class: the services install their nodes after this module has run.
+    Object.setPrototypeOf(SharedLightStub.prototype, ts.objectAllocator.getSourceFileConstructor().prototype);
     const configStubs = _lightSfByConfig.get(configFilePath) ?? new Map<string, any>();
     _lightSfByConfig.set(configFilePath, configStubs);
     const lightStubForHostFile = (hostFileName: string): any => {
@@ -5389,7 +5386,7 @@ export function createTsgoProgram(
             // fileInfos and to ask for referenced/imported files (empty here).
             // tsserver getScriptInfos() requires ScriptInfo for every returned file;
             // default libs are not opened as ScriptInfo — exclude them here.
-            sf = new SharedLightStub(hostFileName, configFilePath, !isBuiltOnce(options), options.target ?? 99);
+            sf = new SharedLightStub(hostFileName, configFilePath, !isBuiltOnce(options));
             ensureFileModuleMeta(sf);
             configStubs.set(key, sf);
         }
@@ -8548,7 +8545,7 @@ export function createTsgoChecker(program: any): any {
                         const overlayCtx = programCtx?.overlayHostCtx;
                         if (!host || !overlayCtx?.options || !fileName) return undefined;
                         const hostFile = resolveHostFileName(fileName, host);
-                        return sourceFileFromHostSnapshot(host, hostFile, hostFile, overlayCtx.options.target ?? 99);
+                        return sourceFileFromHostSnapshot(host, hostFile, hostFile, ts.getEmitScriptTarget(overlayCtx.options));
                     });
                 }
             }
@@ -8801,7 +8798,7 @@ export function createTsgoChecker(program: any): any {
                 }
                 // Related info may point at other files; return a minimal
                 // skeleton so convertTsgoDiagnostic doesn't NPE on .file.
-                return createSkeletonSourceFile(fn, "", options.target ?? 99, ensureScriptKind(fn, /*scriptKind*/ undefined));
+                return createSkeletonSourceFile(fn, "", ts.getEmitScriptTarget(options), ensureScriptKind(fn, /*scriptKind*/ undefined));
             };
             return [
                 ...mapTsgoDiagnostics(programCtx!.thinProgram, project.program.getSyntacticDiagnostics?.(fileArg), getSf),
