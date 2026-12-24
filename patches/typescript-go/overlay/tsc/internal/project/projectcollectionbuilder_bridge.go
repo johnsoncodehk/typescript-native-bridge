@@ -9,6 +9,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/project/dirty"
 	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
+	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
@@ -148,6 +149,41 @@ func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
 			p.setAPIRootFiles(want)
 		})
 		b.updateProgram(entry, logger)
+		return true
+	})
+}
+
+// APIConfigFile is the config file a client took the options of a program from.
+type APIConfigFile struct {
+	FileName tspath.RootedFilePath
+	Text     string
+}
+
+// withHostInput completes the command line of a program the client describes
+// with what stock takes from the host: the config file the options came from,
+// and the extensions the host registered. The second applies to the configs of
+// its project references too (configFileRegistryBuilder), so it belongs to the
+// snapshot, not to the program.
+// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+func (b *ProjectCollectionBuilder) withHostInput(commandLine *tsoptions.ParsedCommandLine, configFile *APIConfigFile) *tsoptions.ParsedCommandLine {
+	if configFile != nil {
+		commandLine = commandLine.WithConfigFile(configFile.FileName, configFile.Text, b.fs.fs)
+	}
+	return commandLine.WithExtraFileExtensions(b.configFileRegistryBuilder.extraFileExtensions)
+}
+
+// didChangeExtraFileExtensions applies a new extension registration to what the
+// old one was applied to: the configs already parsed and the command lines of
+// the programs the client described.
+func (b *ProjectCollectionBuilder) didChangeExtraFileExtensions() {
+	b.configFileRegistryBuilder.configs.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *configFileEntry]) bool {
+		entry.Change(func(config *configFileEntry) { config.pendingReload = PendingReloadFull })
+		return true
+	})
+	b.syntheticProjects.Range(func(entry *dirty.SyncMapEntry[SyntheticProjectID, *Project]) bool {
+		entry.Change(func(p *Project) {
+			p.SetCommandLine(p.CommandLine.WithExtraFileExtensions(b.configFileRegistryBuilder.extraFileExtensions))
+		})
 		return true
 	})
 }

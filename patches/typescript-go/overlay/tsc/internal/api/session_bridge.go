@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/execute/incremental"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/nodebuilder"
 	"github.com/microsoft/TypeScript/tsc/internal/printer"
@@ -1513,6 +1515,9 @@ const scriptKindDeferredWire = 7
 // registration (stock's extraFileExtensions). Extensions are normalized to a
 // leading dot: Volar's registration carries "vue", the root-name scan ".vue".
 func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileExtensionInfo, error) {
+	if wire == nil {
+		return nil, nil
+	}
 	extras := make([]tsoptions.FileExtensionInfo, 0, len(wire))
 	for _, e := range wire {
 		kind := core.ScriptKind(e.ScriptKind)
@@ -1702,17 +1707,38 @@ func (s *Session) prefetchDiagnostics(ctx context.Context, changes *GetCurrentLa
 				continue
 			}
 		}
-		pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		s.snapshotsMu.Lock()
-		if sd.prefetchDead {
-			s.snapshotsMu.Unlock()
-			cancel()
+		s.prefetchProgram(ctx, sd, program)
+	}
+}
+
+// prefetchPrograms is prefetchDiagnostics for an independent snapshot: the pass
+// starts for every program the request created or rebuilt. Nothing supersedes
+// such a snapshot but its client's release, which cancels the pass.
+func (s *Session) prefetchPrograms(ctx context.Context, sd *snapshotData, base *project.Snapshot) {
+	for _, proj := range sd.snapshot.ProjectCollection.SyntheticProjects() {
+		program := proj.GetProgram()
+		if program == nil || program.Options().IsIncremental() {
 			continue
 		}
-		sd.prefetchCancels = append(sd.prefetchCancels, cancel)
-		s.snapshotsMu.Unlock()
-		go sd.fullSemanticPass(pctx, program)
+		if base != nil {
+			if prev := base.ProjectCollection.GetProject(proj.ID()); prev != nil && prev.GetProgram() == program {
+				continue
+			}
+		}
+		s.prefetchProgram(ctx, sd, program)
 	}
+}
+
+func (s *Session) prefetchProgram(ctx context.Context, sd *snapshotData, program *compiler.Program) {
+	pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.snapshotsMu.Lock()
+	defer s.snapshotsMu.Unlock()
+	if sd.prefetchDead {
+		cancel()
+		return
+	}
+	sd.prefetchCancels = append(sd.prefetchCancels, cancel)
+	go sd.fullSemanticPass(pctx, program)
 }
 
 // semanticDiagnostics answers semantic diagnostics on the program's query
@@ -3102,4 +3128,108 @@ func (s *Session) handleCreateArrayType(ctx context.Context, params *CheckerType
 		return nil, err
 	}
 	return setup.newTypeResponse(setup.checker.CreateArrayType(t)), nil
+}
+
+// toAPIConfigFile decodes the config file of a program the client describes.
+func (s *Session) toAPIConfigFile(configFile *ProgramConfigFile) *project.APIConfigFile {
+	if configFile == nil {
+		return nil
+	}
+	return &project.APIConfigFile{FileName: s.toFileName(configFile.FileName), Text: configFile.Text}
+}
+
+// preparedAutoImports is what a snapshot keeps of the auto-import registry its
+// requests prepared. A language server session adopts a prepared snapshot; an
+// independent one has no session, so without this every completion would build
+// the registry again.
+type preparedAutoImports struct {
+	mu sync.Mutex
+	// prepared is the snapshot with the registry of the last request that
+	// needed one: the same programs, and the base of the next preparation and
+	// of an update. Nil until a request needed it.
+	prepared *project.Snapshot
+	// importingFiles are the files whose auto-imports were prepared here or in
+	// a snapshot this one was updated from, until closeFiles names them.
+	importingFiles map[tspath.PathKey]tspath.RootedFilePath
+	released       bool
+}
+
+func (a *preparedAutoImports) setImportingFiles(files map[tspath.PathKey]tspath.RootedFilePath) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.importingFiles = files
+}
+
+// replace takes over one reference to prepared, or drops it when the snapshot
+// was released meanwhile.
+func (a *preparedAutoImports) replace(prepared *project.Snapshot, importingFiles map[tspath.PathKey]tspath.RootedFilePath) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.released {
+		prepared.Deref()
+		return
+	}
+	if a.prepared != nil {
+		a.prepared.Deref()
+	}
+	a.prepared, a.importingFiles = prepared, importingFiles
+}
+
+func (a *preparedAutoImports) release() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.released = true
+	if a.prepared != nil {
+		a.prepared.Deref()
+		a.prepared = nil
+	}
+}
+
+// retainPrepared returns the snapshot to answer an auto-import request from and
+// to derive an update from, and its importing files. The caller releases it.
+func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspath.PathKey]tspath.RootedFilePath) {
+	sd.autoImports.mu.Lock()
+	defer sd.autoImports.mu.Unlock()
+	snapshot := sd.autoImports.prepared
+	if snapshot == nil {
+		snapshot = sd.snapshot
+	}
+	s.snapshotHost.RetainSnapshot(snapshot)
+	return snapshot, sd.autoImports.importingFiles
+}
+
+// prepareAutoImports derives from base (retainPrepared) a snapshot with
+// sourceFile's auto-imports ready in the project, and keeps it for the next
+// request. The caller releases the result.
+// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
+func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, base *project.Snapshot, sourceFile *ast.SourceFile, projectID project.ID, preferences *lsutil.UserPreferences) *project.Snapshot {
+	sd.autoImports.mu.Lock()
+	importingFiles := maps.Clone(sd.autoImports.importingFiles)
+	sd.autoImports.mu.Unlock()
+	if importingFiles == nil {
+		importingFiles = make(map[tspath.PathKey]tspath.RootedFilePath)
+	}
+	importingFiles[sourceFile.PathKey()] = sourceFile.FileName()
+
+	prepared := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, base, lsconv.FileNameToDocumentURI(sourceFile.FileName()), projectID, preferences, importingFiles, nil)
+	if s.projectSession != nil {
+		s.projectSession.TryAdoptSnapshotInBackground(base, prepared)
+	}
+	if ctx.Err() == nil {
+		s.snapshotHost.RetainSnapshot(prepared)
+		sd.autoImports.replace(prepared, importingFiles)
+	}
+	return prepared
+}
+
+// withoutFiles returns files without the closed ones.
+func (s *Session) withoutFiles(files map[tspath.PathKey]tspath.RootedFilePath, closed []DocumentIdentifier) map[tspath.PathKey]tspath.RootedFilePath {
+	if len(files) == 0 || len(closed) == 0 {
+		return files
+	}
+	files = maps.Clone(files)
+	for _, file := range closed {
+		delete(files, s.toURI(file).PathKey(s.caseSensitivity()))
+	}
+	return files
 }

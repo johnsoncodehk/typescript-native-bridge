@@ -6,7 +6,9 @@ package project
 import (
 	"strings"
 	"time"
+	"unique"
 
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/zeebo/xxh3"
@@ -65,4 +67,32 @@ func (fs *sourceFS) missingSpelling(path tspath.PathKey) string {
 		return name.AsString()
 	}
 	return string(path)
+}
+
+// load takes the text and the kind of the file from the source file system.
+func (f *cachedFile) load(source FileHandle) {
+	f.content = source.Content()
+	f.hash = source.Hash()
+	f.kind = source.Kind()
+	f.text = unique.Handle[string]{}
+	if file, ok := source.(*cachedFile); ok {
+		f.text = file.text
+	}
+	f.needsReload = false
+}
+
+// sharedText returns the process's one copy of a text. Snapshots that derive
+// from each other share their cached files; those that do not, one chain per
+// program of the client, read the same libraries and dependencies each for
+// themselves, and the syntax tree they share keeps only the first copy.
+func sharedText(content string) unique.Handle[string] {
+	return unique.Make(content)
+}
+
+// NewCachedFileHandleWithKind is NewCachedFileHandle for a text whose kind the
+// client gives: the TSX of a `.vue` file, a `.js` file it reads as TypeScript.
+func NewCachedFileHandleWithKind(fileName tspath.RootedFilePath, content string, kind core.ScriptKind) FileHandle {
+	file := newCachedFile(fileName, content)
+	file.kind = kind
+	return file
 }

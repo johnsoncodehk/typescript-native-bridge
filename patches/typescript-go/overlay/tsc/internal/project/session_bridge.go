@@ -34,6 +34,15 @@ func (h *SnapshotHost) APIExtraFileExtensions() []tsoptions.FileExtensionInfo {
 	return nil
 }
 
+// hostFileExtensions is the registration in force for a snapshot: the one its
+// API requests gave, else the host's.
+func (h *SnapshotHost) hostFileExtensions(requested []tsoptions.FileExtensionInfo) []tsoptions.FileExtensionInfo {
+	if requested != nil {
+		return requested
+	}
+	return h.APIExtraFileExtensions()
+}
+
 // EnqueueOpenFiles adds open-file overlays to the pending changes queue
 // WITHOUT flushing or building a snapshot. The caller (e.g. APIUpdate)
 // is responsible for flushing. This enables batch-feeding host content

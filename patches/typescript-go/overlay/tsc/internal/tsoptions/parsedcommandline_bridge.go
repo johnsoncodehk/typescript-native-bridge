@@ -10,6 +10,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
 // FileExtensionInfo is stock's extraFileExtensions entry: an extension a host
@@ -124,4 +125,47 @@ func GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions(
 	}
 	tsConfigSourceFile := NewTsconfigSourceFileFromFilePath(configFileName, path, configFileText)
 	return ParseJsonSourceFileConfigFileContentWithExtraFileExtensions(tsConfigSourceFile, host, configFileName.Directory(), options, optionsRaw, nil, extraFileExtensions, extendedConfigCache), nil
+}
+
+// WithExtraFileExtensions returns a copy of this command line for a host that
+// registers extraFileExtensions.
+// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+func (p *ParsedCommandLine) WithExtraFileExtensions(extraFileExtensions []FileExtensionInfo) *ParsedCommandLine {
+	result := p.WithFileNames(p.FileNames())
+	result.extraFileExtensions = extraFileExtensions
+	return result
+}
+
+// WithConfigFile returns a copy of this command line that knows the config file
+// its options and root files came from. The file decides neither: it is where
+// errors about an option point to, what the reason of a root file names, and
+// the directory that automatic type directives and type roots start from.
+func (p *ParsedCommandLine) WithConfigFile(fileName tspath.RootedFilePath, text string, fs vfs.FS) *ParsedCommandLine {
+	source := NewTsconfigSourceFileFromFilePath(fileName, p.caseSensitivity.PathKey(fileName.AsPath()), text)
+	config := ParseJsonSourceFileConfigFileContent(source, &defaultParseConfigHost{fs: noListingFS{fs}}, fileName.Directory(), nil /*existingOptions*/, nil /*existingOptionsRaw*/, nil /*resolutionStack*/, nil /*extendedConfigCache*/)
+	result := config.WithFileNames(p.FileNames())
+	result.ParsedConfig = p.ParsedConfig
+	result.Errors = p.Errors
+	result.Raw = p.Raw
+	result.CompileOnSave = p.CompileOnSave
+	result.literalFileNamesLen = 0
+	result.extraFileExtensions = p.extraFileExtensions
+	return result
+}
+
+// SameConfigFile reports whether two command lines came from the same text of
+// the same config file, or both from none.
+func SameConfigFile(a, b *ParsedCommandLine) bool {
+	if a.ConfigFile == nil || b.ConfigFile == nil {
+		return a.ConfigFile == b.ConfigFile
+	}
+	return a.ConfigName() == b.ConfigName() && a.ConfigFile.SourceFile.Text() == b.ConfigFile.SourceFile.Text()
+}
+
+// noListingFS reads files and lists no directory: the specs of a config are
+// wanted, not the files they match.
+type noListingFS struct{ vfs.FS }
+
+func (noListingFS) GetAccessibleEntries(tspath.RootedDirectoryPath) vfs.Entries {
+	return vfs.Entries{}
 }

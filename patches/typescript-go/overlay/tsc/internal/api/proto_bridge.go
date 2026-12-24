@@ -825,3 +825,9 @@ type FileQueryParams struct {
 	Project  project.Handle      `json:"project"`
 	File     *DocumentIdentifier `json:"file,omitempty"`
 }
+
+// ProgramConfigFile is a config file as its client read it.
+type ProgramConfigFile struct {
+	FileName DocumentIdentifier `json:"fileName"`
+	Text     string             `json:"text"`
+}
