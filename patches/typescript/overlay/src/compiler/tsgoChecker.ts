@@ -7050,9 +7050,7 @@ export function createTsgoProgram(
         },
         typesPackageExists: (packageName: string) => packagesMap().has(ts.getTypesPackageName(packageName)),
         packageBundlesTypes: (packageName: string) => !!packagesMap().get(packageName),
-        // Stock delegates the counters to the checker; so does the thin
-        // program — the tsgo checker adapter owns the (currently zero) values.
-        // tsc --diagnostics reads them off the program.
+        // As stock; tsc --diagnostics reads them off the program.
         getNodeCount: () => checker.getNodeCount(),
         getIdentifierCount: () => checker.getIdentifierCount(),
         getSymbolCount: () => checker.getSymbolCount(),
@@ -11035,13 +11033,13 @@ export function createTsgoChecker(program: any): any {
             return hostResolved;
         },
 
-        // ── Counts (for getProgramDiagnostics etc.) ──
-        getNodeCount: () => 0,
-        getIdentifierCount: () => 0,
-        getSymbolCount: () => 0,
-        getTypeCount: () => 0,
-        getInstantiationCount: () => 0,
-        getRelationCacheSizes: () => ({ assignable: 0, identity: 0, subtype: 0, strictSubtype: 0 }),
+        // ── Counts (tsc --diagnostics) ──
+        getNodeCount: () => ensureProject().program.getStatistics().nodeCount,
+        getIdentifierCount: () => ensureProject().program.getStatistics().identifierCount,
+        getSymbolCount: () => ensureProject().program.getStatistics().symbolCount,
+        getTypeCount: () => ensureProject().program.getStatistics().typeCount,
+        getInstantiationCount: () => ensureProject().program.getStatistics().instantiationCount,
+        getRelationCacheSizes: () => ensureProject().program.getStatistics().relationCacheSizes,
 
         // Stock TypeChecker: callback receives the checker proxy (see checker.ts).
         // Vue references → getQuickInfoAtPosition → SymbolDisplay uses this API.

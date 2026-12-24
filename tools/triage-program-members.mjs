@@ -238,12 +238,6 @@ const differs = {
 	emit: answer => ({ ...answer, sourceMaps: [] }),
 	// TypeScript 7 does not take a function with a prototype for a class in JavaScript.
 	getClassifiableNames: names => names.filter(name => name !== 'Old'),
-	getNodeCount: () => false,
-	getIdentifierCount: () => false,
-	getSymbolCount: () => false,
-	getTypeCount: () => false,
-	getInstantiationCount: () => false,
-	getRelationCacheSizes: () => false,
 };
 let failed = 0, asked = 0;
 // The files of a referenced project are its outputs, or its sources as in an editor.
