@@ -76,6 +76,7 @@ function jsDocTagsFromDeclarations(decls: readonly any[] | undefined): any[] {
 
 /** Per-Program host/overlay state — avoids module-level last-writer-wins when tsserver holds multiple projects. */
 interface TnbProgramContext {
+    /** What createProgram's host says it serves: the language service host it was made for, else itself. */
     lsHost: any;
     /** useSourceOfProjectReferenceRedirect: the createProgram host's opt-in, read like stock's program.ts. */
     overlayHostCtx: { host: any; options: any; configFilePath: string; useSourceOfProjectReferenceRedirect: boolean };
@@ -101,8 +102,7 @@ interface TnbProgramContext {
      * files). Every other program file first shows up in Go's listing, so
      * ensureProject's late pass owns its overlay-vs-disk decision. */
     overlayCollected?: Set<string>;
-    /** This project's thin program — checker-side host-SF lookups must use it
-     * (not the global _hostProgramRef, which tracks the LAST created project). */
+    /** This project's thin program, for the checker's host-SF lookups. */
     thinProgram?: any;
     /** Set by the program's checker: called with the names a peek missed
      * (__tnbPeekHostSourceFile) once a per-file getSourceFile serves that
@@ -136,8 +136,6 @@ type TnbProgramShape = {
 let _bridgeAddon: any;
 let _sync: typeof TsgoSync;
 let _bridgeFns: any;
-/** Thin program from createTsgoProgram — wired after getOrCreateSourceFile exists. */
-let _hostProgramRef: { getSourceFile?: (fileName: string) => any | undefined } | undefined;
 /** Latest generation's versionForFile, overwritten per program. The `version`
  * getters ensureTnbVersion installs live on shared (cross-generation) stable
  * SourceFiles, so they must route through this module-level slot — a getter
@@ -651,16 +649,17 @@ function tnbSharedStubVersion(stub: SharedLightStub): string {
         }
         return meta.version;
     }
-    const hv = hostForOverlaySync()?.getScriptVersion?.(hostFileName);
+    const hv = _lightStubSourceByConfig.get(configFilePath)?.host?.getScriptVersion?.(hostFileName);
     return typeof hv === "string" && hv.length ? hv : "1";
 }
 
 /**
- * Live per-config full-SF materializer for light-stub delegation. Refreshed by
- * each createTsgoProgram generation, so a delegated read always sees the
- * current generation's content — never a pinned old one.
+ * Where a config's light stubs get what they do not carry: the full SourceFile
+ * of the current program, and its host. Refreshed by each createTsgoProgram
+ * generation, so a delegated read always sees the current generation's
+ * content — never a pinned old one.
  */
-const _lightStubMaterializerByConfig = new Map<string, (hostFileName: string) => any>();
+const _lightStubSourceByConfig = new Map<string, { materialize: (hostFileName: string) => any; host: any }>();
 
 /**
  * Idle-triggered eviction of scan-materialized full SFs. A whole-program scan
@@ -766,7 +765,7 @@ class SharedLightStub {
     // nothing; "" is a real value here, not a miss).
     __tnbTextOf(): string {
         const hostFileName = this.fileName;
-        return this.__tnbText ??= _syncedOverlayContentByFile.get(hostFileName) ?? hostForOverlaySync()?.readFile?.(hostFileName) ?? readDiskText(hostFileName) ?? "";
+        return this.__tnbText ??= _syncedOverlayContentByFile.get(hostFileName) ?? _lightStubSourceByConfig.get(this.__tnbConfigFilePath)?.host?.readFile?.(hostFileName) ?? readDiskText(hostFileName) ?? "";
     }
     __tnbLineStartsOf(): readonly number[] {
         return this.__tnbLineStarts ??= ts.computeLineStarts(this.__tnbTextOf());
@@ -785,7 +784,7 @@ class SharedLightStub {
         // lesson — a swallowed snapshot error surfaced downstream as a
         // Debug Failure).
         try {
-            return _lightStubMaterializerByConfig.get(this.__tnbConfigFilePath)?.(this.fileName);
+            return _lightStubSourceByConfig.get(this.__tnbConfigFilePath)?.materialize(this.fileName);
         } catch (e) {
             if (!/snapshot \d+ not found/.test(String((e as any)?.message ?? e))) throw e;
             return undefined;
@@ -812,7 +811,7 @@ class SharedLightStub {
     // detection (see builder-meta block in createTsgoProgram).
     get version(): string {
         if (this.__tnbMetaEnabled) return tnbSharedStubVersion(this);
-        const hv = hostForOverlaySync()?.getScriptVersion?.(this.fileName);
+        const hv = _lightStubSourceByConfig.get(this.__tnbConfigFilePath)?.host?.getScriptVersion?.(this.fileName);
         return typeof hv === "string" && hv.length ? hv : "1";
     }
     get referencedFiles(): any { return this.__tnbDelegateOr("referencedFiles", []); }
@@ -1210,24 +1209,6 @@ let _lastExtraFileExtensions: any[] | undefined;
  * the rebuilt program — the svelteHTML-unresolved false positive (#5847).
  */
 const _lastAdditionalFilesByConfig = new Map<string, string[]>();
-/** Host context for incremental overlay sync (Volar virtual TS after createProgram). */
-let _overlayHostCtx: { host: any; options: any; configFilePath: string } | undefined;
-let _languageServiceHost: any | undefined;
-
-/** @internal */
-export function tnbSetLanguageServiceHost(host: any): void {
-    _languageServiceHost = host;
-}
-
-/** Host script content for tsgo overlay — LS host SSOT, compilerHost fallback at createProgram. */
-function getHostScriptContentForOverlay(fileName: string, options: any, compilerHost?: any) {
-    return getHostScriptContent(hostForOverlaySync() ?? compilerHost, fileName, options);
-}
-
-function hostForOverlaySync(): any {
-    return _languageServiceHost ?? _overlayHostCtx?.host;
-}
-
 /** Active checker query depth — skip updateSnapshot while > 0 (avoids LS reentrancy). */
 let _checkerQueryDepth = 0;
 /**
@@ -4804,14 +4785,13 @@ function convertTsgoDiagnostic(d: any, getSourceFile: (fileName: string) => any)
  * span. Widen only the exact stock case: one-element object pattern, single
  * declaration in the list, and the tsgo span covers exactly the element name.
  */
-function rollUpUnusedBindingPatternDiagnostic(d: any): void {
+function rollUpUnusedBindingPatternDiagnostic(d: any, program: any): void {
     if (d.code !== 6133 || !d.file || typeof d.start !== "number" || typeof d.length !== "number") return;
     let sf = d.file;
     if (!isHostParsedSourceFile(sf)) {
         // Diagnostic file stubs are lightweight skeletons (no AST). The span
-        // check needs the host-parsed AST — resolve it from the live program
-        // (same lookup refineNavSymbol's getHostBoundSf falls back to).
-        sf = (_hostProgramRef as any)?.getSourceFile?.(d.file.fileName);
+        // check needs the host-parsed AST — the program's own.
+        sf = program.getSourceFile(d.file.fileName);
         if (!isHostParsedSourceFile(sf)) return;
     }
     let el: any = findHostNodeAtPosition(sf, d.start);
@@ -4829,11 +4809,11 @@ function rollUpUnusedBindingPatternDiagnostic(d: any): void {
     d.start = pattern.getStart(sf);
     d.length = pattern.getEnd() - d.start;
 }
-function mapTsgoDiagnostics(raw: readonly any[] | undefined, getSourceFile: (fileName: string) => any): readonly any[] {
+function mapTsgoDiagnostics(program: any, raw: readonly any[] | undefined, getSourceFile: (fileName: string) => any): readonly any[] {
     if (!raw?.length) return [];
     return raw.map(d => {
         const converted = convertTsgoDiagnostic(d, getSourceFile);
-        try { rollUpUnusedBindingPatternDiagnostic(converted); } catch { /* best-effort span parity */ }
+        try { rollUpUnusedBindingPatternDiagnostic(converted, program); } catch { /* best-effort span parity */ }
         return converted;
     });
 }
@@ -5966,7 +5946,7 @@ export function createTsgoProgram(
     // read by tsgo itself.
     const overlays: any[] = [];
     const names = new Set<string>();
-    const lsHost = _languageServiceHost ?? host;
+    const lsHost = host?.languageServiceHost ?? host;
     const programCtx: TnbProgramContext = {
         lsHost,
         overlayHostCtx: { host: lsHost, options, configFilePath, useSourceOfProjectReferenceRedirect: !!host?.useSourceOfProjectReferenceRedirect?.() },
@@ -6060,7 +6040,7 @@ export function createTsgoProgram(
             // divergence heuristics below would skip it (e.g. markdown/md - the
             // eslint repro rewrites a .md-adjacent .ts through the plain-disk path).
             if (!pendingExternalSet?.has(resolvedFn) && !contentCanDiverge(fn, resolvedFn)) continue;
-            const content = getHostScriptContentForOverlay(resolvedFn, options, host);
+            const content = getHostScriptContent(lsHost, resolvedFn, options);
             // Only true overlays (content differs from disk — Volar virtual
             // .vue TS, unsaved edits) are retained and pushed. No AST parse
             // here: the parse is lazy (getLanguageServiceSourceFile re-parses
@@ -6782,7 +6762,7 @@ export function createTsgoProgram(
     // The delegate goes through the scan entry (B-3): files a whole-program
     // walk (find-all-references' import tracker reads every file's imports)
     // upgrades are tagged for idle eviction.
-    _lightStubMaterializerByConfig.set(configFilePath, getOrCreateScanSourceFile);
+    _lightStubSourceByConfig.set(configFilePath, { materialize: getOrCreateScanSourceFile, host: lsHost });
 
     const tsgoFileArg = (fileName: string | undefined) => fileName ? toTsgoFileName(fileName) : fileName;
 
@@ -6858,8 +6838,8 @@ export function createTsgoProgram(
                 const entries = proj.program.getDiagnosticsBatch() ?? [];
                 for (const entry of entries) {
                     const hostFileName = wireFileNameToHost(entry.fileName);
-                    const syntactic = mapTsgoDiagnostics(entry.syntactic, getDiagnosticSourceFile);
-                    const semantic = mapTsgoDiagnostics(entry.semantic, getDiagnosticSourceFile);
+                    const syntactic = mapTsgoDiagnostics(thinProgram, entry.syntactic, getDiagnosticSourceFile);
+                    const semantic = mapTsgoDiagnostics(thinProgram, entry.semantic, getDiagnosticSourceFile);
                     // Builder callers pass sourceFile.fileName, which may be
                     // the canonical (lowercased) path rather than tsgo's
                     // original-casing name — index under both.
@@ -6876,7 +6856,7 @@ export function createTsgoProgram(
         const cache = getPerFileDiagCache(proj);
         let result = cache.syntactic.get(fileName);
         if (!result) {
-            result = mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(tsgoFileArg(fileName)), getDiagnosticSourceFile);
+            result = mapTsgoDiagnostics(thinProgram, proj.program.getSyntacticDiagnostics?.(tsgoFileArg(fileName)), getDiagnosticSourceFile);
             cache.syntactic.set(fileName, result);
         }
         return result;
@@ -6885,7 +6865,7 @@ export function createTsgoProgram(
         const cache = getPerFileDiagCache(proj);
         let result = cache.semantic.get(fileName);
         if (!result) {
-            result = mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), getDiagnosticSourceFile);
+            result = mapTsgoDiagnostics(thinProgram, proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), getDiagnosticSourceFile);
             cache.semantic.set(fileName, result);
         }
         return result;
@@ -7344,12 +7324,12 @@ export function createTsgoProgram(
         getSemanticDiagnostics: (sourceFile?: any) => {
             const proj = liveProject();
             if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
-            return mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile);
+            return mapTsgoDiagnostics(thinProgram, proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile);
         },
         getSyntacticDiagnostics: (sourceFile?: any) => {
             const proj = liveProject();
             if (sourceFile?.fileName) return getSyntacticDiagnosticsForFile(proj, sourceFile.fileName);
-            return mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile);
+            return mapTsgoDiagnostics(thinProgram, proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile);
         },
         // Stock contract: the errors without a file that exist before any file
         // is checked (a missing global type every program needs). The ones a
@@ -7359,7 +7339,7 @@ export function createTsgoProgram(
         getGlobalDiagnostics: () => {
             const proj = liveProject();
             if (!globalDiagnosticsCache || globalDiagnosticsCache.proj !== proj) {
-                globalDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getGlobalDiagnostics(), getDiagnosticSourceFile) };
+                globalDiagnosticsCache = { proj, result: mapTsgoDiagnostics(thinProgram, proj.program.getGlobalDiagnostics(), getDiagnosticSourceFile) };
             }
             return globalDiagnosticsCache.result;
         },
@@ -7367,7 +7347,7 @@ export function createTsgoProgram(
             const raw = sourceFile?.fileName
                 ? liveProject().program?.getSuggestionDiagnostics?.(tsgoFileArg(sourceFile.fileName))
                 : liveProject().program?.getSuggestionDiagnostics?.();
-            return mapTsgoDiagnostics(raw, getDiagnosticSourceFile);
+            return mapTsgoDiagnostics(thinProgram, raw, getDiagnosticSourceFile);
         },
         getDeclarationDiagnostics: (sourceFile?: any) => {
             const proj = liveProject();
@@ -7376,12 +7356,12 @@ export function createTsgoProgram(
             // check the builder never asks for, and measures slower than the
             // union of the per-file calls on many-small-project solutions.
             if (sourceFile?.fileName) {
-                return mapTsgoDiagnostics(proj.program.getDeclarationDiagnostics?.(tsgoFileArg(sourceFile.fileName)), getDiagnosticSourceFile);
+                return mapTsgoDiagnostics(thinProgram, proj.program.getDeclarationDiagnostics?.(tsgoFileArg(sourceFile.fileName)), getDiagnosticSourceFile);
             }
             // Whole-program requests are memoized per tsgo project object
             // (same invalidation rule as programDiagnosticsCache).
             if (!declarationDiagnosticsCache || declarationDiagnosticsCache.proj !== proj) {
-                declarationDiagnosticsCache = { proj, result: mapTsgoDiagnostics(proj.program.getDeclarationDiagnostics?.(), getDiagnosticSourceFile) };
+                declarationDiagnosticsCache = { proj, result: mapTsgoDiagnostics(thinProgram, proj.program.getDeclarationDiagnostics?.(), getDiagnosticSourceFile) };
             }
             return declarationDiagnosticsCache.result;
         },
@@ -7395,14 +7375,14 @@ export function createTsgoProgram(
                 ];
             }
             return [
-                ...mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile),
-                ...mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile),
+                ...mapTsgoDiagnostics(thinProgram, proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile),
+                ...mapTsgoDiagnostics(thinProgram, proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile),
             ];
         },
         getProgramDiagnostics: () => {
             const proj = liveProject();
             if (!programDiagnosticsCache || programDiagnosticsCache.proj !== proj) {
-                programDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
+                programDiagnosticsCache = { proj, result: [...unknownLibDiagnostics, ...mapTsgoDiagnostics(thinProgram, proj.program.getProgramDiagnostics?.(), getDiagnosticSourceFile)] };
             }
             return programDiagnosticsCache.result;
         },
@@ -7578,7 +7558,7 @@ export function createTsgoProgram(
             }
             return {
                 emitSkipped: res?.emitSkipped ?? false,
-                diagnostics: mapTsgoDiagnostics(res?.diagnostics, getDiagnosticSourceFile),
+                diagnostics: mapTsgoDiagnostics(thinProgram, res?.diagnostics, getDiagnosticSourceFile),
                 emittedFiles,
                 sourceMaps: [],
             };
@@ -7664,7 +7644,7 @@ export function createTsgoProgram(
             }
             return {
                 emitSkipped: res?.emitSkipped ?? true,
-                diagnostics: mapTsgoDiagnostics(res?.diagnostics, getDiagnosticSourceFile),
+                diagnostics: mapTsgoDiagnostics(thinProgram, res?.diagnostics, getDiagnosticSourceFile),
                 emittedFiles,
                 sourceMaps: [],
             };
@@ -7989,7 +7969,6 @@ export function createTsgoProgram(
 
     registerProgramContext(thinProgram, programCtx);
     programCtx.thinProgram = thinProgram;
-    _hostProgramRef = thinProgram;
 
     const proxy = new Proxy(thinProgram, {
         get(target: any, prop: string | symbol, receiver: any) {
@@ -8602,8 +8581,7 @@ function installNodeHandleHooks(s: any): void {
 /* @internal */
 export function createTsgoChecker(program: any): any {
     const programCtx = getProgramContext(program);
-    const hostForOverlaySyncLocal = (): any =>
-        programCtx?.lsHost ?? programCtx?.overlayHostCtx?.host ?? hostForOverlaySync();
+    const hostForOverlaySyncLocal = (): any => programCtx?.lsHost;
 
     const options = program.getCompilerOptions();
     let configFilePath = options.configFilePath as string | undefined;
@@ -9920,15 +9898,7 @@ export function createTsgoChecker(program: any): any {
             }
             return sf ?? undefined;
         }
-        // Prefer THIS project's thin program: _hostProgramRef is module-global
-        // and tracks the most recently created project. With two configured
-        // projects open, routing through the sibling's program misses this
-        // project's host-bound .vue files, memoizes null, and refineNavSymbol
-        // then returns symbols whose declarations stay remote — FAR identity
-        // matching silently finds nothing (refs [] on a self-import).
-        const getSourceFile = programCtx?.thinProgram?.getSourceFile
-            ?? _hostProgramRef?.getSourceFile
-            ?? program.getSourceFile;
+        const getSourceFile = programCtx?.thinProgram?.getSourceFile ?? program.getSourceFile;
         const sf = getSourceFile?.(fileName);
         // Soft-P′ soft-bound disk/node_modules files carry binder fields
         // (ExportSpecifier.symbol) without the overlay identity brand.
@@ -12008,8 +11978,8 @@ export function createTsgoChecker(program: any): any {
                 return createSkeletonSourceFile(fn, "", options.target ?? 99, inferScriptKind(fn));
             };
             return [
-                ...mapTsgoDiagnostics(project.program.getSyntacticDiagnostics?.(fileArg), getSf),
-                ...mapTsgoDiagnostics(project.program.getSemanticDiagnostics?.(fileArg), getSf),
+                ...mapTsgoDiagnostics(programCtx!.thinProgram, project.program.getSyntacticDiagnostics?.(fileArg), getSf),
+                ...mapTsgoDiagnostics(programCtx!.thinProgram, project.program.getSemanticDiagnostics?.(fileArg), getSf),
             ];
         },
         getAmbientModules(): readonly any[] {
