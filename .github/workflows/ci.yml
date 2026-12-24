@@ -280,6 +280,47 @@ jobs:
           go test -count=1 ./internal/api/...
         working-directory: typescript-go/tsc
 
+  # The release packages as npm users get them: packed, installed into an empty
+  # project, the bridge from the platform package. release.yml does the same
+  # with all seven binaries before it publishes.
+  packed-install:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/setup-go@v7 # check-bridge-runtime.mjs
+        with:
+          go-version: "1.27" # typescript-go/tsc/go.mod
+          cache: false
+
+      - name: Download built outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: built-outputs
+          path: .
+
+      - name: Pack, install, type check
+        run: |
+          mkdir staging
+          cp -R package.json README.md LICENSE NOTICE bin lib vendor staging/
+          # Only linux-x64 is built here; npm has to skip the others.
+          for target in darwin-arm64 darwin-x64 linux-arm64 linux-arm win32-x64 win32-arm64; do
+            mkdir -p "bridges/bridge-$target"
+            touch "bridges/bridge-$target/bridge.node"
+          done
+          mkdir bridges/bridge-linux-x64
+          cp native/bridge.node bridges/bridge-linux-x64/
+          node tools/pack-platform-packages.mjs staging bridges subpkgs
+          node tools/check-packed-install.mjs staging subpkgs
+
   volar-test:
     needs: build
     runs-on: ubuntu-latest
