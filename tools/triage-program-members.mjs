@@ -29,6 +29,7 @@ if (process.argv[2] === '--child') {
 	host.getCurrentDirectory = () => dir.replaceAll('\\', '/');
 	host.useSourceOfProjectReferenceRedirect = () => !!sources;
 	host.writeFile = name => written.push(relative(name));
+	ts.performance.enable();
 	const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host, configFileParsingDiagnostics: parsed.errors });
 	const main = program.getSourceFile(at('src/main.ts'));
 	const js = program.getSourceFile(at('src/plain.js'));
@@ -165,6 +166,8 @@ if (process.argv[2] === '--child') {
 		}
 		console.log(JSON.stringify([member, answer]));
 	}
+	// What `tsc --diagnostics` adds up as the total time.
+	console.log(JSON.stringify(['phases with a time', ['Program', 'Check', 'Emit'].filter(phase => ts.performance.getDuration(phase) > 0)]));
 	process.exit(0);
 }
 
@@ -220,12 +223,7 @@ function answers(side, lib, sources) {
 	return new Map(child.stdout.split('\n').filter(l => l.startsWith('[')).map(l => JSON.parse(l)));
 }
 // The answer of the fork where it is not stock's, and why.
-const libraries = files => files.filter(file => !file.startsWith('file <lib>'));
 const differs = {
-	// A compiler host's builder would ask Go for every library's diagnostics.
-	getSourceFiles: libraries,
-	getFilesByNameMap: libraries,
-	isSourceFileDefaultLibrary: libraries,
 	// The host's answer; stock has the member only where it reads the sources of references.
 	directoryExists: () => [true, false],
 	// Reading the sources of references, stock keeps every folder it looked at; the others are no links.
@@ -238,12 +236,6 @@ const differs = {
 	emit: answer => ({ ...answer, sourceMaps: [] }),
 	// TypeScript 7 does not take a function with a prototype for a class in JavaScript.
 	getClassifiableNames: names => names.filter(name => name !== 'Old'),
-	getNodeCount: () => false,
-	getIdentifierCount: () => false,
-	getSymbolCount: () => false,
-	getTypeCount: () => false,
-	getInstantiationCount: () => false,
-	getRelationCacheSizes: () => false,
 };
 let failed = 0, asked = 0;
 // The files of a referenced project are its outputs, or its sources as in an editor.
