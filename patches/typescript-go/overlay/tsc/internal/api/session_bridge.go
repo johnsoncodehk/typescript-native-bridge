@@ -1564,6 +1564,15 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
+		var references map[tspath.PathKey]*core.CompilerOptions
+		if len(p.ReferencedProjects) > 0 {
+			references = make(map[tspath.PathKey]*core.CompilerOptions, len(p.ReferencedProjects))
+			for _, reference := range p.ReferencedProjects {
+				fileName := reference.File.ToFileName(s.currentDirectory())
+				reference.CompilerOptions.ConfigFilePath = fileName
+				references[s.pathKey(fileName)] = reference.CompilerOptions
+			}
+		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
 			CompilerOptions:     p.CompilerOptions,
 			ProjectReferences:   p.ProjectReferences,
@@ -1571,6 +1580,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			HostExtensions:      p.ImportedExtensions,
 			RootExtensions:      p.RootExtensions,
 			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
+			References:          references,
 		}
 	}
 	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
