@@ -1064,7 +1064,7 @@ func stockNodePrinter(c *checker.Checker) (*checker.NodeBuilder, *printer.Printe
 	emitContext := printer.NewEmitContext()
 	idToSymbol := make(map[*ast.IdentifierNode]*ast.Symbol)
 	nb := checker.NewNodeBuilderEx(c, emitContext, idToSymbol)
-	p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF}, printer.PrintHandlers{}, emitContext)
+	p := printer.NewPrinter(printer.PrinterOptions{NewLine: core.NewLineKindLF, RemoveComments: true}, printer.PrintHandlers{}, emitContext)
 	p.IdToSymbol = idToSymbol
 	return nb, p, idToSymbol
 }
@@ -1154,6 +1154,22 @@ func (l *LanguageService) signatureHelpParameterForParam(param *ast.Symbol, encl
 	return payload
 }
 
+// signatureHelpParameterForTypeParameter mirrors stock's
+// createSignatureHelpParameterForTypeParameter.
+func signatureHelpParameterForTypeParameter(tp *checker.Type, enclosing *ast.Node, sourceFile *ast.SourceFile, c *checker.Checker) *SignatureHelpParameterPayload {
+	param := &SignatureHelpParameterPayload{Documentation: []DisplayPart{}}
+	if sym := tp.Symbol(); sym != nil {
+		param.Name = sym.Name()
+		if doc := getDocumentationFromDeclaration(noMappedLocation, c, nil, core.FirstOrNil(sym.Declarations()), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
+			param.Documentation = []DisplayPart{{Text: doc, Kind: "text"}}
+		}
+	}
+	nb, p, _ := stockNodePrinter(c)
+	node := nb.TypeParameterToDeclaration(tp, enclosing, signatureHelpNodeBuilderFlags, nodebuilder.InternalFlagsNone, nil)
+	param.DisplayParts = printStockParts(p, node, sourceFile)
+	return param
+}
+
 var signatureHelpSeparatorParts = []DisplayPart{{Text: ",", Kind: "punctuation"}, {Text: " ", Kind: "space"}}
 
 // signatureHelpItemForCandidate mirrors stock's getSignatureHelpItem.
@@ -1195,17 +1211,7 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 		for _, parameterList := range expanded {
 			params := make([]*SignatureHelpParameterPayload, 0, len(typeParameters))
 			for _, tp := range typeParameters {
-				param := &SignatureHelpParameterPayload{IsOptional: false, IsRest: false, Documentation: []DisplayPart{}}
-				if sym := tp.Symbol(); sym != nil {
-					param.Name = sym.Name()
-					if doc := getDocumentationFromDeclaration(noMappedLocation, c, nil, core.FirstOrNil(sym.Declarations()), nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
-						param.Documentation = []DisplayPart{{Text: doc, Kind: "text"}}
-					}
-				}
-				nb, p, _ := stockNodePrinter(c)
-				node := nb.TypeParameterToDeclaration(tp, enclosing, signatureHelpNodeBuilderFlags, nodebuilder.InternalFlagsNone, nil)
-				param.DisplayParts = printStockParts(p, node, sourceFile)
-				params = append(params, param)
+				params = append(params, signatureHelpParameterForTypeParameter(tp, enclosing, sourceFile, c))
 			}
 			prefix := append(append([]DisplayPart{}, callTargetParts...), DisplayPart{Text: "<", Kind: "punctuation"})
 			// Stock's itemInfoForTypeParameters: the call's parameter list
@@ -1255,6 +1261,41 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 	return out
 }
 
+// applicableSpanOf is the text that the answer is for, as stock gives it. tsgo's
+// own argumentsSpan is not that, which none of its LSP answers shows: after an
+// empty list it takes in the closing parenthesis, before a type's name the space,
+// and for JSX attributes and tagged templates its end is a length.
+func applicableSpanOf(info *argumentListInfo, file *ast.SourceFile) core.TextRange {
+	pastTrivia := func(end int) int { return scanner.SkipTrivia(file.Text(), end) }
+	if typeArgs := info.invocation.typeArgsInvocation; typeArgs != nil {
+		return core.NewTextRange(scanner.GetTokenPosOfNode(typeArgs.called.AsNode(), file, false /*includeJSDoc*/), info.argumentsSpan.End())
+	}
+	if info.invocation.callInvocation == nil {
+		return info.argumentsSpan
+	}
+	call := info.invocation.callInvocation.node
+	switch {
+	case ast.IsJsxOpeningLikeElement(call):
+		return core.NewTextRange(call.Attributes().Pos(), pastTrivia(call.Attributes().End()))
+	case ast.IsTaggedTemplateExpression(call):
+		template := call.AsTaggedTemplateExpression().Template
+		end := template.End()
+		if ast.IsTemplateExpression(template) && ast.NodeIsMissing(core.LastOrNil(template.AsTemplateExpression().TemplateSpans.Nodes).AsTemplateSpan().Literal) {
+			// Without its closing backtick the user is still inside it.
+			end = pastTrivia(end)
+		}
+		return core.NewTextRange(scanner.GetTokenPosOfNode(template, file, false /*includeJSDoc*/), end)
+	}
+	list := call.ArgumentList()
+	if info.isTypeParameterList {
+		list = call.TypeArgumentList()
+	}
+	if list == nil {
+		return info.argumentsSpan
+	}
+	return core.NewTextRange(list.Pos(), pastTrivia(list.End()))
+}
+
 // GetSignatureHelpForAPI mirrors services getSignatureHelpItems (no-triggerReason
 // path; triggerReason kinds map onto onlyUseSyntacticOwners/isManuallyInvoked).
 // Returns nil when stock returns undefined.
@@ -1288,6 +1329,7 @@ func (l *LanguageService) GetSignatureHelpForAPI(ctx context.Context, file *ast.
 		callTargetSymbol = c.GetSymbolAtLocation(getExpressionFromInvocation(argumentInfo))
 	}
 	callTargetParts := symbolDisplayPartsForCallTarget(c, callTargetSymbol, nil)
+	applicableSpan := applicableSpanOf(argumentInfo, file)
 
 	if candidateInfo.typeInfo != nil {
 		// createTypeHelpItems: type-parameter list help for a symbol.
@@ -1295,18 +1337,28 @@ func (l *LanguageService) GetSignatureHelpForAPI(ctx context.Context, file *ast.
 		if len(typeParameters) == 0 {
 			return nil
 		}
+		enclosing := getEnclosingDeclarationFromInvocation(invocation)
 		return &SignatureHelpPayload{
-			ApplicableSpan:   argumentInfo.argumentsSpan,
-			SelectedItemIndex: 0,
-			ArgumentIndex:    uint32(argumentInfo.argumentIndex),
-			ArgumentCount:    uint32(argumentInfo.argumentCount),
+			Items: []*SignatureHelpItemPayload{{
+				Prefix:    append(callTargetParts, DisplayPart{Text: "<", Kind: "punctuation"}),
+				Suffix:    []DisplayPart{{Text: ">", Kind: "punctuation"}},
+				Separator: signatureHelpSeparatorParts,
+				Parameters: core.Map(typeParameters, func(tp *checker.Type) *SignatureHelpParameterPayload {
+					return signatureHelpParameterForTypeParameter(tp, enclosing, file, c)
+				}),
+				Documentation: l.documentationCommentParts(c, candidateInfo.typeInfo),
+				Tags:          l.jsDocTagPayloads(candidateInfo.typeInfo),
+			}},
+			ApplicableSpan: applicableSpan,
+			ArgumentIndex:  uint32(argumentInfo.argumentIndex),
+			ArgumentCount:  uint32(argumentInfo.argumentCount),
 		}
 	}
 
 	candidates := candidateInfo.candidateInfo.candidates
 	resolved := candidateInfo.candidateInfo.resolvedSignature
 	payload := &SignatureHelpPayload{
-		ApplicableSpan: argumentInfo.argumentsSpan,
+		ApplicableSpan: applicableSpan,
 		ArgumentIndex:  uint32(argumentInfo.argumentIndex),
 		ArgumentCount:  uint32(argumentInfo.argumentCount),
 	}
