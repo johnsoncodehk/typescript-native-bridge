@@ -9,10 +9,6 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/debug"
 )
 
-func (c *Checker) LookupSymbolForPrivateIdentifierDeclaration(propName string, location *ast.Node) *ast.Symbol {
-	return c.lookupSymbolForPrivateIdentifierDeclaration(propName, location)
-}
-
 func (c *Checker) GetRecursionIdentity(t *Type) RecursionId {
 	return getRecursionIdentity(t)
 }
@@ -34,22 +30,6 @@ func (c *Checker) GetIndexInfosAtLocation(node *ast.Node) ([]*IndexInfo, bool) {
 		return result, true
 	}
 	return nil, false
-}
-
-func (c *Checker) GetIndexInfoOfTypeByKind(t *Type, kind int32) *IndexInfo {
-	key := c.stringType
-	if kind == 1 {
-		key = c.numberType
-	}
-	return c.getIndexInfoOfType(t, key)
-}
-
-func (c *Checker) GetIndexTypeOfTypeByKind(t *Type, kind int32) *Type {
-	key := c.stringType
-	if kind == 1 {
-		key = c.numberType
-	}
-	return c.getIndexTypeOfType(t, key)
 }
 
 func (c *Checker) GetUnmatchedProperties(source, target *Type, requireOptionalProperties, matchDiscriminantProperties bool) []*ast.Symbol {

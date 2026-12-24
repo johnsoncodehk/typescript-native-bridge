@@ -1,144 +1,59 @@
 #!/usr/bin/env node
-// RPC regression guard (vue-tsc workload).
-//
-// TNB serves BuilderProgram's getSourceFiles()/getSourceFileByPath() from a
-// metadata-only light stub so it does NOT pay a tsgo getSourceFile RPC for every
-// program file. If that split regresses — e.g. the light stub is dropped or
-// merged into the full path — every program file starts paying an RPC and the
-// count spikes. This guard runs the vue-tsc full build (packages/tsc, the
-// workload that exercises the split) and asserts:
-//   1. total RPC count > 0        — liveness: the tsgo-backed path actually ran
-//      (build mode batches diagnostics and may legitimately pay ZERO
-//      getSourceFile RPCs, so the total is the only reliable signal);
-//   2. getSourceFile RPC <= baseline — the spike check described above.
-//
-// component-meta is NOT usable here: it drives the Language Service host path and
-// only ever produces `host` SourceFiles, so it never exercises the light /
-// tsgo-backed split this guard measures.
+/**
+ * A type check does not parse the program a second time in JavaScript.
+ *
+ * TypeScript 7 reads and parses the files. The program that TNB hands to
+ * tsc's builder has a small stand-in for each of them (getOrCreateLightSourceFile);
+ * where the builder gets a real SourceFile instead, JavaScript reads and parses
+ * every file again, and all answers stay right: only time and memory tell.
+ * So this runs tsc over a project and looks which source files JavaScript
+ * opens: only the one with an error, for the line in the message.
+ *
+ * Usage: node tools/check-sourcefile-guard.mjs
+ */
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+const FILES = 30;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-program-walk-'));
+process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({
+	compilerOptions: { strict: true, noEmit: true, incremental: true, tsBuildInfoFile: 'tsbuildinfo.json', types: [] },
+	include: ['src'],
+}));
+fs.mkdirSync(path.join(dir, 'src'));
+fs.writeFileSync(path.join(dir, 'src/m0.ts'), 'export const v0: string = 0;\n');
+for (let i = 1; i < FILES; i++) {
+	fs.writeFileSync(path.join(dir, `src/m${i}.ts`), `import { v${i - 1} } from './m${i - 1}';\nexport const v${i} = v${i - 1};\n`);
+}
+fs.writeFileSync(path.join(dir, 'opened.cjs'), `
+const fs = require('fs');
+const opened = new Set();
+for (const name of ['readFileSync', 'openSync']) {
+	const original = fs[name];
+	fs[name] = function (file) { opened.add(String(file)); return original.apply(this, arguments); };
+}
+process.on('exit', () => fs.writeFileSync(${JSON.stringify(path.join(dir, 'opened.json'))}, JSON.stringify([...opened])));
+`);
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const volarCandidates = [
-	// CI / explicit override wins.
-	...(process.env.VOLAR_ROOT ? [path.resolve(process.env.VOLAR_ROOT)] : []),
-	path.resolve(root, "..", "volar", "vue"),
-	path.resolve(root, "..", "..", "volar", "vue"),
-];
-const volarVue = volarCandidates.find(p => fs.existsSync(p));
-const baselinePath = path.join(root, "tools", "sourcefile-guard-baseline.json");
-const statsPath = path.join(os.tmpdir(), `tnb-guard-stats-${process.pid}-${Date.now()}.json`);
-
-const errors = [];
-function fail(msg) {
-	errors.push(msg);
+function check(title, args) {
+	fs.rmSync(path.join(dir, 'tsbuildinfo.json'), { force: true });
+	const tsc = spawnSync(process.execPath, ['--require', path.join(dir, 'opened.cjs'), path.join(import.meta.dirname, '../lib/tsc.js'), ...args, dir, '--pretty', 'false'], { cwd: dir, encoding: 'utf8' });
+	const errors = tsc.stdout.match(/^.*error TS.*$/gm) ?? [];
+	const inBuildInfo = fs.existsSync(path.join(dir, 'tsbuildinfo.json'))
+		? JSON.parse(fs.readFileSync(path.join(dir, 'tsbuildinfo.json'), 'utf8')).fileNames.filter((f) => f.includes('src/m')).length : 0;
+	const opened = JSON.parse(fs.readFileSync(path.join(dir, 'opened.json'), 'utf8')).map((f) => path.basename(f));
+	const sources = opened.filter((f) => /^m\d+\.ts$/.test(f));
+	// The one error, all files in the build information and tsconfig.json among
+	// the opened files: tsc did its work, and the count sees what it opens.
+	const worked = errors.length === 1 && errors[0].includes('m0.ts(1,14): error TS2322') && inBuildInfo === FILES && opened.includes('tsconfig.json');
+	const ok = worked && sources.join() === 'm0.ts';
+	console.log(`${ok ? 'ok  ' : 'FAIL'} ${title}: JavaScript opened ${sources.length} of ${FILES} source files`);
+	if (!worked) console.log(`  tsc exit ${tsc.status}, ${inBuildInfo} files in the build information\n${tsc.stdout}${tsc.stderr}`);
+	return ok;
 }
 
-if (!fs.existsSync(path.join(root, "lib", "typescript.js"))) {
-	fail("missing lib/typescript.js — run npm run build:lib");
-}
-
-if (!volarVue) {
-	fail(`missing volar/vue — expected one of: ${volarCandidates.join(", ")}`);
-}
-
-if (errors.length) {
-	console.error("check:sourcefile-guard failed:\n");
-	for (const e of errors) console.error(`  • ${e}`);
-	process.exit(1);
-}
-
-try { fs.rmSync(statsPath, { force: true }); } catch { /* ignore */ }
-
-const env = {
-	...process.env,
-	TNB_GUARD_STATS_FILE: statsPath,
-};
-
-const vitest = spawnSync(
-	"npx",
-	["vitest", "run", "packages/tsc", "--maxWorkers=1", "--pool=threads"],
-	{ cwd: volarVue, env, encoding: "utf8", maxBuffer: 1 << 28 },
-);
-
-// Positive "vue-tsc actually ran to completion" signal. The overlay flushes the
-// stats file continuously, so file existence alone only proves startup was
-// reached — a mid/late native crash (NAPI segfault, OOM SIGKILL) leaves a full
-// stats file behind. Vitest always prints a run summary when it finishes; its
-// absence means the process died mid-run. Strip ANSI colors first: vitest
-// colorizes its summary in CI (FORCE_COLOR-style environments), which would
-// otherwise break the plain-text match.
-const vitestOut = `${vitest.stdout ?? ""}\n${vitest.stderr ?? ""}`.replace(/\[[0-9;]*m/g, "");
-const vitestFinished = /Test Files\s+\d+\s+(failed|passed)/.test(vitestOut)
-	|| /Tests\s+\d+\s+(failed|passed)/.test(vitestOut);
-if (!vitestFinished) {
-	console.error(vitest.stdout);
-	console.error(vitest.stderr);
-	fail(`vue-tsc did not finish (no vitest run summary; likely native crash, exit ${vitest.status ?? "signal"})`);
-}
-
-// The overlay writes one `${statsPath}.<pid>` file per overlaid process (the
-// vitest runner and the spawned vue-tsc CLI are different processes sharing the
-// same env var); sum them all.
-const dir = path.dirname(statsPath);
-const base = path.basename(statsPath);
-const statFiles = fs.readdirSync(dir).filter(f => f.startsWith(`${base}.`));
-let stats = null;
-if (statFiles.length) {
-	stats = { totalRpcCount: 0, getSourceFileRpcCount: 0 };
-	for (const f of statFiles) {
-		try {
-			const s = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
-			stats.totalRpcCount += s.totalRpcCount ?? 0;
-			stats.getSourceFileRpcCount += s.getSourceFileRpcCount ?? 0;
-		}
-		catch { /* partial write — ignore */ }
-	}
-}
-else {
-	console.error(vitest.stdout);
-	console.error(vitest.stderr);
-	fail(`guard stats files missing at ${statsPath}.* — overlay did not write TNB_GUARD_STATS_FILE`);
-}
-
-if (stats) {
-	const total = stats.totalRpcCount ?? 0;
-	const rpc = stats.getSourceFileRpcCount ?? 0;
-
-	// total === 0 means no tsgo RPC ran at all — the workload never reached the
-	// bridge (wrong workload, or the overlay failed to load), so a "low"
-	// getSourceFile count would be a false pass. getSourceFileRpc itself may
-	// legitimately be 0: build mode batches diagnostics (getDiagnosticsBatch)
-	// and the light-stub split no longer materializes per-file tsgo SFs.
-	if (total <= 0) {
-		fail(`total RPC count is ${total} — the tsgo-backed path did not run (wrong workload or regression)`);
-	}
-
-	const baseline = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
-	if (rpc > baseline.maxGetSourceFileRpc) {
-		fail(
-			`getSourceFile RPC count regressed: ${rpc} > baseline ${baseline.maxGetSourceFileRpc} ` +
-			"(light-stub path may be broken — a skeleton/full merge would show up here)",
-		);
-	}
-
-	if (!errors.length) {
-		console.log(
-			`check:sourcefile-guard ok (totalRpc=${total}, getSourceFileRpc=${rpc}, baseline<=${baseline.maxGetSourceFileRpc})`,
-		);
-	}
-}
-
-for (const f of statFiles) {
-	try { fs.unlinkSync(path.join(dir, f)); } catch { /* ignore */ }
-}
-
-if (errors.length) {
-	console.error("\ncheck:sourcefile-guard failed:\n");
-	for (const e of errors) console.error(`  • ${e}`);
-	process.exit(1);
-}
+const results = [check('tsc -p', ['-p']), check('tsc --build', ['--build'])];
+process.exit(results.every(Boolean) ? 0 : 1);

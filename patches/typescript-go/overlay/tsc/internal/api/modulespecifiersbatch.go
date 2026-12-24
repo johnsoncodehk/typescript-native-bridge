@@ -23,10 +23,14 @@ type ModuleSpecifiersBatchPreferences struct {
 
 // GetModuleSpecifiersBatchParams are parameters for getModuleSpecifiersBatch.
 type GetModuleSpecifiersBatchParams struct {
-	Snapshot      SnapshotID          `json:"snapshot"`
-	Project       project.Handle      `json:"project"`
-	File          *DocumentIdentifier `json:"file"`
-	ModuleSymbols []SymbolReference   `json:"moduleSymbols"`
+	Snapshot SnapshotID          `json:"snapshot"`
+	Project  project.Handle      `json:"project"`
+	File     *DocumentIdentifier `json:"file"`
+	// ResolutionMode is the mode of the imports in File when the program does
+	// not have File: the refactorings that move code ask for the file they are
+	// about to create.
+	ResolutionMode *ResolutionMode   `json:"resolutionMode,omitempty"`
+	ModuleSymbols  []SymbolReference `json:"moduleSymbols"`
 	// AllModules resolves specifiers for every module in the program's export
 	// map (ModuleSymbols ignored) — the export map stays on the Go side.
 	AllModules  bool                              `json:"allModules,omitempty"`
@@ -73,10 +77,43 @@ func resultKindWire(k modulespecifiers.ResultKind) string {
 	}
 }
 
+// futureSourceFile is a file the program does not have yet. It imports nothing.
+type futureSourceFile struct{ ast.HasFileName }
+
+func (f futureSourceFile) Imports() []*ast.StringLiteralLike { return nil }
+func (f futureSourceFile) IsJS() bool                        { return f.FileName().HasJSFileExtension() }
+
+// futureSourceFileHost is the program for a futureSourceFile, whose mode the
+// program cannot know.
+type futureSourceFileHost struct {
+	*compiler.Program
+	mode core.ResolutionMode
+}
+
+func (h futureSourceFileHost) GetDefaultResolutionModeForFile(ast.HasFileName) core.ResolutionMode {
+	return h.mode
+}
+
+// importingFile is the file that params ask the specifiers for, and the host
+// that answers for it.
+func (params *GetModuleSpecifiersBatchParams) importingFile(program *compiler.Program) (modulespecifiers.SourceFileForSpecifierGeneration, modulespecifiers.ModuleSpecifierGenerationHost, error) {
+	fileName := params.File.ToFileName(program.BaseDirectory())
+	if sourceFile := program.GetSourceFile(fileName); sourceFile != nil {
+		return sourceFile, program, nil
+	}
+	mode, err := parseResolutionMode(params.ResolutionMode)
+	if err != nil {
+		return nil, nil, err
+	}
+	file := futureSourceFile{ast.NewHasFileName(fileName, program.CaseSensitivity().PathKey(tspath.RootedPath(fileName)))}
+	return file, futureSourceFileHost{program, mode}, nil
+}
+
 func computeModuleSpecifiersBatch(
 	ctx context.Context,
 	program *compiler.Program,
-	importingSourceFile *ast.SourceFile,
+	importingSourceFile modulespecifiers.SourceFileForSpecifierGeneration,
+	host modulespecifiers.ModuleSpecifierGenerationHost,
 	moduleSymbols []*ast.Symbol,
 	preferences modulespecifiers.UserPreferences,
 	sd *snapshotData,
@@ -100,7 +137,7 @@ func computeModuleSpecifiersBatch(
 			chk,
 			compilerOptions,
 			importingSourceFile,
-			program,
+			host,
 			preferences,
 			modulespecifiers.ModuleSpecifierOptions{},
 			true, /* forAutoImport */

@@ -5,9 +5,10 @@
  *  1. reference-type-props/component.vue:5:2   — was missing my-props.ts|55|2
  *  2. tsc/#2399/main.vue:12:3                  — was missing main.vue|9|3
  *  3. tsc/#2754/child.vue:4:9                  — was missing runtime-core.d.ts|71|5
- *  4. component-name-description/comp.vue:12:4 — was extra self-site dup
+ *  4. component-name-description/comp.vue:15:4 — was extra self-site dup
  *  5. tsc/v-for/generic.vue:3:6 references     — was TNB-only error
- * Exit-coded: 0 = all five families match stock.
+ * Exit-coded: 0 = all five families match stock, and stock's answer holds the
+ * place the case is about (the last column), so a drifted position fails.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -28,11 +29,11 @@ const harnessArgs = [
 ];
 
 const CASES = [
-	['reftype-props', 'component-meta/reference-type-props/component.vue', 5, 2, 'definitionAndBoundSpan'],
-	['withdefaults-2399', 'tsc/#2399/main.vue', 12, 3, 'definitionAndBoundSpan'],
-	['node-modules-2754', 'tsc/#2754/child.vue', 4, 9, 'definitionAndBoundSpan'],
-	['extra-self-dup', 'component-meta/component-name-description/component.vue', 12, 4, 'definitionAndBoundSpan'],
-	['vfor-generic-refs', 'tsc/v-for/generic.vue', 3, 6, 'references'],
+	['reftype-props', 'component-meta/reference-type-props/component.vue', 5, 2, 'definitionAndBoundSpan', 'reference-type-props/my-props.ts|'],
+	['withdefaults-2399', 'tsc/#2399/main.vue', 12, 3, 'definitionAndBoundSpan', 'tsc/#2399/main.vue|9|3'],
+	['node-modules-2754', 'tsc/#2754/child.vue', 4, 9, 'definitionAndBoundSpan', 'runtime-core.d.ts|'],
+	['extra-self-dup', 'component-meta/component-name-description/component.vue', 15, 4, 'definitionAndBoundSpan', 'runtime-core.d.ts|'],
+	['vfor-generic-refs', 'tsc/v-for/generic.vue', 3, 6, 'references', 'tsc/v-for/generic.vue|3|6'],
 ];
 
 function normLoc(l) {
@@ -43,7 +44,7 @@ function normLoc(l) {
 		const j = f.lastIndexOf('/node_modules/');
 		f = 'NM:' + f.slice(j + '/node_modules/'.length).replace(/^\.pnpm\/[^/]+\/node_modules\//, '');
 	}
-	return `${f}|${l.line ?? l.start?.line}|${l.offset ?? l.start?.offset}`;
+	return `${f}|${l.start.line}|${l.start.offset}`;
 }
 
 async function run(tsserverPath, env, abs, line, offset, cmd) {
@@ -52,14 +53,14 @@ async function run(tsserverPath, env, abs, line, offset, cmd) {
 		await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file: abs, fileContent: fs.readFileSync(abs, 'utf8'), projectRootPath: tw }] });
 		const resp = await send(cmd, { file: abs, line, offset });
 		if (cmd === 'references') {
-			return (resp?.body?.refs ?? []).map((r) => normLoc(r.start)).sort();
+			return (resp?.body?.refs ?? []).map(normLoc).sort();
 		}
-		return (resp?.body?.definitions ?? []).map((d) => normLoc(d.start)).sort();
+		return (resp?.body?.definitions ?? []).map(normLoc).sort();
 	});
 }
 
 let failed = 0;
-for (const [tag, rel, line, offset, cmd] of CASES) {
+for (const [tag, rel, line, offset, cmd, expected] of CASES) {
 	const abs = path.join(tw, rel);
 	const [tnb, stock] = await Promise.all([
 		run(tnbPath, tnbHarnessEnv(), abs, line, offset, cmd),
@@ -69,9 +70,11 @@ for (const [tag, rel, line, offset, cmd] of CASES) {
 	const sSet = new Set(stock);
 	const onlyStock = [...sSet].filter((x) => !tSet.has(x));
 	const onlyTnb = [...tSet].filter((x) => !sSet.has(x));
-	const ok = onlyStock.length === 0 && onlyTnb.length === 0;
+	const drifted = !stock.some((x) => x.includes(expected));
+	const ok = !drifted && onlyStock.length === 0 && onlyTnb.length === 0;
 	if (!ok) failed++;
-	console.log(`${ok ? 'MATCH' : 'DIFF '} ${tag}`);
+	console.log(`${ok ? 'MATCH' : 'DIFF '} ${tag} STOCK ${JSON.stringify(stock)}`);
+	if (drifted) console.log(`  stock's answer has no ${expected}: the position is not on its text anymore`);
 	if (!ok) {
 		if (onlyStock.length) console.log(`  missing in TNB: ${JSON.stringify(onlyStock)}`);
 		if (onlyTnb.length) console.log(`  extra in TNB:   ${JSON.stringify(onlyTnb)}`);
