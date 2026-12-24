@@ -152,6 +152,19 @@ setShown(size);
 
 <template>{{ shown }} {{ size }}</template>
 `,
+
+	// ── a name that strings and comments mention ──
+	'mentions.ts': `/// <reference path="./lib/util.ts" />
+/** The parcel, and {@link parcel}. */
+export const parcel = 'parcel';
+// parcel, parcels
+export const told = \`a parcel \${parcel} of parcel\` + "one parcel"; /* no parcel */
+export const labels = { 'x-parcel': /parcel/, "parcel": 1 };
+function local(util: number) { return ['util', util]; } // util
+`,
+	'mentions-use.tsx': `import { parcel } from './mentions';
+export const mentioned = <div id="parcel" className={parcel}>parcel</div>; // parcel
+`,
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
 const guess = 1;
@@ -420,6 +433,14 @@ const table = [
 	{ at: ['renamed.ts', 'source[|7]'], ...rename, prefs: { ...vscode, quotePreference: 'single' }, expect: `"prefixText":"'"`, why: 'the quotes that the editor asks for' },
 	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'double' }, expect: '"prefixText":"\\""', why: 'the quotes that the editor asks for' },
 	{ at: ['renamed-use.ts', 'numbered[|9]'], ...rename, prefs: { ...vscode, quotePreference: 'auto' }, expect: `"prefixText":"'"`, why: 'the quotes of the imports in the file' },
+
+	// ── a new name in strings and comments, where the editor asks for them ──
+	...[
+		['mentions.ts', 'const par|cel ='],
+		['mentions.ts', '/, "par|cel": 1'],
+		['mentions-use.tsx', '{par|cel}'],
+		['mentions.ts', "'util', ut|il]"],
+	].flatMap(at => [[true, false], [false, true], [true, true]].map(([findInStrings, findInComments]) => ({ at, ask: 'rename', args: { findInStrings, findInComments }, expect: '"canRename":true', why: 'the words in strings, in comments, or in both' }))),
 
 	// ── a file that the project does not hold: an error that says so, not an empty answer ──
 	...[
