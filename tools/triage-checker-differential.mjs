@@ -1613,6 +1613,7 @@ const COVERAGE = new Map([
 	['getMembersOfSymbol', 'exempt: services helper'],
 	['getParentOfSymbol', 'exempt: Symbol.parent — services path'],
 	['getExportSymbolOfSymbol', 'exempt: services helper (tsserver)'],
+	['getMergedSymbol', 'exempt: the answer is which object, not what it says — triage-symbol-identity compares it'],
 	['getGlobalExportsOfSymbol', 'exempt: triage-symbol-global-exports'],
 	['getSymbolOfDeclarationForChecker', 'exempt: declarations without a name — triage-type-of-symbol-hostonly'],
 	['getDocumentationComment', 'exempt: quickinfo/docs path'],
