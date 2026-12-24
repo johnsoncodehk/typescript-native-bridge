@@ -19,7 +19,7 @@
 import * as ts from "./_namespaces/ts.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, ScriptKind, type TypeChecker } from "./types.js";
+import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, EmitOnly, type CancellationToken, type Diagnostic, type EmitHost, type Path, type Program, type SourceFile, type WriteFileCallback, type WriteFileCallbackData, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
 import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile, ensureScriptKind } from "./utilities.js";
@@ -5144,6 +5144,27 @@ function normalizeExportMapWireNames(batch: any): any {
     return out ? { ...batch, modules: out } : batch;
 }
 
+/** Stock's emitter write: an output that the host cannot write is an error of the emit. False when it was not written. */
+function writeOutput(
+    write: WriteFileCallback,
+    writeErrors: Diagnostic[],
+    fileName: string,
+    output: { text: string; writeByteOrderMark?: boolean; },
+    sourceFiles: readonly SourceFile[] | undefined,
+    data: WriteFileCallbackData | undefined,
+): boolean {
+    const errorsBefore = writeErrors.length;
+    write(
+        fileName,
+        output.text,
+        !!output.writeByteOrderMark,
+        message => writeErrors.push(ts.createCompilerDiagnostic(ts.Diagnostics.Could_not_write_file_0_Colon_1, fileName, message)),
+        sourceFiles,
+        data,
+    );
+    return writeErrors.length === errorsBefore;
+}
+
 /**
  * The program's project references as stock's createProgram resolves them
  * (parseProjectReferenceConfigFile), and the release of the command lines only
@@ -6364,6 +6385,9 @@ export function createTsgoProgram(
         return names;
     };
 
+    /** Files with an output that the host could not write; the build info has to know. */
+    const filesNotWritten = new Set<string>();
+
     const thinProgram: any = {
         // Marks this as a tsgo-backed program: its SourceFiles come straight from
         // tsgo and are never acquired via the LanguageService document registry.
@@ -6573,14 +6597,17 @@ export function createTsgoProgram(
         },
         getConfigFileParsingDiagnostics: () => configDiags,
         getOptionsDiagnostics: () => thinProgram.getProgramDiagnostics(),
-        getSemanticDiagnostics: (sourceFile?: any) => {
+        // One request answers a whole call, so a cancelled one stops before it.
+        getSemanticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
+            cancellationToken?.throwIfCancellationRequested();
             const proj = liveProject();
             if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
             return mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile);
         },
-        getSyntacticDiagnostics: (sourceFile?: any) => {
+        getSyntacticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             const proj = liveProject();
             if (sourceFile?.fileName) return getSyntacticDiagnosticsForFile(proj, sourceFile.fileName);
+            cancellationToken?.throwIfCancellationRequested();
             return mapTsgoDiagnostics(proj.program.getSyntacticDiagnostics?.(), getDiagnosticSourceFile);
         },
         // Stock contract: the errors without a file that exist before any file
@@ -6595,13 +6622,15 @@ export function createTsgoProgram(
             }
             return globalDiagnosticsCache.result;
         },
-        getSuggestionDiagnostics: (sourceFile?: any) => {
+        getSuggestionDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
+            cancellationToken?.throwIfCancellationRequested();
             const raw = sourceFile?.fileName
                 ? liveProject().program?.getSuggestionDiagnostics?.(tsgoFileArg(sourceFile.fileName))
                 : liveProject().program?.getSuggestionDiagnostics?.();
             return mapTsgoDiagnostics(raw, getDiagnosticSourceFile);
         },
-        getDeclarationDiagnostics: (sourceFile?: any) => {
+        getDeclarationDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
+            cancellationToken?.throwIfCancellationRequested();
             const proj = liveProject();
             // Per-file requests stay per-file: a whole-program declaration pass
             // covers files (shared includes, cross-project sources) whose decl
@@ -6618,7 +6647,8 @@ export function createTsgoProgram(
             return declarationDiagnosticsCache.result;
         },
         getDiagnostics: () => [],
-        getBindAndCheckDiagnostics: (sourceFile?: any) => {
+        getBindAndCheckDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
+            cancellationToken?.throwIfCancellationRequested();
             const proj = liveProject();
             if (sourceFile?.fileName) {
                 return [
@@ -6749,7 +6779,8 @@ export function createTsgoProgram(
         // Emit via tsgo: the Go emitter produces the output text, which we write
         // through the caller's writeFile (or the host's) so --noEmit, Volar output
         // redirection, and build-mode writeFile wrapping stay in the host's control.
-        emit: (targetSourceFile?: any, writeFile?: any, _ct?: any, emitOnlyDtsFiles?: boolean, customTransformers?: any, forceDtsEmit?: boolean) => {
+        emit: (targetSourceFile?: any, writeFile?: any, cancellationToken?: CancellationToken, emitOnly?: boolean | EmitOnly, customTransformers?: any, forceDtsEmit?: boolean, skipBuildInfo?: boolean) => {
+            cancellationToken?.throwIfCancellationRequested();
             // Issue #40: tsgo can't execute JS transformer functions, so a
             // custom transformer would be silently dropped and the emit would
             // diverge from stock (nest-cli's metadata plugin path) — fail
@@ -6776,20 +6807,26 @@ export function createTsgoProgram(
                 if (targetSourceFile) {
                     return { emitSkipped: true, diagnostics: [], emittedFiles: undefined, sourceMaps: [] };
                 }
-                return thinProgram.emitBuildInfo(writeFile, _ct);
+                return thinProgram.emitBuildInfo(writeFile);
             }
             // --emitDeclarationOnly is gated Go-side in handleEmit from the
             // wire options (stock program.emit parity) — the JS side only
             // maps the per-call emitOnlyDtsFiles builder state.
             // DocumentIdentifier wire format is plain path string or { uri }, not { fileName }.
             const file = targetSourceFile?.fileName ? tsgoFileArg(targetSourceFile.fileName) : undefined;
-            // A forced declaration emit is forceDtsEmit; emitOnly is 0..2 (All/Js/Dts).
-            const emitOnly = emitOnlyDtsFiles ? 2 : undefined;
-            const res = liveProject().program?.emitToHost?.({ file, emitOnly, forceDtsEmit: !!forceDtsEmit });
+            const res = liveProject().program?.emitToHost?.({
+                file,
+                // 0..2 are All/Js/Dts there; a forced declaration emit is forceDtsEmit.
+                emitOnly: emitOnly === EmitOnly.Js ? 1 : emitOnly ? 2 : undefined,
+                forceDtsEmit: !!forceDtsEmit,
+                // A builder writes the build info afterwards; in build mode tsgo serializes it.
+                forBuildInfo: !!options.tscBuild && !!skipBuildInfo,
+            });
             const outputs = res?.outputFiles ?? [];
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
             // Match stock emitter.ts — see emitBuildInfo comment above.
             const emittedFiles: string[] | undefined = options.listEmittedFiles ? [] : undefined;
+            const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
                 // Go-computed output path — crosses the wire boundary before
                 // reaching writeFile/emittedFiles consumers.
@@ -6802,12 +6839,14 @@ export function createTsgoProgram(
                 // Builder wrappers mutate data (data.skippedDtsWrite on the
                 // dts-unchanged skip path in builder.ts), so a data object
                 // must always ride along — stock emitter threads one too.
-                if (write) write(outFileName, o.text, !!o.writeByteOrderMark, undefined, sourceFiles, {});
+                if (write && !writeOutput(write, writeErrors, outFileName, o, sourceFiles, {})) {
+                    filesNotWritten.add(o.sourceFile);
+                }
                 emittedFiles?.push(outFileName);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? false,
-                diagnostics: mapTsgoDiagnostics(res?.diagnostics, getDiagnosticSourceFile),
+                diagnostics: [...mapTsgoDiagnostics(res?.diagnostics, getDiagnosticSourceFile), ...writeErrors],
                 emittedFiles,
                 sourceMaps: [],
             };
@@ -6820,7 +6859,7 @@ export function createTsgoProgram(
         // it, passing the parsed object as `data.buildInfo` like stock
         // Program.emitBuildInfo does. Like stock, the write is unconditional
         // at this layer — the JS builder gates on buildInfoEmitPending.
-        emitBuildInfo: (writeFile?: any, _ct?: any) => {
+        emitBuildInfo: (writeFile?: any) => {
             const write = typeof writeFile === "function" ? writeFile : host?.writeFile?.bind(host);
             // Match stock emitter.ts: only track emittedFiles when listEmittedFiles is set;
             // watch.ts logs TSFILE from this array, so leaving it undefined avoids spurious output.
@@ -6882,18 +6921,19 @@ export function createTsgoProgram(
             // Go path (build mode and non-builder callers): tsgo serializes its
             // incremental snapshot; tscBuild mirrors the `tsc -b` CLI flag for
             // build-mode buildinfo rules on non-incremental projects.
-            const res = liveProject().program?.emitBuildInfo?.({ build: !!(options as any).tscBuild });
+            const res = liveProject().program?.emitBuildInfo?.({ build: !!(options as any).tscBuild, notWritten: [...filesNotWritten] });
             const outputs = res?.outputFiles ?? [];
+            const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
                 const outFileName = wireFileNameToHost(o.fileName);
                 let buildInfo: any;
                 try { buildInfo = JSON.parse(o.text); } catch { /* write text regardless */ }
-                if (write) write(outFileName, o.text, !!o.writeByteOrderMark, undefined, undefined, buildInfo !== undefined ? { buildInfo } : undefined);
+                if (write) writeOutput(write, writeErrors, outFileName, o, undefined, buildInfo !== undefined ? { buildInfo } : undefined);
                 emittedFiles?.push(outFileName);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? true,
-                diagnostics: mapTsgoDiagnostics(res?.diagnostics, getDiagnosticSourceFile),
+                diagnostics: [...mapTsgoDiagnostics(res?.diagnostics, getDiagnosticSourceFile), ...writeErrors],
                 emittedFiles,
                 sourceMaps: [],
             };
@@ -10826,7 +10866,8 @@ export function createTsgoChecker(program: any): any {
         // LS callers that iterate both lists working without a fake pass.
         getSuggestionDiagnostics(): readonly any[] { return []; },
         getGlobalDiagnostics(): readonly any[] { return []; },
-        getDiagnostics(sourceFile?: any, _cancellationToken?: any): readonly any[] {
+        getDiagnostics(sourceFile?: any, cancellationToken?: CancellationToken): readonly any[] {
+            cancellationToken?.throwIfCancellationRequested();
             if (!sourceFile?.fileName) return [];
             ensureProject();
             if (!project?.program) return [];
