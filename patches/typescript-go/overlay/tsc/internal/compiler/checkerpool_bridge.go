@@ -35,7 +35,7 @@ type passCheckerPool interface {
 // have about the same weight.
 //
 // TypeScript 7's own `tsc` puts files together by their imports
-// (getCheckerAssociationsInOrder). That took more CPU time in all of twelve
+// (getCheckerAssociationsInOrder). That took more CPU time in each of eleven
 // projects, from 1 % more in VS Code to 21 % more in Element Plus.
 func (p *Program) passGroups(files []*ast.SourceFile, count int) [][]int {
 	weights := make([]int, len(files))
