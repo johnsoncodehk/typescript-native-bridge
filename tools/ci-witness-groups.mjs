@@ -136,7 +136,7 @@ const groups = [
 			'triage-orphan-leak',
 			'triage-background-process', // ~8s
 			'triage-exit-codes',
-			'triage-global-diagnostics', // ~25s (five projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
+			'triage-global-diagnostics', // ~30s (six projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
 			'triage-diag-message-chain',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',
@@ -172,7 +172,7 @@ const groups = [
 			'triage-backslash-getsourcefile',
 			'triage-jsdoc-assignment',
 			'triage-builder-keyform',
-			'triage-incremental-emit',
+			'triage-incremental-emit', // ~10s (53 answers about outputs vs stock)
 			'triage-build-info-version', // ~3s (stock's build-info stamp patched into lib/_tsc.js; -b version-change rows pinned)
 			'triage-win-drive-overlay',
 			'triage-prefetch-inferred',

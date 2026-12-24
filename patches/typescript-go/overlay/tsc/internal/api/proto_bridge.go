@@ -537,6 +537,9 @@ type EmitToHostParams struct {
 	// Forced declaration emit is ForceDtsEmit.
 	EmitOnly     *int `json:"emitOnly,omitempty"`
 	ForceDtsEmit bool `json:"forceDtsEmit,omitempty"`
+	// ForBuildInfo is set by the solution builder, which emits file by file and
+	// then asks for the build info: that has to say what was emitted.
+	ForBuildInfo bool `json:"forBuildInfo,omitempty"`
 }
 
 // EmitToHostOutputFile is one file produced by emit; the JS host writes it to disk so
@@ -569,6 +572,8 @@ type EmitBuildInfoParams struct {
 	// project was loaded from), and buildinfo emit for non-incremental projects
 	// only happens under that flag.
 	Build bool `json:"build,omitempty"`
+	// NotWritten are the emitted files with an output the host could not write.
+	NotWritten []DocumentIdentifier `json:"notWritten,omitempty"`
 }
 
 // TextEditWire is one host edit delta in UTF-16 code units.
@@ -692,6 +697,7 @@ const (
 	MethodGetRenameInfo                                       Method = "getRenameInfo"
 	MethodGetEditsForRename                                   Method = "getEditsForRename"
 	MethodGetDiagnosticsBatch                                 Method = "getDiagnosticsBatch"
+	MethodGetFileProgramDiagnostics                           Method = "getFileProgramDiagnostics"
 	MethodEmitBuildInfo                                       Method = "emitBuildInfo"
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
@@ -796,6 +802,7 @@ func init() {
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
 		MethodGetEditsForRename:                                   unmarshallerFor[EditsForRenameParams],
 		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetProjectDiagnosticsParams],
+		MethodGetFileProgramDiagnostics:                           unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodEmitBuildInfo:                                       unmarshallerFor[EmitBuildInfoParams],
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],

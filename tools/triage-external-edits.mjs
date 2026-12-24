@@ -39,7 +39,11 @@
  *               file, aged file rewritten to the same size, back-to-back
  *               rewrite) must move the diagnostics like stock, and so must
  *               deleting an imported file (TS2307 — the disk stamp is the
- *               only signal such a program has) and recreating it.
+ *               only signal such a program has) and recreating it. The same
+ *               beside a language service of another project: the programs
+ *               still read disk and have their own roots only, and the service
+ *               keeps its answers. And a program answers from its own files
+ *               after another one was created.
  *   - latefile: a rewritten file new to the config (imported, not a root)
  *               behind a host serving unsaved text for it must check the
  *               host text, then disk again under a plain host, like stock.
@@ -572,7 +576,8 @@ function runStablecacheCase() {
 // can't be ordered against Go's read), an aged file rewritten to the SAME
 // size (only mtime moves), a back-to-back rewrite, then an imported file
 // deleted (stock: TS2307 from its importer — Go must forget its frozen read)
-// and recreated (seen again).
+// and recreated (seen again). `service` mode does all of it beside a language
+// service; every stage then carries the service's own answer, which stays.
 
 const CREATEPROGRAM_DRIVER = `
 import { createRequire } from 'node:module';
@@ -585,14 +590,38 @@ const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-cp-')));
 const a = path.join(dir, 'a.ts'), fresh = path.join(dir, 'fresh.ts');
 fs.writeFileSync(a, "export const a = 'y';\\n");
 fs.writeFileSync(path.join(dir, 'b.ts'), "import { a } from './a';\\nexport const s: 'x' = a;\\n");
-fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ['*.ts'] }));
+fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['*.ts'] }));
 const aged = new Date(Date.now() - 60_000);
 for (const f of ['a.ts', 'b.ts', 'tsconfig.json']) fs.utimesSync(path.join(dir, f), aged, aged);
-const tsconfig = path.join(dir, 'tsconfig.json');
+const project = (name, text, options) => {
+	fs.mkdirSync(path.join(dir, name));
+	fs.writeFileSync(path.join(dir, name, 'x.ts'), text);
+	fs.writeFileSync(path.join(dir, name, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'], ...options }, files: ['x.ts'] }));
+	return path.join(dir, name, 'tsconfig.json');
+};
+const parsed = (tsconfig) => ts.getParsedCommandLineOfConfigFile(tsconfig, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+const program = (tsconfig) => {
+	const cfg = parsed(tsconfig);
+	return ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, host: ts.createCompilerHost(cfg.options) });
+};
+let service, serviceFile;
+if (process.argv[3] === 'service') {
+	const cfg = parsed(project('service', 'export const s: number = 1;\\n'));
+	serviceFile = cfg.fileNames[0];
+	const text = f => f === serviceFile ? 'export const s: number = "unsaved";\\n' : ts.sys.readFile(f);
+	service = ts.createLanguageService({
+		...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+		getCompilationSettings: () => cfg.options, getScriptFileNames: () => cfg.fileNames, getScriptVersion: () => '1',
+		getScriptSnapshot: f => text(f) === undefined ? undefined : ts.ScriptSnapshot.fromString(text(f)),
+		getCurrentDirectory: () => dir, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
+	});
+}
 const build = () => {
-	const cfg = ts.getParsedCommandLineOfConfigFile(tsconfig, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
-	const p = ts.createProgram({ rootNames: cfg.fileNames, options: cfg.options, host: ts.createCompilerHost(cfg.options) });
-	return ts.getPreEmitDiagnostics(p).map(d => d.code).sort((x, y) => x - y);
+	const own = service?.getSemanticDiagnostics(serviceFile).map(d => d.code);
+	if (own && String(own) !== '2322') return ['the service lost its text: ' + own];
+	const p = program(path.join(dir, 'tsconfig.json'));
+	const foreign = p.getRootFileNames().filter(f => path.dirname(path.resolve(f)) !== dir);
+	return foreign.length ? ['roots of another project: ' + foreign] : ts.getPreEmitDiagnostics(p).map(d => d.code).sort((x, y) => x - y);
 };
 fs.writeFileSync(fresh, 'export const f: number = 1;\\n');
 console.log('stage fresh-cold:', JSON.stringify(build()));
@@ -607,6 +636,9 @@ fs.unlinkSync(a);
 console.log('stage deleted:', JSON.stringify(build()));
 fs.writeFileSync(a, "export const a = 'y';\\n");
 console.log('stage recreated:', JSON.stringify(build()));
+const older = program(project('older', 'export {};\\nconst { info } = { info: 1 };\\n', { noUnusedLocals: true }));
+build();
+console.log('stage older-program:', JSON.stringify(older.getSemanticDiagnostics().flatMap(d => [d.code, d.start, d.length])));
 `;
 
 function runCreateprogramCase() {
@@ -614,17 +646,19 @@ function runCreateprogramCase() {
 	fs.mkdirSync(scratchRoot, { recursive: true });
 	fs.writeFileSync(driver, CREATEPROGRAM_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
-	const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot);
-	const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot);
-	const tnb = parse(outTnb), stock = parse(outStock);
-	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]', deleted: '[2307]', recreated: '[2322]' };
-	if (JSON.stringify(stock) !== JSON.stringify(expected)) {
-		return fail('createprogram', `stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
+	const expected = { 'fresh-cold': '[2322]', 'fresh-rewrite': '[2322,2322]', 'aged-same-size': '[2322]', 'back-to-back': '[2322]', deleted: '[2307]', recreated: '[2322]', 'older-program': '[6133,17,8]' };
+	for (const mode of ['alone', 'service']) {
+		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), mode], scratchRoot);
+		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), mode], scratchRoot);
+		const tnb = parse(outTnb), stock = parse(outStock);
+		if (JSON.stringify(stock) !== JSON.stringify(expected)) {
+			return fail('createprogram', `${mode}: stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expected)})\n${outStock}`);
+		}
+		if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
+			return fail('createprogram', `${mode}: stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
+		}
 	}
-	if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
-		return fail('createprogram', `stage mismatch vs stock:\n  tnb:   ${JSON.stringify(tnb)}\n  stock: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
-	}
-	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites, a deletion and a recreate reach tsgo across plain createProgram calls, stock-identical)');
+	console.log('[createprogram] ok (fresh / aged same-size / back-to-back rewrites, a deletion and a recreate reach tsgo across plain createProgram calls, also beside a language service, stock-identical)');
 	return true;
 }
 
