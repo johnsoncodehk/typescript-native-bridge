@@ -141,7 +141,7 @@ check(walked.some(w => w.kind === 'symbol' && symName(w.value) === 'Array'),
 // ── Part B: nested-field shapes on every probe type. Reading a field also
 // forces the bridge's lazy resolution, so a raw id here can never be a
 // not-yet-materialized case — it would be a leak. ─────────────────────────
-const SINGLE_FIELDS = ['target', 'freshType', 'regularType', 'objectType', 'indexType', 'checkType', 'extendsType', 'baseType', 'substConstraint'];
+const SINGLE_FIELDS = ['target', 'type', 'freshType', 'regularType', 'objectType', 'indexType', 'checkType', 'extendsType', 'baseType', 'substConstraint'];
 const ARRAY_FIELDS = ['typeParameters', 'outerTypeParameters', 'localTypeParameters', 'aliasTypeArguments'];
 function assertNestedShapes(t, label) {
     for (const f of SINGLE_FIELDS) {
@@ -228,12 +228,16 @@ const expectPresent = [
     ['conditional.extendsType', retOf('fc').extendsType],
     ['indexedAccess.objectType', retOf('fia').objectType],
     ['indexedAccess.indexType', retOf('fia').indexType],
-    ['keyof.target', retOf('fk').target],
-    ['Uppercase.target', retOf('fu').target],
+    ['keyof.type', retOf('fk').type],
+    ['Uppercase.type', retOf('fu').type],
     ['fresh.freshType', checker.getTypeAtLocation(findDecl('fresh').parent.initializer).freshType],
 ];
 for (const [label, v] of expectPresent) {
     check(v !== undefined, `${label}: expected the fixture to carry this field (probe would be vacuous)`);
+}
+// `target` is a field of type references only; stock's operand of these two is `type`.
+for (const name of ['fk', 'fu']) {
+    check(retOf(name).target === undefined, `${checker.typeToString(retOf(name))}: has a target, which stock's type has not`);
 }
 
 // ── Part C: identity + memoization. Nested reads must go through the

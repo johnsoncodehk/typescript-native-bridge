@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 128;
+const TOTAL = 129;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -137,7 +137,7 @@ const groups = [
 			'triage-orphan-leak',
 			'triage-background-process', // ~8s
 			'triage-exit-codes',
-			'triage-global-diagnostics', // ~30s (six projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
+			'triage-global-diagnostics', // ~35s (seven projects, each through tsc -p/-b/--incremental/--watch and the API, stock and fork)
 			'triage-diag-message-chain',
 			'triage-f2hl-typesref',
 			'triage-f2hl-defaultkw',
@@ -187,7 +187,7 @@ const groups = [
 			'triage-local-autoimport-details',
 			'triage-packagejson-autoimport-details',
 			'triage-augmentation-autoimport-details',
-			'triage-import-fixes', // ~15s (32 projects on two tsserver sessions, 1500 modules)
+			'triage-import-fixes', // ~15s (33 projects on two tsserver sessions, 1500 modules)
 			'triage-alias-self-loop',
 			'triage-alias-nil',
 			'triage-empty-literal',
@@ -228,6 +228,7 @@ const groups = [
 			'triage-case-sensitive-volume', // ~15s (issue #84)
 			'triage-deep-relation-cache', // ~3s (issue #77)
 			'triage-extra-extension-dts', // ~5s (issue #63)
+			'triage-extra-extension-imports', // ~6s
 			'triage-gtd-declmap-allowedits', // ~1.5s (synthesized fixture + two tsserver sessions)
 			'triage-external-dts-flags', // ~3s (issue #82)
 			'triage-project-reference-redirect', // ~3s (issues #78, #86)

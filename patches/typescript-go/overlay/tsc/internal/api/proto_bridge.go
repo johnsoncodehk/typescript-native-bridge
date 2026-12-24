@@ -12,19 +12,24 @@ import (
 )
 
 // OpenProjectParams pairs a tsconfig with the client's effective compiler
-// options (a snapshot request's projectOptions).
+// options and project references (a snapshot request's projectOptions).
 //
 // CompilerOptions is the client host's merged CLI + tsconfig + extends parse
 // (stock parseCommandLine result). CLI-only flags never appear in the on-disk
 // tsconfig, so a Go program built from the disk parse alone silently diverges
 // from the client's (`tsc --strict` against a `"strict": false` tsconfig
 // reported nothing). When present, the wire options REPLACE the disk-parsed
-// options for this project (file expansion still comes from the disk config);
-// a project without an entry keeps the disk parse (LS/tsserver hosts, whose
-// options live entirely in the tsconfig).
+// options for this project (file expansion still comes from the disk config),
+// and so do the references: a client that gives none has none, as in stock's
+// createProgram, whatever the tsconfig says. A project without an entry keeps
+// the disk parse.
 type OpenProjectParams struct {
 	File            DocumentIdentifier    `json:"file"`
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
+	// ProjectReferences has the shape of createPrograms' projectReferences.
+	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
+	// ImportedExtensions are the extraFileExtensions that the client's module resolution resolves imports to.
+	ImportedExtensions []string `json:"importedExtensions,omitempty"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -620,8 +625,7 @@ const (
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
-	MethodGetModuleExportMap                                  Method = "getModuleExportMap"
-	MethodGetModuleSpecifiersBatch                            Method = "getModuleSpecifiersBatch"
+	MethodGetModulesExportingSymbol                           Method = "getModulesExportingSymbol"
 	MethodGetCompilerOptionsForFile                           Method = "getCompilerOptionsForFile"
 	MethodGetImpliedNodeFormatForEmit                         Method = "getImpliedNodeFormatForEmit"
 	MethodGetDefaultResolutionModeForFile                     Method = "getDefaultResolutionModeForFile"
@@ -727,8 +731,7 @@ func init() {
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
-		MethodGetModuleExportMap:                                  unmarshallerFor[GetModuleExportMapParams],
-		MethodGetModuleSpecifiersBatch:                            unmarshallerFor[GetModuleSpecifiersBatchParams],
+		MethodGetModulesExportingSymbol:                           unmarshallerFor[GetMemberInModuleExportsParams],
 		MethodGetCompilerOptionsForFile:                           unmarshallerFor[FileQueryParams],
 		MethodGetImpliedNodeFormatForEmit:                         unmarshallerFor[FileQueryParams],
 		MethodGetDefaultResolutionModeForFile:                     unmarshallerFor[FileQueryParams],

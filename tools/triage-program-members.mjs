@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Every member of stock's program object, asked on one project with imports, a
- * missing module and an untyped JS package: the tsgo-backed program gives stock's
- * answer, or one of the differences listed with their reason below. A member of
+ * Every member of stock's program object and of the files that it lists, asked on
+ * one project with imports, a missing module and an untyped JS package: the
+ * tsgo-backed program gives stock's answer, or one of the differences listed with
+ * their reason below. A member of
  * stock's object without a question fails, so a new TypeScript version cannot add
  * one that is answered with a guess. A name that is no member is undefined, so a
  * program can be awaited and asked what it has.
@@ -29,7 +30,10 @@ if (process.argv[2] === '--child') {
 	host.getCurrentDirectory = () => dir.replaceAll('\\', '/');
 	host.useSourceOfProjectReferenceRedirect = () => !!sources;
 	host.writeFile = name => written.push(relative(name));
+	ts.performance.enable();
 	const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host, configFileParsingDiagnostics: parsed.errors });
+	// Before anything asks for one of them by its name.
+	const listed = program.getSourceFiles().filter(file => ['src/main.ts', 'src/util.ts', 'src/plain.js', 'src/globals.d.ts', 'src/data.json'].includes(relative(file.fileName)));
 	const main = program.getSourceFile(at('src/main.ts'));
 	const js = program.getSourceFile(at('src/plain.js'));
 	const linked = program.getSourceFile(at(sources ? 'packages/linked/src/index.ts' : 'packages/linked/dist/index.d.ts'));
@@ -165,6 +169,51 @@ if (process.argv[2] === '--child') {
 		}
 		console.log(JSON.stringify([member, answer]));
 	}
+	// What `tsc --diagnostics` adds up as the total time.
+	console.log(JSON.stringify(['phases with a time', ['Program', 'Check', 'Emit'].filter(phase => ts.performance.getDuration(phase) > 0)]));
+	// The same for every member of the files that the program lists.
+	const node = value => value && ts.SyntaxKind[value.kind];
+	const askFile = {
+		forEachChild: file => { const kinds = []; file.forEachChild(child => { kinds.push(node(child)); }); return kinds; },
+		getChildAt: file => node(file.getChildAt(0)),
+		getChildren: file => file.getChildren().map(node),
+		getFirstToken: file => node(file.getFirstToken()),
+		getLastToken: file => node(file.getLastToken()),
+		getLineAndCharacterOfPosition: file => file.getLineAndCharacterOfPosition(5),
+		getLineEndOfPosition: file => file.getLineEndOfPosition(0),
+		getNamedDeclarations: file => [...file.getNamedDeclarations().keys()],
+		getPositionOfLineAndCharacter: file => file.getPositionOfLineAndCharacter(0, 1),
+		getSourceFile: file => file.getSourceFile() === file,
+		// Computed when somebody asks.
+		lineMap: file => (file.getLineStarts(), file.lineMap),
+		update: file => typeof file.update,
+	};
+	const showMember = value => value && typeof value === 'object'
+		? node(value) ?? (value.escapedName ? relative(value.escapedName) : Array.isArray(value) ? value.map(showMember) : value instanceof Map ? [...value.keys()].map(show).sort() : show(value))
+		: show(value);
+	for (const file of listed) {
+		const names = new Set(Object.keys(file));
+		for (let o = Object.getPrototypeOf(file); o && o !== Object.prototype; o = Object.getPrototypeOf(o)) Object.getOwnPropertyNames(o).forEach(name => names.add(name));
+		// The binder's numbers and its links between nodes, and what is computed when somebody asks for something else.
+		['id', 'endFlowNode', 'nextContainer', 'modifierFlagsCache', 'additionalSyntacticDiagnostics'].forEach(name => names.delete(name));
+		const ask = (name, question) => {
+			let answer;
+			try {
+				answer = showMember(question(file));
+			}
+			catch (e) {
+				answer = `threw ${String(e.message).split('\n')[0]}`;
+			}
+			console.log(JSON.stringify([`${relative(file.fileName)}: ${name}`, answer]));
+		};
+		for (const name of names) ask(name, askFile[name] ?? (() => typeof file[name] === 'function' && name !== 'constructor' && name !== 'setExternalModuleIndicator' ? file[name]() : file[name]));
+		const checker = program.getTypeChecker();
+		ask('exports', () => {
+			const symbol = checker.getSymbolAtLocation(file);
+			return symbol && checker.getExportsOfModule(symbol).map(symbol => symbol.name).sort();
+		});
+		ask('in scope', () => checker.getSymbolsInScope(file, ts.SymbolFlags.Value).map(symbol => symbol.name).filter(name => ['Old', 'Main', 'someGlobal', 'util', 'wrong'].includes(name)).sort());
+	}
 	process.exit(0);
 }
 
@@ -220,12 +269,7 @@ function answers(side, lib, sources) {
 	return new Map(child.stdout.split('\n').filter(l => l.startsWith('[')).map(l => JSON.parse(l)));
 }
 // The answer of the fork where it is not stock's, and why.
-const libraries = files => files.filter(file => !file.startsWith('file <lib>'));
 const differs = {
-	// A compiler host's builder would ask Go for every library's diagnostics.
-	getSourceFiles: libraries,
-	getFilesByNameMap: libraries,
-	isSourceFileDefaultLibrary: libraries,
 	// The host's answer; stock has the member only where it reads the sources of references.
 	directoryExists: () => [true, false],
 	// Reading the sources of references, stock keeps every folder it looked at; the others are no links.
@@ -238,12 +282,10 @@ const differs = {
 	emit: answer => ({ ...answer, sourceMaps: [] }),
 	// TypeScript 7 does not take a function with a prototype for a class in JavaScript.
 	getClassifiableNames: names => names.filter(name => name !== 'Old'),
-	getNodeCount: () => false,
-	getIdentifierCount: () => false,
-	getSymbolCount: () => false,
-	getTypeCount: () => false,
-	getInstantiationCount: () => false,
-	getRelationCacheSizes: () => false,
+	// Stock reads the package.json only for the files of packages, unless the module resolution depends on it.
+	...Object.fromEntries(['main.ts', 'util.ts', 'globals.d.ts', 'plain.js'].map(name => [`src/${name}: impliedNodeFormat`, () => 1])),
+	// TypeScript 7 has a symbol for a CommonJS file too. That of `module.exports = {…}` has no exports.
+	'src/plain.js: exports': () => [],
 };
 let failed = 0, asked = 0;
 // The files of a referenced project are its outputs, or its sources as in an editor.
@@ -252,7 +294,7 @@ for (const sources of ['', 'sources']) {
 	const fork = answers('fork', path.resolve(import.meta.dirname, '../lib'), sources);
 	for (const [member, answer] of stock) {
 		asked++;
-		const want = JSON.stringify(member in differs ? differs[member](answer) : answer), got = JSON.stringify(fork.get(member));
+		const want = JSON.stringify(member in differs ? differs[member](answer) : answer), got = JSON.stringify(fork.get(member) ?? null);
 		if (want === got && answer !== 'no question') continue;
 		failed++;
 		console.error(`FAIL ${member} ${sources && '(sources)'}\n  stock ${want}\n  fork  ${got}`);
