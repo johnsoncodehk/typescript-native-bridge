@@ -22,11 +22,11 @@ import { createSourceFile, isExternalModule } from "./parser.js";
 import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
-import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall } from "./utilities.js";
+import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, isFullSourceFile } from "./utilities.js";
 import { getParseTreeNode, isFunctionLike, isFunctionLikeKind, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
 import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
-import { getModeForResolutionAtIndex } from "./program.js";
+import { getDefaultResolutionModeForFileWorker, getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
@@ -7442,16 +7442,17 @@ export function createTsgoProgram(
         // Batch auto-import module specifier resolution (collectAutoImports cold path).
         // moduleSymbols === undefined resolves the export map's whole module set
         // Go-side, so the map itself never crosses the wire just to feed ids back.
-        getModuleSpecifiersBatch: (importingFileName: string, moduleSymbols: readonly any[] | undefined, preferences: any) => {
+        getModuleSpecifiersBatch: (importingFile: any, moduleSymbols: readonly any[] | undefined, preferences: any) => {
             const proj = liveProject();
             return proj.checker.getModuleSpecifiersBatch(
-                toTsgoFileName(importingFileName),
+                toTsgoFileName(importingFile.fileName),
                 moduleSymbols,
                 preferences && {
                     importModuleSpecifierPreference: preferences.importModuleSpecifierPreference,
                     importModuleSpecifierEnding: preferences.importModuleSpecifierEnding,
                     autoImportSpecifierExcludeRegexes: preferences.autoImportSpecifierExcludeRegexes,
                 },
+                isFullSourceFile(importingFile) ? undefined : getDefaultResolutionModeForFileWorker(importingFile, options),
             );
         },
         // LS nav bridge (issue #12 batch 1): Go-computed, stock-services-shaped
