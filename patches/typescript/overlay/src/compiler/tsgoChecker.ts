@@ -379,7 +379,7 @@ function requestLanguageServerSnapshot(params: SteadySyncParams & SyncDelta): Ts
     const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics } = params;
     const changes = {
         openProjects: [openProject.fileName],
-        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions }],
+        projectOptions: [{ file: openProject.fileName, compilerOptions: openProject.compilerOptions, projectReferences: openProject.projectReferences, importedExtensions: openProject.importedExtensions, typingsLocation: openProject.typingsLocation }],
         ...(additionalFiles?.length ? { additionalFiles } : {}),
         ...(closeFiles?.length ? { closeFiles } : {}),
         ...(closeProjects?.length ? { closeProjects } : {}),
@@ -965,9 +965,11 @@ function openProjectParam({ host, configFilePath, options, projectReferences, us
         compilerOptions,
         projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path, host) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
         importedExtensions: _importedExtensions.get(options),
+        // Only a project of tsserver that acquires types has one.
+        typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
     };
 }
-type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; importedExtensions?: string[] };
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; importedExtensions?: string[]; typingsLocation?: string };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -3112,8 +3114,9 @@ function rollUpUnusedBindingPatternDiagnostic(d: any, program: any): void {
     const list = varDecl?.parent;
     if (varDecl?.kind !== SyntaxKind.VariableDeclaration || list?.kind !== SyntaxKind.VariableDeclarationList) return;
     if (list.declarations?.length !== 1) return;
-    d.start = pattern.getStart(sf);
-    d.length = pattern.getEnd() - d.start;
+    // The compiler command's nodes have none of the methods that the services add.
+    d.start = ts.getTokenPosOfNode(pattern, sf);
+    d.length = pattern.end - d.start;
 }
 function mapTsgoDiagnostics(program: any, raw: readonly any[] | undefined, getSourceFile: (fileName: string) => any): readonly any[] {
     if (!raw?.length) return [];
@@ -5905,6 +5908,8 @@ export function createTsgoProgram(
         // Go-computed names (rides the resolution batch): @types packages the
         // program auto-included (options.types or typeRoots sweep).
         getAutomaticTypeDirectiveNames: () => getProgramResolutions().automaticTypeDirectiveNames,
+        /** For the typings installer of tsserver, which looks for packages. */
+        getUnresolvedImports: () => liveProject().program.getUnresolvedImports(),
         // Vestigial: the JS-side preprocessing diagnostic container is empty by
         // construction — Go surfaces resolution/processing diagnostics through
         // its own diagnostics RPCs (getProgramDiagnostics). No fork consumer.

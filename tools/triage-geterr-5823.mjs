@@ -7,8 +7,14 @@
  *
  * Case: tsc/_failed_#5823/main.vue (sim-nav geterr missing cluster E).
  * Runs TNB vs STOCK; verdict MATCH requires identical diagnostic lists.
+ *
+ * And the whole output of `tsc -p` and `tsc -b`, over the patterns that are rolled up and
+ * those that are not. The command's nodes have none of the methods that the services add to
+ * a node (`getStart`, `getEnd`), so it once ended with a TypeError where the editor was right.
  */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveVolarRoot } from './volar-root.mjs';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
@@ -49,5 +55,29 @@ if (!match) {
 	console.log(`   TNB   ${JSON.stringify(tnb)}`);
 	console.log(`   STOCK ${JSON.stringify(stock)}`);
 }
-console.log(match ? 'VERDICT: PASS' : 'VERDICT: FAIL');
-process.exit(match ? 0 : 1);
+
+const project = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-unused-pattern-'));
+fs.writeFileSync(path.join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, noUnusedLocals: true, target: 'es2022', module: 'esnext', lib: ['es5'], types: [] }, include: ['*.ts'] }));
+fs.writeFileSync(path.join(project, 'patterns.ts'), `export function f(x: { one: number; list: [number] }) {
+	const { one } = x;
+	const /* before */ { one: renamed } = x;
+	const { one: first, list } = x;
+	const [element] = x.list;
+	const { one: a } = x, { one: b } = x;
+}
+`);
+const output = (tsserverPath, args) => {
+	const { stdout, status } = spawnSync(process.execPath, [path.join(path.dirname(tsserverPath), 'tsc.js'), ...args, '--pretty', 'false'], { cwd: project, encoding: 'utf8' });
+	return { status, lines: stdout.split('\n').filter(line => line && !line.includes('TNB ACTIVE')) };
+};
+let commands = true;
+for (const args of [['-p', '.'], ['-b', '.']]) {
+	const [ours, theirs] = [output(path.join(import.meta.dirname, '../lib/tsserver.js'), args), output(stockPath, args)];
+	const same = JSON.stringify(ours) === JSON.stringify(theirs) && theirs.lines.length === 5;
+	commands &&= same;
+	console.log(`-- tsc ${args.join(' ')} verdict=${same ? 'MATCH' : 'DIFF'}`);
+	if (!same) console.log(`   TNB   ${JSON.stringify(ours, null, 1)}\n   STOCK ${JSON.stringify(theirs, null, 1)}`);
+}
+fs.rmSync(project, { recursive: true, force: true });
+console.log(match && commands ? 'VERDICT: PASS' : 'VERDICT: FAIL');
+process.exit(match && commands ? 0 : 1);

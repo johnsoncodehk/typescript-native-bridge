@@ -720,7 +720,7 @@ index 8cbe0622fc..d81ce944ed 100644
  		assert.Assert(t, result.Changed.Has(testURI1), "close then open should mark as changed")
  		// Should have the new content
 diff --git a/tsc/internal/project/project.go b/tsc/internal/project/project.go
-index 393e6eda39..2fb0ec0f6a 100644
+index 393e6eda39..ce17922872 100644
 --- a/tsc/internal/project/project.go
 +++ b/tsc/internal/project/project.go
 @@ -195,6 +195,17 @@ type Project struct {
@@ -791,6 +791,16 @@ index 393e6eda39..2fb0ec0f6a 100644
  
  			p.commandLineWithTypingsFiles = p.CommandLine.WithFileNames(newRootNames)
  		}
+@@ -594,6 +612,9 @@ func (p *Project) CreateProgram(ctx context.Context) CreateProgramResult {
+ 		var typingsLocation tspath.RootedDirectoryPath
+ 		if p.GetTypeAcquisition().Enable.IsTrue() {
+ 			typingsLocation = p.host.sessionOptions.TypingsLocation
++			if options := p.apiOptionsWrap.options; options != nil {
++				typingsLocation = options.TypingsLocation
++			}
+ 		}
+ 		newProgram, err = compiler.NewProgram(
+ 			programCtx,
 diff --git a/tsc/internal/project/projectcollection.go b/tsc/internal/project/projectcollection.go
 index 609985e2c8..c9f08d13b5 100644
 --- a/tsc/internal/project/projectcollection.go
@@ -850,7 +860,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..11f83e5c37 100644
+index 60c59b19a4..ece8ed87da 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -77,6 +77,7 @@ func newProjectCollectionBuilder(
