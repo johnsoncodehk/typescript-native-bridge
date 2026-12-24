@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 124;
+const TOTAL = 128;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -102,6 +102,7 @@ const groups = [
 			'triage-f2r6-libref', // ~67s
 			'triage-adv6a-jsx-spelling', // ~61s
 			'triage-symbol-identity', // ~8s
+			'triage-symbol-at-token', // ~4s
 			'triage-refactor-edits', // ~12s
 		],
 	},
@@ -148,6 +149,7 @@ const groups = [
 			'triage-ghost-close',
 			'triage-tsserver-in-host', // ~2s (issue #133)
 			'triage-external-edits', // ~8s (self-provisions stock + estree fixture)
+			'triage-first-read', // ~5s
 			'triage-unsaved-plugin-files', // ~5s
 			'triage-rpcsym-adversarial',
 			'triage-checker-differential',
@@ -172,7 +174,7 @@ const groups = [
 			'triage-backslash-getsourcefile',
 			'triage-jsdoc-assignment',
 			'triage-builder-keyform',
-			'triage-incremental-emit', // ~10s (53 answers about outputs vs stock)
+			'triage-incremental-emit', // ~10s (60 answers about outputs vs stock)
 			'triage-build-watch-references', // ~5s (an edit under tsc -b --watch, three projects)
 			'triage-build-info-version', // ~3s (stock's build-info stamp patched into lib/_tsc.js; -b version-change rows pinned)
 			'triage-win-drive-overlay',
@@ -185,6 +187,7 @@ const groups = [
 			'triage-local-autoimport-details',
 			'triage-packagejson-autoimport-details',
 			'triage-augmentation-autoimport-details',
+			'triage-import-fixes', // ~15s (32 projects on two tsserver sessions, 1500 modules)
 			'triage-alias-self-loop',
 			'triage-alias-nil',
 			'triage-empty-literal',
@@ -197,6 +200,7 @@ const groups = [
 			'triage-symbol-global-exports', // ~0s
 			'triage-computed-literal', // ~1s
 			'triage-crossgen-reuse', // ~1s
+			'triage-replaced-objects', // ~5s
 			'triage-display-tokens', // ~1s
 			'triage-lsnav-parity', // ~1s
 			'triage-editor-requests', // ~15s (two tsserver sessions, one table)
