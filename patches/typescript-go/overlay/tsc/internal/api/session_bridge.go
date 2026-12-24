@@ -1552,19 +1552,25 @@ func decodeExtraFileExtensions(wire []ExtraFileExtensionWire) ([]tsoptions.FileE
 // upstream's: the client's effective compiler options and references per project, and
 // host-computed root files for every project this request keeps open (new
 // ref or already held).
-func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) {
+func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) error {
 	for _, p := range changes.ProjectOptions {
 		if p.CompilerOptions == nil {
 			continue
+		}
+		extras, err := decodeExtraFileExtensions(p.ExtraFileExtensions)
+		if err != nil {
+			return err
 		}
 		if apiRequest.ProjectOptions == nil {
 			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
 		}
 		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
-			CompilerOptions:   p.CompilerOptions,
-			ProjectReferences: p.ProjectReferences,
-			HostExtensions:    p.ImportedExtensions,
-			TypingsLocation:   tspath.RootedDirectoryPath(p.TypingsLocation),
+			CompilerOptions:     p.CompilerOptions,
+			ProjectReferences:   p.ProjectReferences,
+			ExtraFileExtensions: extras,
+			HostExtensions:      p.ImportedExtensions,
+			RootExtensions:      p.RootExtensions,
+			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
 		}
 	}
 	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
@@ -1577,6 +1583,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			apiRequest.AdditionalFiles[p.ToFileName(s.currentDirectory())] = files
 		}
 	}
+	return nil
 }
 
 // applyLanguageServerBridgeChanges applies the session-state part of a
