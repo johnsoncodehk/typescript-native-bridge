@@ -1430,6 +1430,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let files = new Set<Path>();
     let missingDirectories = new Map<Path, string>();
     let listedDirectories = new Map<Path, string>();
+    let folders = new Map<Path, string>();
+    let watchedConfig: string | undefined;
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
     // (Go clones the program and keeps what the build looked up): Go answers
@@ -1443,6 +1445,21 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (ts.getDirectoryPath(p) === p) return false;
         }
     };
+    /** Has Go look up again what the program looked up in the directories, and tells the host of what ends otherwise now. */
+    const lookAgain = (directories: readonly string[]): boolean => {
+        const project = _projectCache.get(watchedConfig!);
+        if (!directories.length || !project) return false;
+        const { changed, created } = project.program.getChangedLookups(directories.map(toTsgoFileName));
+        for (const name of changed.map(wireFileNameToHost)) {
+            tnbNoteExternalFileChange(name);
+            host.onLookupChange(name, host.toPath(name));
+        }
+        for (const name of created.map(wireFileNameToHost)) {
+            _pendingCreatedPaths.add(resolveHostFileName(name));
+            host.onLookupChange(name, host.toPath(name));
+        }
+        return changed.length + created.length > 0;
+    };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
         const listed = listedDirectories.get(ts.getDirectoryPath(path));
@@ -1450,10 +1467,11 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
         else {
-            // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
-            const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(path + ts.directorySeparator) && nodeFs().existsSync(name));
-            if (!created.length && !listed) return;
-            for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
+            // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`. And an event
+            // for a watched directory itself says that names in it may have come or gone with no event of their own: its
+            // watcher was made while the directory was not there, and takes a moment to find it.
+            const within = [...folders].filter(([folder]) => folder === path || folder.startsWith(path + ts.directorySeparator)).map(([, name]) => name);
+            if (!lookAgain(within) && !listed) return;
         }
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
@@ -1481,6 +1499,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         update(configFilePath) {
             const project = _projectCache.get(configFilePath)!;
             if (project === readProject) return;
+            watchedConfig = configFilePath;
             readProject = project;
             const { names: sourceFileNames } = tsgoSourceFileNames(configFilePath, project);
             if (programNames !== sourceFileNames) {
@@ -1498,6 +1517,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             files = new Set();
             missingDirectories = new Map();
             listedDirectories = new Map();
+            folders = new Map();
             packageJsons = new Map();
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
             const symlinked = new Map<Path, boolean>();
@@ -1523,6 +1543,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             };
             for (const folder of locations.folders) {
                 const directory = wireFileNameToHost(folder.directory);
+                folders.set(host.toPath(directory), directory);
                 if (folder.listed) {
                     const path = host.toPath(directory);
                     listedDirectories.set(path, directory);
@@ -1555,15 +1576,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             });
             // Nobody tells of what came or went after Go had looked and before the watchers were there: an installer
             // makes the directory of a package first, and the update that this causes may find it empty.
-            const { changed, created } = project.program.getChangedLookups(locations.folders.map(folder => folder.directory));
-            for (const name of changed.map(wireFileNameToHost)) {
-                tnbNoteExternalFileChange(name);
-                host.onLookupChange(name, host.toPath(name));
-            }
-            for (const name of created.map(wireFileNameToHost)) {
-                _pendingCreatedPaths.add(resolveHostFileName(name));
-                host.onLookupChange(name, host.toPath(name));
-            }
+            lookAgain([...folders.values()]);
         },
         close() {
             watchers.forEach(watcher => watcher.close());

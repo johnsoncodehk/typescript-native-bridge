@@ -1739,6 +1739,7 @@ const COVERAGE = new Map([
 	['emitBuildInfo', 'exempt: builder path — triage-build-info-version, triage-exit-codes'],
 	['getTextVersion', 'exempt: `tsc -b` compares a file with the build info — triage-build-other-inputs'],
 	['getLookupLocations', 'exempt: watch path — triage-external-edits (watchreuse, tsslookup)'],
+	['getChangedLookups', 'exempt: watch path — triage-external-edits (tsslookup types, late)'],
 	['getModulesExportingSymbol', 'exempt: imports written by refactorings — triage-import-fixes'],
 	['getAmbientModules', 'exempt: asked once per program, for the names inside `import ""` — triage-import-fixes'],
 	['getMemberInModuleExports', 'exempt: auto-import path'],
