@@ -5530,7 +5530,7 @@ export function createTsgoProgram(
         getCompilerOptionsForFile: (file: any) => optionsForFile(file),
         getImpliedNodeFormatForEmit: (file: any) => goProgram().getImpliedNodeFormatForEmit(toTsgoFileName(file.fileName)),
         getDefaultResolutionModeForFile: (file: any) => goProgram().getDefaultResolutionModeForFile(toTsgoFileName(file.fileName)),
-        getModeForUsageLocation: (file: any, usage: any) => goProgram().getModeForUsageLocationAtPosition(toTsgoFileName(file.fileName), usage.getStart(file)),
+        getModeForUsageLocation: (file: any, usage: any) => goProgram().getModeForUsageLocationAtPosition(toTsgoFileName(file.fileName), ts.getTokenPosOfNode(usage, file)),
         getModeForResolutionAtIndex: (file: any, index: number) => getModeForResolutionAtIndex(file, index, optionsForFile(file)),
         getEmitModuleFormatOfFile: (file: any) => goProgram().getEmitModuleFormatOfFile(toTsgoFileName(file.fileName)),
         shouldTransformImportCall: (file: any) => {
@@ -5538,7 +5538,7 @@ export function createTsgoProgram(
             return !(ModuleKind.Node16 <= moduleKind && moduleKind <= ModuleKind.NodeNext) && moduleKind !== ModuleKind.Preserve
                 && thinProgram.getEmitModuleFormatOfFile(file) < ModuleKind.ES2015;
         },
-        getEmitSyntaxForUsageLocation: (file: any, usage: any) => goProgram().getEmitSyntaxForUsageLocation(toTsgoFileName(file.fileName), usage.getStart(file)),
+        getEmitSyntaxForUsageLocation: (file: any, usage: any) => goProgram().getEmitSyntaxForUsageLocation(toTsgoFileName(file.fileName), ts.getTokenPosOfNode(usage, file)),
         // ── ModuleSpecifierResolutionHost / project metadata ──
         useCaseSensitiveFileNames: () => host?.useCaseSensitiveFileNames?.() ?? false,
         fileExists: (fileName: string) => !!(host?.fileExists?.(fileName) ?? host?.fileExists?.(toHostFileName(fileName))),

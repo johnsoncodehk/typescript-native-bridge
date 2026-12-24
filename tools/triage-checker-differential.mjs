@@ -134,7 +134,7 @@
  * TypeScript 7.1 client's methods, cross-checked against the Go surface in
  * proto.go + proto_bridge.go) must
  * have a COVERAGE entry (battery / field:<prop> / symbol-battery /
- * spec-battery / module-battery / exempt: <reason>) — a new RPC method
+ * spec-battery / module-battery / format-battery / exempt: <reason>) — a new RPC method
  * shipping unwalked turns the gate red.
  * Full-walk also runs the shape census: every canonType'd type records its
  * TypeFlags/ObjectFlags set bits per child, and the parent gates the union
@@ -172,6 +172,7 @@ const REASON = {
 	U2: 'U2: tsgo member/symbol ordering (upstream, same class as #200)',
 	U3: 'U3: tsgo keeps export= as an alias hop; stock immediateTarget resolves it (upstream alias model)',
 	M: 'M: TypeScript 7.1 lists a union\'s members from its smallest constituent, without the toLocaleString Object\'s augmentation adds',
+	N10: 'N10: the project says moduleResolution node10, where the syntax of an import is no mode; TypeScript 7 has removed it and resolves as bundler, where it is',
 };
 const KNOWN_DIVERGENCES = new Map((() => {
 	const keys = [];
@@ -218,6 +219,7 @@ const KNOWN_DIVERGENCES = new Map((() => {
 	// (export* merged, export= resolved via the RPC fall-through); only tsgo's
 	// symbol-table order differs.
 	add(REASON.U2, ['getExportsOfModule'], ['consumer.ts:spec-reexport', 'reexport.ts:module']);
+	add(REASON.N10, ['getModeForUsageLocation'], ['cjs/use.ts:spec-equal']);
 	return keys;
 })());
 
@@ -242,6 +244,7 @@ const FULLWALK_KNOWN = new Map((() => {
 	add(REASON.U3,
 		["getImmediateAliasedSymbol.chain"],
 		["cjs/use.ts:6:Identifier", "cjs/use.ts:55:Identifier", "cjs/use.ts:103:Identifier", "cjs/use.ts:112:Identifier"]);
+	add(REASON.N10, ["getModeForUsageLocation"], ["cjs/use.ts:23:StringLiteral"]);
 	add(ERR_ABS,
 		["getTypeAtLocation", "typeToString", "typeToString[NoTrunc]", "getApparentType", "getPropertiesOfType", "getApparentProperties"],
 		["errors.ts:265:VariableDeclaration", "errors.ts:265:Identifier", "errors.ts:271:NewExpression"]);
@@ -1177,6 +1180,12 @@ function runSide(side, dir) {
 					return false;
 			}
 		};
+		const fileFormatBattery = (file, at) => {
+			for (const member of ['getImpliedNodeFormatForEmit', 'getEmitModuleFormatOfFile', 'getDefaultResolutionModeForFile']) rec(member, at, tryQ(() => program[member](file)));
+		};
+		const specifierFormatBattery = (specifier, at) => {
+			for (const member of ['getModeForUsageLocation', 'getEmitSyntaxForUsageLocation']) rec(member, at, tryQ(() => program[member](specifier.getSourceFile(), specifier)));
+		};
 		// Every corpus node (never lib files) runs the POINTS batteries with
 		// the curated props list dropped, plus the field closure on each of
 		// the three primary types. SourceFile nodes get the module battery
@@ -1197,6 +1206,7 @@ function runSide(side, dir) {
 				rec('getSymbolAtLocation[module]', at, canonSym(modSym));
 				rec('getExportsOfModule', at, modSym && !modSym.$err ? tryQ(() => fullWalkListCanon(checker.getExportsOfModule(modSym).map(p => canonProp(p, node)))) : null);
 				rec('getTypeOfSymbolAtLocation[module]', at, modSym && !modSym.$err ? canonType(tryQ(() => checker.getTypeOfSymbolAtLocation(modSym, node))) : null);
+				fileFormatBattery(node, at);
 				return;
 			}
 			if (isModuleSpecifier(node)) {
@@ -1204,6 +1214,7 @@ function runSide(side, dir) {
 				rec('resolveExternalModuleName', at, canonSym(resolved));
 				rec('getSymbolAtLocation[specifier]', at, canonSym(tryQ(() => checker.getSymbolAtLocation(node))));
 				rec('getExportsOfModule', at, resolved && !resolved.$err ? tryQ(() => fullWalkListCanon(checker.getExportsOfModule(resolved).map(p => canonProp(p, node)))) : null);
+				specifierFormatBattery(node, at);
 				return;
 			}
 			if (TYPE_SKIP_KINDS.has(ts.SyntaxKind[node.kind])) return; // stock-contract gap, see above
@@ -1298,6 +1309,7 @@ function runSide(side, dir) {
 			const at = point.label;
 			if (point.module) {
 				const { sf } = sfOf(point.file);
+				fileFormatBattery(sf, at);
 				const modSym = tryQ(() => checker.getSymbolAtLocation(sf));
 				rec('getSymbolAtLocation[module]', at, canonSym(modSym));
 				if (modSym && !modSym.$err) {
@@ -1308,6 +1320,7 @@ function runSide(side, dir) {
 			}
 			const node = locate(point);
 			if (point.spec) {
+				specifierFormatBattery(node, at);
 				const resolved = tryQ(() => checker.resolveExternalModuleName(node));
 				rec('resolveExternalModuleName', at, canonSym(resolved));
 				rec('getSymbolAtLocation[specifier]', at, canonSym(tryQ(() => checker.getSymbolAtLocation(node))));
@@ -1552,6 +1565,12 @@ const COVERAGE = new Map([
 	['resolveExternalModuleName', 'spec-battery'],
 	// module-battery = getSymbolAtLocation(SourceFile) + exports per file
 	['getExportsOfModule', 'module-battery'],
+	// format-battery = the module format of a file, and of a module specifier
+	['getImpliedNodeFormatForEmit', 'format-battery'],
+	['getEmitModuleFormatOfFile', 'format-battery'],
+	['getDefaultResolutionModeForFile', 'format-battery'],
+	['getModeForUsageLocationAtPosition', 'format-battery'],
+	['getEmitSyntaxForUsageLocation', 'format-battery'],
 	// field:<prop> = the closure over the types that a type names, nestedTypes (F1)
 	['getTargetOfType', 'field:target'],
 	['getThisTypeOfType', 'field:thisType'],
@@ -1705,7 +1724,6 @@ const COVERAGE = new Map([
 	['getDuplicatePackageFiles', 'exempt: program-info API — triage-editor-requests'],
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
 	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],
-	['getDefaultResolutionModeForFile', 'exempt: program-info API'],
 	['getModeForUsageLocation', 'exempt: program-info API — triage-program-members'],
 	['getResolvedModule', 'exempt: program-info API — triage-program-members'],
 	['getUsesUriStyleNodeCoreModules', 'exempt: program-info API (auto-import module specifiers)'],
@@ -1902,7 +1920,7 @@ function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 		if (!props.includes(coverage.get(method)) && !method.endsWith('OfMappedType')) errors.push(`field:${prop}: COVERAGE must map ${method} → ${props.join(' or ')} (nestedTypes is the single source of truth)`);
 	}
 	for (const [m, v] of coverage) {
-		if (!/^(battery|symbol-battery|spec-battery|module-battery|relation-battery|field:[A-Za-z0-9]+|exempt: .+)$/.test(v)) errors.push(`${m}: bad COVERAGE value ${JSON.stringify(v)}`);
+		if (!/^(battery|symbol-battery|spec-battery|module-battery|format-battery|relation-battery|field:[A-Za-z0-9]+|exempt: .+)$/.test(v)) errors.push(`${m}: bad COVERAGE value ${JSON.stringify(v)}`);
 	}
 	let exempt = 0;
 	for (const v of coverage.values()) if (v.startsWith('exempt:')) exempt++;

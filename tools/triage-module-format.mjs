@@ -11,7 +11,11 @@
  * files kept the old one, getSourceFile() had none at all, and with `bundler`
  * a file outside of node_modules had one. And whether a file is a module, which
  * the format, `moduleDetection` and `jsx` decide for one without an import or an
- * export (`externalModuleIndicator`).
+ * export (`externalModuleIndicator`). And what the program itself says about each file
+ * and each of its imports: the format, the format it is emitted in, and the mode in which
+ * an import is resolved and written. (A second `createProgram` tells TypeScript 7 of a
+ * package.json only together with a file that changed, so the program's own answers are
+ * compared after an edit.)
  *
  * Edit. An edit and a hover do not ask TypeScript 7 for the graph of the whole
  * program (`getBuilderFileGraph`): it resolves every import and hashes every
@@ -65,9 +69,13 @@ function project(compilerOptions) {
 }
 const configOf = (ts, dir) => ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(String(d.messageText)); } });
 const moduleFromNowOn = dir => fs.writeFileSync(path.join(dir, 'package.json'), '{ "name": "p", "type": "module" }');
+const membersOf = (program, file) => [
+	...['getImpliedNodeFormatForEmit', 'getEmitModuleFormatOfFile', 'getDefaultResolutionModeForFile'].map(member => [member, program[member](file)]),
+	...file.imports.filter(usage => usage.pos >= 0).flatMap(usage => ['getModeForUsageLocation', 'getEmitSyntaxForUsageLocation'].map(member => [`${member} ${usage.text}`, program[member](file, usage)])),
+];
 const indicatorOf = ({ externalModuleIndicator: indicator }) => typeof indicator === 'object' ? `${indicator.kind} at ${indicator.pos}` : indicator;
-const formats = (program, dir) => Object.fromEntries(program.getSourceFiles().filter(file => file.fileName.startsWith(dir.replace(/\\/g, '/') + '/'))
-	.map(file => [path.relative(dir, file.fileName).replace(/\\/g, '/'), [file.impliedNodeFormat, program.getSourceFile(file.fileName).impliedNodeFormat, indicatorOf(file)]])
+const formats = (program, dir, members = true) => Object.fromEntries(program.getSourceFiles().filter(file => file.fileName.startsWith(dir.replace(/\\/g, '/') + '/'))
+	.map(file => [path.relative(dir, file.fileName).replace(/\\/g, '/'), [file.impliedNodeFormat, program.getSourceFile(file.fileName).impliedNodeFormat, indicatorOf(file), members && membersOf(program, file)]])
 	.sort(([a], [b]) => a < b ? -1 : 1));
 const graphRequests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, 'utf8').match(/ENTER .*getBuilderFileGraph/g)?.length ?? 0 : 0;
 
@@ -130,7 +138,9 @@ const cases = {
 		const create = () => ts.createProgram({ rootNames: config.fileNames, options: config.options });
 		const before = formats(create(), dir);
 		moduleFromNowOn(dir);
-		return [before, formats(create(), dir)];
+		const after = formats(create(), dir, /*members*/ false);
+		fs.writeFileSync(path.join(dir, 'src/b.ts'), 'export const b = 2;\n');
+		return [before, after, formats(create(), dir)];
 	},
 	'language service'(ts, options) {
 		const dir = project(options), { host, languageService } = service(ts, dir, configOf(ts, dir));
