@@ -173,7 +173,7 @@ const groups = [
 			'triage-backslash-getsourcefile',
 			'triage-jsdoc-assignment',
 			'triage-builder-keyform',
-			'triage-incremental-emit', // ~10s (53 answers about outputs vs stock)
+			'triage-incremental-emit', // ~10s (60 answers about outputs vs stock)
 			'triage-build-info-version', // ~3s (stock's build-info stamp patched into lib/_tsc.js; -b version-change rows pinned)
 			'triage-win-drive-overlay',
 			'triage-prefetch-inferred',
