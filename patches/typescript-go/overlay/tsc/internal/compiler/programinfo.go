@@ -15,6 +15,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
 // Stock FileIncludeKind numbering (typescript/src/compiler/types.ts). The wire
@@ -144,6 +145,14 @@ func (p *Program) MissingFilePaths() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// UnknownExtensionFiles returns the files that an import names, that exist, and that this program does not
+// have because it does not know their extension: one for each extension, in the order of the program. A host
+// may resolve such an import (Volar's, one of a .vue file); it then gives the extension as one of its own
+// (tsoptions.ParsedCommandLine.HostExtensions).
+func (p *Program) UnknownExtensionFiles() []tspath.RootedFilePath {
+	return p.unknownExtensionFiles
 }
 
 // DuplicatePackageFileWire is a file of a package that is installed twice with

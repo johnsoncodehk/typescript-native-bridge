@@ -28,7 +28,7 @@ type OpenProjectParams struct {
 	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
 	// ProjectReferences has the shape of createPrograms' projectReferences.
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
-	// ImportedExtensions are the extraFileExtensions that the client's module resolution resolves imports to.
+	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
 	ImportedExtensions []string `json:"importedExtensions,omitempty"`
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation string `json:"typingsLocation,omitempty"`

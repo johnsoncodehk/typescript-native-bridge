@@ -566,18 +566,10 @@ index 490d760c73..847e39d3a7 100644
  			}
  		}
 diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
-index b038caf99a..d4380960a3 100644
+index b038caf99a..b200e1eb00 100644
 --- a/tsc/internal/ls/completions.go
 +++ b/tsc/internal/ls/completions.go
-@@ -29,6 +29,7 @@ import (
- 	"github.com/microsoft/TypeScript/tsc/internal/scanner"
- 	"github.com/microsoft/TypeScript/tsc/internal/spanmap"
- 	"github.com/microsoft/TypeScript/tsc/internal/stringutil"
-+	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
- 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
- )
- 
-@@ -110,7 +111,15 @@ func (l *LanguageService) GetCompletionsAtPosition(ctx context.Context, file *as
+@@ -110,7 +110,15 @@ func (l *LanguageService) GetCompletionsAtPosition(ctx context.Context, file *as
  
  type CompletionItem struct {
  	*lsproto.CompletionItem
@@ -594,7 +586,7 @@ index b038caf99a..d4380960a3 100644
  }
  
  type CompletionList struct {
-@@ -118,6 +127,12 @@ type CompletionList struct {
+@@ -118,6 +126,12 @@ type CompletionList struct {
  	ItemDefaults *lsproto.CompletionItemDefaults
  	ApplyKind    *lsproto.CompletionItemApplyKinds
  	Items        []*CompletionItem
@@ -607,16 +599,16 @@ index b038caf99a..d4380960a3 100644
  }
  
  func ensureItemData(file *ast.SourceFile, pos int, list *lsproto.CompletionList) *lsproto.CompletionList {
-@@ -533,7 +548,7 @@ func (l *LanguageService) getCompletionData(
+@@ -533,7 +547,7 @@ func (l *LanguageService) getCompletionData(
  	preferences lsutil.UserPreferences,
  	forItemResolve bool,
  ) (completionData, error) {
 -	inCheckedFile := isCheckedFile(file, l.GetProgram().Options())
-+	inCheckedFile := isCheckedFile(file, l.GetProgram().Options(), l.program.CommandLine().ExtraFileExtensions())
++	inCheckedFile := isCheckedFile(file, l.GetProgram().Options(), l.program.CommandLine().SupportedExtraExtensions())
  
  	currentToken := astnav.GetTokenAtPosition(file, position)
  
-@@ -650,6 +665,7 @@ func (l *LanguageService) getCompletionData(
+@@ -650,6 +664,7 @@ func (l *LanguageService) getCompletionData(
  							Kind:     new(lsproto.CompletionItemKindKeyword),
  							SortText: new(string(SortTextGlobalsOrKeywords)),
  						},
@@ -624,16 +616,16 @@ index b038caf99a..d4380960a3 100644
  					}},
  					isNewIdentifierLocation: importStatementCompletionInfo.isNewIdentifierLocation,
  				}, nil
-@@ -1863,7 +1879,7 @@ func (l *LanguageService) completionInfoFromData(
+@@ -1863,7 +1878,7 @@ func (l *LanguageService) completionInfoFromData(
  		})
  	}
  
 -	isChecked := isCheckedFile(file, compilerOptions)
-+	isChecked := isCheckedFile(file, compilerOptions, l.program.CommandLine().ExtraFileExtensions())
++	isChecked := isCheckedFile(file, compilerOptions, l.program.CommandLine().SupportedExtraExtensions())
  	if isChecked && !isNewIdentifierLocation && len(data.symbols) == 0 && keywordFilters == KeywordCompletionFiltersNone {
  		return nil, nil
  	}
-@@ -1897,14 +1913,14 @@ func (l *LanguageService) completionInfoFromData(
+@@ -1897,14 +1912,14 @@ func (l *LanguageService) completionInfoFromData(
  	for _, keywordEntry := range getContextualKeywords(file, contextToken, position) {
  		if !uniqueNames.Has(keywordEntry.Label) {
  			uniqueNames.Add(keywordEntry.Label)
@@ -650,7 +642,7 @@ index b038caf99a..d4380960a3 100644
  	}
  
  	if !isChecked {
-@@ -1931,7 +1947,7 @@ func (l *LanguageService) completionInfoFromData(
+@@ -1931,7 +1946,7 @@ func (l *LanguageService) completionInfoFromData(
  				return nil, err
  			}
  			if casesItem != nil {
@@ -659,7 +651,7 @@ index b038caf99a..d4380960a3 100644
  			}
  		}
  	}
-@@ -1946,9 +1962,14 @@ func (l *LanguageService) completionInfoFromData(
+@@ -1946,9 +1961,14 @@ func (l *LanguageService) completionInfoFromData(
  	)
  
  	return &CompletionList{
@@ -677,7 +669,7 @@ index b038caf99a..d4380960a3 100644
  	}, nil
  }
  
-@@ -2033,11 +2054,10 @@ func (l *LanguageService) getCompletionEntriesFromSymbols(
+@@ -2033,11 +2053,10 @@ func (l *LanguageService) getCompletionEntriesFromSymbols(
  			!(symbol.Parent() == nil &&
  				!core.Some(symbol.Declarations(), func(d *ast.Node) bool { return ast.GetSourceFileOfNode(d) == file }))
  		uniques[name] = shouldShadowLaterSymbols
@@ -691,7 +683,7 @@ index b038caf99a..d4380960a3 100644
  	}
  
  	for _, autoImport := range data.autoImports {
-@@ -2123,7 +2143,9 @@ func (l *LanguageService) getCompletionEntriesFromSymbols(
+@@ -2123,7 +2142,9 @@ func (l *LanguageService) getCompletionEntriesFromSymbols(
  
  		if isShadowed, _ := uniques[autoImport.Fix.Name]; !isShadowed {
  			uniques[autoImport.Fix.Name] = false
@@ -702,7 +694,7 @@ index b038caf99a..d4380960a3 100644
  		}
  	}
  
-@@ -2216,7 +2238,7 @@ func (l *LanguageService) createCompletionItem(
+@@ -2216,7 +2237,7 @@ func (l *LanguageService) createCompletionItem(
  	useSemicolons bool,
  	compilerOptions *core.CompilerOptions,
  	isMemberCompletion bool,
@@ -711,7 +703,7 @@ index b038caf99a..d4380960a3 100644
  	contextToken := data.contextToken
  	var insertText string
  	var filterText string
-@@ -2471,8 +2493,9 @@ func (l *LanguageService) createCompletionItem(
+@@ -2471,8 +2492,9 @@ func (l *LanguageService) createCompletionItem(
  
  	preselect := isRecommendedCompletionMatch(symbol, data.recommendedCompletion, typeChecker)
  	kindModifiers := lsutil.GetSymbolModifiers(typeChecker, symbol)
@@ -722,7 +714,7 @@ index b038caf99a..d4380960a3 100644
  		ctx,
  		name,
  		insertText,
-@@ -2493,7 +2516,9 @@ func (l *LanguageService) createCompletionItem(
+@@ -2493,7 +2515,9 @@ func (l *LanguageService) createCompletionItem(
  		nil, /*autoImportFix*/
  		additionalTextEdits,
  		nil, /*detail*/
@@ -733,18 +725,18 @@ index b038caf99a..d4380960a3 100644
  }
  
  type memberCompletionEntry struct {
-@@ -3359,8 +3384,24 @@ func binaryExpressionMayBeOpenTag(binaryExpression *ast.BinaryExpression) bool {
+@@ -3359,8 +3383,24 @@ func binaryExpressionMayBeOpenTag(binaryExpression *ast.BinaryExpression) bool {
  	return ast.NodeIsMissing(binaryExpression.Left)
  }
  
 -func isCheckedFile(file *ast.SourceFile, compilerOptions *core.CompilerOptions) bool {
 -	return !ast.IsSourceFileJS(file) || ast.IsCheckJSEnabledForFile(file, compilerOptions)
-+func isCheckedFile(file *ast.SourceFile, compilerOptions *core.CompilerOptions, extraExtensions []tsoptions.FileExtensionInfo) bool {
++func isCheckedFile(file *ast.SourceFile, compilerOptions *core.CompilerOptions, extraExtensions []string) bool {
 +	if !ast.IsSourceFileJS(file) {
 +		return true
 +	}
 +	for _, ext := range extraExtensions {
-+		if tspath.FileExtensionIs(file.FileName().AsString(), ext.Extension) {
++		if tspath.FileExtensionIs(file.FileName().AsString(), ext) {
 +			// Ledger(tsgo-extra-file-extensions) — README behavior table row.
 +			// Registered extra extensions (language-plugin files like .vue/.svelte):
 +			// their embedded service scripts parse as JS for js blocks, but the
@@ -760,7 +752,7 @@ index b038caf99a..d4380960a3 100644
  }
  
  func isContextTokenValueLocation(contextToken *ast.Node) bool {
-@@ -3897,7 +3938,7 @@ func cloneItems(items []*lsproto.CompletionItem) []*CompletionItem {
+@@ -3897,7 +3937,7 @@ func cloneItems(items []*lsproto.CompletionItem) []*CompletionItem {
  	entries := make([]*CompletionItem, len(items))
  	for i, item := range items {
  		itemClone := *item
@@ -769,7 +761,7 @@ index b038caf99a..d4380960a3 100644
  	}
  	return entries
  }
-@@ -4080,6 +4121,7 @@ func (l *LanguageService) getJSCompletionEntries(
+@@ -4080,6 +4120,7 @@ func (l *LanguageService) getJSCompletionEntries(
  					SortText:         new(string(SortTextJavascriptIdentifiers)),
  					CommitCharacters: new([]string{}),
  				},
@@ -777,7 +769,7 @@ index b038caf99a..d4380960a3 100644
  			})
  		}
  	}
-@@ -4963,6 +5005,8 @@ func (l *LanguageService) specificKeywordCompletionInfo(
+@@ -4963,6 +5004,8 @@ func (l *LanguageService) specificKeywordCompletionInfo(
  		IsIncomplete: false,
  		ItemDefaults: itemDefaults,
  		Items:        items,
@@ -786,7 +778,7 @@ index b038caf99a..d4380960a3 100644
  	}
  }
  
-@@ -5010,7 +5054,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -5010,7 +5053,7 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  	}
  	defaultCommitCharacters := getDefaultCommitCharacters(false /*isNewIdentifierLocation*/)
  
@@ -795,7 +787,7 @@ index b038caf99a..d4380960a3 100644
  		ctx,
  		fullClosingTag, /*name*/
  		"",             /*insertText*/
-@@ -5032,9 +5076,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
+@@ -5032,9 +5075,6 @@ func (l *LanguageService) getJsxClosingTagCompletion(
  		nil,   /*additionalTextEdits*/
  		nil,   /*detail*/
  	)
@@ -805,7 +797,7 @@ index b038caf99a..d4380960a3 100644
  	items := []*CompletionItem{item}
  	itemDefaults := l.setItemDefaults(
  		ctx,
-@@ -5073,7 +5114,7 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5073,7 +5113,7 @@ func (l *LanguageService) createLSPCompletionItem(
  	autoImportFix *lsproto.AutoImportFix,
  	additionalTextEdits *[]*lsproto.TextEdit,
  	detail *string,
@@ -814,7 +806,7 @@ index b038caf99a..d4380960a3 100644
  	kind := getCompletionsSymbolKind(elementKind)
  	data := &lsproto.CompletionItemData{
  		FileName:              file.OriginalFileName().AsString(),
-@@ -5130,21 +5171,25 @@ func (l *LanguageService) createLSPCompletionItem(
+@@ -5130,21 +5170,25 @@ func (l *LanguageService) createLSPCompletionItem(
  		insertTextFormat = new(lsproto.InsertTextFormatSnippet)
  	}
  
@@ -855,7 +847,7 @@ index b038caf99a..d4380960a3 100644
  	}
  }
  
-@@ -5214,9 +5259,7 @@ func (l *LanguageService) getLabelStatementCompletions(
+@@ -5214,9 +5258,7 @@ func (l *LanguageService) getLabelStatementCompletions(
  					nil,   /*additionalTextEdits*/
  					nil,   /*detail*/
  				)
