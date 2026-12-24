@@ -113,6 +113,9 @@ interface TnbProgramContext {
      * which says nothing about a file being open (getHostBoundSf's .d.ts
      * rule). */
     hostServesOpenFiles?: boolean;
+    /** Brings Go to this program's host before a request (pushHostOverlayToTsgo): another program of
+     * the config may have brought it to its own. */
+    syncHostFiles?: (requestedFileName?: string) => void;
 }
 const _programContextByProgram = new WeakMap<object, TnbProgramContext>();
 
@@ -5701,10 +5704,6 @@ function tnbComputeNamedDeclarations(sourceFile: any): Map<string, any[]> {
 // Wire (flat) → stock (nested) span mapping for the LS nav bridge results.
 
 /** @internal — LS bridge entry for services-layer interception (issue #12 batch 2). */
-/** Per-config overlay-sync hooks, registered at thin-program creation so
- * syncedProjectForQuery can sync on demand. */
-const _overlaySyncByConfig = new Map<string, (requestedFileName?: string) => void>();
-
 /**
  * The config's current project — never a creation-time capture: every new
  * snapshot disposes the one before it, so a captured wrapper fails with
@@ -5728,16 +5727,16 @@ function liveProjectOf(configFilePath: string): TsgoSync.Project {
  * snapshot, so the request, and the registry for the objects its answer
  * names, come from the project returned here, not from one read before.
  */
-function syncedProjectForQuery(configFilePath: string, fileName: string): TsgoSync.Project {
-    _overlaySyncByConfig.get(configFilePath)?.(fileName);
-    return liveProjectOf(configFilePath);
+function syncedProjectForQuery(program: any, fileName: string): TsgoSync.Project {
+    program.__tnbSyncOverlay(fileName);
+    return liveProjectOf(program.getCompilerOptions().configFilePath);
 }
 
 /** The bridge's language-service methods: scoped to a project's snapshot, asked about one file. */
 type LsFileMethod = { [K in TsgoSync.ProjectScopedMethod]: TsgoApiMethodInfo[K]["params"] extends { file: TsgoSync.DocumentIdentifier; } ? K : never }[TsgoSync.ProjectScopedMethod];
 
 export function tsgoLsApiRequest<K extends LsFileMethod>(program: any, method: K, params: Omit<TsgoApiMethodInfo[K]["params"], "snapshot" | "project"> & { file: string; }): TsgoApiMethodInfo[K]["result"] {
-    const proj = syncedProjectForQuery(program.getCompilerOptions().configFilePath, params.file);
+    const proj = syncedProjectForQuery(program, params.file);
     return proj.request(method, { ...params, file: toTsgoFileName(params.file) });
 }
 
@@ -5800,7 +5799,7 @@ function toTsgoUserPreferences(preferences: any, formatOptions: any): TsgoSync.U
 
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */
 export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, preferences: any, triggerCharacter: string | undefined, includeSymbol: boolean | undefined, formatOptions: any): any {
-    const proj = syncedProjectForQuery(program.getCompilerOptions().configFilePath, fileName);
+    const proj = syncedProjectForQuery(program, fileName);
     const r = proj.request("getCompletionsAtPosition", {
         file: toTsgoFileName(fileName),
         position,
@@ -7161,8 +7160,8 @@ export function createTsgoProgram(
             }
             return true;
         },
-        __tnbSyncOverlay: (): void => {
-            if (tsserverWalk) _overlaySyncByConfig.get(configFilePath!)?.();
+        __tnbSyncOverlay: (requestedFileName?: string): void => {
+            programCtx.syncHostFiles!(requestedFileName);
         },
         /** The host SourceFile this program already materialized for the
          * file's current version, without materializing one (getHostBoundSf).
@@ -7440,7 +7439,7 @@ export function createTsgoProgram(
         // of dozens of inner checker RPCs. Services reroute here for tsgo-backed
         // programs; bridge errors propagate (no silent stock fallback).
         getQuickInfoAtPositionTsgo: (fileName: string, position: number, maximumHoverLength?: number, verbosityLevel?: number) => {
-            const proj = syncedProjectForQuery(configFilePath, fileName);
+            const proj = syncedProjectForQuery(thinProgram, fileName);
             const r = proj.request("quickinfo", {
                 file: toTsgoFileName(fileName),
                 position,
@@ -7466,7 +7465,7 @@ export function createTsgoProgram(
             };
         },
         findReferencesTsgo: (fileName: string, position: number) => {
-            const proj = syncedProjectForQuery(configFilePath, fileName);
+            const proj = syncedProjectForQuery(thinProgram, fileName);
             const symbols = proj.request("references", {
                 file: toTsgoFileName(fileName),
                 position,
@@ -7483,7 +7482,7 @@ export function createTsgoProgram(
             }));
         },
         getDefinitionAndBoundSpanTsgo: (fileName: string, position: number) => {
-            const proj = syncedProjectForQuery(configFilePath, fileName);
+            const proj = syncedProjectForQuery(thinProgram, fileName);
             const r = proj.request("definitionAndBoundSpan", {
                 file: toTsgoFileName(fileName),
                 position,
@@ -8596,9 +8595,20 @@ export function createTsgoChecker(program: any): any {
     let bridgeFns = _bridgeFns;
     // Set by ensureProject(), which every entry into this checker runs first.
     let project!: TsgoSync.Project;
+    /** The project this program's own last send yielded. */
+    let sentProject: TsgoSync.Project | undefined;
 
     function ensureProject(): TsgoSync.Project {
         if (project) {
+            // Another program of the config sent a snapshot since, which disposed this one (liveProjectOf).
+            const live = _projectCache.get(configFilePath!);
+            if (live && live !== project) {
+                project = live;
+                startSnapshotGeneration();
+                tsgoSfCache.clear();
+                nodeIndexCache.clear();
+                nodeAtPosCache.clear();
+            }
             // Re-point the module-global active-project ref at THIS checker's
             // project. With several configured projects in one tsserver
             // session, the sibling project's creation leaves the ref pointing
@@ -8746,7 +8756,8 @@ export function createTsgoChecker(program: any): any {
             }
         }
         _projectCache.set(configFilePath!, project);
-        _overlaySyncByConfig.set(configFilePath!, pushHostOverlayToTsgo);
+        programCtx!.syncHostFiles = syncHostFiles;
+        sentProject = project;
         _currentProjectRef.project = project;
         patchSymbolProto(sync);
         patchSignatureProto(sync);
@@ -9131,6 +9142,16 @@ export function createTsgoChecker(program: any): any {
     }
 
     /** Push all open host files that need overlay into tsgo (single updateSnapshot). */
+    function syncHostFiles(requestedFileName?: string): void {
+        // A plain language service makes a new program for every change its
+        // host announces (__tnbIsProgramUptoDate), so within one program only
+        // a send of another program leaves something to bring back.
+        const last = _lastSyncByConfig.get(configFilePath!);
+        if (requestedFileName === undefined && !hostForOverlaySyncLocal()?.projectService
+            && last && last.project === sentProject && last.epoch === projectEpoch(configFilePath!)) return;
+        pushHostOverlayToTsgo(requestedFileName);
+    }
+
     function pushHostOverlayToTsgo(requestedFileName?: string): void {
         if (_checkerQueryDepth > 0) return;
         ensureProject();
@@ -9156,6 +9177,7 @@ export function createTsgoChecker(program: any): any {
             ...(externalChanges ? { fileChanges: externalChanges } : {}),
             ...(closeFiles.length ? { closeFiles } : {}),
         });
+        sentProject = refreshed;
         if (!snapshot) return;
         project = refreshed;
         // Wire objects route prototype API calls through their registry's
@@ -9185,6 +9207,10 @@ export function createTsgoChecker(program: any): any {
             + ` nodeType=${gen.nodeTypeCache.size} typeOfSymbol=${gen.typeOfSymbolCache.size}`
             + ` properties=${gen.propertiesCache.size}`,
         );
+        startSnapshotGeneration();
+    }
+
+    function startSnapshotGeneration(): void {
         gen = newSnapshotCaches();
         // Symbol.parent memos are stamped on instances that outlive gen.
         _tnbParentMemoEpoch++;
