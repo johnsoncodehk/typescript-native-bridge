@@ -25,15 +25,6 @@ func (c *Checker) TypePredicateToTypePredicateNodeFromParts(kind TypePredicateKi
 	return nodeBuilder.TypePredicateToTypePredicateNode(pred, enclosingDeclaration, flags, nodebuilder.InternalFlagsNone, nil)
 }
 
-// IndexInfoToIndexSignatureDeclarationFromParts reconstructs IndexInfo from wire fields
-// (key/value/readonly/declaration; no IndexInfo handle) and builds the AST.
-func (c *Checker) IndexInfoToIndexSignatureDeclarationFromParts(keyType, valueType *Type, isReadonly bool, declaration, enclosingDeclaration *ast.Node, flags nodebuilder.Flags) *ast.Node {
-	info := c.newIndexInfo(keyType, valueType, isReadonly, declaration, nil)
-	nodeBuilder, release := c.getNodeBuilder()
-	defer release()
-	return nodeBuilder.IndexInfoToIndexSignatureDeclaration(info, enclosingDeclaration, flags, nodebuilder.InternalFlagsNone, nil)
-}
-
 // SetVerbosity gives a builder from NewNodeBuilderEx the hover verbosity context
 // typeToStringEx gives its own: expansion depth in, CanIncreaseVerbosity out.
 func (b *NodeBuilder) SetVerbosity(vc *VerbosityContext) {
