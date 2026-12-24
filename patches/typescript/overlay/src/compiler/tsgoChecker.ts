@@ -7849,8 +7849,6 @@ export function createTsgoChecker(program: any): any {
         if (!sameContent && (!programCtx!.heldByService || programCtx!.hostMovedOn!() || _checkerQueryDepth > 0)) throw outOfDate();
         project = live;
         startSnapshotGeneration();
-        nodeIndexCache.clear();
-        nodeAtPosCache.clear();
         if (sameContent) return;
         pushHostOverlayToTsgo(/*requestedFileName*/ undefined, new Set([...own.hostTexts, ...hostTextFiles(own.names)]));
         if (!ts.arrayIsEqualTo(own.names.sortedNames, last.own.names.sortedNames)) {
@@ -8010,17 +8008,25 @@ export function createTsgoChecker(program: any): any {
     }
 
     // ── Position → tsgo Node finder (cached per file) ────────────────
-    const tsgoSfCache = new Map<string, any>();
-    const nodeAtPosCache = new Map<string, Map<string, any>>();
+    /** Files that Go was given the host's text of before their first query. */
+    const filesPushedForQuery = new Set<string>();
+    /** Per tsgo SourceFile object: `pos:end:kind` -> node. */
+    let nodeAtPosCache = new WeakMap<object, Map<string, any>>();
     // ── Snapshot-generation caches ───────────────────────────────────
     // Every memo here holds handles bound to one Go snapshot generation.
     // Each updateSnapshot disposes the previous generation's handle registry,
     // content change or not, so a snapshot bump inside this checker's
     // lifetime (pushHostOverlayToTsgo) replaces the whole object — a new
-    // snapshot-bound memo cannot be forgotten by a clear list. The per-file
-    // scan caches (tsgoSfCache, nodeIndexCache, nodeAtPosCache) stay outside:
-    // they reuse across generations and invalidate per changed file.
+    // snapshot-bound memo cannot be forgotten by a clear list. The node
+    // lookups (nodeIndexCache, nodeAtPosCache) stay outside: they belong to a
+    // tsgo SourceFile object.
     const newSnapshotCaches = () => ({
+        // tsgo's SourceFile by file name. Its node handles name that very parse
+        // of the file: Go parses again when a text goes and comes back. Whether
+        // the next snapshot has the same object is up to the client's
+        // SourceFileCache, which goes by Go's report of changed files; asking it
+        // for a file that did not change costs no request.
+        tsgoSfCache: new Map<string, any>(),
         // Symbol cache keyed by (fileName, end-offset) — the fast path for
         // getSymbolAtLocation, which resolves the vast majority of the ~30k
         // scope-manager identifier queries without touching the node index.
@@ -8150,14 +8156,14 @@ export function createTsgoChecker(program: any): any {
     // filter. This replaces the old per-query full AST walk that dominated
     // wall time (~8s → ~2s) — the hot path issues thousands of
     // getTypeAtLocation / getSymbolAtLocation queries per file.
-    const nodeIndexCache = new Map<string, Map<number, any[]>>();
+    let nodeIndexCache = new WeakMap<object, Map<number, any[]>>();
     const nodeIndexGen = ++_nodeIndexGenCounter;
     // Idle drain (B-3 contract): per-generation memos only — promoted indexes
     // re-prime from _nodeIndexBySf, everything else rebuilds per file on
     // demand. The 5s debounce keeps request bursts on the built indexes.
     const evictScanIndexes = (): void => {
-        nodeIndexCache.clear();
-        nodeAtPosCache.clear();
+        nodeIndexCache = new WeakMap();
+        nodeAtPosCache = new WeakMap();
     };
 
     /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration
@@ -8259,17 +8265,13 @@ export function createTsgoChecker(program: any): any {
         installTsgoBackedSourceFileLoader(() => project);
         const pushedTexts = new Map(openFilesWithContent.map(f => [f.fileName, _syncedOverlayContentByFile.get(f.fileName)]));
         for (const fileName of [...pushedTexts.keys(), ...externalChanges?.changed ?? [], ...externalChanges?.deleted ?? [], ...closeFiles]) {
-            const text = pushedTexts.get(fileName);
-            if (tsgoSfCache.get(fileName)?.text !== text) tsgoSfCache.delete(fileName);
-            nodeIndexCache.delete(fileName);
-            nodeAtPosCache.delete(fileName);
             // The Go snapshot advanced; the JS-side host SourceFile caches for
             // this file are now stale (sfCache keys on a constant host version),
             // so drop them too or semantic highlights/diagnostics walk the old
             // AST against the new snapshot. One that was made from the very text
             // that went out stays: a program that takes over again
             // (followSnapshot) serves the same SourceFile as before.
-            programCtx?.thinProgram?.__tnbInvalidateHostSourceFile?.(fileName, text);
+            programCtx?.thinProgram?.__tnbInvalidateHostSourceFile?.(fileName, pushedTexts.get(fileName));
         }
         // Any bump starts a new generation, content change or not (see
         // newSnapshotCaches); syncSnapshot's no-op skip is what keeps this
@@ -8309,28 +8311,24 @@ export function createTsgoChecker(program: any): any {
 
     function getTsgoSourceFile(fileName: string): any {
         const hostFileName = toHostFileName(fileName);
-        if (tsgoSfCache.has(hostFileName)) return tsgoSfCache.get(hostFileName);
-        pushHostOverlayToTsgo(hostFileName);
+        if (gen.tsgoSfCache.has(hostFileName)) return gen.tsgoSfCache.get(hostFileName);
+        if (!filesPushedForQuery.has(hostFileName)) {
+            filesPushedForQuery.add(hostFileName);
+            pushHostOverlayToTsgo(hostFileName);
+        }
         const proj = _currentProjectRef.project ?? ensureProject();
         const sf = proj.program.getSourceFile(toTsgoFileName(hostFileName));
-        tsgoSfCache.set(hostFileName, sf);
+        gen.tsgoSfCache.set(hostFileName, sf);
         return sf;
     }
 
     function buildNodeIndex(fileName: string, sf: any): Map<number, any[]> | undefined {
-        const cached = nodeIndexCache.get(fileName);
+        // Same RemoteSourceFile object ⇒ same index, across generations too.
+        const cached = nodeIndexCache.get(sf) ?? _nodeIndexBySf.get(sf);
         if (cached) return cached;
-        // Cross-generation reuse: same RemoteSourceFile object ⇒ same index.
-        if (sf && typeof sf === "object") {
-            const stable = _nodeIndexBySf.get(sf);
-            if (stable) {
-                nodeIndexCache.set(fileName, stable);
-                return stable;
-            }
-        }
         const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
         const idx = new Map<number, any[]>();
-        nodeIndexCache.set(fileName, idx);
+        nodeIndexCache.set(sf, idx);
         const visit = (node: any) => {
             const start = typeof node.getStart === "function" ? node.getStart() : node.pos;
             if (typeof start === "number") {
@@ -8416,18 +8414,12 @@ export function createTsgoChecker(program: any): any {
         const cacheKey = expectedKind != null
             ? `${pos}:${expectedEnd ?? -1}:${expectedKind}`
             : `${pos}`;
-        let fileCache = nodeAtPosCache.get(fileName);
-        if (fileCache) {
-            const hit = fileCache.get(cacheKey);
-            if (hit !== undefined) return hit;
-        } else {
-            fileCache = new Map();
-            nodeAtPosCache.set(fileName, fileCache);
-        }
-
         const sf = getTsgoSourceFile(fileName);
-        let result: any = undefined;
-        if (sf) {
+        if (!sf) return undefined;
+        let fileCache = nodeAtPosCache.get(sf);
+        if (!fileCache) nodeAtPosCache.set(sf, fileCache = new Map());
+        let result = fileCache.get(cacheKey);
+        if (result === undefined) {
             const idx = buildNodeIndex(fileName, sf);
             const bucket = idx?.get(pos);
             if (bucket && bucket.length) {
