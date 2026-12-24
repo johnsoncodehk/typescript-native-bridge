@@ -39,13 +39,14 @@ const stockTsPath = process.env.STOCK_TYPESCRIPT_PATH
 
 const COMMENT_TEXT = "tsgo keeps a comment's text in a JSDocText child; stock keeps it in the string `comment`, no child";
 const KNOWN = [
-	{ cls: /^(JSDoc\w+|LastJSDocTagNode) (ts|node)\.forEachChild$/, reason: COMMENT_TEXT },
+	{ cls: /^(JSDoc\w+|FirstJSDocTagNode|LastJSDocTagNode) (ts|node)\.forEachChild$/, reason: COMMENT_TEXT },
 	{ cls: /\.jsDoc\[\] JSDocComment (pos|start)$/, reason: 'a JSDoc node\'s pos is the end of the previous token, not its `/**`; getStart() then stops at a comment that stands before it, if there is one' },
-	{ cls: /^JSDocComment\.tags(\[\] (kind: FirstJSDocTagNode is JSDocText|FirstJSDocTagNode end)|: list length)$/, reason: 'the kind of a tag the parser does not know has another name in tsgo (JSDocUnknownTag), so its number is not translated; two tag lists differ in where such a tag ends' },
+	{ cls: /^JSDocComment\.tags(\[\] FirstJSDocTagNode end|: list length)$/, reason: 'two tag lists differ in where a tag that the parser does not know ends' },
 	{ cls: /^JSDocTemplateTag\.typeParameters: list (pos|end)$/, reason: 'the list has another range, its elements the same' },
 	{ cls: /^ModuleDeclaration (ts|node)\.forEachChild$/, reason: 'the inner declarations of `namespace A.B` carry an `export` modifier' },
 	{ cls: /^AssertClause( ts\.forEachChild|\.elements: list is missing)$|^ImportDeclaration\.assertClause: /, reason: 'import attributes are read as `attributes` only, not under the older names' },
 	{ cls: /^PropertyDeclaration\.exclamationToken: /, reason: 'the `!` of a property is read as `postfixToken` only' },
+	{ cls: /^FirstTemplateToken\.rawText: text is missing$/, reason: 'TypeScript 7 keeps no raw text of a template without substitutions' },
 	// Ledger(ts7-heritage-qualifier-type)
 	{ cls: /^type of heritage qualifier: \S+ is any$/, reason: "the namespace in a type reference's name has no type, in a heritage clause too" },
 ];
@@ -63,7 +64,7 @@ function child(dir) {
 	const cfg = tnb.getParsedCommandLineOfConfigFile(configFile, {}, { ...tnb.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(JSON.stringify(d.messageText)); } });
 	const program = tnb.createProgram({ rootNames: cfg.fileNames, options: cfg.options, host: tnb.createCompilerHost(cfg.options) });
 
-	const SCALARS = ['token', 'operator', 'keywordToken', 'keyword', 'phaseModifier', 'isTypeOf', 'isTypeOnly', 'isExportEquals', 'escapedText', 'text'];
+	const SCALARS = ['token', 'operator', 'keywordToken', 'keyword', 'phaseModifier', 'isTypeOf', 'isTypeOnly', 'isExportEquals', 'escapedText', 'text', 'rawText'];
 	const SKIP = new Set(['parent', 'original', 'symbol', 'jsDocCache', 'nextContainer', 'locals', 'flowNode', 'emitNode', 'checkJsDirective', 'commonJsModuleIndicator', 'externalModuleIndicator', 'imports', 'moduleAugmentations', 'ambientModuleNames', 'identifiers', 'parseDiagnostics', 'jsDocDiagnostics']);
 	const diffs = new Map();
 	let nodes = 0;
@@ -97,6 +98,10 @@ function child(dir) {
 			const a = typeof s[key] === 'number' ? stockName(s[key]) : s[key];
 			const b = typeof t[key] === 'number' ? tnbName(t[key]) : t[key];
 			if (a !== b) note(`${kind}.${key}: ${typeof s[key] === 'string' ? 'text' : a} is ${b === undefined ? 'missing' : typeof b === 'string' && typeof s[key] === 'string' ? 'other text' : b}`, s);
+		}
+		if (stock.isModuleDeclaration(s)) {
+			const flags = lib => ['NestedNamespace', 'Namespace', 'GlobalAugmentation'].filter(f => (lib === stock ? s : t).flags & lib.NodeFlags[f]).join('|');
+			if (flags(stock) !== flags(tnb)) note(`${kind}.flags: ${flags(stock)} is ${flags(tnb) || 'none'}`, s);
 		}
 		if (kind === other) {
 			const want = sequence(stock, stockName, stock.forEachChild, s);
