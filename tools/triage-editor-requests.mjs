@@ -210,6 +210,42 @@ const doc = {
 	'names.ts': names,
 	'other/names.ts': names,
 
+	// ── what an auto-import offers: a project of its own for each list ──
+	'equals/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "module": "esnext", "moduleResolution": "bundler", "lib": ["es5"], "esModuleInterop": true, "allowJs": true, "noEmit": true, "types": [] } }',
+	'equals/package.json': '{ "dependencies": { "call-me": "1", "class-me": "1" } }',
+	'equals/node_modules/call-me/package.json': '{ "name": "call-me", "version": "1.0.0", "types": "index.d.ts" }',
+	'equals/node_modules/call-me/index.d.ts': `declare function callMe(): void;
+declare namespace callMe { const twice: number; }
+export = callMe;
+`,
+	'equals/node_modules/class-me/package.json': '{ "name": "class-me", "version": "1.0.0", "types": "index.d.ts" }',
+	'equals/node_modules/class-me/index.d.ts': `declare class ClassMe {}
+export = ClassMe;
+`,
+	'equals/plain.js': `function plainMe() {}
+module.exports = plainMe;
+`,
+	'equals/named.ts': `const origin = 1;
+export { origin as aliasMe, origin as default };
+export const constMe = 1;
+`,
+	'equals/useName.ts': `const nameMe = 1;
+export default nameMe;
+`,
+	'equals/noNameMe.ts': `export default { a: 1 };
+`,
+	'equals/use.ts': `export {};
+me`,
+	'again/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "lib": ["es5"], "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "types": [] } }',
+	'again/origin.ts': `export const offered = 1;
+`,
+	'again/all.ts': `export * from './origin';
+`,
+	'again/one.ts': `export { offered } from './origin';
+`,
+	'again/use.ts': `export {};
+offer`,
+
 	// ── errors ──
 	'unused.ts': `const { info } = { info: 1 };
 export {};
@@ -331,7 +367,7 @@ for (const [name, text] of Object.entries(files)) {
 
 // The files at the top are open, one of the second project, and the second copy of a package.
 const secondCopy = 'lib/node_modules/twice/index.d.ts';
-const open = Object.keys(files).filter(f => f === secondCopy || /^(other\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
+const open = Object.keys(files).filter(f => f === secondCopy || /^((other|equals|again)\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
 
 // What VS Code sends.
 const vscode = { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true };
@@ -349,6 +385,7 @@ const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(
 const references = { ask: 'references', without: ['symbolDisplayString'] };
 const fix = code => ({ ask: 'getCodeFixes', args: { errorCodes: [code] } });
 const nothing = 'No content available.';
+const autoImport = { ask: 'completionInfo', without: ['flags', 'data'], args: { includeExternalModuleExports: true, includeInsertTextCompletions: true } };
 // The flags are for telemetry.
 const completion = { ask: 'completionInfo', without: ['flags'] };
 // TypeScript 7 always says which text a path replaces, stock only where that is
@@ -441,6 +478,11 @@ const table = [
 		['mentions-use.tsx', '{par|cel}'],
 		['mentions.ts', "'util', ut|il]"],
 	].flatMap(at => [[true, false], [false, true], [true, true]].map(([findInStrings, findInComments]) => ({ at, ask: 'rename', args: { findInStrings, findInComments }, expect: '"canRename":true', why: 'the words in strings, in comments, or in both' }))),
+
+	// ── auto-imports ──
+	{ at: ['equals/use.ts', '\nme|'], ...autoImport, expect: ['"kind":"function","kindModifiers":"declare","name":"callMe"', '"kind":"class","kindModifiers":"declare","name":"ClassMe"', '"kind":"function","kindModifiers":"","name":"plainMe"', '"kind":"alias","kindModifiers":"","name":"aliasMe"', '"name":"nameMe"', '"name":"noNameMe"'], why: 'the icon: `export = f` is what `f` is, a name of an export list is an alias; the name: a default export without one has that of its file' },
+	// Ledger(ts7-auto-import-re-exports)
+	...['./all', './one'].map(ts7 => ({ at: ['again/use.ts', '\noffer|'], ...autoImport, expect: '"source":"./origin"', ts7, why: 'every file that exports the name is offered; stock offers one of them' })),
 
 	// ── a file that the project does not hold: an error that says so, not an empty answer ──
 	...[
@@ -587,9 +629,12 @@ function place([name, marked]) {
 
 // Places have no order, and an editor sorts completions itself; every other list
 // is in the order in which it is shown.
-const ordered = value => Array.isArray(value)
-	? value.every(v => v?.start || v?.file || v?.sortText) ? value.map(ordered).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1) : value.map(ordered)
-	: value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, ordered(value[k])])) : value;
+function ordered(value, without = []) {
+	if (!value || typeof value !== 'object') return value;
+	if (!Array.isArray(value)) return Object.fromEntries(Object.keys(value).filter(k => !without.includes(k)).sort().map(k => [k, ordered(value[k], without)]));
+	const list = value.map(v => ordered(v, without));
+	return value.every(v => v?.start || v?.file || v?.sortText) ? list.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1) : list;
+}
 
 const rows = table.filter(row => JSON.stringify(row).includes(process.argv[2] ?? ''));
 const requests = rows.map(row => {
@@ -608,8 +653,7 @@ async function answers(tsserverPath, env) {
 		for (const [i, row] of rows.entries()) {
 			await send('configure', { preferences: { ...preferences, ...row.prefs } });
 			const r = await send(row.ask, requests[i]);
-			const answer = r.success ? ordered(r.body) : r.message.split('\n')[0];
-			const text = JSON.stringify(answer, (key, value) => row.without?.includes(key) ? undefined : value) ?? 'no answer';
+			const text = JSON.stringify(r.success ? ordered(r.body, row.without) : r.message.split('\n')[0]) ?? 'no answer';
 			out.push(text.replaceAll(dir, '').replaceAll(lib, 'lib'));
 		}
 		return out;
@@ -618,7 +662,7 @@ async function answers(tsserverPath, env) {
 
 /** What pristine TypeScript 7.1.2 answers over LSP to the rows that say it differs from stock. */
 async function pristineAnswers(rows) {
-	const method = { rename: 'textDocument/prepareRename' };
+	const method = { rename: 'textDocument/prepareRename', completionInfo: 'textDocument/completion' };
 	const server = spawn(pristineTsc(), ['--lsp', '--stdio'], { cwd: dir, stdio: ['pipe', 'pipe', 'ignore'] });
 	const answered = new Map();
 	const write = message => {
