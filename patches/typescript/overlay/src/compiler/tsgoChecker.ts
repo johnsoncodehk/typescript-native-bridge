@@ -1125,6 +1125,7 @@ function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): Tn
 // these are cold APIs (watch bookkeeping, --explainFiles, v1 classification,
 // eslint-style resolution probes), so nothing is fetched at program creation
 // and one field's RPC never pays for another's.
+type DuplicatePackageFile = { fileName: string; target: string; file?: any };
 type TnbProgramInfo = {
     epoch: number | undefined;
     /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
@@ -1140,7 +1141,7 @@ type TnbProgramInfo = {
     };
     classifiableNames?: Set<string>;
     /** Files of packages that are installed twice with the same version, by path. */
-    duplicatePackageFiles?: Map<string, { fileName: string; target: string; file?: any }>;
+    duplicatePackageFiles?: Map<string, DuplicatePackageFile>;
 };
 const _programInfoByConfig = new Map<string, TnbProgramInfo>();
 const _programInfoByProj = new WeakMap<object, TnbProgramInfo>();
@@ -4959,7 +4960,7 @@ export function createTsgoProgram(
     };
 
     const getDuplicatePackageFiles = () =>
-        programInfo().duplicatePackageFiles ??= new Map(liveProject().program.getDuplicatePackageFiles().map((duplicate: any) => {
+        programInfo().duplicatePackageFiles ??= new Map(liveProject().program.getDuplicatePackageFiles().map((duplicate): [string, DuplicatePackageFile] => {
             const fileName = wireFileNameToHost(duplicate.fileName);
             return [canonicalSourceFilePath(fileName), { fileName, target: wireFileNameToHost(duplicate.target) }];
         }));
