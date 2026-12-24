@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 127;
+const TOTAL = 128;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -175,6 +175,7 @@ const groups = [
 			'triage-jsdoc-assignment',
 			'triage-builder-keyform',
 			'triage-incremental-emit', // ~10s (60 answers about outputs vs stock)
+			'triage-build-watch-references', // ~5s (an edit under tsc -b --watch, three projects)
 			'triage-build-info-version', // ~3s (stock's build-info stamp patched into lib/_tsc.js; -b version-change rows pinned)
 			'triage-win-drive-overlay',
 			'triage-prefetch-inferred',
