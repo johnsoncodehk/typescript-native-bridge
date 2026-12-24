@@ -1393,7 +1393,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..7d7851bdab 100644
+index e51e9c79c8..fb87d6610a 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1494,7 +1494,19 @@ index e51e9c79c8..7d7851bdab 100644
  
  	if len(change.ataChanges) != 0 {
  		projectCollectionBuilder.DidUpdateATAState(change.ataChanges, logger.Fork("DidUpdateATAState"))
-@@ -618,8 +654,8 @@ func (s *Snapshot) Clone(
+@@ -608,18 +644,18 @@ func (s *Snapshot) Clone(
+ 
+ 	projectCollection, configFileRegistry := projectCollectionBuilder.Finalize(logger)
+ 
+-	projectsWithNewProgramStructure := make(map[autoimport.ProjectID]bool)
++	projectsWithNewProgramStructure := make(map[autoimport.ProjectID]struct{})
+ 	for _, project := range projectCollection.Projects() {
+ 		if project.ProgramLastUpdate == newSnapshotID && project.ProgramUpdateKind != ProgramUpdateKindCloned {
+-			projectsWithNewProgramStructure[project.ID()] = project.ProgramUpdateKind == ProgramUpdateKindNewFiles
++			projectsWithNewProgramStructure[project.ID()] = struct{}{}
+ 		}
+ 	}
+ 
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
  	shouldCleanFileCache := change.cleanFileCache ||
