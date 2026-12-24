@@ -12,6 +12,15 @@ const parts = {
 		configs('references, clean options'); await compare('vue-tsc -b, element-plus (projects with references)', 9, s => { execSync('git clean -fdxq -e node_modules', { cwd: '/tmp/ep' }); return vueTsc(s, '-b', 'tsconfig.json'); });
 	},
 	async again() { execSync(`node ${__dirname}/configs.cjs /tmp/ep 'one project, clean options'`); await compare('vue-tsc --noEmit, element-plus', 40, s => vueTsc(s, '-p', 'tsconfig.json', '--noEmit'), ['base', 'new', 'same']); },
+	async lintA() { await compare('typescript-eslint, all type rules, vuejs/core', 20, s => lint(s, ''), ['base', 'new', 'same']); },
+	async lintB() { await parts.lintA(); },
+	async prof() {
+		for (const [dir, file, vue] of [['/tmp/ep', 'packages/utils/vue/props/runtime.ts', '/tmp/tools'], ['/tmp/core', 'packages/reactivity/src/ref.ts', '']]) {
+			const name = path.basename(dir), all = { base: [], new: [] };
+			for (let i = 0; i < 4; i++) for (const s of i % 2 ? ['new', 'base'] : ['base', 'new']) { use(s); const out = `/tmp/${name}-${s}-${i}`, r = spawnSync('node', [__dirname + '/nav.cjs', lib(s), dir, file, out], { encoding: 'utf8', env: { ...process.env, VUE: vue } }); console.log(r.stdout.trim(), r.status ? r.stderr : ''); if (i) all[s].push(out); }
+			for (const n of ['first', 'again']) { console.log(`RESULT ## ${name}, ${n} search`); console.log(execSync(`node ${__dirname}/self.cjs ${all.base.map(o => `${o}-${n}.cpuprofile`)} ${all.new.map(o => `${o}-${n}.cpuprofile`)}`, { encoding: 'utf8' })); }
+		}
+	},
 	async build() {
 		const b = (s, d) => { fs.rmSync('/tmp/ts/built', { recursive: true, force: true }); return tsc(s, '/tmp/ts', '-b', d); };
 		await compare("tsc -b, TypeScript's src (projects with references)", 11, s => b(s, 'src'));
