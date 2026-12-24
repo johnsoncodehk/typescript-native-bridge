@@ -4,10 +4,6 @@ package project
 // carries only edits to upstream code.
 
 import (
-	"context"
-	"fmt"
-
-	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
@@ -47,26 +43,4 @@ func (s *Session) EnqueueOpenFiles(changes []FileChange) {
 	s.pendingFileChangesMu.Lock()
 	s.pendingFileChanges = append(s.pendingFileChanges, changes...)
 	s.pendingFileChangesMu.Unlock()
-}
-
-// GetSnapshotWithAutoImports is the bridge-API variant of
-// GetLanguageServiceWithAutoImports: it returns the prepared snapshot and the
-// file's default project so the caller can wrap the snapshot host (e.g.
-// per-request preferences) before constructing a LanguageService of its own.
-func (s *Session) GetSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri) (*Snapshot, *Project, error) {
-	newSnapshot := s.CloneSnapshotWithAutoImports(ctx, baseSnapshot, uri, s.logger)
-	project := newSnapshot.GetDefaultProject(uri)
-	if project == nil {
-		// Clone's initial ref (1) is released since we won't use this snapshot.
-		newSnapshot.Deref()
-		return nil, nil, fmt.Errorf("no project found for URI %s", uri)
-	}
-
-	// The caller derefs after its synchronous use; without this extra ref the
-	// background adopt could dispose the clone mid-use when the session has
-	// already moved on (adopt owns the clone's initial ref).
-	newSnapshot.tryRef()
-	s.tryAdoptSnapshotChangeInBackground(baseSnapshot, newSnapshot)
-
-	return newSnapshot, project, nil
 }
