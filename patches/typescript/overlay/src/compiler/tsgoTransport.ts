@@ -441,10 +441,11 @@ class ArenaClient {
                 v.setUint32(24, params.position >>> 0, true);
                 const tri2 = (b: any) => b === true ? 1 : b === false ? 2 : 0;
                 if (method === "getEditsForRename") {
-                    // Go contract: findInStrings u8 @28, findInComments u8 @29, providePrefixSuffix tri byte @30.
+                    // Go contract: findInStrings u8 @28, findInComments u8 @29, providePrefixSuffix tri byte @30, quotePreference str @32.
                     v.setUint8(28, params.findInStrings ? 1 : 0);
                     v.setUint8(29, params.findInComments ? 1 : 0);
                     v.setUint8(30, tri2(params.providePrefixAndSuffixTextForRename));
+                    putStr(params.quotePreference ?? "", 32);
                 }
                 else {
                     // Go contract: allowRenameOfImportPath tri byte @28, providePrefixSuffix tri byte @29.

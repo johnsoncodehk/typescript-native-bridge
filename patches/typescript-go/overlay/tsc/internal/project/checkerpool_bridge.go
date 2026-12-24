@@ -98,3 +98,14 @@ func (p *checkerPool) ForEachChecker(cb func(idx int, c *checker.Checker)) {
 		}
 	}
 }
+
+// newTracer records the types and checks of the next checker where the program
+// is traced (--generateTrace). Each checker writes its own list of types, also
+// one that takes the slot of a disposed one.
+func (p *checkerPool) newTracer() *checker.Tracer {
+	tr := p.program.Tracing()
+	if tr == nil {
+		return nil
+	}
+	return checker.NewTracer(tr, tr.NextCheckerIndex())
+}

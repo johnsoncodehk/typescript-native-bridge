@@ -20,7 +20,7 @@ const patchDir = path.join(repoRoot, "patches", "typescript-go");
 const PATCHES = [
 	["0001-checker.patch", ["tsc/internal/checker/"]],
 	["0002-osvfs-executable-fallback.patch", ["tsc/internal/vfs/osvfs/os.go"]],
-	["0003-project-program.patch", ["tsc/internal/project/", "tsc/internal/compiler/", "tsc/internal/tsoptions/", "tsc/internal/module/", "tsc/internal/execute/", "tsc/internal/outputpaths/"]],
+	["0003-project-program.patch", ["tsc/internal/project/", "tsc/internal/compiler/", "tsc/internal/tsoptions/", "tsc/internal/module/", "tsc/internal/execute/", "tsc/internal/outputpaths/", "tsc/internal/tracing/"]],
 	["0004-api-rpc.patch", ["tsc/internal/api/"]],
 	["0005-noembed-lib-path.patch", ["tsc/internal/bundled/noembed.go"]],
 	["0006-ls.patch", ["tsc/internal/ls/"]],
