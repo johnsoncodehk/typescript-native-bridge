@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+/**
+ * The errors of a file are the same whatever was checked before it (Ledger(tsgo-errors-while-printing)).
+ *
+ * The message of an error prints a type, and that can check an expression for the first time. When the
+ * message of the error found there prints a type that leads to a third error, TypeScript 7 drops the
+ * third one, and does not find it again: the type is cached. Which errors that are depends on the files
+ * that the same checker saw before: `tsc --singleThreaded` of 7.1.2 misses the error of line 7 here, and
+ * so did `tsc --incremental` and every program that asks for one file after the other.
+ *
+ * Usage: node tools/triage-errors-while-printing.mjs
+ */
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const lib = process.env.TNB_LIB ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../lib');
+const ts = createRequire(import.meta.url)(path.join(lib, 'typescript.js'));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-errors-while-printing-')));
+const files = {
+	'a.ts': `import { t0 } from './b';
+export const n: number = t0;
+`,
+	'b.ts': `import './a';
+declare function num(x: number): number;
+export class C {
+	p = this.missing(1);
+}
+export const t2 = { f: () => new C().p };
+export const t1 = { g: () => num(t2) };
+export const t0 = { h: () => num(t1) };
+`,
+	'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler', lib: ['es2022'], types: [] }, files: ['b.ts'] }),
+};
+for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(root, name), text);
+const want = ['a.ts:2 TS2322', 'b.ts:4 TS2339', 'b.ts:7 TS2345', 'b.ts:8 TS2345'];
+
+let failures = 0;
+function check(name, got) {
+	const ok = JSON.stringify([...got].sort()) === JSON.stringify(want);
+	if (!ok) failures++;
+	console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `\n     got  ${JSON.stringify(got)}\n     want ${JSON.stringify(want)}`}`);
+}
+
+for (const args of [['-p', '.'], ['-p', '.', '--incremental', '--tsBuildInfoFile', 'info'], ['-b', '.'], ['-b', '.', '--incremental']]) {
+	const { stdout } = spawnSync(process.execPath, [path.join(lib, 'tsc.js'), ...args, '--pretty', 'false'], { cwd: root, encoding: 'utf8' });
+	check(`tsc ${args.join(' ')}`, [...stdout.matchAll(/^(\w\.ts)\((\d+),\d+\): error (TS\d+)/gm)].map(m => `${m[1]}:${m[2]} ${m[3]}`));
+}
+
+const config = ts.getParsedCommandLineOfConfigFile(path.join(root, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+const line = d => `${path.basename(d.file.fileName)}:${ts.getLineAndCharacterOfPosition(d.file, d.start).line + 1} TS${d.code}`;
+for (const order of [['a.ts', 'b.ts'], ['b.ts', 'a.ts']]) {
+	const program = ts.createProgram(config.fileNames, config.options);
+	check(`program.getSemanticDiagnostics, ${order.join(' then ')}`, order.flatMap(name => program.getSemanticDiagnostics(program.getSourceFile(path.join(root, name)))).map(line));
+}
+{
+	const service = ts.createLanguageService({
+		getCompilationSettings: () => config.options,
+		getScriptFileNames: () => config.fileNames,
+		getScriptVersion: () => '1',
+		getScriptSnapshot: name => fs.existsSync(name) ? ts.ScriptSnapshot.fromString(fs.readFileSync(name, 'utf8')) : undefined,
+		getCurrentDirectory: () => root,
+		getDefaultLibFileName: ts.getDefaultLibFilePath,
+		fileExists: ts.sys.fileExists,
+		readFile: ts.sys.readFile,
+	});
+	check('languageService.getSemanticDiagnostics, a.ts then b.ts', ['a.ts', 'b.ts'].flatMap(name => service.getSemanticDiagnostics(path.join(root, name))).map(line));
+}
+
+fs.rmSync(root, { recursive: true, force: true });
+console.log(failures ? `FAIL: ${failures}` : 'PASS: the errors of a file do not depend on what was checked before');
+process.exit(failures ? 1 : 0);
