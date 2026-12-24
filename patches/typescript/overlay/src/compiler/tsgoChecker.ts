@@ -1129,14 +1129,16 @@ function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): Tn
 // these are cold APIs (watch bookkeeping, --explainFiles, v1 classification,
 // eslint-style resolution probes), so nothing is fetched at program creation
 // and one field's RPC never pays for another's.
-type DuplicatePackageFile = { fileName: string; target: string; file?: any };
+type DuplicatePackageFile = { fileName: string; target: string; index: number; file?: any };
 type TnbProgramInfo = {
     epoch: number | undefined;
     /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
     missingFilePaths?: Map<string, string>;
     /** Wrapper because the fetched value itself can be undefined (tristate). */
     usesUriStyle?: { value: boolean | undefined };
-    includeReasons?: { map: any; referencingFiles: Set<string> };
+    includeReasons?: any;
+    /** The files that are modules; set with includeReasons. */
+    modulePaths?: Set<string>;
     resolutions?: {
         modules: Map<string, any>;
         typeRefs: Map<string, any>;
@@ -4149,10 +4151,10 @@ export function tsgoGetImportFixes(program: any, fileName: string, position: num
 function lsNavDocumentSpanToStock(s: any): any {
     return {
         // THE normalization point for every LS-nav wire payload: arena
-        // records (readDefinitionInfo/readReferenceEntry stay mechanical) and
-        // the oversize JSON escape doc both funnel through here, so their
-        // fileName fields cross wireFileNameToHost exactly once. New LS-nav
-        // methods must reuse this converter rather than re-decoding spans.
+        // records (readDefinitionInfo/readReferenceEntry stay mechanical)
+        // funnel through here, so their fileName fields cross
+        // wireFileNameToHost exactly once. New LS-nav methods must reuse this
+        // converter rather than re-decoding spans.
         fileName: wireFileNameToHost(s.fileName),
         textSpan: { start: s.start, length: s.length },
         ...(s.contextStart !== undefined ? { contextSpan: { start: s.contextStart, length: s.contextLength } } : {}),
@@ -4445,7 +4447,7 @@ export function createTsgoProgram(
     const getDuplicatePackageFiles = () =>
         programInfo().duplicatePackageFiles ??= new Map(liveProject().program.getDuplicatePackageFiles().map((duplicate): [string, DuplicatePackageFile] => {
             const fileName = wireFileNameToHost(duplicate.fileName);
-            return [canonicalSourceFilePath(fileName), { fileName, target: wireFileNameToHost(duplicate.target) }];
+            return [canonicalSourceFilePath(fileName), { fileName, target: wireFileNameToHost(duplicate.target), index: duplicate.index }];
         }));
     /**
      * The program has one file for all copies of a package's file. As in stock, asking for another copy gives that
@@ -4473,49 +4475,40 @@ export function createTsgoProgram(
         return info.usesUriStyle.value;
     };
 
-    const getFileIncludeReasonsState = (): { map: any; referencingFiles: Set<string> } => {
+    const getFileIncludeReasons = (): any => {
         const proj = liveProject();
         const info = programInfo();
         if (!info.includeReasons) {
             const map = ts.createMultiMap();
-            const referencingFiles = new Set<string>();
+            info.modulePaths = new Set();
             for (const entry of proj.program.getFileIncludeReasons()) {
                 const key = canonicalSourceFilePath(wireFileNameToHost(entry.file));
+                if (entry.isModule) info.modulePaths.add(key);
                 for (const r of entry.reasons) {
                     const reason: any = { kind: r.kind };
                     if (r.file !== undefined) {
-                        const refHost = wireFileNameToHost(r.file);
-                        reason.file = canonicalSourceFilePath(refHost);
-                        // Both host-cased and canonical forms — the
-                        // getSourceFileByPath gate probes with raw paths.
-                        referencingFiles.add(refHost);
-                        referencingFiles.add(reason.file);
+                        reason.file = canonicalSourceFilePath(wireFileNameToHost(r.file));
+                        const fileName = hostNameForQuery(reason.file);
+                        // Not enumerable: to a caller a reason has the shape that it has in stock.
+                        Object.defineProperty(reason, "location", { value: { file: { fileName }, pos: r.pos, end: r.end, text: r.text, packageId: r.packageId } });
+                        // -1 for an import that no file writes.
+                        if (r.index === undefined) {
+                            Object.defineProperty(reason, "index", {
+                                enumerable: true,
+                                get: () => getOrCreateSourceFile(fileName).imports.findIndex((specifier: ts.Node) => specifier.end === r.end),
+                            });
+                        }
                     }
+                    else if (r.packageId !== undefined) reason.packageId = r.packageId;
                     if (r.index !== undefined) reason.index = r.index;
-                    else if (r.specifierEnd !== undefined) {
-                        Object.defineProperty(reason, "index", {
-                            enumerable: true,
-                            get: () => thinProgram.getSourceFileByPath(reason.file).imports.findIndex((specifier: ts.Node) => specifier.end === r.specifierEnd),
-                        });
-                    }
                     if (r.typeReference !== undefined) reason.typeReference = r.typeReference;
-                    if (r.packageId !== undefined) reason.packageId = r.packageId;
                     map.add(key, reason);
                 }
             }
-            info.includeReasons = { map, referencingFiles };
+            info.includeReasons = map;
         }
         return info.includeReasons;
     };
-    // Stock include-reason consumers (explainFiles' getReferencedFileLocation,
-    // FAR getReferencesForNonModule) read imports / referencedFiles /
-    // typeReferenceDirectives / libReferenceDirectives and text off the
-    // REFERENCING file's SourceFile through getSourceFileByPath — light stubs
-    // carry empty arrays and would crash those walks, so once include reasons
-    // are fetched, referencing files are served full SourceFiles on that path.
-    // Returns the host-cased name: Go's reason data carries folded Paths, and
-    // materializing from the folded form would hand out a SourceFile whose
-    // fileName case matches no other view of the file.
     // Folded-Path → host-cased recovery for case-variant queries. Stock
     // callers address program files by canonical Path (tsserver's
     // rootFilesMap walk, builder byPath walks — lowercased on
@@ -4526,10 +4519,6 @@ export function createTsgoProgram(
     // 259 .vue and 130 .ts/.js — ~150MB of settled JS heap).
     const hostNameForQuery = (name: string): string =>
         ownNames().canonicalToHost.get(canonicalSourceFilePath(name)) ?? name;
-    const includeReasonReferencingHostName = (pathStr: string): string | undefined => {
-        if (!programInfo().includeReasons?.referencingFiles.has(pathStr)) return undefined;
-        return hostNameForQuery(pathStr);
-    };
 
     // One stock-shaped type-reference-directive resolution entry (also the
     // automatic-type-directive shape — same wire DTO).
@@ -5466,16 +5455,7 @@ export function createTsgoProgram(
             // it), turning every metadata lookup into a disk read + fs.stat +
             // remote-AST RPC via getOrCreateSourceFile. Builder machinery only
             // needs metadata here — serve the memoized light stub directly.
-            // Exception: stock include-reason consumers (explainFiles, FAR
-            // getReferencesForNonModule) index imports/referencedFiles off the
-            // referencing file's SourceFile — a light stub's empty arrays would
-            // crash those walks (the probe is a bare Set check until
-            // getFileIncludeReasons has been fetched).
             if (preferLightProgramFiles) {
-                const incHostName = includeReasonReferencingHostName(pathStr);
-                if (incHostName !== undefined) {
-                    return getOrCreateSourceFile(incHostName);
-                }
                 // Identity before stub: a file already materialized in this
                 // program must come back as THE same instance (fullSfByName).
                 return fullSfByName.get(hostNameForQuery(pathStr)) ?? getLightSourceFileByRawPath(pathStr);
@@ -5484,15 +5464,10 @@ export function createTsgoProgram(
             // delegate to the live program on demand (SharedLightStub) —
             // including extra-extension virtual files, whose text rides the
             // synced-overlay mirror (no raw-SFC text). The full host AST for a
-            // file is created only by per-file getSourceFile or the
-            // include-reasons walk — no whole-program JS AST at project load
-            // (issue #41/B-1). Do NOT key this on preferHost — vue-tsc
+            // file is created only by per-file getSourceFile — no whole-program
+            // JS AST at project load (issue #41/B-1). Do NOT key this on preferHost — vue-tsc
             // overlays set preferHost without projectService and OOM if the
             // whole program is materialized.
-            const incHostName = includeReasonReferencingHostName(pathStr);
-            if (incHostName !== undefined) {
-                return getOrCreateSourceFile(incHostName);
-            }
             if (!tsserverWalk && fileHasHostSourceContent(pathStr, pathStr)) {
                 return getOrCreateSourceFile(pathStr);
             }
@@ -5873,9 +5848,24 @@ export function createTsgoProgram(
             thinProgram.getSourceFile(ts.resolveTripleslashReference(ref.fileName, referencingFile?.fileName ?? "")),
         // Go-computed include reasons (batch RPC, epoch-memoized): tsc
         // --explainFiles, FAR on non-module files, module-specifier reuse all
-        // read this map. Referencing files get full SourceFiles from
-        // getSourceFileByPath once fetched (isIncludeReasonReferencingFile).
-        getFileIncludeReasons: () => getFileIncludeReasonsState().map,
+        // read this map.
+        getFileIncludeReasons,
+        // As in TypeScript 7: the program's files, and among them the other copies of a package's file.
+        getFilesToExplain: () => {
+            getFileIncludeReasons();
+            const { modulePaths } = programInfo();
+            // A file of the program that is asked whether it is a module is parsed, and is kept as long as the program.
+            const files = thinProgram.getSourceFiles().map((file: any) =>
+                Object.create(file, {
+                    externalModuleIndicator: { value: modulePaths!.has(file.path) || undefined },
+                    commonJsModuleIndicator: { value: undefined },
+                })
+            );
+            for (const [path, { fileName, target, index }] of getDuplicatePackageFiles()) {
+                files.splice(index, 0, { fileName, originalFileName: fileName, path, resolvedPath: path, redirectInfo: { redirectTarget: { fileName: target } } });
+            }
+            return files;
+        },
         // Vestigial: the cache backing JS-side module resolution. Resolution
         // happens in Go; the only JS consumers (AutoImportProvider root
         // discovery, module-specifier host) pass it to stock resolvers as an
