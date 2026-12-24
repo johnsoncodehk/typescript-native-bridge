@@ -2918,7 +2918,7 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..b4300fa824 100644
+index 9885093ed6..da68384c7f 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -330,6 +330,9 @@ import {
@@ -2991,7 +2991,25 @@ index 9885093ed6..b4300fa824 100644
              compilerHost = undefined;
              parsedCommandLines = undefined;
              releasedScriptKinds = undefined;
-@@ -2034,9 +2067,15 @@ export function createLanguageService(
+@@ -1960,6 +1993,17 @@ export function createLanguageService(
+         }
+     }
+ 
++    /**
++     * TNB: the program for a request TypeScript 7 answers itself, undefined
++     * when it is stock's. Before a synchronization there is no program, or one
++     * the host has moved on from (other options, other files), so this is the
++     * only way a request asks which of the two it has.
++     */
++    function synchronizeTsgoProgram(): any {
++        synchronizeHostData();
++        return (program as any).isTsgoBackedProgram ? program : undefined;
++    }
++
+     // TODO: GH#18217 frequently asserted as defined
+     function getProgram(): Program | undefined {
+         if (languageServiceMode === LanguageServiceMode.Syntactic) {
+@@ -2034,9 +2078,15 @@ export function createLanguageService(
  
      function cleanupSemanticCache(): void {
          if (program) {
@@ -3010,43 +3028,35 @@ index 9885093ed6..b4300fa824 100644
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2232,6 +2271,14 @@ export function createLanguageService(
+@@ -2232,6 +2282,8 @@ export function createLanguageService(
      }
  
      function getCompletionsAtPosition(fileName: string, position: number, options: GetCompletionsAtPositionOptions = emptyOptions, formattingSettings?: FormatCodeSettings): CompletionInfo | undefined {
-+        // synchronize first: `program` is undefined until the initial
-+        // synchronizeHostData builds it (and again after project resets) —
-+        // reading isTsgoBackedProgram before that crashes first-call
-+        // completions (volar #5847's raw `completions` command path).
-+        synchronizeHostData();
-+        if ((program as any).isTsgoBackedProgram === true) {
-+            return tsgoGetCompletionsAtPosition(program, host, fileName, position, options);
-+        }
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return tsgoGetCompletionsAtPosition(tsgoProgram, host, fileName, position, options);
          // Convert from deprecated options names to new names
          const fullPreferences: UserPreferences = {
              ...identity<UserPreferences>(options), // avoid excess property check
-@@ -2275,7 +2322,11 @@ export function createLanguageService(
+@@ -2275,7 +2327,8 @@ export function createLanguageService(
      }
  
      function getQuickInfoAtPosition(fileName: string, position: number, maximumLength?: number, verbosityLevel?: number): QuickInfo | undefined {
-+        // synchronize first (same undefined-program crash class as completions).
-         synchronizeHostData();
-+        if ((program as any).isTsgoBackedProgram === true) {
-+            return (program as any).getQuickInfoAtPositionTsgo(fileName, position, maximumLength, verbosityLevel);
-+        }
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return tsgoProgram.getQuickInfoAtPositionTsgo(fileName, position, maximumLength, verbosityLevel);
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,6 +2453,9 @@ export function createLanguageService(
+@@ -2402,7 +2455,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
-+        if ((program as any).isTsgoBackedProgram === true) {
-+            return (program as any).getDefinitionAndBoundSpanTsgo(fileName, position);
-+        }
-         synchronizeHostData();
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return tsgoProgram.getDefinitionAndBoundSpanTsgo(fileName, position);
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
+ 
 @@ -2415,7 +2469,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
@@ -3062,47 +3072,49 @@ index 9885093ed6..b4300fa824 100644
      }
  
      /// References and Occurrences
-@@ -2430,6 +2490,10 @@ export function createLanguageService(
+@@ -2430,7 +2490,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
-+        if ((program as any).isTsgoBackedProgram === true) {
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) {
 +            const providePrefixAndSuffixTextForRename = typeof preferences === "boolean" ? preferences : preferences?.providePrefixAndSuffixTextForRename;
-+            return tsgoGetEditsForRename(program, fileName, position, findInStrings, findInComments, providePrefixAndSuffixTextForRename || false);
++            return tsgoGetEditsForRename(tsgoProgram, fileName, position, findInStrings, findInComments, providePrefixAndSuffixTextForRename || false);
 +        }
-         synchronizeHostData();
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
-@@ -2469,6 +2533,9 @@ export function createLanguageService(
+         if (!Rename.nodeIsEligibleForRename(node)) return undefined;
+@@ -2469,7 +2533,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
-+        if ((program as any).isTsgoBackedProgram === true) {
-+            return (program as any).findReferencesTsgo(fileName, position);
-+        }
-         synchronizeHostData();
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return tsgoProgram.findReferencesTsgo(fileName, position);
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
-@@ -2497,6 +2564,9 @@ export function createLanguageService(
+ 
+@@ -2497,7 +2562,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
-+        if ((program as any).isTsgoBackedProgram === true) {
-+            return tsgoGetSignatureHelp(program, fileName, position, triggerReason);
-+        }
-         synchronizeHostData();
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return tsgoGetSignatureHelp(tsgoProgram, fileName, position, triggerReason);
  
          const sourceFile = getValidSourceFile(fileName);
-@@ -3255,6 +3325,9 @@ export function createLanguageService(
+ 
+@@ -3255,7 +3321,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
-+        if ((program as any).isTsgoBackedProgram === true) {
-+            return tsgoGetRenameInfo(program, fileName, position, preferences);
-+        }
-         synchronizeHostData();
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return tsgoGetRenameInfo(tsgoProgram, fileName, position, preferences);
          return Rename.getRenameInfo(program, getValidSourceFile(fileName), position, preferences || {});
      }
+ 
 diff --git a/src/services/types.ts b/src/services/types.ts
 index 5329fe901b..e3f5dde954 100644
 --- a/src/services/types.ts
