@@ -1550,6 +1550,7 @@ func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams
 			CompilerOptions:   p.CompilerOptions,
 			ProjectReferences: p.ProjectReferences,
 			HostExtensions:    p.ImportedExtensions,
+			TypingsLocation:   tspath.RootedDirectoryPath(p.TypingsLocation),
 		}
 	}
 	if len(changes.AdditionalFiles) > 0 && len(changes.OpenProjects) > 0 {
@@ -1923,6 +1924,25 @@ func (s *Session) handleGetProgramResolutionInfo(ctx context.Context, params *Ge
 	}
 
 	return program.ResolutionsWire(), nil
+}
+
+// handleGetUnresolvedImports returns the module names that no types were
+// found for, which the client's typings installer looks for. A module that is
+// declared in the program is none of them, as in stock.
+func (s *Session) handleGetUnresolvedImports(ctx context.Context, params *GetProgramInfoParams) ([]string, error) {
+	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
+	if err != nil {
+		return nil, err
+	}
+	defer setup.done()
+
+	var names []string
+	for name := range setup.program.GetUnresolvedImports().Keys() {
+		if setup.checker.TryFindAmbientModule(name) == nil {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // handleGetClassifiableNames returns the union of every program file's
@@ -2818,6 +2838,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetProgramResolutionInfo):
 		return s.handleGetProgramResolutionInfo(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetUnresolvedImports):
+		return s.handleGetUnresolvedImports(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetClassifiableNames):
 		return s.handleGetClassifiableNames(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetUsesUriStyleNodeCoreModules):

@@ -30,6 +30,8 @@ type OpenProjectParams struct {
 	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
 	// ImportedExtensions are the extraFileExtensions that the client's module resolution resolves imports to.
 	ImportedExtensions []string `json:"importedExtensions,omitempty"`
+	// TypingsLocation is where the client's typings installer puts the types it installs.
+	TypingsLocation string `json:"typingsLocation,omitempty"`
 }
 
 // ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
@@ -87,7 +89,7 @@ type BuilderFileGraphEntry struct {
 }
 
 // GetProgramInfoParams are parameters for the program-info methods that need
-// only a snapshot and a project: getMissingFilePaths, getDuplicatePackageFiles, getFileIncludeReasons, getProgramResolutionInfo, getClassifiableNames and
+// only a snapshot and a project: getMissingFilePaths, getDuplicatePackageFiles, getFileIncludeReasons, getProgramResolutionInfo, getUnresolvedImports, getClassifiableNames and
 // getUsesUriStyleNodeCoreModules. Response payloads are the wire DTOs built in
 // internal/compiler/programinfo.go.
 type GetProgramInfoParams struct {
@@ -624,6 +626,7 @@ const (
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
+	MethodGetUnresolvedImports                                Method = "getUnresolvedImports"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
 	MethodGetModulesExportingSymbol                           Method = "getModulesExportingSymbol"
@@ -731,6 +734,7 @@ func init() {
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
+		MethodGetUnresolvedImports:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
 		MethodGetModulesExportingSymbol:                           unmarshallerFor[GetMemberInModuleExportsParams],
