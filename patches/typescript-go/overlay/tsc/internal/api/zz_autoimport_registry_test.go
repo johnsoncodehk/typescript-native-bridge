@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
@@ -10,6 +12,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/testutil/projecttestutil"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"gotest.tools/v3/assert"
@@ -282,4 +285,67 @@ func TestBatchTwoFileChangesBothInvalidateRegistry(t *testing.T) {
 	}
 	assert.Assert(t, names["exportA"], "exportA must be offered after a same-batch content change")
 	assert.Assert(t, names["exportB"], "exportB must be offered after a same-batch content change (its mark was eaten before the fix)")
+}
+
+// Ledger(tsgo-autoimport-after-pause): the registry is prepared once, when the
+// user stops typing, and with the preferences that the editor asks with. Prepared
+// after every edit it was thrown away by the next; prepared with others it was
+// thrown away by the completion, or never used.
+func TestAutoImportRegistryIsPreparedAfterAPause(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const configFileName = "/home/projects/p/tsconfig.json"
+	const mainName = "/home/projects/p/main.ts"
+	synctest.Test(t, func(t *testing.T) {
+		projectSession, _ := projecttestutil.SetupWithOptions(map[string]any{
+			configFileName:                 `{ "compilerOptions": { "strict": true, "module": "esnext", "moduleResolution": "bundler" }, "include": ["**/*"] }`,
+			"/home/projects/p/exporter.ts": `export function testFn() {}`,
+			mainName:                       ``,
+		}, &project.SessionOptions{
+			CurrentDirectory:   tspath.RootedDirectoryPathFromNormalized("/"),
+			DefaultLibraryPath: bundled.LibPath(),
+			PositionEncoding:   lsproto.PositionEncodingKindUTF8,
+			DebounceDelay:      500 * time.Millisecond,
+		})
+		defer projectSession.Close()
+		session := NewLSPSession(projectSession, nil)
+		defer session.Close()
+		ctx := context.Background()
+		mainURI := lsconv.FileNameToDocumentURI(mainName)
+		prepared := func(prefs lsutil.UserPreferences) bool {
+			synctest.Wait()
+			snapshot := projectSession.Snapshot()
+			return snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, snapshot.GetDefaultProject(mainURI).ID(), prefs)
+		}
+		edit := func(content string, prefs *lsutil.UserPreferences) {
+			_, err := session.handleGetCurrentLanguageServerSnapshot(ctx, &GetCurrentLanguageServerSnapshotParams{
+				Changes:              &LanguageServerSnapshotChanges{SnapshotRequestChangesParams{OpenProjects: []DocumentIdentifier{{FileName: configFileName}}}},
+				OpenFilesWithContent: []OpenFileWithContent{{FileName: mainName, Content: content, ScriptKind: int(core.ScriptKindTS)}},
+				UserPreferences:      prefs,
+			})
+			assert.NilError(t, err)
+			time.Sleep(300 * time.Millisecond)
+		}
+		on := lsutil.NewDefaultUserPreferences()
+		off := on
+		off.IncludeCompletionsForModuleExports = core.TSFalse
+		excluding := on
+		excluding.AutoImportFileExcludePatterns = []string{"**/hidden/**"}
+
+		edit("", &off)
+		edit("t", &off)
+		time.Sleep(time.Second)
+		assert.Assert(t, !prepared(on), "prepared for an editor that does not ask for auto-imports")
+		for _, content := range []string{"te", "tes", "test"} {
+			edit(content, &excluding)
+			assert.Assert(t, !prepared(excluding), "prepared between two edits")
+		}
+		time.Sleep(300 * time.Millisecond)
+		assert.Assert(t, prepared(excluding), "not prepared after the pause, or with other preferences")
+		edit("testF", nil)
+		time.Sleep(300 * time.Millisecond)
+		assert.Assert(t, prepared(excluding), "the preferences of before are gone after an edit that names none")
+	})
 }

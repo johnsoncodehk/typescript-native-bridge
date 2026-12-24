@@ -94,7 +94,7 @@ index ace52ce7ef..97ec30a25d 100644
      SourceFileMetadata,
      StaticModuleResolution,
      SymbolPropertyMethod,
-@@ -380,10 +394,30 @@ export interface TranspileOutput {
+@@ -380,10 +394,31 @@ export interface TranspileOutput {
  // import {executeRequestGenerators, type ExecutedGeneratorsResults, type AnyAPIRequestGenerator} from "./generatorSupport.ts";
  // @sync-only-end
  
@@ -117,6 +117,7 @@ index ace52ce7ef..97ec30a25d 100644
 +    readonly extraFileExtensions?: GetCurrentLanguageServerSnapshotParams["extraFileExtensions"];
 +    readonly prefetchDiagnostics?: GetCurrentLanguageServerSnapshotParams["prefetchDiagnostics"];
 +    readonly fileChanges?: GetCurrentLanguageServerSnapshotParams["fileChanges"];
++    readonly userPreferences?: GetCurrentLanguageServerSnapshotParams["userPreferences"];
 +}
 +
  export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHost {

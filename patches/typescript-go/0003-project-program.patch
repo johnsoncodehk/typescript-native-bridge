@@ -1368,6 +1368,49 @@ index a279197edb..a3cb46427d 100644
  	entry.mu.Lock()
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
+diff --git a/tsc/internal/project/session.go b/tsc/internal/project/session.go
+index e4b4917e42..ab3626db1c 100644
+--- a/tsc/internal/project/session.go
++++ b/tsc/internal/project/session.go
+@@ -2089,6 +2089,12 @@ func (s *Session) warmAutoImportCache(ctx context.Context, change SnapshotChange
+ 			return
+ 		}
+ 		prefs := newSnapshot.UserPreferences()
++		var requestPreferences *lsutil.UserPreferences
++		// Ledger(tsgo-autoimport-request-preferences) — README behavior table row.
++		if change.apiRequest != nil && change.apiRequest.UserPreferences != nil {
++			requestPreferences = change.apiRequest.UserPreferences
++			prefs = *requestPreferences
++		}
+ 		if prefs.IncludeCompletionsForModuleExports.IsFalse() {
+ 			return
+ 		}
+@@ -2129,6 +2135,17 @@ func (s *Session) warmAutoImportCache(ctx context.Context, change SnapshotChange
+ 		}
+ 		defer cancel()
+ 
++		// Work that the next edit throws away is not worth starting while the
++		// user types. Ledger(tsgo-autoimport-after-pause) — README behavior table row.
++		select {
++		case <-time.After(s.options.DebounceDelay):
++		case <-warmCtx.Done():
++			return
++		}
++		if s.Snapshot() != newSnapshot {
++			return
++		}
++
+ 		// Clone the snapshot with auto-imports using warmCtx so the expensive
+ 		// extraction work is cancelled if a file change arrives.
+ 		if !newSnapshot.tryRef() {
+@@ -2141,6 +2158,7 @@ func (s *Session) warmAutoImportCache(ctx context.Context, change SnapshotChange
+ 			Documents:   []lsproto.DocumentUri{changedFile},
+ 			AutoImports: changedFile,
+ 		}
++		warmChange.AutoImportsPreferences = requestPreferences
+ 		clonedSnapshot := newSnapshot.Clone(warmCtx, warmChange, newSnapshot.overlays(), s.logger, s.client)
+ 
+ 		// If cancelled during clone, discard the incomplete result.
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
 index e51e9c79c8..e777eb0e08 100644
 --- a/tsc/internal/project/snapshot.go

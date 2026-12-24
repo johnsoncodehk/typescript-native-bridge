@@ -34,6 +34,10 @@ const files = {
 	'src/member.ts': 'interface Base { greet(name: string): void }\nclass Impl implements Base {\n    gre/**/\n}\n',
 	'src/method.ts': 'interface Opts { run(count: number): void }\nconst opts: Opts = {\n    ru/**/\n};\n',
 	'src/attr.tsx': 'declare namespace JSX { interface IntrinsicElements { box: { title: string; size: number } } interface Element {} }\nconst a = <box /**/ />;\n',
+	'src/node.ts': 'zebraRe',
+	'package.json': '{ "name": "app", "devDependencies": { "@types/node": "1" } }',
+	'node_modules/@types/node/package.json': '{ "name": "@types/node", "version": "1.0.0", "types": "index.d.ts" }',
+	'node_modules/@types/node/index.d.ts': 'declare module "fs" { export function zebraRead(path: string): string; }\n',
 	'src/lib/one.ts': 'export const alphaValue = 1;\nexport interface ZebraType { a: 1 }\nexport const zebraThree = 1;\n',
 	'src/lib/index.ts': 'export const zebraThIndex = 1;\n',
 	'src/hidden/two.ts': 'export const zebraThHidden = 1;\n',
@@ -47,12 +51,14 @@ const optional = ['src/optional.ts', /field/];
 const member = ['src/member.ts', /^greet/];
 const method = ['src/method.ts', /^run/];
 const attr = ['src/attr.tsx', /^(title|size)$/];
+// A module of Node's, whose types a project lists in its devDependencies.
+const node = ['src/node.ts', /^zebraRead$/];
 
 const format = { ...stock.getDefaultFormatCodeSettings('\n') };
 const base = { includeCompletionsForModuleExports: true, includeCompletionsForImportStatements: true, includeCompletionsWithInsertText: true };
 // [name, preferences over base, places, format settings over the default]
 const cases = [
-	['base', {}, [auto, type, quotes, literal, statement, optional, member, method, attr]],
+	['base', {}, [auto, type, quotes, literal, statement, optional, member, method, attr, node]],
 	['includeCompletionsForModuleExports: false', { includeCompletionsForModuleExports: false }, [auto]],
 	['includeCompletionsForModuleExports absent', { includeCompletionsForModuleExports: undefined }, [auto]],
 	['includeCompletionsForImportStatements: false', { includeCompletionsForImportStatements: false }, [statement]],
@@ -93,7 +99,7 @@ const AS_BASE = new Set(['base', 'jsxAttributeCompletionStyle: none', 'jsxAttrib
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-completion-preferences-')));
 const configFile = path.join(dir, 'tsconfig.json');
-fs.writeFileSync(configFile, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], target: 'es2022', module: 'esnext', moduleResolution: 'bundler', jsx: 'preserve', paths: { '@/*': ['./src/*'] } }, include: ['src'] }));
+fs.writeFileSync(configFile, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: ['node'], target: 'es2022', module: 'esnext', moduleResolution: 'bundler', jsx: 'preserve', paths: { '@/*': ['./src/*'] } }, include: ['src'] }));
 const positions = {};
 for (const [name, text] of Object.entries(files)) {
 	fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });

@@ -1623,6 +1623,7 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 	}
 
 	apiRequest := update.request
+	apiRequest.UserPreferences = changes.UserPreferences
 	// A file this session fed content for that the request closes: enqueue an
 	// LSP-style close so the overlay goes with this snapshot.
 	var closeChanges []project.FileChange
