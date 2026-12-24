@@ -1725,13 +1725,14 @@ const COVERAGE = new Map([
 	['getUsesUriStyleNodeCoreModules', 'exempt: program-info API (auto-import module specifiers)'],
 	['getProgramDiagnostics', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
 	['getGlobalDiagnostics', 'exempt: diagnostics path — triage-global-diagnostics'],
+	['getProgramStatistics', 'exempt: program-info API — triage-program-members'],
 	['getDiagnosticsBatch', 'exempt: diagnostics path — triage-diag-determinism, triage-exit-codes'],
 	['getFileProgramDiagnostics', 'exempt: diagnostics path — triage-global-diagnostics'],
 	['getBuilderFileGraph', 'exempt: builder path — triage-incremental-emit, triage-build-info-version'],
 	['emitBuildInfo', 'exempt: builder path — triage-build-info-version, triage-exit-codes'],
 	['getLookupLocations', 'exempt: watch path — triage-external-edits (watchreuse, tsslookup)'],
-	['getModuleExportMap', 'exempt: auto-import path — IDE sims'],
-	['getModuleSpecifiersBatch', 'exempt: auto-import path — IDE sims'],
+	['getModulesExportingSymbol', 'exempt: imports written by refactorings — triage-import-fixes'],
+	['getAmbientModules', 'exempt: asked once per program, for the names inside `import ""` — triage-import-fixes'],
 	['getMemberInModuleExports', 'exempt: auto-import path'],
 	['getSymbolsInScopeDedup', 'exempt: completions path — triage-lazy-accessor-retry, IDE sims'],
 	['getSymbolsInScope', 'exempt: getSymbolsInScopeDedup\'s resend when a fresh client registry lacks a known id'],
@@ -2189,11 +2190,11 @@ function selfTest() {
 	const covSrc = readCoverageSources();
 	let cov = coverageGate(covSrc);
 	check('coverage gate passes on the tree', cov.errors.length === 0, cov.errors.join('; '));
-	const withoutExportMap = new Map(COVERAGE);
-	withoutExportMap.delete('getModuleExportMap');
-	cov = coverageGate(covSrc, withoutExportMap);
+	const withoutExempt = new Map(COVERAGE);
+	withoutExempt.delete('getModulesExportingSymbol');
+	cov = coverageGate(covSrc, withoutExempt);
 	check('coverage gate fails on a client-routed method without an entry',
-		cov.errors.length === 1 && cov.errors[0].startsWith('getModuleExportMap: JS-callable method with no COVERAGE entry'), cov.errors.join('; '));
+		cov.errors.length === 1 && cov.errors[0].startsWith('getModulesExportingSymbol: JS-callable method with no COVERAGE entry'), cov.errors.join('; '));
 	const probe = {
 		...covSrc,
 		clientInfo: covSrc.clientInfo.replace('export interface APIMethodInfo {', 'export interface APIMethodInfo {\n    tnbUncoveredProbe: APIMethod<unknown, unknown>;'),

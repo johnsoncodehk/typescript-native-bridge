@@ -29,19 +29,22 @@ func (p *ParsedCommandLine) ExtraFileExtensions() []FileExtensionInfo {
 }
 
 // SupportedExtraExtensions is every extension beyond the built-in script ones
-// that a program over this command line takes as a root or import: its content
-// mappers' and its host extensions.
+// that a program over this command line takes as a root: its content
+// mappers' and its host's.
 func (p *ParsedCommandLine) SupportedExtraExtensions() []string {
 	return withHostExtensions(p.ContentMapperExtensions(), p.CompilerOptions(), p.ExtraFileExtensions())
 }
 
-// HostExtensions are the host's extraFileExtensions a program takes as input:
-// every registered extension, except one served as JavaScript without allowJs
-// (stock's getSupportedExtensions rule, keyed on the kind the host serves).
+// HostExtensions are the extensions that an import resolves to: those of
+// ExtraFileExtensions that the host's own module resolution knows. The others
+// are only input, as for stock.
 func (p *ParsedCommandLine) HostExtensions() []string {
-	return withHostExtensions(nil, p.CompilerOptions(), p.ExtraFileExtensions())
+	return p.hostExtensions
 }
 
+// withHostExtensions adds every registered extension, except one served as
+// JavaScript without allowJs (stock's getSupportedExtensions rule, keyed on the
+// kind the host serves).
 func withHostExtensions(contentMapperExtensions []string, options *core.CompilerOptions, extraFileExtensions []FileExtensionInfo) []string {
 	if len(extraFileExtensions) == 0 {
 		return contentMapperExtensions
@@ -106,10 +109,11 @@ func (p *ParsedCommandLine) WithCompilerOptions(options *core.CompilerOptions) *
 }
 
 // WithClientOptions returns a copy of this command line with the compiler
-// options and the project references that an API client gives.
-func (p *ParsedCommandLine) WithClientOptions(options *core.CompilerOptions, projectReferences []*core.ProjectReference) *ParsedCommandLine {
+// options, the project references and the host extensions that an API client gives.
+func (p *ParsedCommandLine) WithClientOptions(options *core.CompilerOptions, projectReferences []*core.ProjectReference, hostExtensions []string) *ParsedCommandLine {
 	result := p.WithCompilerOptions(options)
 	result.ParsedConfig.ProjectReferences = projectReferences
+	result.hostExtensions = hostExtensions
 	return result
 }
 

@@ -149,6 +149,22 @@ computed.wide;
 loop: for (;;) { if (short.box) break loop; else continue loop; }
 function flow(n: number) { if (n) { return 1; } else if (n === 2) { throw n; } return n; }
 `,
+	'docs.ts': `class Pen {
+	/**
+	 * Draws.
+	 * @deprecated use \`paint\`
+	 */
+	draw(at: number) {}
+	/** The pens. @internal */
+	static all() {}
+}
+class Brush extends Pen {
+	draw(at: number) {}
+	static all() {}
+}
+new Brush().draw(1);
+Brush.all();
+`,
 	'open.ts': `import type { Square } from './types';
 type Open = Pick<`,
 
@@ -261,6 +277,11 @@ const table = [
 		['signatureHelp', 'map(|n'],
 		['implementation', 'export const ot|her'],
 	].map(([ask, at]) => ({ at: ['other/other.ts', at], ask, args: { projectFileName: path.join(dir, 'tsconfig.json') }, expect: "Could not find source file: '/other/other.ts'.", why: 'the client asked the wrong project' })),
+
+	// ── the documentation of a member that overrides another one ──
+	{ at: ['docs.ts', "new Brush().dr|aw"], ask: 'quickinfo', expect: ['Draws.', '"name":"deprecated"'], why: 'the tags are inherited with the text' },
+	{ at: ['docs.ts', "new Brush().draw(|1)"], ...invoked, expect: ['Draws.', '"name":"deprecated"'], why: 'in signature help too' },
+	{ at: ['docs.ts', "Brush.al|l"], ask: 'quickinfo', expect: ['The pens.', '"name":"internal"'], why: 'a static member' },
 
 	// ── signature help ──
 	{ at: ['types.ts', "Pick<|Square"], ...typed('<'), expect: ['"argumentIndex":0', '"name":"K"', '"text":"keyof"'], why: 'the type parameters of an alias, as soon as `<` is typed' },
