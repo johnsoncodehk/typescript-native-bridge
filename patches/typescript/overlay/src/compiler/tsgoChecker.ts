@@ -6255,25 +6255,8 @@ export function createTsgoProgram(
     // consults this instead of materializing each SourceFile to inspect
     // fileIncludeReasons, which the thin program does not track).
     let rootPathSetCache: Set<string> | undefined;
-    // A host with no root source of its own (no getScriptFileNames, no
-    // projectService: a CompilerHost, a watch program's) gives the program's
-    // rootNames, fixed for the program's life — a root added is a new
-    // program — so its root names are collected once. watch.getProgram()
-    // compares them with the host's on every call (isProgramUptoDate), and
-    // typescript-estree calls it for every linted file.
-    let fixedRootFileNames: string[] | undefined;
-    const getRootFileNames = (): string[] => {
-        const lsHost = programCtx.lsHost;
-        if (lsHost?.getScriptFileNames || lsHost?.projectService) return collectTsgoOpenFileNames(lsHost, rootNames as string[]);
-        return fixedRootFileNames ??= collectTsgoOpenFileNames(lsHost, rootNames as string[]);
-    };
     const isRootFilePath = (path: any): boolean => {
-        if (!rootPathSetCache) {
-            rootPathSetCache = new Set();
-            for (const fn of getRootFileNames()) {
-                rootPathSetCache.add(canonicalSourceFilePath(fn));
-            }
-        }
+        rootPathSetCache ??= new Set(rootNames.map(fn => canonicalSourceFilePath(resolveHostFileNameMemoized(fn, host))));
         return rootPathSetCache.has(String(path));
     };
 
@@ -6453,7 +6436,9 @@ export function createTsgoProgram(
                 if (key.startsWith(prefix)) sfCache.delete(key);
             }
         },
-        getRootFileNames,
+        // As given, for the program's life: isProgramUptoDate compares them with
+        // the host's present list, and another list is another program.
+        getRootFileNames: () => rootNames,
         getCompilerOptions: () => options,
         getSourceFileNames,
         getSourceFile: (fileName: string) => {
