@@ -72,7 +72,9 @@
  *               node_modules (stock's failed-lookup watchers) still rebuild,
  *               the install also after a one-file edit that let Go clone
  *               the program (`clone` mode), and so does a package.json that
- *               names other types.
+ *               names other types. Each program's getSourceFiles()
+ *               is one array that holds the SourceFile getSourceFile gives,
+ *               also one that is parsed later, like stock's.
  *   - hosttext: a CompilerHost serving its own text for an on-disk file,
  *               nothing on disk moving — pins the accepted boundary
  *               (AGENTS.md): no configFilePath and a getScriptSnapshot host

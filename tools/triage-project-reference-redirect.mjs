@@ -29,6 +29,9 @@
  * that were not open out of references and rename. And "Add import" of a name
  * from a referenced package has to know the output that a source file stands
  * for: the package is imported by its name, not by the path of its source.
+ * The references that count are the ones a program is given, not those of the
+ * config on disk: typescript-eslint gives none, and a watch may see a config
+ * whose references alone change.
  * It and completions offer what such a package exports before it is built too
  * (tsgo-autoimport-unbuilt-reference; TypeScript 7.1.2 offers nothing then).
  *
