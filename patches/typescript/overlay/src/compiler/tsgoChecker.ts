@@ -740,13 +740,6 @@ class SharedLightStub {
         return this.__tnbLineStarts ??= ts.computeLineStarts(this.__tnbTextOf());
     }
     __tnbFull(): any {
-        // Without builder meta (a solution build that is neither incremental
-        // nor composite) BuilderState's stock walk reads imports /
-        // referencedFiles / externalModuleIndicator of every program file;
-        // delegating there would host-parse the whole program for it
-        // (vue-tsc --build of a 270-project workspace: +150 MB peak RSS). That
-        // mode keeps the inert stub it always had.
-        if (!this.__tnbMetaEnabled) return undefined;
         // A stale-generation read can race project replacement ("snapshot N
         // not found") — degrade to inert (next read sees the new project).
         // Anything else is a real bug: rethrow, never mask it (the c9fdf6c
@@ -929,15 +922,19 @@ const _wireOptionEnumRemap: Record<string, Record<number, number>> = {
 
 /** Effective options → Go core.CompilerOptions JSON. Only explicitly-set
  * fields cross (undefined dropped): tsgo applies strict-family implications
- * and defaults at use time exactly like its own tsconfig parse. Path options
- * (outDir/rootDir/pathsBasePath/…) are already absolute in stock's parse —
- * the same form Go's own config parse produces. */
-function toWireCompilerOptions(options: any): Record<string, any> {
+ * and defaults at use time exactly like its own tsconfig parse. Every path is
+ * absolute there. A tool that writes options itself may give a relative one,
+ * which is relative to the host's current directory, as in stock, whatever
+ * directory the config is in; so is `paths` without a base. */
+function toWireCompilerOptions(options: any, host: any): Record<string, any> {
+    const toAbsolutePath = (path: string) => resolveHostFileName(path, host);
+    const absolute = ts.convertToOptionsWithAbsolutePaths(options, toAbsolutePath) as any;
+    if (options.paths) absolute.pathsBasePath = toAbsolutePath(options.pathsBasePath || ".");
     const out: Record<string, any> = {};
-    for (const key of Object.keys(options)) {
+    for (const key of Object.keys(absolute)) {
         // configFile is a SourceFile (circular); tscBuild is the fork's marker.
         if (key === "configFile" || key === "tscBuild") continue;
-        const value = options[key];
+        const value = absolute[key];
         if (value === undefined) continue;
         const remap = _wireOptionEnumRemap[key];
         out[key] = remap !== undefined ? (remap[value] ?? value) : value;
@@ -954,12 +951,12 @@ function toWireCompilerOptions(options: any): Record<string, any> {
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
 function openProjectParam({ host, configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
-    const compilerOptions = toWireCompilerOptions(options);
+    const compilerOptions = toWireCompilerOptions(options, host);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
     return {
         fileName: configFilePath,
         compilerOptions,
-        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
+        projectReferences: projectReferences?.map(({ path, originalPath, circular }) => ({ path: resolveHostFileName(path, host) as TsgoSync.RootedPath, originalPath, circular })) ?? [],
         importedExtensions: _extraExtensions.get(options)?.imported,
         // Only a project of tsserver that acquires types has one.
         typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
@@ -4649,16 +4646,19 @@ export function createTsgoProgram(
     /** Files of different formats are different files, as in stock's document registry. */
     const hasModuleFormatOf = (hostFileName: string, sf: any): boolean => sf.impliedNodeFormat === moduleFormatOf(hostFileName).impliedNodeFormat;
 
+    const setExternalModuleIndicator = ts.getSetExternalModuleIndicator(options);
+    /** The options that a parse depends on: the target, and those of setExternalModuleIndicator. */
+    const parsedFor = [ts.getEmitScriptTarget(options), ts.getEmitModuleDetectionKind(options), ts.getEmitModuleKind(options), options.jsx].join();
     /** Every host parse of a program file: one SourceFile per file and
      * text for every program that serves that text (_hostSfByName). */
     const parseHostSourceFile = (hostFileName: string, text: string, scriptKind: ScriptKind): any => {
-        const languageVersion = ts.getEmitScriptTarget(options);
         const held = _hostSfByName.get(hostFileName)?.deref();
-        if (held && held.text === text && held.scriptKind === scriptKind && held.languageVersion === languageVersion && hasModuleFormatOf(hostFileName, held)) return held;
+        if (held && held.text === text && held.scriptKind === scriptKind && held.__tnbParsedFor === parsedFor && hasModuleFormatOf(hostFileName, held)) return held;
         const sf = attachHostSourceFileMetadata(
-            createSourceFile(hostFileName, text, hostSourceFileOptions(languageVersion), /*setParentNodes*/ true, scriptKind),
+            createSourceFile(hostFileName, text, { ...hostSourceFileOptions(ts.getEmitScriptTarget(options)), ...moduleFormatOf(hostFileName), setExternalModuleIndicator }, /*setParentNodes*/ true, scriptKind),
             hostFileName,
         );
+        sf.__tnbParsedFor = parsedFor;
         _hostSfByName.set(hostFileName, new WeakRef(sf));
         return sf;
     };
@@ -5132,16 +5132,6 @@ export function createTsgoProgram(
         return ensureBuilderMetaCurrent(configFilePath, proj);
     };
     const goProgram = () => liveProject().program;
-    const programFileId = (file: any) => {
-        const name = file?.fileName ?? file?.originalFileName;
-        return typeof name === "string" && name ? tsgoFileArg(name) : undefined;
-    };
-    const usagePosition = (usage: any): number | undefined => {
-        if (!usage) return undefined;
-        const sf = usage.getSourceFile?.();
-        if (!sf || typeof usage.getStart !== "function") return undefined;
-        return usage.getStart(sf);
-    };
     const useSourceOfReferences = !!references.resolved && !options.disableSourceOfProjectReferenceRedirect && programCtx.overlayHostCtx.useSourceOfProjectReferenceRedirect;
     // The program has the source of a referenced project under the name of its
     // output too, as in stock's filesByName.
@@ -5163,17 +5153,6 @@ export function createTsgoProgram(
             }
         }
         return redirect?.resolvedRef.commandLine.options ?? options;
-    };
-    const shouldTransformImportCallForFile = (file: any): boolean => {
-        if (!file) return false;
-        const id = programFileId(file);
-        if (!id) return false;
-        const moduleKind = ts.getEmitModuleKind(optionsForFile(file));
-        if ((ModuleKind.Node16 <= moduleKind && moduleKind <= ModuleKind.NodeNext) || moduleKind === ModuleKind.Preserve) {
-            return false;
-        }
-        const fmt = goProgram()?.getEmitModuleFormatOfFile?.(id);
-        return typeof fmt === "number" && fmt < ModuleKind.ES2015;
     };
     /** Content-derived SourceFile version: Go hash when known, host script version otherwise. */
     const versionForFile = (hostFileName: string): string => {
@@ -5517,7 +5496,6 @@ export function createTsgoProgram(
             }
             return declarationDiagnosticsCache.result;
         },
-        getDiagnostics: () => [],
         // tsgo's semantic diagnostics of a file contain the program's own in it.
         getBindAndCheckDiagnostics: (sourceFile: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
@@ -5552,8 +5530,11 @@ export function createTsgoProgram(
         getCanonicalFileName: (fileName: string) => canonicalSourceFilePath(fileName),
         // BuilderState.create hook: whole-program builder metadata from Go
         // (content-hash versions + referenced-file graph). See the builder-meta
-        // block above.
-        tnbBuilderFileMetas: () => getBuilderMetaState()?.byPath,
+        // block above. A project that is built once has no graph, and nobody asks for it:
+        // stock's walk would parse every file of the program for one.
+        tnbBuilderFileMetas: () => isBuiltOnce(options)
+            ? new Map(thinProgram.getSourceFiles().map((file: any) => [file.resolvedPath, { version: file.version }]))
+            : getBuilderMetaState()?.byPath,
         // LS nav bridge (issue #12 batch 1): Go-computed, stock-services-shaped
         // quickinfo / references / definitionAndBoundSpan — one arena call instead
         // of dozens of inner checker RPCs. Services reroute here for tsgo-backed
@@ -5668,10 +5649,18 @@ export function createTsgoProgram(
             // Match stock emitter.ts — see emitBuildInfo comment above.
             const emittedFiles: string[] | undefined = options.listEmittedFiles ? [] : undefined;
             const writeErrors: Diagnostic[] = [];
+            // tsgo gives absolute names. Stock names an output from the directory as the
+            // option writes it, and a tool that gave "." or "dist" looks for that.
+            const asWritten = (directory: string | undefined) => {
+                if (!directory) return (fileName: string) => fileName;
+                const resolved = ts.ensureTrailingDirectorySeparator(resolveHostFileName(directory, host));
+                return (fileName: string) => fileName.startsWith(resolved) ? ts.combinePaths(directory, fileName.slice(resolved.length)) : fileName;
+            };
+            const inOutDir = asWritten(options.outDir), inDeclarationDir = asWritten(options.declarationDir || options.outDir);
             for (const o of outputs) {
-                // Go-computed output path — crosses the wire boundary before
-                // reaching writeFile/emittedFiles consumers.
-                const outFileName = wireFileNameToHost(o.fileName);
+                const absoluteName = wireFileNameToHost(o.fileName);
+                const isDeclaration = ts.isDeclarationFileName(ts.removeSuffix(absoluteName, ".map"));
+                const outFileName = (isDeclaration ? inDeclarationDir : inOutDir)(absoluteName);
                 // Like stock, a write names the one program file it was
                 // emitted from (tsgo has no outFile bundle): the builder keys
                 // declaration signatures on it, and @volar/typescript maps a
@@ -5733,8 +5722,8 @@ export function createTsgoProgram(
             // tsgo version — so a JS-serialized file would poison the Go
             // incremental state and every later build would start cold.
             if (!(options as any).tscBuild && typeof writeFile === "function") {
-                const builderBuildInfo = thinProgram.getBuildInfo();
-                if (builderBuildInfo?.version) {
+                const builderBuildInfo = thinProgram.getBuildInfo?.();
+                if (builderBuildInfo) {
                     // Written through stock's emitter, as stock Program.emitBuildInfo
                     // does: its `host.getBuildInfo() || { version }` is where build
                     // info is stamped, and a tool that patches that stamp (and the
@@ -5763,9 +5752,8 @@ export function createTsgoProgram(
             const outputs = res?.outputFiles ?? [];
             const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
-                const outFileName = wireFileNameToHost(o.fileName);
-                if (write) writeOutput(write, writeErrors, outFileName, o, undefined, { buildInfo: JSON.parse(o.text) });
-                emittedFiles?.push(outFileName);
+                if (write) writeOutput(write, writeErrors, buildInfoPath, o, undefined, { buildInfo: JSON.parse(o.text) });
+                emittedFiles?.push(buildInfoPath);
             }
             return {
                 emitSkipped: res?.emitSkipped ?? true,
@@ -5776,14 +5764,6 @@ export function createTsgoProgram(
         },
         isSourceFileFromExternalLibrary: (sf: any) => goProgram().isSourceFileFromExternalLibrary(sf),
         isSourceFileDefaultLibrary: (sf: any) => goProgram().isSourceFileDefaultLibrary(sf),
-        // getBuildInfo is stock-overridden by createBuilderProgram (the JS
-        // builder installs its state-based generator on the program object);
-        // the buildinfo actually written comes from emitBuildInfo above, so
-        // this default is only reachable outside builder flows. That IS stock
-        // parity: Program.getBuildInfo is optional and absent on a base
-        // program — createBuilderProgram installs it (builder.ts), and the
-        // emitBuildInfo JS-builder bypass above consumes the installed one.
-        getBuildInfo: () => undefined,
         // Stock semantics: resolve the triple-slash path relative to the
         // referencing file, then the program's file lookup. Live path:
         // goToDefinition on /// <reference path> and importTracker's
@@ -5812,38 +5792,17 @@ export function createTsgoProgram(
         getGlobalTypingsCacheLocation: () => host?.getGlobalTypingsCacheLocation?.(),
         // ── Module format / resolution (delegated to tsgo program RPC) ──
         getCompilerOptionsForFile: (file: any) => optionsForFile(file),
-        getImpliedNodeFormatForEmit: (file: any) => {
-            const id = programFileId(file);
-            if (!id) return undefined;
-            return goProgram()?.getImpliedNodeFormatForEmit?.(id);
+        getImpliedNodeFormatForEmit: (file: any) => goProgram().getImpliedNodeFormatForEmit(toTsgoFileName(file.fileName)),
+        getDefaultResolutionModeForFile: (file: any) => goProgram().getDefaultResolutionModeForFile(toTsgoFileName(file.fileName)),
+        getModeForUsageLocation: (file: any, usage: any) => goProgram().getModeForUsageLocationAtPosition(toTsgoFileName(file.fileName), ts.getTokenPosOfNode(usage, file)),
+        getModeForResolutionAtIndex: (file: any, index: number) => getModeForResolutionAtIndex(file, index, optionsForFile(file)),
+        getEmitModuleFormatOfFile: (file: any) => goProgram().getEmitModuleFormatOfFile(toTsgoFileName(file.fileName)),
+        shouldTransformImportCall: (file: any) => {
+            const moduleKind = ts.getEmitModuleKind(optionsForFile(file));
+            return !(ModuleKind.Node16 <= moduleKind && moduleKind <= ModuleKind.NodeNext) && moduleKind !== ModuleKind.Preserve
+                && thinProgram.getEmitModuleFormatOfFile(file) < ModuleKind.ES2015;
         },
-        getDefaultResolutionModeForFile: (file: any) => {
-            const id = programFileId(file);
-            if (!id) return undefined;
-            return goProgram()?.getDefaultResolutionModeForFile?.(id);
-        },
-        getModeForUsageLocation: (file: any, usage: any) => {
-            const id = programFileId(file);
-            const pos = usagePosition(usage);
-            if (!id || typeof pos !== "number") return undefined;
-            return goProgram()?.getModeForUsageLocationAtPosition?.(id, pos);
-        },
-        getModeForResolutionAtIndex: (file: any, index: number) => {
-            if (!file) return undefined;
-            return getModeForResolutionAtIndex(file, index, optionsForFile(file));
-        },
-        getEmitModuleFormatOfFile: (file: any) => {
-            const id = programFileId(file);
-            if (!id) return ts.getEmitModuleKind(options);
-            return goProgram()?.getEmitModuleFormatOfFile?.(id) ?? ts.getEmitModuleKind(options);
-        },
-        shouldTransformImportCall: (file: any) => shouldTransformImportCallForFile(file),
-        getEmitSyntaxForUsageLocation: (file: any, usage: any) => {
-            const id = programFileId(file);
-            const pos = usagePosition(usage);
-            if (!id || typeof pos !== "number") return undefined;
-            return goProgram()?.getEmitSyntaxForUsageLocation?.(id, pos);
-        },
+        getEmitSyntaxForUsageLocation: (file: any, usage: any) => goProgram().getEmitSyntaxForUsageLocation(toTsgoFileName(file.fileName), ts.getTokenPosOfNode(usage, file)),
         // ── ModuleSpecifierResolutionHost / project metadata ──
         useCaseSensitiveFileNames: () => host?.useCaseSensitiveFileNames?.() ?? false,
         fileExists: (fileName: string) => !!(host?.fileExists?.(fileName) ?? host?.fileExists?.(toHostFileName(fileName))),
@@ -6003,9 +5962,6 @@ export function createTsgoProgram(
             return getUsesUriStyleNodeCoreModules();
         },
         writeFile: host?.writeFile?.bind(host) ?? (() => {}),
-        // BuilderProgram support
-        structureIsChanged: () => false,
-        getFilesWithInvalidatedResolutions: () => new Set(),
         forEachResolvedModule: (callback: any, file?: any) => forEachResolution(getProgramResolutions().modules, callback, file),
         forEachResolvedTypeReferenceDirective: (callback: any, file?: any) => forEachResolution(getProgramResolutions().typeRefs, callback, file),
         // Mode-aware cache of the automatic (@types / types-list) directive
@@ -6019,11 +5975,6 @@ export function createTsgoProgram(
     for (const member of ["getSemanticDiagnostics", "getBindAndCheckDiagnostics"]) thinProgram[member] = timed("Check", thinProgram[member]);
     for (const member of ["emit", "emitBuildInfo"]) thinProgram[member] = timed("Emit", thinProgram[member]);
 
-    // Stock BuilderProgram.getProgram/getProgramOrUndefined return the current
-    // program (undefined after release); the thin program IS that program and
-    // has no release semantics.
-    thinProgram.getProgram = () => thinProgram;
-    thinProgram.getProgramOrUndefined = () => thinProgram;
     return thinProgram;
 }
 
@@ -8877,107 +8828,3 @@ const _tnbCheckerCoverage = {
     getTypeArgumentsForResolvedSignature: "adapter",
     isLibType: "adapter",
 } as const satisfies Record<keyof TypeChecker, TnbCheckerCoverage>;
-
-// ── Program adapter coverage (compile-time guard) ──
-//   "adapter" — explicit thinProgram implementation with real/stock-parity behavior.
-//   "stub"    — audited vestigial: the state is tsgo-owned (or never populated
-//               on a tsgo-backed program) and no TNB JS path consults it. Every
-//               "stub" entry carries an inline justification below and a fuller
-//               comment at the implementation site.
-type TnbProgramCoverage = "adapter" | "stub";
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-const _tnbProgramCoverage = {
-    getCompilerOptions: "adapter",
-    getSourceFile: "adapter",
-    getSourceFileByPath: "adapter",
-    getCurrentDirectory: "adapter",
-    getRootFileNames: "adapter",
-    getSourceFiles: "adapter",
-    getMissingFilePaths: "adapter",
-    // Vestigial: resolution happens in Go; JS consumers pass this only as an
-    // optional memo cache (undefined recomputes).
-    getModuleResolutionCache: "stub",
-    getFilesByNameMap: "adapter",
-    resolvedModules: "adapter",
-    resolvedTypeReferenceDirectiveNames: "adapter",
-    getResolvedModule: "adapter",
-    getResolvedModuleFromModuleSpecifier: "adapter",
-    getResolvedTypeReferenceDirective: "adapter",
-    getResolvedTypeReferenceDirectiveFromTypeReferenceDirective: "adapter",
-    forEachResolvedModule: "adapter",
-    forEachResolvedTypeReferenceDirective: "adapter",
-    emit: "adapter",
-    getOptionsDiagnostics: "adapter",
-    getGlobalDiagnostics: "adapter",
-    getSyntacticDiagnostics: "adapter",
-    getSemanticDiagnostics: "adapter",
-    getDeclarationDiagnostics: "adapter",
-    getConfigFileParsingDiagnostics: "adapter",
-    getSuggestionDiagnostics: "adapter",
-    getBindAndCheckDiagnostics: "adapter",
-    getProgramDiagnostics: "adapter",
-    getTypeChecker: "adapter",
-    getCommonSourceDirectory: "adapter",
-    // Vestigial: no JS-side bind/check diagnostic cache exists (Go owns
-    // diagnostics); undefined is the truthful cache-miss.
-    getCachedSemanticDiagnostics: "stub",
-    getClassifiableNames: "adapter",
-    getNodeCount: "adapter",
-    getIdentifierCount: "adapter",
-    getSymbolCount: "adapter",
-    getTypeCount: "adapter",
-    getInstantiationCount: "adapter",
-    getRelationCacheSizes: "adapter",
-    // Vestigial: Go surfaces processing diagnostics via its diagnostics RPCs;
-    // the JS preprocessing container is empty by construction.
-    getFileProcessingDiagnostics: "stub",
-    getAutomaticTypeDirectiveNames: "adapter",
-    getAutomaticTypeDirectiveResolutions: "adapter",
-    isSourceFileFromExternalLibrary: "adapter",
-    isSourceFileDefaultLibrary: "adapter",
-    getModeForUsageLocation: "adapter",
-    getModeForResolutionAtIndex: "adapter",
-    getDefaultResolutionModeForFile: "adapter",
-    getImpliedNodeFormatForEmit: "adapter",
-    getEmitModuleFormatOfFile: "adapter",
-    shouldTransformImportCall: "adapter",
-    structureIsReused: "adapter",
-    getSourceFileFromReference: "adapter",
-    getLibFileFromReference: "adapter",
-    sourceFileToPackageName: "adapter",
-    redirectTargetsMap: "adapter",
-    usesUriStyleNodeCoreModules: "adapter",
-    // Vestigial: stock's lib-resolution cache for structure reuse; tsgo owns
-    // reuse, and getLibFileFromReference resolves libs directly.
-    resolvedLibReferences: "stub",
-    getProgramDiagnosticsContainer: "adapter",
-    getCurrentPackagesMap: "adapter",
-    isEmittedFile: "adapter",
-    getFileIncludeReasons: "adapter",
-    useCaseSensitiveFileNames: "adapter",
-    getCanonicalFileName: "adapter",
-    getProjectReferences: "adapter",
-    getResolvedProjectReferences: "adapter",
-    getRedirectFromSourceFile: "adapter",
-    forEachResolvedProjectReference: "adapter",
-    getResolvedProjectReferenceByPath: "adapter",
-    getRedirectFromOutput: "adapter",
-    isSourceOfProjectReferenceRedirect: "adapter",
-    getCompilerOptionsForFile: "adapter",
-    getBuildInfo: "adapter",
-    emitBuildInfo: "adapter",
-    fileExists: "adapter",
-    directoryExists: "adapter",
-    readFile: "adapter",
-    realpath: "adapter",
-    getSymlinkCache: "adapter",
-    getModuleSpecifierCache: "adapter",
-    getPackageJsonInfoCache: "adapter",
-    getGlobalTypingsCacheLocation: "adapter",
-    getNearestAncestorDirectoryWithPackageJson: "adapter",
-    trace: "adapter",
-    writeFile: "adapter",
-    getEmitSyntaxForUsageLocation: "adapter",
-    typesPackageExists: "adapter",
-    packageBundlesTypes: "adapter",
-} as const satisfies Record<keyof Program, TnbProgramCoverage>;
