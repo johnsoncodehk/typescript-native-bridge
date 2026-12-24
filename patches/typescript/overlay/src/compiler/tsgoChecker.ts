@@ -2016,7 +2016,8 @@ export function tnbIncludeTakes(fileName: string, options: ts.CompilerOptions, h
     const stem = ts.removeFileExtension(fileName);
     const beside = pluginExtension ? [] : ts.flatten(ts.getSupportedExtensions(options)).map(extension => stem + extension).filter(f => f !== fileName && isRoot(f));
     const files = [...beside, fileName];
-    const known = ts.getOrUpdate(_filesOfInclude, specs, () => new Map<string, boolean>());
+    let known = _filesOfInclude.get(specs);
+    if (!known) _filesOfInclude.set(specs, known = new Map());
     return ts.getOrUpdate(known, files.join("|"), () => {
         const canonical = ts.createGetCanonicalFileName(host.useCaseSensitiveFileNames);
         const folder = ts.getDirectoryPath(fileName);
@@ -2027,6 +2028,8 @@ export function tnbIncludeTakes(fileName: string, options: ts.CompilerOptions, h
         };
         return ts.getFileNamesFromConfigSpecs(specs, ts.getDirectoryPath(options.configFilePath!), options, {
             useCaseSensitiveFileNames: host.useCaseSensitiveFileNames,
+            fileExists: ts.returnFalse,
+            readFile: ts.returnUndefined,
             readDirectory: (root, extensions, excludes, includes, depth) => ts.matchFiles(root, extensions, excludes, includes, host.useCaseSensitiveFileNames, host.getCurrentDirectory(), depth, entries, ts.identity),
         }, pluginExtension ? [{ extension: pluginExtension, isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }] : undefined).some(f => canonical(f) === canonical(fileName));
     });
