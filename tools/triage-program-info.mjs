@@ -20,8 +20,6 @@
  *   isEmittedFile              outDir/outFile/membership logic
  *   getSourceFileFromReference / getLibFileFromReference
  *   counter delegation         program.getXCount() === checker.getXCount()
- *                              (TNB counters are checker-owned zeros by
- *                              design — the delegation, not the value)
  *   getBuildInfo               undefined on a base program (builder installs)
  *   no host                    createProgram(files, options): the default host
  *                              — where the errors are, the text, what emit
