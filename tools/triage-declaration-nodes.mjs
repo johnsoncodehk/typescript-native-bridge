@@ -32,7 +32,9 @@ const write = (name, text) => {
 	fs.mkdirSync(path.dirname(`${root}/${name}`), { recursive: true });
 	fs.writeFileSync(`${root}/${name}`, text);
 };
-write('tsconfig.json', JSON.stringify({ compilerOptions: { strict: true, types: [], lib: ['esnext', 'dom'], module: 'esnext', moduleResolution: 'bundler', target: 'esnext', noEmit: true, allowJs: true, checkJs: true }, files: ['a.ts', 'b.js'] }));
+const config = target => JSON.stringify({ compilerOptions: { strict: true, types: [], lib: ['esnext', 'dom'], module: 'esnext', moduleResolution: 'bundler', target, noEmit: true, allowJs: true, checkJs: true }, files: ['a.ts', 'b.js'] });
+write('tsconfig.json', config('esnext'));
+write('tsconfig.es2020.json', config('es2020'));
 write('node_modules/dep/package.json', '{ "name": "dep", "version": "1.0.0", "types": "index.d.ts" }');
 write('node_modules/dep/index.d.ts', `/** Doc. @deprecated use g */
 export declare function f(value: number, other?: string): void;
@@ -72,10 +74,13 @@ p.one; p.two; b.width; b.label; g(1); over(1); over(""); named({ name: "" });
 export { p, b, g };
 `);
 
+function createProgram(ts, name) {
+	const { fileNames, options } = ts.getParsedCommandLineOfConfigFile(`${root}/${name}`, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(String(d.messageText)); } });
+	return ts.createProgram(fileNames, options);
+}
 /** What each symbol, signature and index signature that the files name is declared by, and what a tool finds from there. */
-function declarations(ts) {
-	const { fileNames, options } = ts.getParsedCommandLineOfConfigFile(`${root}/tsconfig.json`, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(String(d.messageText)); } });
-	const program = ts.createProgram(fileNames, options), checker = program.getTypeChecker();
+function declarations(ts, program) {
+	const checker = program.getTypeChecker();
 	const rows = new Set(), tagged = {}, symbols = {};
 	const say = (what, node) => {
 		const file = node.getSourceFile();
@@ -128,12 +133,27 @@ assert(completions.entries.some(e => e.name === 'document'), 'the globals are of
 const read = service.getProgram().getSourceFiles().filter(f => f.isDeclarationFile && f.__tnbParsed).map(f => path.basename(f.fileName));
 assert.deepStrictEqual(read, [], 'a completion reads no declaration file');
 
-const [stock, tnb] = [sides.stock, sides.tnb].map(declarations);
-assert(stock.rows.length > 60 && stock.rows.every(row => row.includes('file true')), 'the fixture says something');
-assert(stock.rows.some(row => row.includes('JSDocPropertyTag')) && stock.rows.some(row => row.includes('JSDocSignature')) && stock.rows.some(row => /parameter [1-9]/.test(row)));
-assert.deepStrictEqual(stock.tagged, { name: [1], event: [1], External: [1, 1] }, 'stock finds @deprecated on them');
-assert.deepStrictEqual(tnb.tagged, stock.tagged);
-assert.deepStrictEqual(Object.keys(tnb.symbols).filter(name => stock.symbols[name] && !tnb.symbols[name]), [], 'the symbol of a declaration is the one that it was found with');
-assert.deepStrictEqual(tnb.rows, stock.rows);
+// Two programs whose options give other syntax trees, and the first one again.
+const programs = Object.fromEntries(Object.entries(sides).map(([side, ts]) => [side, ['tsconfig.json', 'tsconfig.es2020.json'].map(name => createProgram(ts, name))]));
+let count = 0;
+for (const i of [0, 1, 0]) {
+	const [stock, tnb] = Object.entries(sides).map(([side, ts]) => declarations(ts, programs[side][i]));
+	assert(stock.rows.length > 60 && stock.rows.every(row => row.includes('file true')), 'the fixture says something');
+	assert(stock.rows.some(row => row.includes('JSDocPropertyTag')) && stock.rows.some(row => row.includes('JSDocSignature')) && stock.rows.some(row => /parameter [1-9]/.test(row)));
+	assert.deepStrictEqual(stock.tagged, { name: [1], event: [1], External: [1, 1] }, 'stock finds @deprecated on them');
+	assert.deepStrictEqual(tnb.tagged, stock.tagged);
+	assert.deepStrictEqual(Object.keys(tnb.symbols).filter(name => stock.symbols[name] && !tnb.symbols[name]), [], 'the symbol of a declaration is the one that it was found with');
+	assert.deepStrictEqual(tnb.rows, stock.rows);
+	count = tnb.rows.length;
+}
 
-console.log(`PASS: ${tnb.rows.length} declarations are the nodes that stock gives`);
+// A symbol from before an edit is declared where it was, not at that place in the text of today.
+const [before] = programs.tnb, file = `${root}/node_modules/dep/index.d.ts`;
+const shape = before.getTypeChecker().getSymbolAtLocation(before.getSourceFile(file)).exports.get('Shape');
+write('node_modules/dep/index.d.ts', `export declare const added: number;\n${fs.readFileSync(file, 'utf8')}`);
+const after = createProgram(ts, 'tsconfig.json');
+const name = program => program.getTypeChecker().getSymbolAtLocation(program.getSourceFile(file)).exports.get('Shape').declarations[0].name.text;
+assert.strictEqual(name(after), 'Shape');
+assert.strictEqual(shape.declarations[0].name.text, 'Shape');
+
+console.log(`PASS: ${count} declarations are the nodes that stock gives`);

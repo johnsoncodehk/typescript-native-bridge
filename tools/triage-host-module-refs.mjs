@@ -115,7 +115,7 @@ try {
 
     const sf = program.getSourceFile(mainVue);
     if (!sf) throw new Error('main.vue not in program');
-    if (!sf.__tnbHostBound) throw new Error('main.vue was not materialized as a host-bound SourceFile');
+    if (!sf.locals) throw new Error('the binder has not run on main.vue');
 
     const imports = (sf.imports ?? []).map(i => i.text);
     const augs = (sf.moduleAugmentations ?? []).map(a => (a.kind === ts.SyntaxKind.StringLiteral ? a.text : undefined));
