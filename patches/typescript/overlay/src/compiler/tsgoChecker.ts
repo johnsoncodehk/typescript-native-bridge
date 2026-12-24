@@ -47,6 +47,9 @@ interface TnbProgramContext {
          * shims (svelte2tsx globals, glint readDirectory extras). Go drops from the program what a send leaves
          * out, so each one names them all (#5847). */
         roots: string[];
+        /** The projects that this one references, directly or through another one, with options that are not what
+         * their configs say (see optionsOfConfigAlone). */
+        referencedProjects?: ReferencedProjectParam[];
     };
     /** Files the host names at the creation: its roots and open files, resolved. */
     hostFiles: ReadonlySet<string>;
@@ -951,7 +954,7 @@ function toWireCompilerOptions(options: any, host: any): Record<string, any> {
  * createProgram and a plain language-service host read the referenced
  * project's emitted declarations. An explicit
  * disableSourceOfProjectReferenceRedirect crosses as-is either way. */
-function openProjectParam({ host, configFilePath, options, projectReferences, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
+function openProjectParam({ host, configFilePath, options, projectReferences, referencedProjects, useSourceOfProjectReferenceRedirect }: TnbProgramContext["overlayHostCtx"]): OpenProjectParam {
     const compilerOptions = toWireCompilerOptions(options, host);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
     return {
@@ -961,11 +964,13 @@ function openProjectParam({ host, configFilePath, options, projectReferences, us
         extraFileExtensions: _extraExtensions.get(options)?.files,
         importedExtensions: _extraExtensions.get(options)?.imported,
         rootExtensions: _extraExtensions.get(options)?.root,
+        referencedProjects,
         // Only a project of tsserver that acquires types has one.
         typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
     };
 }
-type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; extraFileExtensions?: any[]; importedExtensions?: string[]; rootExtensions?: string[]; typingsLocation?: string };
+type OpenProjectParam = { fileName: string; compilerOptions: Record<string, any>; projectReferences: TsgoProjectReference[]; extraFileExtensions?: any[]; importedExtensions?: string[]; rootExtensions?: string[]; typingsLocation?: string; referencedProjects?: ReferencedProjectParam[] };
+type ReferencedProjectParam = { file: string; compilerOptions: Record<string, any> };
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -4277,6 +4282,11 @@ export function createTsgoProgram(
     };
     const references = resolveProjectReferences(projectReferences, options, host);
     releaseReferences(oldProgram, host, references);
+    const referencedProjects = ts.arrayFrom(ts.mapDefinedIterator(references.byPath.values(), ref => ref && !ts.optionsOfConfigAlone.has(ref.commandLine.options) ? {
+        file: resolveHostFileName(ref.sourceFile.fileName, host),
+        compilerOptions: toWireCompilerOptions(ref.commandLine.options, host),
+    } : undefined));
+    if (referencedProjects.length) programCtx.overlayHostCtx.referencedProjects = referencedProjects;
     // tsgo reads the config, what it extends and the referenced ones from disk, whatever the host
     // is. Its own probe (detectStaleDiskFiles) does not see them once its cache was cleaned.
     const configFileNames = [configFilePath, ...options.configFile?.extendedSourceFiles ?? [], ...references.configFileNames];
@@ -4414,6 +4424,12 @@ export function createTsgoProgram(
                         referencingFiles.add(reason.file);
                     }
                     if (r.index !== undefined) reason.index = r.index;
+                    else if (r.specifierEnd !== undefined) {
+                        Object.defineProperty(reason, "index", {
+                            enumerable: true,
+                            get: () => thinProgram.getSourceFileByPath(reason.file).imports.findIndex((specifier: ts.Node) => specifier.end === r.specifierEnd),
+                        });
+                    }
                     if (r.typeReference !== undefined) reason.typeReference = r.typeReference;
                     if (r.packageId !== undefined) reason.packageId = r.packageId;
                     map.add(key, reason);
