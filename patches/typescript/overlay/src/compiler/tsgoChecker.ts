@@ -4423,7 +4423,8 @@ export function createTsgoProgram(
                     if (r.file !== undefined) {
                         reason.file = canonicalSourceFilePath(wireFileNameToHost(r.file));
                         const fileName = hostNameForQuery(reason.file);
-                        reason.location = { file: { fileName }, pos: r.pos, end: r.end, text: r.text, packageId: r.packageId };
+                        // Not enumerable: to a caller a reason has the shape that it has in stock.
+                        Object.defineProperty(reason, "location", { value: { file: { fileName }, pos: r.pos, end: r.end, text: r.text, packageId: r.packageId } });
                         // -1 for an import that no file writes.
                         if (r.index === undefined) {
                             Object.defineProperty(reason, "index", {
