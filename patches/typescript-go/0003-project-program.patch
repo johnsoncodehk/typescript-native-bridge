@@ -1107,7 +1107,7 @@ index 609985e2c8..c9f08d13b5 100644
  
  // apiOpenedFile tracks a file kept open by API clients along with its ref count.
 diff --git a/tsc/internal/project/projectcollectionbuilder.go b/tsc/internal/project/projectcollectionbuilder.go
-index 60c59b19a4..a65fade4d7 100644
+index 60c59b19a4..2cd13ee6e0 100644
 --- a/tsc/internal/project/projectcollectionbuilder.go
 +++ b/tsc/internal/project/projectcollectionbuilder.go
 @@ -19,6 +19,7 @@ import (
@@ -1195,7 +1195,23 @@ index 60c59b19a4..a65fade4d7 100644
  	if apiRequest.CloseFiles != nil {
  		for path := range apiRequest.CloseFiles.Keys() {
  			if entry, ok := b.apiState.openFiles[path]; ok {
-@@ -256,6 +295,17 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -250,14 +289,38 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 		}
+ 	}
+ 
++	// Fork-changed: a file that this request opens keeps no project that the request
++	// closes. It is placed below, in the projects that are left: the next project of a
++	// solution's build has files of the one before, which stayed with its checkers.
++	opens := func(path tspath.PathKey) bool {
++		_, ok := apiRequest.OpenFiles[path]
++		return ok
++	}
+ 	for path, overlay := range b.overlays {
++		if opens(path) {
++			continue
++		}
+ 		if entry := b.findDefaultConfiguredProject(overlay.FileName(), path); entry != nil {
+ 			delete(projectsToClose, entry.Value().configFilePath)
  		}
  	}
  
@@ -1212,8 +1228,13 @@ index 60c59b19a4..a65fade4d7 100644
 +
  	// Projects that are still the default for API-opened files must be retained.
  	for path, file := range b.apiState.openFiles {
++		if opens(path) {
++			continue
++		}
  		if entry := b.findDefaultConfiguredProject(file.fileName, path); entry != nil {
-@@ -275,17 +325,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+ 			delete(projectsToClose, entry.Value().configFilePath)
+ 		}
+@@ -275,17 +338,32 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	if apiRequest.OpenFiles != nil {
  		var retain collections.Set[tspath.PathKey]
  		ensureInferredProject := false
@@ -1250,7 +1271,7 @@ index 60c59b19a4..a65fade4d7 100644
  					return fmt.Errorf("no project found for opened file: %s", fileName)
  				}
  				ensureInferredProject = true
-@@ -298,6 +363,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -298,6 +376,11 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	} else if apiRequest.CloseFiles != nil {
  		b.cleanupConfiguredProjects(nil, logger)
  	}
@@ -1262,7 +1283,7 @@ index 60c59b19a4..a65fade4d7 100644
  	seenReconfiguredPrograms := collections.Set[SyntheticProjectID]{}
  	for _, request := range apiRequest.ReconfigurePrograms {
  		if seenReconfiguredPrograms.Has(request.ProgramID) {
-@@ -368,7 +438,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
+@@ -368,7 +451,8 @@ func (b *ProjectCollectionBuilder) HandleAPIRequest(apiRequest *APISnapshotReque
  	b.createdPrograms = createdPrograms
  	for path, fileName := range apiRequest.EnsureFiles {
  		b.didRequestFile(fileName, path, false /*configuredProjectsOnly*/, logger)
@@ -1272,7 +1293,7 @@ index 60c59b19a4..a65fade4d7 100644
  			return fmt.Errorf("no project found for opened file: %s", fileName)
  		}
  	}
-@@ -402,7 +473,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
+@@ -402,7 +486,7 @@ func (b *ProjectCollectionBuilder) nextSyntheticProjectID() SyntheticProjectID {
  }
  
  func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, logger *logging.LogTree) {
@@ -1281,7 +1302,7 @@ index 60c59b19a4..a65fade4d7 100644
  
  	toPaths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
  		paths := make([]tspath.PathKey, 0, uris.Len())
-@@ -479,9 +550,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
+@@ -479,9 +563,17 @@ func (b *ProjectCollectionBuilder) DidChangeFiles(summary FileChangeSummary, log
  		return true
  	})
  
@@ -1302,7 +1323,7 @@ index 60c59b19a4..a65fade4d7 100644
  		path := b.toPathKey(fileName)
  		openFileResult := b.ensureConfiguredProjectAndAncestorsForFile(fileName, path, logger)
  		b.cleanupConfiguredProjects(&openFileResult.retain, logger)
-@@ -1594,6 +1673,27 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1594,6 +1686,27 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  				filesChanged = true
  				return
  			}
@@ -1330,7 +1351,7 @@ index 60c59b19a4..a65fade4d7 100644
  			if entry.Value().CommandLine != commandLine {
  				updateProgram = true
  				entry.Change(func(p *Project) {
-@@ -1647,11 +1747,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
+@@ -1647,11 +1760,20 @@ func (b *ProjectCollectionBuilder) updateProgram(entry dirty.Value[*Project], lo
  					project.contentMapperWatchedFiles.Add(b.base.caseSensitivity.PathKey(tspath.RootedPath(fileName)))
  				}
  				project.Program = result.Program
