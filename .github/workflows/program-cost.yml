@@ -2,8 +2,7 @@
 name: program-cost
 on: { push: { branches: [ci/program-cost] } }
 permissions: { contents: read, actions: read }
-env:
-  RUN: '51581918061' # ci/train-15: the native part of both builds
+env: { BEFORE: '51610707220', AFTER: '51611233766' } # master 3c4961b, and #231 on top of it
 jobs:
   measure:
     runs-on: ubuntu-latest
@@ -16,8 +15,11 @@ jobs:
         with: { node-version: 24 }
       - name: The compilers
         run: |
-          mkdir /tmp/base /tmp/new /tmp/s && gh run download $RUN -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/base && cp package.json /tmp/base/ && cp -r /tmp/base/. /tmp/new
-          zcat .measure/before.js.gz > /tmp/base/lib/typescript.js && zcat .measure/after.js.gz > /tmp/new/lib/typescript.js
+          mkdir /tmp/s
+          for side in base:$BEFORE new:$AFTER; do
+            mkdir /tmp/${side%:*}; until gh run download ${side#*:} -R $GITHUB_REPOSITORY -n built-outputs -D /tmp/${side%:*}; do sleep 30; done
+            cp package.json /tmp/${side%:*}/
+          done
           (cd /tmp/s && npm init -y >/dev/null && npm i --no-audit --no-fund typescript@6.0.3 | tail -1)
           mkdir /tmp/tools && cd /tmp/tools && npm init -y >/dev/null && npm i --no-audit --no-fund --legacy-peer-deps typescript@6.0.3 vue-tsc@3.4.4 @vue/typescript-plugin@3.4.4 | tail -1
           mkdir /tmp/lint && cd /tmp/lint && npm init -y >/dev/null && npm i --legacy-peer-deps eslint@10 @typescript-eslint/eslint-plugin@8 @typescript-eslint/parser@8 typescript@5.9 2>&1 | tail -2
