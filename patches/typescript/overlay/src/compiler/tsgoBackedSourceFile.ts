@@ -119,6 +119,7 @@ export function createSkeletonSourceFile(
     anySf.nodeCount = 0;
     anySf.identifierCount = 0;
     anySf.symbolCount = 0;
+    anySf.imports = [];
     anySf.moduleAugmentations = [];
     anySf.ambientModuleNames = [];
     // navto/FAR call getNamedDeclarations on every program SourceFile; the

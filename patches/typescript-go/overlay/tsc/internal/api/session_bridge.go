@@ -1940,6 +1940,23 @@ func (s *Session) handleStopTracing() (any, error) {
 	return nil, s.projectSession.StopAPITracing()
 }
 
+// handleGetSourceFileVersions returns the content hash of every file of a
+// program, in the order of getSourceFileNames. Two projects have the same text
+// for a file where the hashes are the same.
+func (s *Session) handleGetSourceFileVersions(ctx context.Context, params *GetProgramInfoParams) ([]string, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+
+	return core.Map(program.GetSourceFiles(), encoder.SourceFileHash), nil
+}
+
 // handleGetMissingFilePaths returns the paths referenced during program
 // creation but not found on disk; the JS watch layer installs watchers on
 // them (stock updateMissingFilePathsWatch).
@@ -2956,6 +2973,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleStartTracing(parsed.(*StartTracingParams))
 	case string(MethodStopTracing):
 		return s.handleStopTracing()
+	case string(MethodGetSourceFileVersions):
+		return s.handleGetSourceFileVersions(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetDuplicatePackageFiles):

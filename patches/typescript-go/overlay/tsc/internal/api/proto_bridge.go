@@ -670,6 +670,7 @@ const (
 	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodStartTracing                                        Method = "startTracing"
 	MethodStopTracing                                         Method = "stopTracing"
+	MethodGetSourceFileVersions                               Method = "getSourceFileVersions"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
@@ -782,6 +783,7 @@ func init() {
 		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodStartTracing:                                        unmarshallerFor[StartTracingParams],
 		MethodStopTracing:                                         noParams,
+		MethodGetSourceFileVersions:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],

@@ -131,8 +131,8 @@ const members = Object.fromEntries(Object.keys(services).map(name => {
 	return [name, [...names]];
 }));
 // Loaded before the command: _tsc.js is compiled with this text behind its own allocator.
-// A constructor of the command sets some of the members itself. The two functions ask for a member
-// before they use it: the nodes of the native side have it.
+// A constructor of the command sets some of the members itself. The three functions ask for a member
+// before they use it: the nodes of the native side have it, and so has a file whose tree nobody has read.
 const TRAP = `
 const { Module } = require('node:module'), compile = Module.prototype._compile;
 Module.prototype._compile = function (text, file, ...rest) {
@@ -151,7 +151,7 @@ function trap(allocator, members) {
 				get() {
 					const reader = new Error().stack.split('\\n').slice(2, 6).map(line => line.trim().replace(/^at (?:Object\\.)?(\\S+) .*$/, '$1'));
 					const read = 'reads ' + name + ' in ' + reader.join(' < ');
-					if (this !== prototype && !['forEachChild', 'installLazyLineHelpers'].includes(reader[0]) && !seen.has(read)) report(read + '\\n');
+					if (this !== prototype && !['forEachChild', 'getPositionOfLineAndCharacter', 'installLazyLineHelpers'].includes(reader[0]) && !seen.has(read)) report(read + '\\n');
 					seen.add(read);
 				},
 				set(value) { Object.defineProperty(this, name, { configurable: true, enumerable: true, writable: true, value }); },
