@@ -123,12 +123,35 @@ On the **first** type-check in a process, TNB prints one dimmed line to **stderr
 ▎ TNB ACTIVE — `typescript` is the tsgo-backed fork
 ```
 
-**No banner = stock `typescript` is still loaded.** See [Troubleshooting](#troubleshooting).
+**No banner:** stock `typescript` is still loaded (see [Troubleshooting](#troubleshooting)),
+or what you ran has no `tsconfig.json` (see [the next section](#what-is-checked-by-typescript-7)).
 
 ```bash
 node -e "console.log(require.resolve('typescript'))"
 # should point at typescript-native-bridge, not node_modules/typescript@6.x
 ```
+
+---
+
+## What is checked by TypeScript 7
+
+**Programs that come from a config file.** A program without one is checked by the
+JavaScript checker of TypeScript 6, which is in this package too: it gives TypeScript 6's
+errors, at TypeScript 6's speed, and prints no banner.
+
+| How it is run | Checked by |
+|---|---|
+| `tsc -p`, `tsc` in a folder with a `tsconfig.json`, `tsc -b`, and tools that read one (`vue-tsc`, `svelte-check`, ESLint with `project`, …) | TypeScript 7 |
+| Editor: a file of a project with a `tsconfig.json` or `jsconfig.json` | TypeScript 7 |
+| `ts.createProgram`, `ts.createWatchProgram`, `ts.createLanguageService` with the options that TypeScript read from a config file | TypeScript 7 |
+| `tsc a.ts`, `tsc --ignoreConfig` | TypeScript 6 |
+| Editor: a file that no config file includes (an inferred project), and a project that the editor describes itself (`openExternalProject`) | TypeScript 6 |
+| The same API with options that you wrote yourself | TypeScript 6 |
+| `ts.transpileModule`, `ts.transpileDeclaration`, `ts.createSourceFile` | nothing: they do not check types, and run TypeScript 6's JavaScript |
+
+In the API the sign is `options.configFilePath`. `ts.getParsedCommandLineOfConfigFile` sets it;
+`ts.parseJsonConfigFileContent` and `ts.convertCompilerOptionsFromJson` set it when they are
+given the name of the config file.
 
 ---
 
