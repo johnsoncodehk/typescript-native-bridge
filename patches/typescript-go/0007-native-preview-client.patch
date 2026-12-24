@@ -1,5 +1,61 @@
+diff --git a/packages/typescript/scripts/generateSync.ts b/packages/typescript/scripts/generateSync.ts
+old mode 100755
+new mode 100644
+index ab3630c486..1c1d189469
+--- a/packages/typescript/scripts/generateSync.ts
++++ b/packages/typescript/scripts/generateSync.ts
+@@ -320,16 +320,24 @@ function transformAsyncSource(source: string, fileName: string, attachGenerators
+ 
+     function createAsyncFunction(node: ts.MethodDeclaration, mode: TransformMode, generator: boolean): string {
+         const parameters = node.parameters.map(parameter => transformNodeText(parameter, mode, /*replaceThis*/ true)).join(", ");
+-        const body = transformNodeText(node.body!, mode, /*replaceThis*/ true);
++        const body = createCheckedBody(node, mode);
+         return `function${generator ? "*" : ""} ${getTypeParametersText(node, source, sourceFile)}(${parameters}): ${getAsyncReturnType(node, mode)} ${body}`;
+     }
+ 
+     function createAsyncNamedFunction(name: string, node: ts.MethodDeclaration, mode: TransformMode, generator: boolean): string {
+         const parameters = node.parameters.map(parameter => transformNodeText(parameter, mode, /*replaceThis*/ true)).join(", ");
+-        const body = transformNodeText(node.body!, mode, /*replaceThis*/ true);
++        const body = createCheckedBody(node, mode);
+         return `function${generator ? "*" : ""} ${name}${getTypeParametersText(node, source, sourceFile)}(${parameters}): ${getAsyncReturnType(node, mode)} ${body}`;
+     }
+ 
++    // A type crosses as a number that counts from the start in every checker, so the server cannot tell a type of another
++    // snapshot or project from its own. Every method refuses such an argument first.
++    function createCheckedBody(node: ts.MethodDeclaration, mode: TransformMode): string {
++        const checks = node.parameters.filter(parameter => parameter.type && mentionsOwnedObject(parameter.type))
++            .map(parameter => ` requireOwnObject(owner, ${parameter.name.getText(sourceFile)});`);
++        return `{${checks.join("")}${transformNodeText(node.body!, mode, /*replaceThis*/ true).slice(1)}`;
++    }
++
+     function getAsyncSignatureParameters(node: ts.SignatureDeclarationBase, mode: TransformMode): string {
+         return node.parameters.map(parameter => {
+             const rest = parameter.dotDotDotToken ? "..." : "";
+@@ -609,6 +617,13 @@ function isPromiseTypeReference(node: ts.Node | undefined): node is ts.TypeRefer
+         node.typeArguments?.length === 1;
+ }
+ 
++const ownedObjectNames = new Set(["Type", "TypeParameter", "InterfaceType", "TypeReference", "Signature", "TypePredicate", "IndexInfo"]);
++
++function mentionsOwnedObject(node: ts.Node): boolean {
++    return ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && ownedObjectNames.has(node.typeName.text)
++        || ts.forEachChild(node, mentionsOwnedObject) === true;
++}
++
+ function getUnwrappedPromiseText(node: ts.TypeNode, source: string, sourceFile: ts.SourceFile): string {
+     let current = node;
+     while (isPromiseTypeReference(current)) current = current.typeArguments![0];
+@@ -702,7 +717,7 @@ export function generateSync(force = false): void {
+                 ? (source, fileName) =>
+                     [
+                         'import type { APIRequest as ProtocolRequest, APIResponse as ProtocolResponse } from "../proto.ts";',
+-                        'import { all, apiRequest, cacheGeneratorMethod, type APIRequestGenerator } from "./generatorSupport.ts";',
++                        'import { all, apiRequest, cacheGeneratorMethod, requireOwnObject, type APIRequestGenerator } from "./generatorSupport.ts";',
+                         "",
+                         transformAsyncSource(source, fileName, /*attachGenerators*/ true),
+                     ].join("\n")
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..4e3576a590 100644
+index ace52ce7ef..d686a04421 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -517,7 +573,7 @@ index ace52ce7ef..4e3576a590 100644
          });
          return data ? this.objectRegistry.getOrCreateType(data) : undefined;
      }
-@@ -3630,82 +3945,1071 @@ export class Checker {
+@@ -3630,82 +3945,1070 @@ export class Checker {
          });
          return data ? data.map(d => this.objectRegistry.getOrCreateType(d)) : [];
      }
@@ -1395,7 +1451,6 @@ index ace52ce7ef..4e3576a590 100644
 +            valueType: this.objectRegistry.getOrCreateType(d.valueType),
 +            isReadonly: d.isReadonly ?? false,
 +            declaration: d.declaration ? this.objectRegistry.createNodeHandle<IndexSignatureDeclaration>(d.declaration) : undefined,
-+            declarationSymbol: d.symbol ? this.objectRegistry.getOrCreateSymbol(d.symbol) : undefined,
 +        };
 +    }
 +
@@ -1647,7 +1702,7 @@ index ace52ce7ef..4e3576a590 100644
          const sourceFile = await project.program.getSourceFileByPath(this.path);
          if (!sourceFile) {
              throw new Error("Node handle source file is not part of the requested program");
-@@ -3718,7 +5022,7 @@ export class NodeHandle<out T extends Node = Node> {
+@@ -3718,7 +5021,7 @@ export class NodeHandle<out T extends Node = Node> {
              throw new Error(`Node handle source file is not part of the requested program`);
          }
          const node = sourceFile.getOrCreateNodeAtIndex(this.index);
@@ -1656,7 +1711,7 @@ index ace52ce7ef..4e3576a590 100644
              throw new Error("Node handle does not identify a node of the expected kind");
          }
          return node as T;
-@@ -3777,21 +5081,26 @@ export class Symbol {
+@@ -3777,21 +5080,26 @@ export class Symbol {
      /** @internal */
      readonly reference: SymbolReference;
      // Declaration handles are kept in their wire form until first accessed.
@@ -1690,7 +1745,7 @@ index ace52ce7ef..4e3576a590 100644
          if (data.reference.kind !== storage.kind) throw new Error(`Symbol ${data.reference.id} has mismatched ownership and storage`);
          this.storage = storage;
          this.reference = data.reference;
-@@ -3804,16 +5113,31 @@ export class Symbol {
+@@ -3804,16 +5112,31 @@ export class Symbol {
          this.valueDeclarationHandle = data.valueDeclaration;
          this.declarationsCache = undefined;
          this.valueDeclarationCache = undefined;
@@ -1727,7 +1782,7 @@ index ace52ce7ef..4e3576a590 100644
          if (this.valueDeclarationCache === undefined && this.valueDeclarationHandle) {
              this.valueDeclarationCache = this.createDeclarationHandle(this.valueDeclarationHandle);
          }
-@@ -3828,8 +5152,47 @@ export class Symbol {
+@@ -3828,8 +5151,47 @@ export class Symbol {
      }
  
      async getParent(): Promise<Symbol | undefined> {
@@ -1777,7 +1832,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      /**
-@@ -3858,8 +5221,8 @@ export class Symbol {
+@@ -3858,8 +5220,8 @@ export class Symbol {
      }
  
      async getExportSymbol(): Promise<Symbol> {
@@ -1788,7 +1843,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      async getJsDocTags(checker: Checker): Promise<readonly JSDocTagInfo[]> {
-@@ -3932,59 +5295,59 @@ class TypeObject implements Type {
+@@ -3932,59 +5294,59 @@ class TypeObject implements Type {
      readonly id: number;
      readonly flags: TypeFlags;
      readonly objectFlags!: ObjectFlags;
@@ -1885,7 +1940,7 @@ index ace52ce7ef..4e3576a590 100644
  
      constructor(data: TypeResponse, objectRegistry: ProjectObjectRegistry) {
          this.objectRegistry = objectRegistry;
-@@ -3992,7 +5355,7 @@ class TypeObject implements Type {
+@@ -3992,7 +5354,7 @@ class TypeObject implements Type {
          this.id = data.id;
          this.flags = data.flags;
          this.objectFlags = data.objectFlags ?? 0;
@@ -1894,7 +1949,7 @@ index ace52ce7ef..4e3576a590 100644
          const typeValue = data.value;
          if (typeValue != undefined) {
              // BigInt literal values are serialized as decimal strings (e.g. "-123") because
-@@ -4020,17 +5383,17 @@ class TypeObject implements Type {
+@@ -4020,17 +5382,17 @@ class TypeObject implements Type {
          if (data.intrinsicName !== undefined) this.intrinsicName = data.intrinsicName;
          if (data.escapedName !== undefined) this.escapedName = data.escapedName as __String;
          this.isThisType = data.isThisType ?? false;
@@ -1922,7 +1977,7 @@ index ace52ce7ef..4e3576a590 100644
          if (data.fixedLength !== undefined) {
              this.elementFlags = data.elementFlags ?? [];
              this.fixedLength = data.fixedLength;
-@@ -4040,45 +5403,72 @@ class TypeObject implements Type {
+@@ -4040,45 +5402,72 @@ class TypeObject implements Type {
              this.labeledElementDeclarations = data.labeledElementDeclarations.map(handle => handle ? objectRegistry.createNodeHandle<NamedTupleMember | ParameterDeclaration>(handle) : undefined);
          }
          if (data.texts !== undefined) this.texts = data.texts;
@@ -2027,7 +2082,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      getProperty(propertyName: string): Promise<Symbol | undefined> {
-@@ -4086,37 +5476,37 @@ class TypeObject implements Type {
+@@ -4086,37 +5475,37 @@ class TypeObject implements Type {
      }
  
      async getApparentProperties(): Promise<readonly Symbol[]> {
@@ -2079,7 +2134,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      private async getStringIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4125,10 +5515,10 @@ class TypeObject implements Type {
+@@ -4125,10 +5514,10 @@ class TypeObject implements Type {
      }
  
      async getNumberIndexType(): Promise<Type | undefined> {
@@ -2093,7 +2148,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      private async getNumberIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4137,42 +5527,42 @@ class TypeObject implements Type {
+@@ -4137,42 +5526,42 @@ class TypeObject implements Type {
      }
  
      async getApparentType(): Promise<Type> {
@@ -2148,7 +2203,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      async getTypes(): Promise<readonly Type[] | undefined> {
-@@ -4182,54 +5572,54 @@ class TypeObject implements Type {
+@@ -4182,54 +5571,54 @@ class TypeObject implements Type {
          if (!(this.flags & (TypeFlags.UnionOrIntersection | TypeFlags.TemplateLiteral))) {
              return undefined;
          }
@@ -2217,7 +2272,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      async getRoot(): Promise<ConditionalTypeRoot> {
-@@ -4238,43 +5628,43 @@ class TypeObject implements Type {
+@@ -4238,43 +5627,43 @@ class TypeObject implements Type {
      }
  
      async getCheckType(): Promise<Type> {
@@ -2273,7 +2328,7 @@ index ace52ce7ef..4e3576a590 100644
          return result;
      }
  
-@@ -4286,10 +5676,10 @@ class TypeObject implements Type {
+@@ -4286,10 +5675,10 @@ class TypeObject implements Type {
          if (!this.isClassOrInterface()) {
              return undefined;
          }
@@ -2287,7 +2342,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      isClassOrInterface(): this is InterfaceType {
-@@ -4487,10 +5877,10 @@ export class Signature {
+@@ -4487,10 +5876,10 @@ export class Signature {
      private readonly project: Project;
      private readonly declarationHandle: string | undefined;
      private declarationCache: NodeHandle<Declaration> | undefined;
@@ -2302,7 +2357,7 @@ index ace52ce7ef..4e3576a590 100644
      private returnType: number | false;
      private typeArguments: readonly number[] | false;
  
-@@ -4506,14 +5896,23 @@ export class Signature {
+@@ -4506,14 +5895,23 @@ export class Signature {
          this.project = project;
          this.declarationHandle = data.declaration;
          this.declarationCache = undefined;
@@ -2330,7 +2385,7 @@ index ace52ce7ef..4e3576a590 100644
      get declaration(): NodeHandle<Declaration> | undefined {
          if (this.declarationCache === undefined && this.declarationHandle) {
              this.declarationCache = this.objectRegistry.createNodeHandle<Declaration>(this.declarationHandle);
-@@ -4522,7 +5921,7 @@ export class Signature {
+@@ -4522,7 +5920,7 @@ export class Signature {
      }
  
      async getTypeParameters(): Promise<readonly TypeParameter[]> {
@@ -2339,7 +2394,7 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      /** Get inferred or explicit type arguments; empty when this signature has no instantiation. */
-@@ -4533,15 +5932,15 @@ export class Signature {
+@@ -4533,15 +5931,15 @@ export class Signature {
      }
  
      async getParameters(): Promise<readonly Symbol[]> {
@@ -2358,19 +2413,6 @@ index ace52ce7ef..4e3576a590 100644
      }
  
      async getReturnType(): Promise<Type> {
-diff --git a/packages/typescript/src/api/async/types.ts b/packages/typescript/src/api/async/types.ts
-index 5b6f19f839..1a07932db1 100644
---- a/packages/typescript/src/api/async/types.ts
-+++ b/packages/typescript/src/api/async/types.ts
-@@ -398,6 +398,8 @@ export interface IndexInfo {
-     readonly isReadonly: boolean;
-     /** The index signature declaration, if any */
-     readonly declaration?: NodeHandle<IndexSignatureDeclaration> | undefined;
-+    /** The declaration's binder symbol (stock IndexSignatureDeclaration.symbol); the remote AST carries none. */
-+    readonly declarationSymbol?: Symbol | undefined;
- }
- 
- /**
 diff --git a/packages/typescript/src/api/node/node.generated.ts b/packages/typescript/src/api/node/node.generated.ts
 index 57b74942ce..fc01f76cfc 100644
 --- a/packages/typescript/src/api/node/node.generated.ts
@@ -2603,10 +2645,60 @@ index 7e051afd83..0308ad3e0d 100644
          return this.view.getInt32(this._byteIndex + NODE_OFFSET_POS, /*littleEndian*/ true);
      }
 diff --git a/packages/typescript/src/api/node/node.ts b/packages/typescript/src/api/node/node.ts
-index b50660d1ef..a0620fa5c3 100644
+index b50660d1ef..8a5015facb 100644
 --- a/packages/typescript/src/api/node/node.ts
 +++ b/packages/typescript/src/api/node/node.ts
-@@ -424,7 +424,7 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
+@@ -40,8 +40,10 @@ import {
+     HEADER_OFFSET_STRUCTURED_DATA,
+     KIND_NODE_LIST,
+     NODE_LEN,
++    NODE_OFFSET_END,
+     NODE_OFFSET_KIND,
+     NODE_OFFSET_PARENT,
++    NODE_OFFSET_POS,
+ } from "./protocol.ts";
+ import { Wtf8Decoder } from "./wtf8.ts";
+ 
+@@ -220,6 +222,38 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
+         return result;
+     }
+ 
++    /** For {@link nodeWithSpan}: the first node of each bucket, and for each node the next of its bucket. */
++    private _spanIndex: { readonly first: Uint32Array; readonly next: Uint32Array; } | undefined;
++
++    private readNodeField(index: number, offset: number): number {
++        return this.view.getUint32(this._offsetNodes + index * NODE_LEN + offset, /*littleEndian*/ true);
++    }
++
++    /**
++     * The node of this kind with exactly this span, if the file has one. Reads the encoded
++     * nodes, and decodes only the answer and its parents.
++     */
++    nodeWithSpan(pos: number, end: number, kind: SyntaxKind): Node | undefined {
++        if (!this._spanIndex) {
++            const next = new Uint32Array(this.nodes.length);
++            const first = new Uint32Array(1 << (32 - Math.clz32(next.length)));
++            for (let index = next.length - 1; index > 0; index--) {
++                if (this.readNodeField(index, NODE_OFFSET_KIND) === KIND_NODE_LIST) continue;
++                const bucket = spanHash(this.readNodeField(index, NODE_OFFSET_POS), this.readNodeField(index, NODE_OFFSET_END)) & (first.length - 1);
++                next[index] = first[bucket];
++                first[bucket] = index;
++            }
++            this._spanIndex = { first, next };
++        }
++        const { first, next } = this._spanIndex;
++        for (let index = first[spanHash(pos, end) & (first.length - 1)]; index; index = next[index]) {
++            if (this.readNodeField(index, NODE_OFFSET_POS) !== pos || this.readNodeField(index, NODE_OFFSET_END) !== end) continue;
++            const node = this.getOrCreateNodeAtIndex(index);
++            if (node.kind === kind) return node;
++        }
++        return undefined;
++    }
++
+     getOrCreateNodeAtIndex(index: number): Node {
+         let node = this.nodes[index];
+         if (!node) {
+@@ -424,7 +458,7 @@ export class RemoteSourceFile extends RemoteNode implements SourceFileInfo {
      }
  
      get isDeclarationFile(): boolean {
@@ -2615,7 +2707,15 @@ index b50660d1ef..a0620fa5c3 100644
      }
  
      get text(): string {
-@@ -482,7 +482,7 @@ function computeLineOfPosition(lineStarts: readonly number[], position: number):
+@@ -478,11 +512,15 @@ function computeLineOfPosition(lineStarts: readonly number[], position: number):
+     return low - 1;
+ }
+ 
++function spanHash(pos: number, end: number): number {
++    return Math.imul(pos, 31) + end;
++}
++
+ /**
   * Find a descendant node at a specific position with matching kind and end position.
   */
  export function findDescendant(root: Node, pos: number, end: number, kind: SyntaxKind): Node | undefined {
@@ -2624,7 +2724,7 @@ index b50660d1ef..a0620fa5c3 100644
          return root;
      }
  
-@@ -601,7 +601,7 @@ export function getNodeId(node: Node): string {
+@@ -601,7 +639,7 @@ export function getNodeId(node: Node): string {
      }
      const sourceFile = node["_sourceFile"];
      if (sourceFile instanceof RemoteSourceFile) {
@@ -2646,34 +2746,43 @@ index 4e97e2fdf7..94b9bc31ce 100644
  
  export type BatchableAPIMethod = Exclude<keyof APIMethodInfo, "batchRequests">;
  export type APIRequest = { [K in BatchableAPIMethod]: { method: K; params: APIMethodInfo[K]["params"]; }; }[BatchableAPIMethod];
-diff --git a/packages/typescript/src/api/sourceFileCache.ts b/packages/typescript/src/api/sourceFileCache.ts
-index 4ddf29cbc9..88ad766b0b 100644
---- a/packages/typescript/src/api/sourceFileCache.ts
-+++ b/packages/typescript/src/api/sourceFileCache.ts
-@@ -316,6 +316,23 @@ export class SourceFileCache<TSymbol> {
-         paths.add(path);
-     }
+diff --git a/packages/typescript/src/api/sync/generatorSupport.ts b/packages/typescript/src/api/sync/generatorSupport.ts
+index d271ddf2b2..2a5cadc9b4 100644
+--- a/packages/typescript/src/api/sync/generatorSupport.ts
++++ b/packages/typescript/src/api/sync/generatorSupport.ts
+@@ -15,6 +15,32 @@ export function cacheGeneratorMethod<Sync extends (...args: any[]) => any, Gen e
+     return method;
+ }
  
-+    /**
-+     * Drop the lazily decoded nodes of every cached file except those named in
-+     * `keepFileNames` (the bridge's idle drain, TNB issue #11): the wire blob stays
-+     * and nodes re-decode on demand from it. Files named there keep their nodes,
-+     * because a position index outside the cache already holds them.
-+     */
-+    dropDecodedAstExcept(keepFileNames: ReadonlySet<string>): void {
-+        for (const entries of this.cache.values()) {
-+            for (const { file } of entries) {
-+                if (!file || file.nodes.length <= 2 || keepFileNames.has(file.fileName)) continue;
-+                const nodes: RemoteSourceFile["nodes"] = Array(file.nodes.length);
-+                nodes[1] = file;
-+                (file as { nodes: RemoteSourceFile["nodes"]; }).nodes = nodes;
-+            }
-+        }
-+    }
++/** What a snapshot's objects hold: the registry that gives their handles a meaning. */
++interface Owned {
++    readonly objectRegistry?: { readonly snapshotId: number; };
++}
 +
-     /**
-      * Drop local cache ownership without releasing server-side snapshots or leases.
-      * Caller-held ASTs may keep detached records alive; newly cached records need not
++/**
++ * Refuses a type or a signature of another snapshot or project. The generator puts a call for each parameter that takes
++ * one at the start of the method.
++ */
++export function requireOwnObject(owner: object, value: any): void {
++    const registry = (value as Owned | undefined)?.objectRegistry;
++    if (registry !== undefined) {
++        // The registry has methods of its own.
++        if (registry !== ((owner as Owned).objectRegistry ?? owner)) throw new Error(`api: client error: snapshot ${registry.snapshotId} not found`);
++    }
++    else if (Array.isArray(value)) {
++        for (const element of value) requireOwnObject(owner, element);
++    }
++    else if (value) {
++        // An index info or a type predicate. A symbol has none of these, and its reference names its owner.
++        requireOwnObject(owner, value.type);
++        requireOwnObject(owner, value.keyType);
++        requireOwnObject(owner, value.valueType);
++    }
++}
++
+ export function apiRequest<Method extends keyof APIMethodInfo>(
+     method: Method,
+     params: APIMethodInfo[Method]["params"],
 diff --git a/packages/typescript/src/ast/ast.ts b/packages/typescript/src/ast/ast.ts
 index d7d8414126..56851de910 100644
 --- a/packages/typescript/src/ast/ast.ts

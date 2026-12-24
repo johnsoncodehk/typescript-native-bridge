@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 124;
+const TOTAL = 126;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -102,6 +102,7 @@ const groups = [
 			'triage-f2r6-libref', // ~67s
 			'triage-adv6a-jsx-spelling', // ~61s
 			'triage-symbol-identity', // ~8s
+			'triage-symbol-at-token', // ~4s
 			'triage-refactor-edits', // ~12s
 		],
 	},
@@ -197,6 +198,7 @@ const groups = [
 			'triage-symbol-global-exports', // ~0s
 			'triage-computed-literal', // ~1s
 			'triage-crossgen-reuse', // ~1s
+			'triage-replaced-objects', // ~5s
 			'triage-display-tokens', // ~1s
 			'triage-lsnav-parity', // ~1s
 			'triage-editor-requests', // ~15s (two tsserver sessions, one table)
@@ -210,7 +212,7 @@ const groups = [
 				'triage-type-of-symbol-hostonly', // ~1s
 					'triage-host-module-refs', // ~1s
 					'triage-symbol-to-param-guard', // ~1s
-					'triage-symbol-to-param-import-mode', // ~1s
+					'triage-type-node-without-place', // ~2s
 					'triage-intersection-members', // ~1s
 					'triage-program-reuse', // ~18s CPU (every service method on its own project)
 					'triage-jsdoc-writable', // ~1s
