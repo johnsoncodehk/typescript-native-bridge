@@ -143,7 +143,7 @@ const groups = [
 			'triage-f2hl-export-star',
 			'triage-geterr-5823',
 			'triage-defineprops-refs',
-			'triage-program-members', // ~5s (every member of the program object vs stock)
+			'triage-program-members', // ~10s (every member of the program object vs stock, twice)
 			'triage-program-info',
 			'triage-ghost-close',
 			'triage-tsserver-in-host', // ~2s (issue #133)

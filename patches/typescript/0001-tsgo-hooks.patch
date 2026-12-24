@@ -374,19 +374,6 @@ index c17cc4ef9c..582d4a5bbc 100644
          esnext: ScriptTarget.ESNext,
      })),
      affectsSourceFile: true,
-diff --git a/src/compiler/moduleSpecifiers.ts b/src/compiler/moduleSpecifiers.ts
-index 8860677e6c..bd7d001556 100644
---- a/src/compiler/moduleSpecifiers.ts
-+++ b/src/compiler/moduleSpecifiers.ts
-@@ -1468,3 +1468,8 @@ function prefersTsExtension(allowedEndings: readonly ModuleSpecifierEnding[]) {
-     const tsPriority = allowedEndings.indexOf(ModuleSpecifierEnding.TsExtension);
-     return tsPriority > -1 && tsPriority < allowedEndings.indexOf(ModuleSpecifierEnding.JsExtension);
- }
-+
-+export function withModuleSpecifiersBatchCache<T>(_cache: any, fn: () => T): T {
-+    return fn();
-+}
-+
 diff --git a/src/compiler/parser.ts b/src/compiler/parser.ts
 index 68133ac5f1..3effa07d2c 100644
 --- a/src/compiler/parser.ts
@@ -575,7 +562,7 @@ index 07242439c3..9a9393cda4 100644
          case ScriptTarget.ES2024:
          case ScriptTarget.ES2023:
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..b566022ffb 100644
+index 4bcedabb7e..327d8d24e6 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -651,7 +638,7 @@ index 4bcedabb7e..b566022ffb 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +737,40 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +737,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -682,6 +669,8 @@ index 4bcedabb7e..b566022ffb 100644
 +                realpath: maybeBind(host, host.realpath),
 +                preferNonRecursiveWatch: host.preferNonRecursiveWatch,
 +                watchDirectoryOfFailedLookupLocation: compilerHost.watchDirectoryOfFailedLookupLocation!,
++                watchAffectingFileLocation: compilerHost.watchAffectingFileLocation!,
++                watchesProgramFile: returnTrue,
 +                onLookupChange: (fileOrDirectory, fileOrDirectoryPath) => {
 +                    cachedDirectoryStructureHost?.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
 +                    tnbProgramFiles?.clear();
@@ -692,7 +681,7 @@ index 4bcedabb7e..b566022ffb 100644
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -798,6 +863,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +865,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function nextSourceFileVersion(path: Path) {
@@ -701,7 +690,7 @@ index 4bcedabb7e..b566022ffb 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +878,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +880,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
@@ -720,7 +709,7 @@ index 4bcedabb7e..b566022ffb 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1132,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1134,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -734,7 +723,7 @@ index 4bcedabb7e..b566022ffb 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1061,6 +1147,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1061,6 +1149,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
              resolutionCache.invalidateResolutionOfFile(path);
          }
          nextSourceFileVersion(path);
@@ -748,7 +737,7 @@ index 4bcedabb7e..b566022ffb 100644
  
          // Update the program
          scheduleProgramUpdate();
-@@ -1123,6 +1216,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1123,6 +1218,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
@@ -1170,200 +1159,21 @@ index 6034c9dfc3..5bcfb0e072 100644
      if (!some(fixes)) return;
      // These will always be placed first if available, and are better than other kinds
 diff --git a/src/services/completions.ts b/src/services/completions.ts
-index 28d29136da..5cd0ecb6cc 100644
+index 28d29136da..789283271e 100644
 --- a/src/services/completions.ts
 +++ b/src/services/completions.ts
-@@ -175,6 +175,7 @@ import {
-     isIdentifierStart,
-     isIdentifierText,
-     isImportable,
-+    nodeCoreModules,
-     isImportAttributes,
-     isImportDeclaration,
-     isImportEqualsDeclaration,
-@@ -299,6 +300,7 @@ import {
-     modifierToFlag,
-     ModuleDeclaration,
-     moduleExportNameTextEscaped,
-+    moduleSpecifiers,
-     ModuleReference,
-     NamedImportBindings,
-     newCaseClauseTracker,
-@@ -352,6 +354,7 @@ import {
-     SourceFile,
-     SpreadAssignment,
-     startsWith,
-+    shouldUseUriStyleNodeCoreModules,
-     stringToToken,
-     stripQuotes,
-     Symbol,
-@@ -498,6 +501,7 @@ interface SymbolOriginInfoExport extends SymbolOriginInfo {
-     isDefaultExport: boolean;
-     exportName: string;
-     exportMapKey: ExportMapInfoKey;
-+    targetFlags?: SymbolFlags;
- }
- 
- interface SymbolOriginInfoResolvedExport extends SymbolOriginInfo {
-@@ -506,6 +510,7 @@ interface SymbolOriginInfoResolvedExport extends SymbolOriginInfo {
-     exportName: string;
-     exportMapKey?: ExportMapInfoKey;
-     moduleSpecifier: string;
-+    targetFlags?: SymbolFlags;
- }
- 
- interface SymbolOriginInfoTypeOnlyImport extends SymbolOriginInfo {
-@@ -538,6 +543,10 @@ function originIsResolvedExport(origin: SymbolOriginInfo | undefined): origin is
-     return !!(origin && origin.kind & SymbolOriginInfoKind.ResolvedExport);
- }
- 
-+function autoImportOriginHasTargetFlags(origin: SymbolOriginInfo | undefined): origin is (SymbolOriginInfoExport | SymbolOriginInfoResolvedExport) & { targetFlags: SymbolFlags; } {
-+    return !!(origin && (originIsExport(origin) || originIsResolvedExport(origin)) && origin.targetFlags !== undefined);
-+}
-+
- function originIncludesSymbolName(origin: SymbolOriginInfo | undefined): origin is SymbolOriginInfoExport | SymbolOriginInfoResolvedExport | SymbolOriginInfoComputedPropertyName {
-     return originIsExport(origin) || originIsResolvedExport(origin) || originIsComputedPropertyName(origin);
- }
-@@ -627,6 +636,7 @@ function resolvingModuleSpecifiers<TReturn>(
-     host: LanguageServiceHost,
-     resolver: codefix.ImportSpecifierResolver,
-     program: Program,
-+    importingFile: SourceFile,
-     position: number,
-     preferences: UserPreferences,
-     isForImportStatementCompletion: boolean,
-@@ -665,11 +675,21 @@ function resolvingModuleSpecifiers<TReturn>(
- 
-     function tryResolve(exportInfo: readonly SymbolExportInfo[], isFromAmbientModule: boolean): ModuleSpecifierResolutionResult {
-         if (isFromAmbientModule) {
-+            let moduleName = stripQuotes(exportInfo[0].moduleName ?? exportInfo[0].moduleSymbol.name);
-+            if (moduleName && !isExternalModuleNameRelative(moduleName)) {
-+                const useNodePrefix = shouldUseUriStyleNodeCoreModules(importingFile, program);
-+                if (useNodePrefix && nodeCoreModules.has(moduleName) && !startsWith(moduleName, "node:")) {
-+                    moduleName = `node:${moduleName}`;
-+                }
-+                ambientCount++;
-+                return { exportInfo: exportInfo[0], moduleSpecifier: moduleName };
-+            }
-             const result = resolver.getModuleSpecifierForBestExportInfo(exportInfo, position, isValidTypeOnlyUseSite);
-             if (result) {
-                 ambientCount++;
-+                return result;
-             }
--            return result || "failed";
-+            return "failed";
+@@ -2979,7 +2979,9 @@ export function getCompletionEntryDetails(
+             const { symbol, location, contextToken, origin, previousToken } = symbolCompletion;
+             const { codeActions, sourceDisplay } = getCompletionEntryCodeActionsAndSourceDisplay(name, location, contextToken, origin, symbol, program, host, compilerOptions, sourceFile, position, previousToken, formatContext, preferences, data, source, cancellationToken);
+             const symbolName = originIsComputedPropertyName(origin) ? origin.symbolName : symbol.name;
+-            return createCompletionDetailsForSymbol(symbol, symbolName, typeChecker, sourceFile, location, cancellationToken, codeActions, sourceDisplay); // TODO: GH#18217
++            // The checker of a tsgo-backed program knows no symbol of another program.
++            const symbolChecker = originIsPackageJsonImport(origin) && (program as any).isTsgoBackedProgram ? host.getPackageJsonAutoImportProvider!()!.getTypeChecker() : typeChecker;
++            return createCompletionDetailsForSymbol(symbol, symbolName, symbolChecker, sourceFile, location, cancellationToken, codeActions, sourceDisplay); // TODO: GH#18217
          }
-         const shouldResolveModuleSpecifier = needsFullResolution || preferences.allowIncompleteCompletions && resolvedCount < moduleSpecifierResolutionLimit;
-         const shouldGetModuleSpecifierFromCache = !shouldResolveModuleSpecifier && preferences.allowIncompleteCompletions && cacheAttemptCount < moduleSpecifierResolutionCacheAttemptLimit;
-@@ -858,6 +878,7 @@ function continuePreviousIncompleteResponse(
-         host,
-         codefix.createImportSpecifierResolver(file, program, host, preferences),
-         program,
-+        file,
-         location.getStart(),
-         preferences,
-         /*isForImportStatementCompletion*/ false,
-@@ -1917,12 +1938,18 @@ function createCompletionEntry(
- 
-     // Use a 'sortText' of 0' so that all symbol completion entries come before any other
-     // entries (like JavaScript identifier entries).
-+    //
-+    // Kind/modifiers must use SymbolDisplay (stock path). Deriving kind from export-map
-+    // targetFlags collapses alias→function/var, Variable→var (never const), and cannot
-+    // express property — that produced the vue-script-global completion parity 110-diff.
-+    // targetFlags remain on the origin for filtering / Value-meaning checks only.
-     const kind = SymbolDisplay.getSymbolKind(typeChecker, symbol, location);
-+    const kindModifiers = SymbolDisplay.getSymbolModifiers(typeChecker, symbol);
-     const commitCharacters = (kind === ScriptElementKind.warning || kind === ScriptElementKind.string) ? [] : undefined;
-     return {
-         name,
-         kind,
--        kindModifiers: SymbolDisplay.getSymbolModifiers(typeChecker, symbol),
-+        kindModifiers,
-         sortText,
-         source,
-         hasAction: hasAction ? true : undefined,
-@@ -2677,18 +2704,20 @@ export function getCompletionEntriesFromSymbols(
-         const symbol = symbols[i];
-         const origin = symbolToOriginInfoMap?.[i];
-         const info = getCompletionEntryDisplayNameForSymbol(symbol, target, origin, kind, !!jsxIdentifierExpected);
--        if (!info || (uniques.get(info.name) && (!origin || !originIsObjectLiteralMethod(origin))) || kind === CompletionKind.Global && symbolToSortTextMap && !shouldIncludeSymbol(symbol, symbolToSortTextMap)) {
-+        if (!info || (uniques.get(info.name) && (!origin || !originIsObjectLiteralMethod(origin))) || kind === CompletionKind.Global && symbolToSortTextMap && !shouldIncludeSymbol(symbol, symbolToSortTextMap, origin)) {
-             continue;
-         }
- 
-         // When in a value location in a JS file, ignore symbols that definitely seem to be type-only
--        if (!isTypeOnlyLocation && isInJSFile(sourceFile) && symbolAppearsToBeTypeOnly(symbol)) {
-+        if (!isTypeOnlyLocation && isInJSFile(sourceFile) && !autoImportOriginHasTargetFlags(origin) && symbolAppearsToBeTypeOnly(symbol)) {
-             continue;
-         }
- 
-         const { name, needsConvertPropertyAccess } = info;
-         const originalSortText = symbolToSortTextMap?.[getSymbolId(symbol)] ?? SortText.LocationPriority;
--        const sortText = isDeprecated(symbol, typeChecker) ? SortText.Deprecated(originalSortText) : originalSortText;
-+        const sortText = autoImportOriginHasTargetFlags(origin)
-+            ? originalSortText
-+            : isDeprecated(symbol, typeChecker) ? SortText.Deprecated(originalSortText) : originalSortText;
-         const entry = createCompletionEntry(
-             symbol,
-             sortText,
-@@ -2735,7 +2764,7 @@ export function getCompletionEntriesFromSymbols(
-         add: name => uniques.set(name, true),
-     };
- 
--    function shouldIncludeSymbol(symbol: Symbol, symbolToSortTextMap: SymbolSortTextMap): boolean {
-+    function shouldIncludeSymbol(symbol: Symbol, symbolToSortTextMap: SymbolSortTextMap, origin?: SymbolOriginInfo): boolean {
-         let allFlags = symbol.flags;
-         // export = /**/ here we want to get all meanings, so any symbol is ok
-         if (location.parent && isExportAssignment(location.parent)) {
-@@ -2784,7 +2813,13 @@ export function getCompletionEntriesFromSymbols(
-         // already has an explicit export and user only wants to user explicit
-         // module imports then the global keywords will be filtered out so auto
-         // import suggestions will win in the completion
--        const symbolOrigin = skipAlias(symbol, typeChecker);
-+        const isGlobalsOrKeywords = symbolToSortTextMap[getSymbolId(symbol)] === SortText.GlobalsOrKeywords;
-+        const isTsgoScopeSymbol = !!(symbol as Symbol & { objectRegistry?: unknown }).objectRegistry;
-+        // tsgo light globals: skipAlias would RPC per symbol and can return a
-+        // target without Value flags, filtering out Array/Buffer/etc.
-+        const symbolOrigin = isGlobalsOrKeywords && isTsgoScopeSymbol
-+            ? symbol
-+            : skipAlias(symbol, typeChecker);
-         // We only want to filter out the global keywords
-         // Auto Imports are not available for scripts so this conditional is always false
-         if (
-@@ -2798,6 +2833,12 @@ export function getCompletionEntriesFromSymbols(
-         }
- 
-         allFlags |= getCombinedLocalAndExportSymbolFlags(symbolOrigin);
-+        // tsgo scope symbols do not bridge exportSymbol, so the stock combined-flags
-+        // walk cannot reach the local symbol. ExportValue is by definition the
-+        // value-space export marker, which is exactly what stock derives.
-+        if (isTsgoScopeSymbol && symbol.flags & SymbolFlags.ExportValue) {
-+            allFlags |= SymbolFlags.Value;
-+        }
- 
-         // import m = /**/ <-- It can only access namespace (if typing import = x. this would get member symbols and not namespace)
-         if (isInRightSideOfInternalImportEqualsDeclaration(location)) {
-@@ -2806,9 +2847,18 @@ export function getCompletionEntriesFromSymbols(
- 
-         if (isTypeOnlyLocation) {
-             // It's a type, but you can reach it by namespace.type as well
-+            if (autoImportOriginHasTargetFlags(origin)) {
-+                return !!(origin.targetFlags & (SymbolFlags.Module | SymbolFlags.Type));
-+            }
-             return symbolCanBeReferencedAtTypeLocation(symbol, typeChecker);
-         }
- 
-+        // Batch auto-import entries carry export-map targetFlags; tsgo transient
-+        // symbols can lose Value after skipAlias and would be wrongly filtered.
-+        if (autoImportOriginHasTargetFlags(origin)) {
-+            return !!(origin.targetFlags & SymbolFlags.Value);
-+        }
-+
-         // expressions are value space (which includes the value namespaces)
-         return !!(allFlags & SymbolFlags.Value);
-     }
-@@ -3147,6 +3197,26 @@ function getCompletionEntryCodeActionsAndSourceDisplay(
+         case "literal": {
+             const { literal } = symbolCompletion;
+@@ -3147,6 +3149,26 @@ function getCompletionEntryCodeActionsAndSourceDisplay(
          return { codeActions: undefined, sourceDisplay: undefined };
      }
  
@@ -1390,19 +1200,7 @@ index 28d29136da..5cd0ecb6cc 100644
      const checker = origin.isFromPackageJson ? host.getPackageJsonAutoImportProvider!()!.getTypeChecker() : program.getTypeChecker();
      const { moduleSymbol } = origin;
      const targetSymbol = checker.getMergedSymbol(skipAlias(symbol.exportSymbol || symbol, checker));
-@@ -3588,6 +3658,11 @@ function getCompletionData(
-     let importSpecifierResolver: codefix.ImportSpecifierResolver | undefined;
-     const symbolToOriginInfoMap: SymbolOriginInfoMap = [];
-     const symbolToSortTextMap: SymbolSortTextMap = [];
-+    // tsgo bridge materializes distinct proxy objects for the same underlying
-+    // symbol (scope walk vs export map), so stock's symbolId-based global
-+    // suppression in pushAutoImportSymbol misses. Track marked tsgo globals by
-+    // name and fall back to declaration identity.
-+    let tsgoGlobalsByName: Map<string, Symbol> | undefined;
-     const seenPropertySymbols = new Set<SymbolId>();
-     const isTypeOnlyLocation = isTypeOnlyCompletion();
-     const getModuleSpecifierResolutionHost = memoizeOne((isFromPackageJson: boolean) => {
-@@ -3727,7 +3802,8 @@ function getCompletionData(
+@@ -3727,7 +3749,8 @@ function getCompletionData(
                      // Extract module or enum members
                      const exportedSymbols = typeChecker.getExportsOfModule(symbol);
                      Debug.assertEachIsDefined(exportedSymbols, "getExportsOfModule() should all be defined");
@@ -1412,7 +1210,7 @@ index 28d29136da..5cd0ecb6cc 100644
                      const isValidTypeAccess = (symbol: Symbol) => symbolCanBeReferencedAtTypeLocation(symbol, typeChecker);
                      const isValidAccess: (symbol: Symbol) => boolean = isNamespaceName
                          // At `namespace N.M/**/`, if this is the only declaration of `M`, don't include `M` as a completion.
-@@ -3812,10 +3888,8 @@ function getCompletionData(
+@@ -3812,10 +3835,8 @@ function getCompletionData(
  
          const propertyAccess = node.kind === SyntaxKind.ImportType ? node as ImportTypeNode : node.parent as PropertyAccessExpression | QualifiedName;
          if (inCheckedFile) {
@@ -1425,7 +1223,7 @@ index 28d29136da..5cd0ecb6cc 100644
              }
          }
          else {
-@@ -3824,16 +3898,14 @@ function getCompletionData(
+@@ -3824,16 +3845,14 @@ function getCompletionData(
              // each individual type has. This is because we're going to add all identifiers
              // anyways. So we might as well elevate the members that were at least part
              // of the individual types to a higher status since we know what they are.
@@ -1445,157 +1243,16 @@ index 28d29136da..5cd0ecb6cc 100644
                  }
              }
          }
-@@ -4028,13 +4100,29 @@ function getCompletionData(
- 
-         symbols = concatenate(symbols, typeChecker.getSymbolsInScope(scopeNode, symbolMeanings));
-         Debug.assertEachIsDefined(symbols, "getSymbolsInScope() should all be defined");
-+        // tsgo scope globals can surface node/core names without Value flags.
-+        // They are not real completions, but mark GlobalsOrKeywords and block
-+        // pushAutoImportSymbol for the matching process/node:process exports.
-+        if (!isTypeOnlyLocation) {
-+            symbols = symbols.filter(symbol => {
-+                const isTsgoScope = !!(symbol as Symbol & { objectRegistry?: unknown }).objectRegistry;
-+                if (!isTsgoScope) return true;
-+                if (symbol.flags & SymbolFlags.Value) return true;
-+                // tsgo light locals (e.g. type-only namespace import aliases) carry
-+                // objectRegistry but lack Value flags; keep file-local bindings.
-+                return symbolHasDeclarationInSourceFile(symbol, sourceFile);
-+            });
-+        }
-         for (let i = 0; i < symbols.length; i++) {
-             const symbol = symbols[i];
-             if (
-                 !typeChecker.isArgumentsSymbol(symbol) &&
--                !some(symbol.declarations, d => d.getSourceFile() === sourceFile)
-+                !symbolHasDeclarationInSourceFile(symbol, sourceFile)
-             ) {
-                 symbolToSortTextMap[getSymbolId(symbol)] = SortText.GlobalsOrKeywords;
-+                if ((symbol as Symbol & { objectRegistry?: unknown }).objectRegistry) {
-+                    (tsgoGlobalsByName ??= new Map()).set(symbol.name, symbol);
-+                }
-             }
-             if (typeOnlyAliasNeedsPromotion && !(symbol.flags & SymbolFlags.Value)) {
-                 const typeOnlyAliasDeclaration = symbol.declarations && find(symbol.declarations, isTypeOnlyImportDeclaration);
-@@ -4161,11 +4249,74 @@ function getCompletionData(
-         const exportInfo = getExportInfoMap(sourceFile, host, program, preferences, cancellationToken);
-         const packageJsonAutoImportProvider = host.getPackageJsonAutoImportProvider?.();
-         const packageJsonFilter = detailsEntryId ? undefined : createPackageJsonImportFilter(sourceFile, preferences, host);
--        resolvingModuleSpecifiers(
-+
-+        function getModuleFileForExportInfo(info: SymbolExportInfo): SourceFile | undefined {
-+            const prog = info.isFromPackageJson ? packageJsonAutoImportProvider : program;
-+            return tryCast(info.moduleSymbol.valueDeclaration, isSourceFile)
-+                ?? (info.moduleFileName && prog ? prog.getSourceFile(info.moduleFileName) : undefined);
-+        }
-+
-+        const importableByModuleSymbolId = new Map<number, boolean>();
-+        function isImportableExportInfo(info: SymbolExportInfo) {
-+            const moduleId = getSymbolId(info.moduleSymbol);
-+            const cached = importableByModuleSymbolId.get(moduleId);
-+            if (cached !== undefined) {
-+                return cached;
-+            }
-+            const result = isImportable(
-+                info.isFromPackageJson ? packageJsonAutoImportProvider! : program,
-+                sourceFile,
-+                getModuleFileForExportInfo(info),
-+                info.moduleSymbol,
-+                preferences,
-+                packageJsonFilter,
-+                getModuleSpecifierResolutionHost(info.isFromPackageJson),
-+                moduleSpecifierCache,
-+                info.moduleName,
-+            );
-+            importableByModuleSymbolId.set(moduleId, result);
-+            return result;
-+        }
-+
-+        const needsFullModuleSpecifierResolution = !!importStatementCompletion
-+            || getResolvePackageJsonExports(program.getCompilerOptions())
-+            || !!preferences.autoImportSpecifierExcludeRegexes?.length;
-+
-+        let moduleSpecifiersBatchCache: Map<number, moduleSpecifiers.ModuleSpecifierResult> | undefined;
-+        if (needsFullModuleSpecifierResolution) {
-+            type TsgoProgramBatch = Program & {
-+                getModuleSpecifiersBatch?: (
-+                    importingFile: SourceFile,
-+                    moduleSymbols: readonly Symbol[] | undefined,
-+                    preferences: UserPreferences,
-+                ) => { results: readonly { moduleSymbol: Symbol; kind?: moduleSpecifiers.ModuleSpecifierResult["kind"]; moduleSpecifiers: readonly string[]; }[]; } | undefined;
-+            };
-+            const tsgoProgram = program as TsgoProgramBatch;
-+            if (tsgoProgram.getModuleSpecifiersBatch) {
-+                // undefined moduleSymbols = the export map's whole module set,
-+                // enumerated Go-side — shipping the map here just to feed its
-+                // moduleSymbol ids back in was 64% of completion JSON bytes.
-+                const batch = tsgoProgram.getModuleSpecifiersBatch(sourceFile, /*moduleSymbols*/ undefined, preferences);
-+                if (batch?.results?.length) {
-+                    moduleSpecifiersBatchCache = new Map();
-+                    for (const entry of batch.results) {
-+                        if (!entry.moduleSpecifiers.length) continue;
-+                        moduleSpecifiersBatchCache.set(getSymbolId(entry.moduleSymbol), {
-+                            kind: entry.kind,
-+                            moduleSpecifiers: entry.moduleSpecifiers,
-+                            computedWithoutCache: false,
-+                        });
-+                    }
-+                }
-+            }
-+        }
-+
-+        moduleSpecifiers.withModuleSpecifiersBatchCache(moduleSpecifiersBatchCache, () => resolvingModuleSpecifiers(
-             "collectAutoImports",
-             host,
-             importSpecifierResolver ||= codefix.createImportSpecifierResolver(sourceFile, program, host, preferences),
-             program,
-+            sourceFile,
-             position,
-             preferences,
-             !!importStatementCompletion,
-@@ -4232,6 +4383,7 @@ function getCompletionData(
-                             isDefaultExport,
-                             moduleSymbol: exportInfo.moduleSymbol,
-                             isFromPackageJson: exportInfo.isFromPackageJson,
-+                            targetFlags: exportInfo.targetFlags,
-                         });
-                     },
-                 );
-@@ -4240,20 +4392,7 @@ function getCompletionData(
-                 flags |= context.resolvedAny() ? CompletionInfoFlags.ResolvedModuleSpecifiers : 0;
-                 flags |= context.resolvedBeyondLimit() ? CompletionInfoFlags.ResolvedModuleSpecifiersBeyondLimit : 0;
-             },
--        );
--
--        function isImportableExportInfo(info: SymbolExportInfo) {
--            return isImportable(
--                info.isFromPackageJson ? packageJsonAutoImportProvider! : program,
--                sourceFile,
--                tryCast(info.moduleSymbol.valueDeclaration, isSourceFile),
--                info.moduleSymbol,
--                preferences,
--                packageJsonFilter,
--                getModuleSpecifierResolutionHost(info.isFromPackageJson),
--                moduleSpecifierCache,
--            );
--        }
-+        ));
-     }
- 
-     function pushAutoImportSymbol(symbol: Symbol, origin: SymbolOriginInfoResolvedExport | SymbolOriginInfoExport) {
-@@ -4262,6 +4401,12 @@ function getCompletionData(
-             // If an auto-importable symbol is available as a global, don't add the auto import
+@@ -4147,6 +4166,8 @@ function getCompletionData(
+             // Asking for completion details for an item that is not an auto-import
              return;
          }
-+        if (tsgoGlobalsByName && (symbol as Symbol & { objectRegistry?: unknown }).objectRegistry) {
-+            const global = tsgoGlobalsByName.get(symbol.name);
-+            if (global && global !== symbol && tsgoSymbolsShareADeclaration(symbol, global)) {
-+                return;
-+            }
-+        }
-         symbolToOriginInfoMap[symbols.length] = origin;
-         symbolToSortTextMap[symbolId] = importStatementCompletion ? SortText.LocationPriority : SortText.AutoImportSuggestions;
-         symbols.push(symbol);
-@@ -5383,7 +5528,7 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
++        // TypeScript 7 lists the auto-imports of its programs, and an entry named without its `data` gets it from that list (services.ts).
++        if ((program as any).isTsgoBackedProgram) return;
+ 
+         flags |= CompletionInfoFlags.MayIncludeAutoImports;
+         // import { type | -> token text should be blank
+@@ -5383,7 +5404,7 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      const containingProgram = data.isPackageJsonImport ? host.getPackageJsonAutoImportProvider!()! : program;
      const checker = containingProgram.getTypeChecker();
      const moduleSymbol = data.ambientModuleName ? checker.tryFindAmbientModule(data.ambientModuleName) :
@@ -1604,7 +1261,7 @@ index 28d29136da..5cd0ecb6cc 100644
          undefined;
  
      if (!moduleSymbol) return undefined;
-@@ -5396,6 +5541,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
+@@ -5396,6 +5417,16 @@ function getAutoImportSymbolFromCompletionEntryData(name: string, data: Completi
      return { symbol, origin: completionEntryDataToSymbolOriginInfo(data, name, moduleSymbol) };
  }
  
@@ -1621,30 +1278,6 @@ index 28d29136da..5cd0ecb6cc 100644
  interface CompletionEntryDisplayNameForSymbol {
      readonly name: string;
      readonly needsConvertPropertyAccess: boolean;
-@@ -6089,6 +6244,23 @@ function isDeprecated(symbol: Symbol, checker: TypeChecker) {
-     return !!length(declarations) && every(declarations, isDeprecatedDeclaration);
- }
- 
-+/** Declaration-identity fallback for tsgo proxy symbols with distinct object ids. */
-+function tsgoSymbolsShareADeclaration(a: Symbol, b: Symbol): boolean {
-+    const declA = a.valueDeclaration ?? a.declarations?.[0];
-+    const declB = b.valueDeclaration ?? b.declarations?.[0];
-+    return !!declA && !!declB
-+        && declA.pos === declB.pos && declA.end === declB.end
-+        && declA.getSourceFile().fileName === declB.getSourceFile().fileName;
-+}
-+
-+/** tsgo light symbols have lazy declarations; avoid RPC when marking globals. */
-+function symbolHasDeclarationInSourceFile(symbol: Symbol, sourceFile: SourceFile): boolean {
-+    if ((symbol as Symbol & { objectRegistry?: unknown; }).objectRegistry && !symbol.valueDeclaration && !symbol.declarations?.length) {
-+        return false;
-+    }
-+    return some(symbol.declarations ?? [], d => d.getSourceFile() === sourceFile);
-+}
-+
- /**
-  * True if the first character of `lowercaseCharacters` is the first character
-  * of some "word" in `identiferString` (where the string is split into "words"
 diff --git a/src/services/exportInfoMap.ts b/src/services/exportInfoMap.ts
 index dfd00ce2e9..cd2d9550e6 100644
 --- a/src/services/exportInfoMap.ts
@@ -2991,10 +2624,33 @@ index 0a45cc3e3e..a25ff3b71e 100644
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..01efc15034 100644
+index 9885093ed6..986f832d72 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
-@@ -330,6 +330,8 @@ import {
+@@ -29,12 +29,14 @@ import {
+     compareValues,
+     CompilerHost,
+     CompilerOptions,
++    CompletionEntry,
+     CompletionEntryData,
+     CompletionEntryDetails,
+     CompletionInfo,
+     Completions,
+     computePositionOfLineAndCharacter,
+     computeSuggestionDiagnostics,
++    contains,
+     containsParseError,
+     createDocumentRegistry,
+     createGetCanonicalFileName,
+@@ -115,6 +117,7 @@ import {
+     getNonAssignedNameOfDeclaration,
+     getNormalizedAbsolutePath,
+     getObjectFlags,
++    getOwnValues,
+     getQuotePreference,
+     getScriptKind,
+     getSetExternalModuleIndicator,
+@@ -330,6 +333,8 @@ import {
      timestamp,
      TodoComment,
      TodoCommentDescriptor,
@@ -3003,7 +2659,7 @@ index 9885093ed6..01efc15034 100644
      Token,
      toPath,
      tracing,
-@@ -342,6 +344,10 @@ import {
+@@ -342,6 +347,10 @@ import {
      TypePredicate,
      TypeReference,
      typeToDisplayParts,
@@ -3014,7 +2670,7 @@ index 9885093ed6..01efc15034 100644
      UnionOrIntersectionType,
      UnionType,
      updateSourceFile,
-@@ -358,6 +364,17 @@ import {
+@@ -358,6 +367,17 @@ import {
  import * as classifier from "./classifier.js";
  import * as classifier2020 from "./classifier2020.js";
  
@@ -3032,7 +2688,7 @@ index 9885093ed6..01efc15034 100644
  /** The version of the language service API */
  export const servicesVersion = "0.8";
  
-@@ -1723,6 +1740,9 @@ export function createLanguageService(
+@@ -1723,6 +1743,9 @@ export function createLanguageService(
          // so we need to make a copy in case the host mutates the underlying array - otherwise it would look
          // like every program always has the host's current list of root files.
          const rootFileNames = host.getScriptFileNames().slice();
@@ -3042,7 +2698,7 @@ index 9885093ed6..01efc15034 100644
  
          // Get a fresh cache of the host information
          const newSettings = host.getCompilationSettings() || getDefaultCompilerOptions();
-@@ -1774,6 +1794,7 @@ export function createLanguageService(
+@@ -1774,6 +1797,7 @@ export function createLanguageService(
              getParsedCommandLine,
              jsDocParsingMode: host.jsDocParsingMode,
              getGlobalTypingsCacheLocation: maybeBind(host, host.getGlobalTypingsCacheLocation),
@@ -3050,7 +2706,7 @@ index 9885093ed6..01efc15034 100644
          };
  
          const originalGetSourceFile = compilerHost.getSourceFile;
-@@ -1807,7 +1828,17 @@ export function createLanguageService(
+@@ -1807,7 +1831,17 @@ export function createLanguageService(
          let releasedScriptKinds: Set<Path> | undefined = new Set();
  
          // If the program is already up-to-date, we can reuse it
@@ -3069,7 +2725,7 @@ index 9885093ed6..01efc15034 100644
              compilerHost = undefined;
              parsedCommandLines = undefined;
              releasedScriptKinds = undefined;
-@@ -1960,6 +1991,17 @@ export function createLanguageService(
+@@ -1960,6 +1994,17 @@ export function createLanguageService(
          }
      }
  
@@ -3087,7 +2743,7 @@ index 9885093ed6..01efc15034 100644
      // TODO: GH#18217 frequently asserted as defined
      function getProgram(): Program | undefined {
          if (languageServiceMode === LanguageServiceMode.Syntactic) {
-@@ -2034,9 +2076,15 @@ export function createLanguageService(
+@@ -2034,9 +2079,15 @@ export function createLanguageService(
  
      function cleanupSemanticCache(): void {
          if (program) {
@@ -3106,7 +2762,7 @@ index 9885093ed6..01efc15034 100644
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2238,7 +2286,8 @@ export function createLanguageService(
+@@ -2238,7 +2289,8 @@ export function createLanguageService(
              includeCompletionsForModuleExports: options.includeCompletionsForModuleExports || options.includeExternalModuleExports,
              includeCompletionsWithInsertText: options.includeCompletionsWithInsertText || options.includeInsertTextCompletions,
          };
@@ -3116,7 +2772,30 @@ index 9885093ed6..01efc15034 100644
          return Completions.getCompletionsAtPosition(
              host,
              program,
-@@ -2275,7 +2324,8 @@ export function createLanguageService(
+@@ -2261,7 +2313,7 @@ export function createLanguageService(
+             log,
+             getValidSourceFile(fileName),
+             position,
+-            { name, source, data },
++            getCompletionEntryId(fileName, position, name, source, preferences, data),
+             host,
+             (formattingOptions && formatting.getFormatContext(formattingOptions, host))!, // TODO: GH#18217
+             preferences,
+@@ -2271,11 +2323,21 @@ export function createLanguageService(
+ 
+     function getCompletionEntrySymbol(fileName: string, position: number, name: string, source?: string, preferences: UserPreferences = emptyOptions): Symbol | undefined {
+         synchronizeHostData();
+-        return Completions.getCompletionEntrySymbol(program, log, getValidSourceFile(fileName), position, { name, source }, host, preferences);
++        return Completions.getCompletionEntrySymbol(program, log, getValidSourceFile(fileName), position, getCompletionEntryId(fileName, position, name, source, preferences), host, preferences);
++    }
++
++    /** TypeScript 7 finds an auto-import of its programs again by the `data` of its entry. A caller that kept only the name and the source gets it from the list. */
++    function getCompletionEntryId(fileName: string, position: number, name: string, source: string | undefined, preferences: UserPreferences, data?: CompletionEntryData) {
++        if (source && !data && (program as any).isTsgoBackedProgram && !contains(getOwnValues<string>(Completions.CompletionSource), source)) {
++            const list = tsgoGetCompletionsAtPosition(program, host, fileName, position, { ...preferences, includeCompletionsForModuleExports: true, includeCompletionsWithInsertText: true }, /*triggerCharacter*/ undefined, /*includeSymbol*/ undefined, /*formatOptions*/ undefined);
++            data = list?.entries.find((entry: CompletionEntry) => entry.name === name && entry.source === source)?.data;
++        }
++        return { name, source, data };
      }
  
      function getQuickInfoAtPosition(fileName: string, position: number, maximumLength?: number, verbosityLevel?: number): QuickInfo | undefined {
@@ -3126,7 +2805,7 @@ index 9885093ed6..01efc15034 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2452,8 @@ export function createLanguageService(
+@@ -2402,7 +2464,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -3136,7 +2815,7 @@ index 9885093ed6..01efc15034 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2466,13 @@ export function createLanguageService(
+@@ -2415,7 +2478,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -3151,7 +2830,7 @@ index 9885093ed6..01efc15034 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2487,11 @@ export function createLanguageService(
+@@ -2430,7 +2499,11 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -3164,7 +2843,7 @@ index 9885093ed6..01efc15034 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2530,8 @@ export function createLanguageService(
+@@ -2469,7 +2542,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -3174,7 +2853,7 @@ index 9885093ed6..01efc15034 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2559,8 @@ export function createLanguageService(
+@@ -2497,7 +2571,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -3184,7 +2863,7 @@ index 9885093ed6..01efc15034 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3318,8 @@ export function createLanguageService(
+@@ -3255,7 +3330,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {

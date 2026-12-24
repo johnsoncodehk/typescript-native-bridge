@@ -1015,8 +1015,6 @@ function openProjectParam(configFilePath: string, options: any, useSourceOfProje
     return { fileName: configFilePath, compilerOptions };
 }
 
-/** Per-generation getCompilerOptionsForFile memo, keyed by the live vendored project wrapper — see optionsForFile (no-project-references fast path). */
-const _optionsForFileMemo = new WeakMap<any, any>();
 
 /** The state-bearing half of every updateSnapshot: what Go holds for a config
  * once a send lands. Every field is idempotent on the Go side (options
@@ -1409,20 +1407,33 @@ export interface TnbLookupWatchHost {
     realpath?(path: string): string;
     preferNonRecursiveWatch: boolean | undefined;
     watchDirectoryOfFailedLookupLocation(directory: string, cb: ts.DirectoryWatcherCallback, flags: ts.WatchDirectoryFlags): ts.FileWatcher;
-    /** A lookup event went to Go: the host's program is out of date. */
+    watchAffectingFileLocation(fileName: string, cb: ts.FileWatcherCallback): ts.FileWatcher;
+    /** Whether the host has a watcher of its own for a program file that is on disk. */
+    watchesProgramFile(fileName: string, path: Path): boolean;
+    /** An event went to Go: the host's program is out of date. */
     onLookupChange(fileOrDirectory: string, fileOrDirectoryPath: Path): void;
 }
 
 /** A host's lookup watch (createTnbLookupWatch). @internal */
 export interface TnbLookupWatch {
-    /** Re-read the config's lookup locations from its current Go program and move the watchers to them. */
+    /** Re-read what the config's current Go program was built from and move the watchers to it. */
     update(configFilePath: string): void;
     close(): void;
 }
 
 /**
- * Directory watchers on the lookups of Go's build of a program that failed —
- * a looked-up path not on disk, a directory the build found missing. Stock's
+ * Watchers on what Go's build of a program read or looked for, where the host
+ * has none: Go reads these paths itself, so the host has no file or resolution
+ * to watch them for.
+ *
+ * Files that are on disk get a file watcher, as in stock: the package.json
+ * files the build looked at, and the program files watchesProgramFile leaves
+ * (tsserver: a file outside of the config's own, `../shared/x.ts` of a
+ * monorepo). A directory watcher does not do for them: it tells of files that
+ * come and go, not of a rewritten one.
+ *
+ * Lookups that failed — a looked-up path not on disk, a directory the build
+ * found missing — get directory watchers. Stock's
  * resolution cache watches each resolution's failed lookups; resolution runs
  * in Go, so a thin program gives its host none, and a missing import created
  * later, or a package installed during watch, never reached Go (TS2307
@@ -1431,12 +1442,11 @@ export interface TnbLookupWatch {
  * it is linked, as setDirectoryWatcher does), config wildcard directories
  * included as in stock: a package written into a node_modules the wildcard
  * watch covers lands before that watch has a watcher in the new directory. A
- * looked-up path that exists (a package.json read, a symlinked file's other
- * name) gets no watcher of its own, as a failed lookup would, but an event on
- * it reaches Go like any lookup. An event goes to Go only for a path that
- * dirties the project there (markFilesChanged: a looked-up path is `changed`,
- * one under a missing directory `created`), so other files written in a
- * watched directory cost nothing.
+ * symlinked file's other name gets no watcher of its own, but an event on it
+ * reaches Go like any lookup. An event goes to Go only for a path that dirties
+ * the project there (markFilesChanged: a looked-up path is `changed`, one
+ * under a missing directory `created`), so other files written in a watched
+ * directory cost nothing.
  *
  * @internal
  */
@@ -1446,6 +1456,10 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     const rootPathComponents = ts.getPathComponents(rootPath);
     const isRootWatchable = ts.canWatchDirectoryOrFile(rootPathComponents);
     const watchers = new Map<string, ts.FileWatcher>();
+    const fileWatchers = new Map<Path, ts.FileWatcher>();
+    let programNames: readonly string[] | undefined;
+    let programFiles = new Map<Path, string>();
+    let packageJsons = new Map<Path, string>();
     let files = new Set<Path>();
     let missingDirectories = new Set<Path>();
     // What the watchers were last computed from. Go's answer is a function of
@@ -1468,13 +1482,43 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
         else return;
+        // The path may be on disk now where it was not, or the other way round:
+        // the watchers follow, also when Go's answer stays the same.
+        readKey = undefined;
         host.onLookupChange(fileOrDirectory, path);
+    };
+    const onFileEvent = (fileName: string) => {
+        tnbNoteExternalFileChange(fileName);
+        readKey = undefined;
+        host.onLookupChange(fileName, host.toPath(fileName));
+    };
+    const moveFileWatchers = () => {
+        fileWatchers.forEach((watcher, path) => {
+            if (programFiles.has(path) || packageJsons.has(path)) return;
+            watcher.close();
+            fileWatchers.delete(path);
+        });
+        for (const wanted of [programFiles, packageJsons]) {
+            wanted.forEach((fileName, path) => {
+                if (!fileWatchers.has(path)) fileWatchers.set(path, host.watchAffectingFileLocation(fileName, onFileEvent));
+            });
+        }
     };
     return {
         update(configFilePath) {
             const project = _projectCache.get(configFilePath)!;
             if (project === readProject) return;
             readProject = project;
+            const { names: sourceFileNames } = tsgoSourceFileNames(configFilePath, project);
+            if (programNames !== sourceFileNames) {
+                programNames = sourceFileNames;
+                programFiles = new Map();
+                for (const name of sourceFileNames) {
+                    const path = host.toPath(name);
+                    if (!isBundledLibPath(name) && !host.watchesProgramFile(name, path)) programFiles.set(path, name);
+                }
+                moveFileWatchers();
+            }
             const locations = project.program.getLookupLocations(readKey);
             if (!locations) return;
             readKey = locations.key;
@@ -1484,10 +1528,14 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             const paths = names.map(n => host.toPath(n));
             files = new Set(paths.slice(0, locations.files.length));
             missingDirectories = new Set(paths.slice(locations.files.length));
+            packageJsons = new Map();
             const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
             const symlinked = new Map<Path, boolean>();
             for (let i = 0; i < names.length; i++) {
-                if (files.has(paths[i]) && nodeFs().existsSync(names[i])) continue;
+                if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
+                    if (ts.getBaseFileName(names[i]) === "package.json") packageJsons.set(paths[i], names[i]);
+                    continue;
+                }
                 const toWatch = ts.getDirectoryToWatchFailedLookupLocation(names[i], paths[i], rootDir, rootPath, rootPathComponents, isRootWatchable, host.getCurrentDirectory, host.preferNonRecursiveWatch);
                 if (!toWatch) continue;
                 let { dir, dirPath } = toWatch;
@@ -1505,6 +1553,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 }
                 wanted.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
             }
+            moveFileWatchers();
             watchers.forEach((watcher, key) => {
                 if (wanted.has(key)) return;
                 watcher.close();
@@ -1517,6 +1566,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         close() {
             watchers.forEach(watcher => watcher.close());
             watchers.clear();
+            fileWatchers.forEach(watcher => watcher.close());
+            fileWatchers.clear();
         },
     };
 }
@@ -5157,8 +5208,9 @@ function writeOutput(
  * config watches, tsserver's search for the projects of a solution. Resolved
  * while the program is created, a language service's host answers only then.
  */
-function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined, oldProgram: Program | undefined) {
+function resolveProjectReferences(projectReferences: readonly ts.ProjectReference[] | undefined, options: ts.CompilerOptions, host: ts.CompilerHost | undefined) {
     const byPath = new Map<Path, ts.ResolvedProjectReference | undefined>();
+    const missing = new Map<Path, string>();
     const toPath = (fileName: string) => canonicalSourceFilePath(resolveHostFileName(fileName, host)) as Path;
     const resolve = (ref: ts.ProjectReference): ts.ResolvedProjectReference | undefined => {
         const fileName = ts.resolveProjectReferencePath(ref);
@@ -5174,7 +5226,10 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
             const configFile = compilerHost.getSourceFile(fileName, ts.ScriptTarget.JSON) as ts.TsConfigSourceFile | undefined;
             commandLine = configFile && ts.parseJsonSourceFileConfigFileContent(configFile, ts.parseConfigHostFromCompilerHostLike(compilerHost), ts.getDirectoryPath(resolveHostFileName(fileName, compilerHost)), /*existingOptions*/ undefined, fileName);
         }
-        if (!commandLine) return undefined;
+        if (!commandLine) {
+            missing.set(path, fileName);
+            return undefined;
+        }
         const sourceFile = ts.Debug.checkDefined(commandLine.options.configFile);
         sourceFile.fileName = sourceFile.originalFileName = fileName;
         sourceFile.path = sourceFile.resolvedPath = path;
@@ -5184,13 +5239,39 @@ function resolveProjectReferences(projectReferences: readonly ts.ProjectReferenc
         return resolved;
     };
     const resolved = projectReferences?.map(resolve);
-    if (oldProgram && host?.onReleaseParsedCommandLine) {
-        ts.forEachProjectReference(oldProgram.getProjectReferences(), oldProgram.getResolvedProjectReferences(), (oldResolvedRef, parent, index) => {
-            const fileName = ts.resolveProjectReferencePath((parent?.commandLine.projectReferences ?? oldProgram.getProjectReferences()!)[index]);
-            if (!byPath.has(toPath(fileName))) host!.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
+    // Stock's mapSourceFileToResolvedRef and mapOutputFileToResolvedRef.
+    const redirects = ts.memoize(() => {
+        const fromSource = new Map<Path, ts.ResolvedRefAndOutputDts>();
+        const fromOutput = new Map<Path, ts.ResolvedRefAndSource>();
+        byPath.forEach(resolvedRef => {
+            if (!resolvedRef || resolvedRef.sourceFile === options.configFile) return;
+            const { commandLine } = resolvedRef;
+            const ignoreCase = !host!.useCaseSensitiveFileNames();
+            const outFile = commandLine.options.outFile && ts.changeExtension(commandLine.options.outFile, ts.Extension.Dts);
+            if (outFile) fromOutput.set(toPath(outFile), { resolvedRef });
+            const getCommonSourceDirectory = ts.memoize(() => ts.getCommonSourceDirectoryOfConfig(commandLine, ignoreCase));
+            for (const fileName of commandLine.fileNames) {
+                let outputDts: string | undefined;
+                if (!ts.isDeclarationFileName(fileName) && !ts.fileExtensionIs(fileName, ts.Extension.Json)) {
+                    outputDts = outFile || ts.getOutputDeclarationFileName(fileName, commandLine, ignoreCase, getCommonSourceDirectory);
+                    if (!outFile) fromOutput.set(toPath(outputDts), { resolvedRef, source: fileName });
+                }
+                fromSource.set(toPath(fileName), { resolvedRef, outputDts });
+            }
         });
-    }
-    return { resolved, byPath };
+        return { fromSource, fromOutput };
+    });
+    return { resolved, byPath, missing, toPath, redirects };
+}
+
+/** Tells the host which references of the old program the new one does not have. Not a part of
+ * resolveProjectReferences: a closure over the old program there would live as long as the new one. */
+function releaseReferences(oldProgram: Program | undefined, host: ts.CompilerHost | undefined, { byPath, toPath }: ReturnType<typeof resolveProjectReferences>): void {
+    if (!oldProgram || !host?.onReleaseParsedCommandLine) return;
+    ts.forEachProjectReference(oldProgram.getProjectReferences(), oldProgram.getResolvedProjectReferences(), (oldResolvedRef, parent, index) => {
+        const fileName = ts.resolveProjectReferencePath((parent?.commandLine.projectReferences ?? oldProgram.getProjectReferences()!)[index]);
+        if (!byPath.has(toPath(fileName))) host.onReleaseParsedCommandLine!(fileName, oldResolvedRef, oldProgram.getCompilerOptions());
+    });
 }
 
 /** @internal */
@@ -5373,7 +5454,8 @@ export function createTsgoProgram(
         options.allowArbitraryExtensions = true;
     }
 
-    const references = resolveProjectReferences(projectReferences, options, host, oldProgram);
+    const references = resolveProjectReferences(projectReferences, options, host);
+    releaseReferences(oldProgram, host, references);
 
     // Eagerly create the tsgo project (shared bridge client, kind remap, etc.)
     // by calling createTsgoChecker which sets up ensureProject + overlays.
@@ -6209,31 +6291,27 @@ export function createTsgoProgram(
         if (!sf || typeof usage.getStart !== "function") return undefined;
         try { return usage.getStart(sf); } catch { return undefined; }
     };
-    // Project-reference-aware per-file options via tsgo program RPC.
-    const optionsForFile = (file?: any) => {
-        if (!file) return options;
-        const id = programFileId(file);
-        if (!id) return options;
-        // Stock (program.ts:3800-3802) varies the answer per file only through
-        // project-reference redirects; with no references every file answers
-        // the program options, so one RPC per project generation suffices
-        // (module resolution asks once per program file — 1,064 RPCs on the
-        // 1k-file ESLint corpus). Keyed on the live project wrapper so the
-        // memo dies with its snapshot generation (#41); with references the
-        // per-file RPC stays (a redirected file answers its referenced
-        // project's options).
-        if (projectReferences?.length) {
-            try { return goProgram()?.getCompilerOptionsForFile?.(id) ?? options; } catch { return options; }
-        }
-        try {
-            const proj = liveProject();
-            let memo = _optionsForFileMemo.get(proj);
-            if (memo === undefined) {
-                memo = proj.program?.getCompilerOptionsForFile?.(id) ?? options;
-                _optionsForFileMemo.set(proj, memo);
+    const useSourceOfReferences = !!references.resolved && !options.disableSourceOfProjectReferenceRedirect && programCtx.overlayHostCtx.useSourceOfProjectReferenceRedirect;
+    // The program has the source of a referenced project under the name of its
+    // output too, as in stock's filesByName.
+    const sourceOfReferencedOutput = (fileName: string): string | undefined => {
+        const source = useSourceOfReferences ? references.redirects().fromOutput.get(references.toPath(fileName))?.source : undefined;
+        return source && programContainsFile(source) ? source : undefined;
+    };
+    // Stock's getCompilerOptionsForFile: a file of a referenced project, its
+    // source or its output, has the options of that project.
+    const optionsForFile = (file: any): ts.CompilerOptions => {
+        if (!references.resolved) return options;
+        const { fromSource, fromOutput } = references.redirects();
+        const fileName: string = file.originalFileName ?? file.fileName;
+        let redirect: ts.ResolvedRefAndOutputDts | ts.ResolvedRefAndSource | undefined = fromSource.get(references.toPath(fileName));
+        if (!redirect && ts.isDeclarationFileName(fileName)) {
+            redirect = fromOutput.get(references.toPath(fileName));
+            if (!redirect && options.preserveSymlinks && fileName.includes(ts.nodeModulesPathPart) && host?.realpath) {
+                redirect = fromOutput.get(references.toPath(host.realpath(fileName)));
             }
-            return memo;
-        } catch { return options; }
+        }
+        return redirect?.resolvedRef.commandLine.options ?? options;
     };
     const shouldTransformImportCallForFile = (file: any): boolean => {
         if (!file) return false;
@@ -6362,8 +6440,8 @@ export function createTsgoProgram(
     const collectPackageNames = (): Map<string, string> => {
         const names = new Map<string, string>();
         const collect = (resolved: any) => {
-            if (!resolved?.packageId || !programContainsFile(resolved.resolvedFileName)) return;
-            names.set(canonicalSourceFilePath(resolved.resolvedFileName), ts.packageIdToPackageName(resolved.packageId));
+            const fileName = resolved?.packageId && (programContainsFile(resolved.resolvedFileName) ? resolved.resolvedFileName : sourceOfReferencedOutput(resolved.resolvedFileName));
+            if (fileName) names.set(canonicalSourceFilePath(fileName), ts.packageIdToPackageName(resolved.packageId));
         };
         thinProgram.resolvedModules.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedModule)));
         thinProgram.resolvedTypeReferenceDirectiveNames.forEach((resolutions: any) => resolutions.forEach((r: any) => collect(r.resolvedTypeReferenceDirective)));
@@ -6467,7 +6545,8 @@ export function createTsgoProgram(
             // file. Lib files keep the permissive path (host lib paths differ
             // from tsgo's bundled libs).
             if (!isHostLibFile(toHostFileName(fileName)) && !programContainsFile(fileName)) {
-                return undefined;
+                const source = sourceOfReferencedOutput(fileName);
+                return source && getOrCreateSourceFile(source);
             }
             return getOrCreateSourceFile(fileName);
         },
@@ -6489,7 +6568,8 @@ export function createTsgoProgram(
             // source file". Lib files keep the permissive path, mirroring
             // getSourceFile above.
             if (!isHostLibFile(toHostFileName(pathStr)) && !programContainsFile(pathStr)) {
-                return undefined;
+                const source = sourceOfReferencedOutput(pathStr);
+                return source && thinProgram.getSourceFileByPath(references.toPath(source));
             }
             // Pure-disk lint: the builder's affected-file drain calls this once
             // per changed file (and per graph node on incremental runs). A
@@ -6551,18 +6631,6 @@ export function createTsgoProgram(
             return (sourceFilesView = view ?? collectSourceFiles(names)).files;
         },
         getTypeChecker: () => checker,
-        getCompletionEntryDataSymbols: (fileName: string | undefined, ambientModuleName: string | undefined, exportName: string) => {
-            const moduleSymbol = ambientModuleName
-                ? checker.tryFindAmbientModule(ambientModuleName)
-                : fileName
-                    ? checker.getModuleSymbolForSourceFile(thinProgram.getSourceFile(fileName))
-                    : undefined;
-            if (!moduleSymbol) return undefined;
-            const symbol = exportName === InternalSymbolName.ExportEquals
-                ? checker.resolveExternalModuleSymbol(moduleSymbol)
-                : checker.tryGetMemberInModuleExportsAndProperties(exportName, moduleSymbol);
-            return symbol ? { moduleSymbol, symbol } : undefined;
-        },
         resolveCompletionItemTsgo: (fileName: string, position: number, name: string, source: string | undefined, data: any, formatOptions: any, preferences: any) => {
             const proj = liveProject();
             const result = proj.request("resolveCompletionItem", {
@@ -6656,8 +6724,9 @@ export function createTsgoProgram(
         // Go-reported missing paths (batch RPC, epoch-memoized): tsc --watch
         // and tsserver install file watchers from this list
         // (updateMissingFilePathsWatch), and isProgramUptoDate re-checks them.
-        getMissingFilePaths: () => getMissingFilePaths(),
-        getFilesByNameMap: () => new Map(thinProgram.getSourceFiles().map((file: any) => [file.path, file])),
+        // tsgo has a missing config of a reference as an error only.
+        getMissingFilePaths: () => references.missing.size ? new Map([...getMissingFilePaths(), ...references.missing]) : getMissingFilePaths(),
+        getFilesByNameMap: () => new Map([...thinProgram.getSourceFiles(), ...ts.mapDefinedIterator(references.byPath.values(), ref => ref?.sourceFile)].map((file: any) => [file.path, file])),
         // Go binder-collected classifiable-name union (batch RPC,
         // epoch-memoized): the v1 semantic classifier's identifier pre-filter
         // (services getEncodedSemanticClassifications, Original format).
@@ -7030,13 +7099,9 @@ export function createTsgoProgram(
         trace: (s: string) => { host?.trace?.(s); },
         getProjectReferences: () => projectReferences,
         getResolvedProjectReferences: () => references.resolved,
-        // Vestigial: thin file sets carry no redirects (see redirectTargetsMap
-        // above) — undefined/false are the truthful answers, and the LS
-        // redirect probes (documentHighlights, sourcemaps) behave as stock
-        // does for redirect-free programs.
-        getRedirectFromSourceFile: () => undefined,
-        getRedirectFromOutput: () => undefined,
-        isSourceOfProjectReferenceRedirect: () => false,
+        getRedirectFromSourceFile: (fileName: string) => references.resolved && references.redirects().fromSource.get(references.toPath(fileName)),
+        getRedirectFromOutput: (path: Path) => references.resolved && references.redirects().fromOutput.get(path),
+        isSourceOfProjectReferenceRedirect: (fileName: string) => useSourceOfReferences && !!thinProgram.getRedirectFromSourceFile(fileName),
         // Pure-JS port of stock Program.isEmittedFile: output-location logic
         // over options + program membership. Consulted by the watch-mode
         // resolutionCache invalidation path (isEmittedFileOfProgram).
@@ -11758,12 +11823,11 @@ const _tnbProgramCoverage = {
     getCanonicalFileName: "adapter",
     getProjectReferences: "adapter",
     getResolvedProjectReferences: "adapter",
-    // Vestigial: no redirects in thin file sets (see redirectTargetsMap).
-    getRedirectFromSourceFile: "stub",
+    getRedirectFromSourceFile: "adapter",
     forEachResolvedProjectReference: "adapter",
     getResolvedProjectReferenceByPath: "adapter",
-    getRedirectFromOutput: "stub",
-    isSourceOfProjectReferenceRedirect: "stub",
+    getRedirectFromOutput: "adapter",
+    isSourceOfProjectReferenceRedirect: "adapter",
     getCompilerOptionsForFile: "adapter",
     getBuildInfo: "adapter",
     emitBuildInfo: "adapter",
