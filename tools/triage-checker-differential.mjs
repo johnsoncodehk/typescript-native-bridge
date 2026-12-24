@@ -106,12 +106,10 @@
  * file (never lib files) runs the same batteries — labels are
  * `${relFile}:${pos}:${SyntaxKind[kind]}` (byte-identical corpus ⇒ identical
  * on both sides) — plus three additions:
- *   F1  the 14-field NESTED lazy-accessor closure (target/thisType/freshType/
- *       regularType/objectType/indexType/checkType/extendsType/baseType/
- *       substConstraint + the four typeParameters arrays, parsed from
- *       tsgoChecker.ts so the prop list has no second home): every type
+ *   F1  the closure over the types that a type names (nestedTypes, parsed
+ *       from tsgoChecker.ts so the prop list has no second home): every type
  *       returned by getTypeAtLocation / getTypeOfSymbolAtLocation /
- *       getDeclaredTypeOfSymbol reads all 14 fields. A wire-present field
+ *       getDeclaredTypeOfSymbol reads all of them. A wire-present field
  *       fires the registry RPC, which is what flushes the Go-side As*()
  *       nil-cast class (#69/#70/#71) out into the open — a panic is
  *       process-fatal in the bridge, a JS throw canonicalizes to { $err }.
@@ -232,9 +230,7 @@ const KNOWN_DIVERGENCES = new Map((() => {
 // shapes (unchecked, like U3). The JS classes were surfaced by the walk's
 // new js/ corpus (checkJs path) — engine-model differences, attribution to
 // be confirmed against pristine tsgo before treating any as a bridge bug.
-const FW_KEYOF_TARGET = 'FW: target-slot name — stock names the Index/StringMapping slot `type` (IndexType/StringMappingType), the bridge names the same slot `target` (proto.go Target); the walk reads the wire name, so stock reads undefined while the bridge carries the operand (triage-type-field-audit field-name mapping type↔target)';
 const FW_MAPPED_TARGET = 'FW: mapped-type target — stock links a mapped type (alias reference or instantiation) to its source via target, tsgo has no Reference-style target handle for mapped types (triage-type-field-audit conditionalExemption)';
-const FW_SUBST_CONSTRAINT = 'FW: substitution-constraint slot — stock\'s SubstitutionType exposes the NoInfer constraint as `constraint`, the bridge as the wire field `substConstraint` (with the stock name aliased onto it); the walk reads the wire name, so stock reads undefined while the bridge carries the constraint (AGENTS.md accepted tradeoff: SubstitutionType.constraint alias is code-path parity only — first reliable source-level trigger)';
 const ERR_ABS = 'ERR: errored declaration resolution — stock resolves the abstract-instantiation error to the error type (rendered any), tsgo keeps the declared class type (engine error-type model on erroneous programs)';
 const JS_MODEL = 'JS: CJS module model — tsgo shapes module/exports symbols and require-destructured types differently from stock (exports = Property|ModuleExports vs ValueModule; module type = export object vs typeof import; literal widening through destructuring); engine checkJs model, pristine-tsgo attribution pending';
 const JS_ALIAS = 'JS: require-destructured binding model — stock models the binding as an alias symbol over the module export member, tsgo binds the member directly (alias model, checkJs path; pristine-tsgo attribution pending)';
@@ -258,33 +254,19 @@ const FULLWALK_KNOWN = new Map((() => {
 	add(FW_MAPPED_TARGET,
 		["field:target"],
 		["types.ts:1417:VariableDeclaration[t]", "types.ts:1417:Identifier[t]", "types.ts:1417:Identifier[t1]", "types.ts:1425:TypeReference[t]"]);
-	add(FW_KEYOF_TARGET,
-		["field:target"],
-		["types.ts:191:TypeOperator[t]"]);
 	add(REASON.M,
 		["getPropertiesOfType", "getApparentProperties"],
 		["types.ts:187:Identifier", "types.ts:191:TypeOperator", "types.ts:204:Identifier", "types.ts:204:TypeReference",
 			"census.ts:738:Identifier", "census.ts:742:TypeOperator", "census.ts:755:Identifier", "census.ts:755:TypeReference",
 			"census.ts:777:Identifier", "census.ts:781:TypeOperator", "census.ts:794:Identifier", "census.ts:794:TypeReference"]);
-	// census.ts — the shape-census corpus: the same field-model classes at the
-	// new labels the constructs produce (target-slot on keyof/StringMapping,
-	// mapped-type target on M1/M2 references, substitution-constraint slot on
-	// NoInfer<T>). The reverse-mapped instantiation itself converges.
-	add(FW_KEYOF_TARGET,
-		["field:target"],
-		["census.ts:742:TypeOperator[t]", "census.ts:781:TypeOperator[t]", "census.ts:410:VariableDeclaration[t]", "census.ts:410:Identifier[t]", "census.ts:410:Identifier[t1]", "census.ts:414:TypeReference[t]"]);
-	add(FW_SUBST_CONSTRAINT,
-		["field:substConstraint"],
-		["census.ts:620:Parameter[t]", "census.ts:620:Identifier[t]", "census.ts:620:Identifier[t1]", "census.ts:622:TypeReference[t]"]);
+	// census.ts — the shape-census corpus: the same field-model class at the
+	// new labels the constructs produce (mapped-type target on M1/M2
+	// references). The reverse-mapped instantiation itself converges.
 	add(FW_MAPPED_TARGET,
 		["field:target"],
 		["census.ts:825:Parameter[t]", "census.ts:825:Identifier[t]", "census.ts:825:Identifier[t1]", "census.ts:827:TypeReference[t]", "census.ts:846:Identifier[t]", "census.ts:846:Identifier[t1]", "census.ts:880:VariableDeclaration[t]", "census.ts:880:Identifier[t]", "census.ts:880:Identifier[t1]", "census.ts:887:TypeReference[t]", "census.ts:949:Identifier[t]", "census.ts:949:Identifier[t1]"]);
 	// relations.ts — the relation-battery aliases walked node by node: the
-	// same slot classes (Uppercase<string>; Record/Readonly/Partial mapped
-	// instantiations).
-	add(FW_KEYOF_TARGET,
-		["field:target"],
-		["relations.ts:770:TypeAliasDeclaration[t]", "relations.ts:782:Identifier[t]", "relations.ts:782:Identifier[t2]", "relations.ts:792:TypeReference[t]"]);
+	// same class (Record/Readonly/Partial mapped instantiations).
 	add(FW_MAPPED_TARGET,
 		["field:target"],
 		["relations.ts:1327:TypeAliasDeclaration[t]", "relations.ts:1339:Identifier[t]", "relations.ts:1339:Identifier[t2]", "relations.ts:1350:TypeReference[t]",
@@ -814,24 +796,19 @@ const SYMBOL_CONTRACT_KINDS = new Set([
 ]);
 const TYPE_SKIP_KINDS = new Set(['ImportClause', 'ExportAssignment']);
 
-// The NESTED field tables are the single source of truth for the field
-// closure (F1) — parse them off tsgoChecker.ts so the 14 prop names have no
-// second home; the parent's COVERAGE gate cross-checks the same parse.
-function parseNestedTables() {
+// The table of nested types is the single source of truth for the field
+// closure (F1) — parse it off tsgoChecker.ts so the names have no second home; the parent's COVERAGE gate cross-checks the same parse.
+function parseNestedTypes() {
 	const src = fs.readFileSync(path.join(repoRoot, 'patches', 'typescript', 'overlay', 'src', 'compiler', 'tsgoChecker.ts'), 'utf8');
-	const rows = [];
-	for (const table of ['NESTED_TYPE_SINGLE', 'NESTED_TYPE_ARRAY']) {
-		const start = src.indexOf(`const ${table}`);
-		if (start < 0) throw new Error(`no ${table} table in tsgoChecker.ts`);
-		const end = src.indexOf('];', start);
-		const block = src.slice(start, end);
-		// [stock prop, wire id field, fetch method]
-		for (const m of block.matchAll(/\[\s*"([A-Za-z0-9]+)"\s*,\s*"[A-Za-z0-9]+"\s*,\s*"([A-Za-z0-9]+)"\s*\]/g)) rows.push([m[1], m[2]]);
-	}
-	if (rows.length === 0) throw new Error('parsed no NESTED rows from tsgoChecker.ts');
+	const start = src.indexOf('const nestedTypes');
+	// [stock's property, the client's field with the ids, the request, the types that have it]
+	const rows = [...src.slice(start, src.indexOf('\n];', start)).matchAll(/^ {4}\["(\w+)", "\w+", "(\w+)", /gm)].map(m => [m[1], m[2]]);
+	if (start < 0 || rows.length === 0) throw new Error('no nestedTypes table in tsgoChecker.ts');
 	return rows;
 }
-const FULLWALK_NESTED = FULLWALK ? parseNestedTables() : null;
+// What a mapped type names is internal, and stock fills it when it needs it:
+// triage-type-field-audit compares it.
+const FULLWALK_FIELDS = FULLWALK ? parseNestedTypes().filter(([, method]) => !method.endsWith('OfMappedType')) : null;
 
 // F2 canon helpers (full-walk only): union-constituent multiset + member-list
 // order. Inert outside full-walk — curated canon is untouched. The
@@ -1163,13 +1140,14 @@ function runSide(side, dir) {
 			}
 			rec('getImmediateAliasedSymbol.chain', at, chain);
 		};
-		// F1: the NESTED lazy-accessor closure. Absent reads on the stock side
+		// F1: the closure over nestedTypes. Absent reads on the stock side
 		// are plain undefined (canon null); on the bridge a wire-present field
-		// fires the registry RPC — exactly the Go-side As*() cast path. The
-		// bridge documents empty array ≡ absent, so empty arrays canon to null.
+		// fires the registry RPC — exactly the Go-side As*() cast path.
 		const canonFieldValue = (v, primary, prop) => {
 			if (v == null) return null;
-			if (Array.isArray(v)) return v.length === 0 ? null : v.map(canonType);
+			// The constraint of a type parameter is internal, and stock fills it when it needs it.
+			if (prop === 'constraint' && !(primary?.f & ts.TypeFlags.Substitution)) return null;
+			if (Array.isArray(v)) return v.map(canonType);
 			const c = canonType(v);
 			// Stock and tsgo disagree on the enum fresh/regular self-pairing
 			// direction (triage-type-field-audit conditionalExemption): stock
@@ -1247,7 +1225,7 @@ function runSide(side, dir) {
 			// with their source ([t]/[t1]/[t2]) so a closure that converges
 			// (e.g. the declared-type closure on the Abs error node) doesn't
 			// stale-fail an exemption keyed on a diverging sibling closure.
-			for (const [prop] of FULLWALK_NESTED) rec(`field:${prop}`, `${at}[t]`, tb ? canonFieldValue(tryQ(() => tb[prop]), tCanon, prop) : null);
+			for (const [prop] of FULLWALK_FIELDS) rec(`field:${prop}`, `${at}[t]`, tb ? canonFieldValue(tryQ(() => tb[prop]), tCanon, prop) : null);
 			if (!SYMBOL_CONTRACT_KINDS.has(ts.SyntaxKind[node.kind])) return;
 			const sym = tryQ(() => checker.getSymbolAtLocation(node));
 			const sb = sym && !sym.$err ? sym : null;
@@ -1255,11 +1233,11 @@ function runSide(side, dir) {
 			const t1 = sb ? tryQ(() => checker.getTypeOfSymbolAtLocation(sb, node)) : null;
 			const t1Canon = canonType(t1);
 			rec('getTypeOfSymbolAtLocation', at, t1Canon);
-			for (const [prop] of FULLWALK_NESTED) rec(`field:${prop}`, `${at}[t1]`, t1 && !t1.$err ? canonFieldValue(tryQ(() => t1[prop]), t1Canon, prop) : null);
+			for (const [prop] of FULLWALK_FIELDS) rec(`field:${prop}`, `${at}[t1]`, t1 && !t1.$err ? canonFieldValue(tryQ(() => t1[prop]), t1Canon, prop) : null);
 			const t2 = sb ? tryQ(() => checker.getDeclaredTypeOfSymbol(sb)) : null;
 			const t2Canon = canonType(t2);
 			rec('getDeclaredTypeOfSymbol', at, t2Canon);
-			for (const [prop] of FULLWALK_NESTED) rec(`field:${prop}`, `${at}[t2]`, t2 && !t2.$err ? canonFieldValue(tryQ(() => t2[prop]), t2Canon, prop) : null);
+			for (const [prop] of FULLWALK_FIELDS) rec(`field:${prop}`, `${at}[t2]`, t2 && !t2.$err ? canonFieldValue(tryQ(() => t2[prop]), t2Canon, prop) : null);
 			const alias = sb && (sb.flags & ts.SymbolFlags.Alias) ? sb : null;
 			rec('getAliasedSymbol', at, alias ? canonSym(tryQ(() => checker.getAliasedSymbol(alias))) : null);
 			const chain = [];
@@ -1574,7 +1552,7 @@ const COVERAGE = new Map([
 	['resolveExternalModuleName', 'spec-battery'],
 	// module-battery = getSymbolAtLocation(SourceFile) + exports per file
 	['getExportsOfModule', 'module-battery'],
-	// field:<prop> = the 14-field NESTED lazy-accessor closure (F1)
+	// field:<prop> = the closure over the types that a type names, nestedTypes (F1)
 	['getTargetOfType', 'field:target'],
 	['getThisTypeOfType', 'field:thisType'],
 	['getFreshTypeOfType', 'field:freshType'],
@@ -1584,7 +1562,13 @@ const COVERAGE = new Map([
 	['getCheckTypeOfType', 'field:checkType'],
 	['getExtendsTypeOfType', 'field:extendsType'],
 	['getBaseTypeOfType', 'field:baseType'],
-	['getConstraintOfType', 'field:substConstraint'],
+	['getConstraintOfType', 'field:constraint'],
+	['getTypeParameterOfMappedType', 'exempt: `typeParameter` of a mapped type, compared by triage-type-field-audit'],
+	['getConstraintTypeOfMappedType', 'exempt: `constraintType` of a mapped type, compared by triage-type-field-audit'],
+	['getNameTypeOfMappedType', 'exempt: `nameType` of a mapped type, compared by triage-type-field-audit'],
+	['getTemplateTypeOfMappedType', 'exempt: `templateType` of a mapped type, compared by triage-type-field-audit'],
+	['getOriginOfType', 'field:origin'],
+	['getRootOfConditionalType', 'exempt: `root` of a conditional type, compared by triage-type-field-audit'],
 	['getTypeParametersOfType', 'field:typeParameters'],
 	['getOuterTypeParametersOfType', 'field:outerTypeParameters'],
 	['getLocalTypeParametersOfType', 'field:localTypeParameters'],
@@ -1893,12 +1877,10 @@ function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 	for (const m of tsSrc.matchAll(/tsgoLsApiRequest\([^,]+,\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
 	const clientMethods = clientReachableMethods({ ...src, adapterSrc: [tsSrc, transportSrc, src.backedSrc].join('\n') });
 
-	const nested = parseNestedTables();
-	const nestedProps = new Set(nested.map(([prop]) => prop));
-	const nestedFetch = new Map(nested.map(([prop, method]) => [method, prop]));
+	const nested = parseNestedTypes();
 
 	const errors = [];
-	const surface = new Set([...arenaMethods, ...jsonMethods, ...clientMethods]);
+	const surface = new Set([...arenaMethods, ...jsonMethods, ...clientMethods, ...nested.map(([, method]) => method)]);
 	if (goMethods.size > 0) {
 		for (const m of surface) {
 			if (!goMethods.has(m)) errors.push(`${m}: JS-callable but missing from the Go method set (proto.go) — the bridge could not dispatch it`);
@@ -1910,12 +1892,10 @@ function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 	for (const m of coverage.keys()) {
 		if (!surface.has(m)) errors.push(`${m}: stale COVERAGE entry — method no longer JS-callable`);
 	}
-	for (const [method, prop] of nestedFetch) {
-		if (!surface.has(method)) errors.push(`field:${prop}: NESTED fetch method ${method} is not JS-callable`);
-		if (coverage.get(method) !== `field:${prop}`) errors.push(`field:${prop}: COVERAGE must map ${method} → field:${prop} (NESTED tables are the single source of truth)`);
-	}
-	for (const p of nestedProps) {
-		if (![...coverage.values()].includes(`field:${p}`)) errors.push(`field:${p}: NESTED prop has no field: coverage entry — the closure must read every NESTED prop`);
+	// One method may answer two properties (`target` and `type`).
+	for (const [prop, method] of nested) {
+		const props = nested.filter(row => row[1] === method).map(([p]) => `field:${p}`);
+		if (!props.includes(coverage.get(method)) && !method.endsWith('OfMappedType')) errors.push(`field:${prop}: COVERAGE must map ${method} → ${props.join(' or ')} (nestedTypes is the single source of truth)`);
 	}
 	for (const [m, v] of coverage) {
 		if (!/^(battery|symbol-battery|spec-battery|module-battery|relation-battery|field:[A-Za-z0-9]+|exempt: .+)$/.test(v)) errors.push(`${m}: bad COVERAGE value ${JSON.stringify(v)}`);
