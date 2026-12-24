@@ -1,5 +1,5 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..cde102e11f 100644
+index 88fa23c1bc..f0b6a869d8 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
 @@ -25,6 +25,7 @@ import {
@@ -108,7 +108,7 @@ index 88fa23c1bc..cde102e11f 100644
                  this.lastCachedUnresolvedImportsList = getUnresolvedImports(this.program!, this.cachedUnresolvedImportsPerFile);
              }
  
-@@ -1672,6 +1701,32 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1672,6 +1701,29 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          this.updateFromProjectInProgress = true;
          this.program = this.languageService.getProgram(); // TODO: GH#18217
          this.updateFromProjectInProgress = false;
@@ -124,14 +124,11 @@ index 88fa23c1bc..cde102e11f 100644
 +                realpath: this.realpath,
 +                preferNonRecursiveWatch: this.preferNonRecursiveWatch,
 +                watchDirectoryOfFailedLookupLocation: (directory, cb, flags) => this.watchDirectoryOfFailedLookupLocation(directory, cb, flags),
++                watchAffectingFileLocation: (fileName, cb) => this.watchAffectingFileLocation(fileName, cb),
++                // Like stock a root's ScriptInfo has a watcher.
++                watchesProgramFile: path => this.rootFilesMap.has(path),
 +                // An open file is the client's: stock closes its watcher.
-+                watchAffectingFileLocation: (fileName, cb) =>
-+                    this.watchAffectingFileLocation(fileName, (changed, eventKind) => {
-+                        if (!this.projectService.getScriptInfoForPath(this.toPath(changed))?.isScriptOpen()) cb(changed, eventKind);
-+                    }),
-+                // Like stock a root's ScriptInfo has a watcher, and a package's
-+                // file is replaced with its directory (the lookups' watchers).
-+                watchesProgramFile: (fileName, path) => this.rootFilesMap.has(path) || fileName.includes("/node_modules/"),
++                isOpen: path => !!this.projectService.getScriptInfoForPath(path)?.isScriptOpen(),
 +                onLookupChange: (fileOrDirectory, fileOrDirectoryPath) => {
 +                    this.getCachedDirectoryStructureHost()?.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
 +                    this.onInvalidatedResolution();
@@ -141,7 +138,7 @@ index 88fa23c1bc..cde102e11f 100644
          tracing?.push(tracing.Phase.Session, "finishCachingPerDirectoryResolution");
          this.resolutionCache.finishCachingPerDirectoryResolution(this.program, oldProgram);
          tracing?.pop();
-@@ -1690,8 +1745,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1690,8 +1742,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
                  const file = this.program!.getSourceFileByPath(path);
                  const info = value.info;
                  if (!file || value.info?.path === file.resolvedPath) return;
@@ -156,7 +153,7 @@ index 88fa23c1bc..cde102e11f 100644
                  info?.detachFromProject(this);
              });
  
-@@ -1956,6 +2015,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1956,6 +2012,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      print(writeProjectFileNames: boolean, writeFileExplaination: boolean, writeFileVersionAndText: boolean): void {
@@ -171,7 +168,7 @@ index 88fa23c1bc..cde102e11f 100644
          this.writeLog(`Project '${this.projectName}' (${ProjectKind[this.projectKind]})`);
          this.writeLog(this.filesToStringWorker(
              writeProjectFileNames && this.projectService.logger.hasLevel(LogLevel.verbose),
-@@ -2375,9 +2442,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -2375,9 +2439,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              types: ts.emptyArray,
              lib: ts.emptyArray,
              noLib: true,
@@ -188,7 +185,7 @@ index 88fa23c1bc..cde102e11f 100644
  
  function getUnresolvedImports(program: Program, cachedUnresolvedImportsPerFile: Map<Path, readonly string[]>): SortedReadonlyArray<string> {
      const sourceFiles = program.getSourceFiles();
-@@ -2751,10 +2825,20 @@ export class AutoImportProviderProject extends Project {
+@@ -2751,10 +2822,20 @@ export class AutoImportProviderProject extends Project {
              return undefined;
          }
  
@@ -213,7 +210,7 @@ index 88fa23c1bc..cde102e11f 100644
  
          const rootNames = this.getRootFileNames(dependencySelection, hostProject, host, compilerOptions);
          if (!rootNames.length) {
-@@ -2815,7 +2899,13 @@ export class AutoImportProviderProject extends Project {
+@@ -2815,7 +2896,13 @@ export class AutoImportProviderProject extends Project {
          this.rootFileNames = rootFileNames;
          const oldProgram = this.getCurrentProgram();
          const hasSameSetOfFiles = super.updateGraph();
