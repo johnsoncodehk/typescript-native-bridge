@@ -100,6 +100,23 @@ const FIXTURE = {
 	'formats/node_modules/cjs-dep/index.d.ts': 'export declare const c: number;\n',
 	'formats/node_modules/esm-dep/package.json': '{ "name": "esm-dep", "version": "1.0.0", "type": "module", "types": "index.d.ts" }',
 	'formats/node_modules/esm-dep/index.d.ts': 'export declare const e: number;\n',
+	// What a file does not say itself: the imports of "jsx" and "importHelpers",
+	// and a second copy of a package, which has no file in the program.
+	'added/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "lib": ["es2015"], "target": "es2015", "module": "esnext", "moduleResolution": "bundler", "jsx": "react-jsx", "importHelpers": true, "experimentalDecorators": true, "allowJs": true, "checkJs": true, "strict": false }, "files": ["view.tsx", "cast.js"] }',
+	'added/view.tsx': 'import { one } from "one";\nimport { two } from "two";\ndeclare const mark: any;\n@mark class Marked {}\nexport const all = [<div />, one, two, Marked];\n',
+	// The import type is in a comment, and in the comment of a cast.
+	'added/cast.js': 'export const cast = value => /** @type {import("react").Text} */ (value).size;\n/** @type {import("react").Text} */\nexport let text;\nexport const element = <div />;\n',
+	'added/node_modules/tslib/package.json': '{ "name": "tslib", "version": "2.8.0", "types": "tslib.d.ts" }',
+	'added/node_modules/tslib/tslib.d.ts': 'export declare function __decorate(...all: any[]): any;\n',
+	'added/node_modules/react/package.json': '{ "name": "react", "version": "19.0.0", "types": "index.d.ts" }',
+	'added/node_modules/react/index.d.ts': 'export interface Text { size: number }\n',
+	'added/node_modules/react/jsx-runtime.d.ts': 'export namespace JSX { interface IntrinsicElements { div: {} } }\nexport declare const jsx: any, jsxs: any;\n',
+	...Object.fromEntries(['one', 'two'].flatMap(name => [
+		[`added/node_modules/${name}/package.json`, `{ "name": "${name}", "version": "1.0.0", "types": "index.d.ts" }`],
+		[`added/node_modules/${name}/index.d.ts`, `import { shared } from "shared";\nexport declare const ${name}: typeof shared;\n`],
+		[`added/node_modules/${name}/node_modules/shared/package.json`, '{ "name": "shared", "version": "3.0.0", "types": "index.d.ts" }'],
+		[`added/node_modules/${name}/node_modules/shared/index.d.ts`, 'export declare const shared: number;\n'],
+	])),
 	'no-host/tsconfig.json': '{ "compilerOptions": { "types": [] }, "files": ["bad.ts"] }',
 	'no-host/bad.ts': 'export const first: number = 1;\n\nexport const s: string = 1;\n',
 	'node_modules/fake-dep/package.json': JSON.stringify({ name: 'fake-dep', types: 'index.d.ts' }),
@@ -263,12 +280,12 @@ function runChild(side, dir) {
 		process.exit(1);
 	}
 	const out = JSON.parse(res.stdout.trim().split('\n').at(-1));
-	for (const mode of ['-p', '-b']) {
-		const tsc = path.join(path.dirname(side === 'tnb' ? tnbTsPath : stockTsPath), 'tsc.js');
-		const { stdout, status } = spawnSync(process.execPath, [tsc, mode, 'formats', '--explainFiles'], { cwd: dir, encoding: 'utf8' });
+	const tsc = path.join(path.dirname(side === 'tnb' ? tnbTsPath : stockTsPath), 'tsc.js');
+	for (const [mode, project] of [['-p', 'formats'], ['-b', 'formats'], ['-p', 'added']]) {
+		const { stdout, status } = spawnSync(process.execPath, [tsc, mode, project, '--explainFiles'], { cwd: dir, encoding: 'utf8' });
 		// A file and the lines below it; the libraries are not compared.
 		const sections = stdout.split(/\n(?=\S)/).filter(section => !LIB_FILE_LINE.test(section.split('\n')[0]));
-		out[`tsc ${mode} --explainFiles`] = { status, sections: sections.map(section => section.trimEnd()) };
+		out[`tsc ${mode} ${project} --explainFiles`] = { status, sections: sections.map(section => section.trimEnd()) };
 	}
 	return out;
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/scanner"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
@@ -56,16 +57,22 @@ func packageIdWire(p module.PackageId) *PackageIdWire {
 // FileIncludeReasonWire is one stock-shaped FileIncludeReason. Index is a
 // pointer so a legitimate 0 survives encoding (omitempty would drop it).
 //
-// An import has the end of its module name (in UTF-16 code units) instead of
-// an index: file.Imports is not stock's list. A JSDoc @import is in the order of
-// the text here and after the statements there, and a dynamic import or import
-// type is here once more for each "import" or "require" in its path or in a
-// comment before it.
+// A reference has its place in the referencing file (in UTF-16 code units) and
+// its text, so that a reader needs no SourceFile of each file that refers to
+// another one. An import that no file writes (importHelpers, the jsx runtime)
+// has no place, and its text is the module name.
+//
+// An import has no index: file.Imports is not stock's list. A JSDoc @import is
+// in the order of the text here and after the statements there, and a dynamic
+// import or import type is here once more for each "import" or "require" in its
+// path or in a comment before it.
 type FileIncludeReasonWire struct {
 	Kind          int            `json:"kind"`
 	File          string         `json:"file,omitempty"` // referencing file (referenced kinds)
 	Index         *int           `json:"index,omitempty"`
-	SpecifierEnd  *int           `json:"specifierEnd,omitempty"`
+	Pos           *int           `json:"pos,omitempty"`
+	End           *int           `json:"end,omitempty"`
+	Text          string         `json:"text,omitempty"`
 	TypeReference string         `json:"typeReference,omitempty"`
 	PackageId     *PackageIdWire `json:"packageId,omitempty"`
 }
@@ -77,12 +84,6 @@ type FileIncludeReasonsForFileWire struct {
 }
 
 // FileIncludeReasonsWire flattens the program's fileIncludeReasons.
-// Synthetic import reasons (index < 0: importHelpers / jsx-runtime factories)
-// are dropped — their index does not address file.imports on the JS side
-// (stock appends synthetic literals to file.imports during program creation;
-// neither the host-parsed nor the remote JS SourceFile carries them), so the
-// stock reason consumers (explainFiles, FAR getReferencesForNonModule) could
-// not locate them anyway.
 func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
 	out := make([]*FileIncludeReasonsForFileWire, 0, len(p.fileIncludeReasons))
 	for path, reasons := range p.fileIncludeReasons {
@@ -91,34 +92,27 @@ func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
 			w := &FileIncludeReasonWire{}
 			switch r.kind {
 			case fileIncludeKindImport:
-				d := r.asReferencedFileData()
-				if d.synthetic != syntheticImportNone {
-					continue
-				}
-				file := p.GetSourceFileByPath(d.file)
-				specifier := file.Imports()[d.index]
-				if slices.Index(file.Imports(), specifier) != d.index {
-					continue
-				}
+				location := p.referenceWire(w, r)
+				w.PackageId = packageIdWire(location.packageId)
 				w.Kind = wireFileIncludeKindImport
-				w.File = string(d.file)
-				end := int(file.GetPositionMap().UTF8ToUTF16(specifier.End()))
-				w.SpecifierEnd = &end
+				if location.isSynthetic {
+					w.Text = location.node.Text()
+				} else if index := r.asReferencedFileData().index; slices.Index(location.file.Imports(), location.node) != index {
+					continue
+				}
 			case fileIncludeKindReferenceFile:
-				d := r.asReferencedFileData()
+				p.referenceWire(w, r)
 				w.Kind = wireFileIncludeKindReferenceFile
-				w.File = string(d.file)
-				w.Index = &d.index
+				w.Index = &r.asReferencedFileData().index
 			case fileIncludeKindTypeReferenceDirective:
-				d := r.asReferencedFileData()
+				location := p.referenceWire(w, r)
+				w.PackageId = packageIdWire(p.GetResolvedTypeReferenceDirectiveFromTypeReferenceDirective(location.ref, location.file).PackageId)
 				w.Kind = wireFileIncludeKindTypeReferenceDirective
-				w.File = string(d.file)
-				w.Index = &d.index
+				w.Index = &r.asReferencedFileData().index
 			case fileIncludeKindLibReferenceDirective:
-				d := r.asReferencedFileData()
+				p.referenceWire(w, r)
 				w.Kind = wireFileIncludeKindLibReferenceDirective
-				w.File = string(d.file)
-				w.Index = &d.index
+				w.Index = &r.asReferencedFileData().index
 			case fileIncludeKindRootFile:
 				w.Kind = wireFileIncludeKindRootFile
 				index := r.asIndex()
@@ -148,6 +142,25 @@ func (p *Program) FileIncludeReasonsWire() []*FileIncludeReasonsForFileWire {
 	return out
 }
 
+// referenceWire fills in which file refers to another one, where and how.
+func (p *Program) referenceWire(w *FileIncludeReasonWire, r *FileIncludeReason) *referenceFileLocation {
+	location := r.getReferencedLocation(p)
+	w.File = string(r.asReferencedFileData().file)
+	if location.isSynthetic {
+		return location
+	}
+	var place core.TextRange
+	if location.node != nil {
+		place = core.NewTextRange(scanner.SkipTrivia(location.file.Text(), location.node.Pos()), location.node.End())
+	} else {
+		place = location.ref.TextRange
+	}
+	positions := location.file.GetPositionMap()
+	pos, end := positions.UTF8ToUTF16(place.Pos()), positions.UTF8ToUTF16(place.End())
+	w.Pos, w.End, w.Text = &pos, &end, location.text()
+	return location
+}
+
 // MissingFilePaths returns the paths that were referenced during program
 // creation but not found — the watch layer installs file watchers on these so
 // a later-created file invalidates the program (stock updateMissingFilePathsWatch).
@@ -169,10 +182,12 @@ func (p *Program) UnknownExtensionFiles() []tspath.RootedFilePath {
 }
 
 // DuplicatePackageFileWire is a file of a package that is installed twice with
-// the same version. The program has the file of the first copy for it.
+// the same version. The program has the file of the first copy for it. Index is
+// its place in the list of the program's files with these files among them.
 type DuplicatePackageFileWire struct {
 	FileName string `json:"fileName"`
 	Target   string `json:"target"`
+	Index    int    `json:"index"`
 }
 
 // DuplicatePackageFiles returns the files that the program found but has under
@@ -183,7 +198,7 @@ func (p *Program) DuplicatePackageFiles() []DuplicatePackageFileWire {
 	})
 	out := make([]DuplicatePackageFileWire, len(files))
 	for i, file := range files {
-		out[i] = DuplicatePackageFileWire{FileName: string(file.fileName), Target: string(p.filesByPath[file.path].FileName())}
+		out[i] = DuplicatePackageFileWire{FileName: string(file.fileName), Target: string(p.filesByPath[file.path].FileName()), Index: file.index}
 	}
 	return out
 }
