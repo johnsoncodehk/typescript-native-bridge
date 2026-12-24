@@ -45,6 +45,13 @@
  * they were: a bundler plugin makes a program per entry and goes back and
  * forth between them.
  *
+ * Extra roots. A host may name saved files that the tsconfig does not cover
+ * (svelte2tsx names its global declarations that way): there from the start,
+ * added, taken off the list and put back. tsgo gets the host's list as such.
+ * Only a file whose text is not on disk is open in it: every open file costs a
+ * search for its project on every change, and all of a project's files used to
+ * be opened.
+ *
  * Usage: node tools/triage-program-reuse.mjs [path/to/typescript.js]
  */
 import { createRequire } from 'node:module';
@@ -495,6 +502,57 @@ function checkEarlierPrograms() {
     return Object.keys(earlierPrograms).length;
 }
 
+function checkExtraRoots() {
+    const root = fs.mkdtempSync(path.join(dir, 'extra-'));
+    const file = name => path.join(root, name);
+    fs.mkdirSync(file('src'));
+    fs.mkdirSync(file('shim'));
+    const main = file('src/main.ts'), configFilePath = file('tsconfig.json');
+    const mainText = 'first;\nsecond;\n';
+    fs.writeFileSync(main, mainText);
+    for (const name of ['first', 'second']) fs.writeFileSync(file(`shim/${name}.d.ts`), `declare const ${name}: '${name}';\n`);
+    for (let i = 0; i < 20; i++) fs.writeFileSync(file(`src/other${i}.ts`), 'export {};\n');
+    fs.writeFileSync(configFilePath, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['src'] }));
+    const { fileNames, options } = ts.getParsedCommandLineOfConfigFile(configFilePath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+    let names = fileNames, unsaved;
+    const ls = ts.createLanguageService({
+        ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+        getCompilationSettings: () => options, getScriptFileNames: () => names,
+        getScriptVersion: f => f === main && unsaved ? '2' : '1',
+        getScriptSnapshot: f => { const text = f === main && unsaved || ts.sys.readFile(f); return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text); },
+        getCurrentDirectory: () => root, getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
+    });
+    const failures = [];
+    const expect = (when, shims, position = 0) => {
+        names = [...fileNames, ...shims.map(name => file(`shim/${name}.d.ts`))];
+        const answer = {
+            unknown: ls.getSemanticDiagnostics(main).filter(d => d.code === 2304).map(d => d.messageText.match(/'(.*)'/)[1]),
+            first: ls.getDefinitionAtPosition(main, position)?.map(d => path.basename(d.fileName)) ?? [],
+        };
+        const wanted = { unknown: ['first', 'second'].filter(name => !shims.includes(name)), first: shims.includes('first') ? ['first.d.ts'] : [] };
+        if (JSON.stringify(answer) !== JSON.stringify(wanted)) failures.push(`${when}: ${JSON.stringify(answer)} instead of ${JSON.stringify(wanted)}`);
+    };
+    expect('from the start', ['first']);
+    // the files that each request from here on opens in tsgo
+    const opened = [];
+    const { client } = globalThis[Symbol.for('typescript-native-bridge.bridgeState')], { apiRequest } = client;
+    client.apiRequest = function (method, params, ...rest) {
+        if (method === 'getCurrentLanguageServerSnapshot') opened.push(['openFiles', 'openFilesWithContent'].flatMap(list => params.changes?.[list] ?? params[list] ?? []).length);
+        return apiRequest.call(this, method, params, ...rest);
+    };
+    expect('one more', ['first', 'second']);
+    expect('one less', ['second']);
+    expect('put back', ['second', 'first']);
+    if (!opened.length || opened.some(count => count > 0)) failures.push(`with every text on disk, the requests open ${JSON.stringify(opened)} files in tsgo instead of none`);
+    opened.length = 0;
+    unsaved = `\n${mainText}`;
+    expect('with unsaved text', ['second', 'first'], 1);
+    if (Math.max(...opened) !== 1) failures.push(`with one unsaved text, the requests open ${JSON.stringify(opened)} files in tsgo instead of one`);
+    client.apiRequest = apiRequest;
+    ls.dispose();
+    if (failures.length) throw new Error(`extra roots:\n  ${failures.join('\n  ')}`);
+}
+
 const host = {
     getScriptFileNames: () => [mainPath],
     getScriptVersion: () => scriptVersion,
@@ -530,6 +588,7 @@ try {
 
     const asked = checkRequests();
     const cases = checkEarlierPrograms();
+    checkExtraRoots();
     console.log(`check:program-reuse ok (reuse on unchanged host; rebuild on content change; ${asked} requests answer from the host's state; an earlier program gives its own answer or says that it is out of date, ${cases} cases)`);
 }
 finally {
