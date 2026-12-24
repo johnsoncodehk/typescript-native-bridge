@@ -1268,6 +1268,17 @@ export function tnbNoteExternalFileChange(fileName: string): void {
 const _pendingCreatedPaths: Set<string> = tnbBridgeProcessState().pendingCreatedPaths ??= new Set();
 
 /**
+ * A file or directory that a config includes, or that a build looked for, came
+ * or went. One that came is `created` as well as `changed`: Go lists a config's
+ * files again for the first only, and dirties a project that looked for this
+ * very path for the second only.
+ */
+export function tnbNoteFileCameOrWent(fileOrDirectory: string): void {
+    tnbNoteExternalFileChange(fileOrDirectory);
+    if (nodeFs().existsSync(fileOrDirectory)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
+}
+
+/**
  * "Reload projects": Go reads every file again, for every project, whatever it
  * was told of the disk so far. For a file that changed without an event.
  */
@@ -1478,11 +1489,11 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
-        if (files.has(path) || packageFiles.has(path)) {
-            if (packageFiles.has(path) && host.isOpen?.(path)) return;
+        if (packageFiles.has(path)) {
+            if (host.isOpen?.(path)) return;
             tnbNoteExternalFileChange(fileOrDirectory);
         }
-        else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
+        else if (files.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
         else {
             const isKnown = isKnownDirectory(path), prefix = path + ts.directorySeparator;
             if (isKnown) {

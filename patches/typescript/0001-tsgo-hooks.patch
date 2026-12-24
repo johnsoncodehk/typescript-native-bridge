@@ -1149,19 +1149,20 @@ index 4bcedabb7e..7a09de53d1 100644
                  if (
                      isIgnoredFileFromWildCardWatching({
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..cc424360fd 100644
+index aa578c7ed0..d076f1c996 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
-@@ -121,6 +121,8 @@ import {
+@@ -121,6 +121,9 @@ import {
      startsWith,
      Ternary,
      TextChange,
 +    tnbNoteEveryFileMayHaveChanged,
 +    tnbNoteExternalFileChange,
++    tnbNoteFileCameOrWent,
      toFileNameLowerCase,
      toPath,
      tracing,
-@@ -1847,7 +1849,7 @@ export class ProjectService {
+@@ -1847,7 +1850,7 @@ export class ProjectService {
  
      private doEnsureDefaultProjectForFile(fileNameOrScriptInfo: NormalizedPath | ScriptInfo): Project {
          this.ensureProjectStructuresUptoDate();
@@ -1170,7 +1171,7 @@ index aa578c7ed0..cc424360fd 100644
          return scriptInfo ?
              scriptInfo.getDefaultProject() :
              (this.logErrorForScriptInfoNotFound(isString(fileNameOrScriptInfo) ? fileNameOrScriptInfo : fileNameOrScriptInfo.fileName), Errors.ThrowNoProject());
-@@ -1855,7 +1857,36 @@ export class ProjectService {
+@@ -1855,7 +1858,36 @@ export class ProjectService {
  
      getScriptInfoEnsuringProjectsUptoDate(uncheckedFileName: string): ScriptInfo | undefined {
          this.ensureProjectStructuresUptoDate();
@@ -1208,7 +1209,7 @@ index aa578c7ed0..cc424360fd 100644
      }
  
      /**
-@@ -1900,6 +1931,9 @@ export class ProjectService {
+@@ -1900,6 +1932,9 @@ export class ProjectService {
  
      private onSourceFileChanged(info: ScriptInfo, eventKind: FileWatcherEventKind) {
          Debug.assert(!info.isScriptOpen());
@@ -1218,7 +1219,16 @@ index aa578c7ed0..cc424360fd 100644
          if (eventKind === FileWatcherEventKind.Deleted) {
              this.handleDeletedFile(info, /*deferredDelete*/ true);
          }
-@@ -2191,7 +2225,28 @@ export class ProjectService {
+@@ -2042,6 +2077,8 @@ export class ProjectService {
+             })
+         ) return;
+ 
++        // Go has a list of the config's files too, also for a project that references it.
++        tnbNoteFileCameOrWent(fileOrDirectory);
+         // Reload is pending, do the reload
+         if (config.updateLevel !== ProgramUpdateLevel.Full) config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
+         config.projects.forEach((watchWildcardDirectories, projectCanonicalPath) => {
+@@ -2191,7 +2228,28 @@ export class ProjectService {
          this.logger.info("`remove Project::");
          project.print(/*writeProjectFileNames*/ true, /*writeFileExplaination*/ true, /*writeFileVersionAndText*/ false);
  
@@ -1247,7 +1257,7 @@ index aa578c7ed0..cc424360fd 100644
          if (Debug.shouldAssert(AssertionLevel.Normal)) {
              this.filenameToScriptInfo.forEach(info =>
                  Debug.assert(
-@@ -2219,22 +2274,6 @@ export class ProjectService {
+@@ -2219,22 +2277,6 @@ export class ProjectService {
                  )
              );
          }
@@ -1270,7 +1280,7 @@ index aa578c7ed0..cc424360fd 100644
      }
  
      /** @internal */
-@@ -2718,6 +2757,11 @@ export class ProjectService {
+@@ -2718,6 +2760,11 @@ export class ProjectService {
      }
  
      private printProjects() {
@@ -1282,7 +1292,7 @@ index aa578c7ed0..cc424360fd 100644
          if (!this.logger.hasLevel(LogLevel.normal)) {
              return;
          }
-@@ -4072,6 +4116,8 @@ export class ProjectService {
+@@ -4072,6 +4119,8 @@ export class ProjectService {
  
          // Reload script infos
          this.sendSourceFileChange(/*inPath*/ undefined);
@@ -1291,7 +1301,7 @@ index aa578c7ed0..cc424360fd 100644
          // Cancel all project updates since we will be updating them now
          this.pendingProjectUpdates.forEach((_project, projectName) => {
              this.throttledOperations.cancel(projectName);
-@@ -4346,6 +4392,16 @@ export class ProjectService {
+@@ -4346,6 +4395,16 @@ export class ProjectService {
              }
          }
  
@@ -1308,7 +1318,7 @@ index aa578c7ed0..cc424360fd 100644
          // Project we have at this point is going to be updated since its either found through
          // - external project search, which updates the project before checking if info is present in it
          // - configured project - either created or updated to ensure we know correct status of info
-@@ -4864,6 +4920,7 @@ export class ProjectService {
+@@ -4864,6 +4923,7 @@ export class ProjectService {
      }
  
      openClientFileWithNormalizedPath(fileName: NormalizedPath, fileContent?: string, scriptKind?: ScriptKind, hasMixedContent?: boolean, projectRootPath?: NormalizedPath): OpenConfiguredProjectResult {
@@ -1316,7 +1326,7 @@ index aa578c7ed0..cc424360fd 100644
          const existing = this.getScriptInfoForPath(normalizedPathToPath(
              fileName,
              projectRootPath ? this.getNormalizedAbsolutePath(projectRootPath) : this.currentDirectory,
-@@ -4920,6 +4977,17 @@ export class ProjectService {
+@@ -4920,6 +4980,17 @@ export class ProjectService {
              const info = this.getScriptInfoForPath(path)!;
              // Part of external project
              if (find(info.containingProjects, isExternalProject)) return;
@@ -1334,7 +1344,7 @@ index aa578c7ed0..cc424360fd 100644
              // We want to retain the projects for open file if they are pending updates so deferredClosed projects are ok
              const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
                  info,
-@@ -5092,6 +5160,7 @@ export class ProjectService {
+@@ -5092,6 +5163,7 @@ export class ProjectService {
          let assignOrphanScriptInfosToInferredProject = false;
          if (openFiles) {
              for (const file of openFiles) {

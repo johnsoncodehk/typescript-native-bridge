@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 /**
- * A package that is updated while its project is open (`npm install`, a
- * generator that writes into node_modules) has its new types at the next
- * request, whichever way its files are replaced; and "Reload Projects" reads
- * every file again, also one that changed without an event.
+ * What changes on disk while its project is open is there at the next request:
+ * a package that is updated (`npm install`, a generator that writes into
+ * node_modules), whichever way its files are replaced, and a file that comes to
+ * a referenced project (another branch in git). And "Reload Projects" reads
+ * every file of every project again, also one that changed without an event.
  *
  * Every answer is compared with stock 6.0.3's, through the protocol of tsserver
  * only. `editor`: the editor watches the files (VS Code), and tells tsserver of
  * those that tsserver asked it to watch; otherwise tsserver watches them itself,
  * and hears only of files that come and go in node_modules, in stock as well.
  *
- * Usage: node tools/triage-package-update.mjs [text in the name of a case]
+ * Usage: node tools/triage-disk-changes.mjs [text in the name of a case]
  *   STOCK_TSSERVER_PATH: tsserver.js of a stock 6.0.3 (default: npm pack)
  * Exit: 0 = PASS, 1 = FAIL.
  */
@@ -20,16 +21,25 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const filter = process.argv[2] ?? '';
-const config = JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es2020'], module: 'esnext', moduleResolution: 'bundler' }, include: ['src'] });
+const config = (compilerOptions, more) => JSON.stringify({ compilerOptions: { strict: true, types: [], lib: ['es2020'], module: 'esnext', moduleResolution: 'bundler', ...compilerOptions }, include: ['src'], ...more });
 const main = from => `import { v } from "${from}";\nexport const n: number = v;\n`;
 const v = type => `export declare const v: ${type};\n`;
 const pkg = version => JSON.stringify({ name: 'dep', version, types: 'i.d.ts' });
-const project = name => ({ [`${name}/tsconfig.json`]: config, [`${name}/src/main.ts`]: main('dep') });
+const project = name => ({ [`${name}/tsconfig.json`]: config({ noEmit: true }), [`${name}/src/main.ts`]: main('dep') });
 const installed = { 'node_modules/dep/package.json': pkg('1.0.0'), 'node_modules/dep/i.d.ts': v('number') };
 /** Two projects that share a package. */
 const files = { ...project('a'), ...project('b'), ...installed };
+/** The project b references a, and has a file of it. */
+const references = {
+	...project('a'),
+	...installed,
+	'a/tsconfig.json': config({ composite: true, outDir: 'out' }),
+	'a/src/x.ts': 'export const v = 1;\n',
+	'b/tsconfig.json': config({ composite: true, outDir: 'out' }, { references: [{ path: '../a' }] }),
+	'b/src/main.ts': main('../../a/src/x'),
+};
 
-/** `change`: what happens on disk, of which the editor tells unless `silent`; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are. */
+/** `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are. */
 const cases = {
 	'only the types change': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')) },
 	'the types and the version change': {
@@ -54,10 +64,26 @@ const cases = {
 		},
 	},
 	'a file of the package that is open': { open: 'node_modules/dep/i.d.ts', change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')), stays: true },
+	'a file of a referenced project is deleted and comes back': {
+		files: references,
+		change: [at => fs.rmSync(at('a/src/x.ts')), at => fs.writeFileSync(at('a/src/x.ts'), 'export const v = "";\n')],
+		heard: true,
+	},
+	'a new file of a referenced project, which is imported then': {
+		files: references,
+		change: at => fs.writeFileSync(at('a/src/new.ts'), 'export const v = "";\n'),
+		edit: { 'b/src/main.ts': main('../../a/src/new') },
+	},
 	'reload: a package that changed without an event': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')), silent: true, reload: true },
 	'reload: a file outside of the projects that changed without an event': {
 		files: { ...files, 'a/src/main.ts': main('../../shared/x'), 'b/src/main.ts': main('../../shared/x'), 'shared/x.ts': 'export const v = 1;\n' },
 		change: at => fs.writeFileSync(at('shared/x.ts'), 'export const v = "";\n'),
+		silent: true,
+		reload: true,
+	},
+	'reload: each project has a package of its own that changed without an event': {
+		files: { ...project('a'), ...project('b'), ...Object.fromEntries(['a', 'b'].flatMap(name => Object.entries(installed).map(([file, text]) => [`${name}/${file}`, text]))) },
+		change: at => ['a', 'b'].forEach(name => fs.writeFileSync(at(`${name}/node_modules/dep/i.d.ts`), v('string'))),
 		silent: true,
 		reload: true,
 	},
@@ -105,20 +131,25 @@ function start(tsserverPath, cwd, editor) {
 			send(command, args);
 			waiting.set(seq, resolve);
 		}),
-		/** What VS Code sends after a change on disk: it reports a file that was replaced as updated, and an update only to a watcher that did not ask to leave them out. */
+		/** What VS Code sends after a change on disk: a file that was replaced is an updated one, and a watcher can ask to leave those out. */
 		tell(before, after) {
 			const events = [...watchers.values()].map(({ id, path: watched, recursive, ignoreUpdate }) => {
-				const updated = ignoreUpdate ? [] : [...after.keys()].filter(f => before.get(f) !== after.get(f) && (f === watched || recursive !== undefined && f.startsWith(watched.replace(/\/?$/, '/'))));
-				return { id, updated };
-			}).filter(e => e.updated.length);
+				const hit = files => files.filter(f => f === watched || recursive !== undefined && f.startsWith(watched.replace(/\/?$/, '/')));
+				return {
+					id,
+					created: hit([...after.keys()].filter(f => !before.has(f))),
+					deleted: hit([...before.keys()].filter(f => !after.has(f))),
+					updated: ignoreUpdate ? [] : hit([...after.keys()].filter(f => before.has(f) && before.get(f) !== after.get(f))),
+				};
+			}).filter(e => e.created.length + e.deleted.length + e.updated.length);
 			if (events.length) send('watchChange', events);
 		},
 		end: () => proc.kill(),
 	};
 }
 
-async function run(tsserverPath, editor, { files: own = files, change, silent, reload, open, heard }) {
-	const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'package-update-'));
+async function run(tsserverPath, editor, { files: own = files, change, silent, reload, open, heard, edit = {} }) {
+	const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'disk-changes-'));
 	const at = file => path.join(root, file);
 	let server;
 	try {
@@ -137,16 +168,19 @@ async function run(tsserverPath, editor, { files: own = files, change, silent, r
 			}
 			return answers;
 		};
-		const seen = { before: await ask() };
-		const before = contents(root);
-		change(at);
-		if (editor && !silent) server.tell(before, contents(root));
-		// tsserver's own watchers need a moment.
-		if (!editor && !silent) for (let i = 0; i < (heard ? 60 : 8) && (await ask()).join() === seen.before.join(); i++) await new Promise(resolve => setTimeout(resolve, 200));
-		if (reload) server.send('reloadProjects');
-		seen.after = await ask();
+		const seen = [await ask()];
+		for (const step of [change].flat()) {
+			const before = contents(root);
+			step(at);
+			if (editor && !silent) server.tell(before, contents(root));
+			// tsserver's own watchers need a moment.
+			if (!editor && !silent) for (let i = 0; i < (heard ? 60 : 8) && (await ask()).join() === seen.at(-1).join(); i++) await new Promise(resolve => setTimeout(resolve, 200));
+			if (reload) server.send('reloadProjects');
+			seen.push(await ask());
+		}
+		for (const [name, text] of Object.entries(edit)) server.send('change', { file: at(name), line: 1, offset: 1, endLine: 3, endOffset: 1, insertString: text });
 		server.send('change', { file: asked[0], line: 3, offset: 1, endLine: 3, endOffset: 1, insertString: 'export {};\n' });
-		seen.typed = await ask();
+		seen.push(await ask());
 		return seen;
 	}
 	finally {
@@ -176,7 +210,7 @@ for (const [name, session] of Object.entries(cases)) {
 		const label = `${name}, ${editor ? 'the editor watches' : 'tsserver watches'}`;
 		const [expected, actual] = await Promise.all([stock, tnb].map(tsserver => run(tsserver, editor, session)));
 		// The change has to show in stock, or the case checks nothing.
-		const shows = (expected.before.join() !== expected.after.join()) === (!session.stays && (editor || !!session.heard));
+		const shows = new Set(expected.map(String)).size > 1 === (!session.stays && (editor || !!session.heard || !!session.edit));
 		if (shows && JSON.stringify(expected) === JSON.stringify(actual)) console.log(`ok   ${label}`);
 		else {
 			failed++;
@@ -184,5 +218,5 @@ for (const [name, session] of Object.entries(cases)) {
 		}
 	}
 }
-console.log(`package-update: ${failed || !ran ? 'FAIL' : 'PASS'} (${ran - failed} of ${ran})`);
+console.log(`disk-changes: ${failed || !ran ? 'FAIL' : 'PASS'} (${ran - failed} of ${ran})`);
 process.exit(failed || !ran ? 1 : 0);
