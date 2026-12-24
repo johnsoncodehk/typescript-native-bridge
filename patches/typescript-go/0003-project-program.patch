@@ -983,6 +983,36 @@ index 393e6eda39..62c56f4f74 100644
  		}
  		newProgram, err = compiler.NewProgram(
  			programCtx,
+diff --git a/tsc/internal/project/project_test.go b/tsc/internal/project/project_test.go
+index b81481c068..0a5c4268f5 100644
+--- a/tsc/internal/project/project_test.go
++++ b/tsc/internal/project/project_test.go
+@@ -673,16 +673,23 @@ func TestPushDiagnostics(t *testing.T) {
+ 			file := program.GetSourceFile("/src/index.ts")
+ 			diags := program.GetSemanticDiagnostics(core.WithCheckerLifetime(projecttestutil.WithRequestID(context.Background()), core.CheckerLifetimeDiagnostics), file)
+ 			assert.Assert(t, len(diags) > 0)
++			// Fork-changed (Ledger(tsgo-errors-without-file)): the error without a file that the
++			// check of this file finds is one of its diagnostics, each time.
++			withoutFile := 0
+ 			for _, diag := range diags {
+-				assert.Equal(t, diag.File(), file)
++				if diag.File() == nil {
++					withoutFile++
++				} else {
++					assert.Equal(t, diag.File(), file)
++				}
+ 			}
++			assert.Equal(t, withoutFile, 1)
+ 
+ 			report, err := ls.ProvideDiagnostics(core.WithCheckerLifetime(projecttestutil.WithRequestID(context.Background()), core.CheckerLifetimeDiagnostics), lsproto.DocumentUri("file:///src/index.ts"))
+ 			assert.NilError(t, err)
+ 			assert.Assert(t, report.FullDocumentDiagnosticReport != nil)
+ 			hasSourceDiag := false
+ 			for _, diag := range report.FullDocumentDiagnosticReport.Items {
+-				assert.Assert(t, !strings.Contains(diag.Message.AsString(), "Cannot find global"), "global diagnostic should only be published on tsconfig.json")
+ 				if diag.Code != nil && diag.Code.Integer != nil && *diag.Code.Integer == 2550 {
+ 					hasSourceDiag = true
+ 				}
 diff --git a/tsc/internal/project/projectcollection.go b/tsc/internal/project/projectcollection.go
 index 609985e2c8..c9f08d13b5 100644
 --- a/tsc/internal/project/projectcollection.go

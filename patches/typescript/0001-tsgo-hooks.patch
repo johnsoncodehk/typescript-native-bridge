@@ -1418,7 +1418,7 @@ index 28d29136da..789283271e 100644
      readonly name: string;
      readonly needsConvertPropertyAccess: boolean;
 diff --git a/src/services/findAllReferences.ts b/src/services/findAllReferences.ts
-index a2ed0feb79..9db15771d7 100644
+index a2ed0feb79..d9f4fe4d1f 100644
 --- a/src/services/findAllReferences.ts
 +++ b/src/services/findAllReferences.ts
 @@ -1326,7 +1326,8 @@ export namespace Core {
@@ -1431,6 +1431,17 @@ index a2ed0feb79..9db15771d7 100644
          if (scope) {
              getReferencesInContainer(scope, scope.getSourceFile(), search, state, /*addReferencesHere*/ !(isSourceFile(scope) && !contains(state.sourceFiles, scope)));
          }
+@@ -1364,8 +1365,8 @@ export namespace Core {
+         // If the symbol is declared as part of a declaration like `{ type: "a" } | { type: "b" }`, use the property on the union type to get more references.
+         return firstDefined(symbol.declarations, decl => {
+             if (!decl.parent) {
+-                // Ignore UMD module and global merge
+-                if (symbol.flags & SymbolFlags.Transient) return undefined;
++                // Ignore UMD module and global merge, and `module` and `exports` of a CommonJS file, which tsgo's binder makes
++                if (symbol.flags & (SymbolFlags.Transient | SymbolFlags.ModuleExports)) return undefined;
+                 // Assertions for GH#21814. We should be handling SourceFile symbols in `getReferencedSymbolsForModule` instead of getting here.
+                 Debug.fail(`Unexpected symbol at ${Debug.formatSyntaxKind(node.kind)}: ${Debug.formatSymbol(symbol)}`);
+             }
 @@ -1455,6 +1456,17 @@ export namespace Core {
              return this.sourceFilesSet.has(sourceFile.fileName);
          }

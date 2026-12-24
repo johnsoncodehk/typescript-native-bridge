@@ -4424,6 +4424,12 @@ export function createTsgoProgram(
                         referencingFiles.add(reason.file);
                     }
                     if (r.index !== undefined) reason.index = r.index;
+                    else if (r.specifierEnd !== undefined) {
+                        Object.defineProperty(reason, "index", {
+                            enumerable: true,
+                            get: () => thinProgram.getSourceFileByPath(reason.file).imports.findIndex((specifier: ts.Node) => specifier.end === r.specifierEnd),
+                        });
+                    }
                     if (r.typeReference !== undefined) reason.typeReference = r.typeReference;
                     if (r.packageId !== undefined) reason.packageId = r.packageId;
                     map.add(key, reason);
