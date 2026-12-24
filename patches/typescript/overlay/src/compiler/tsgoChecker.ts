@@ -19,15 +19,15 @@
 import * as ts from "./_namespaces/ts.js";
 import { bindSourceFile } from "./binder.js";
 import { createSourceFile, isExternalModule } from "./parser.js";
-import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, type ScriptKind, type TypeChecker } from "./types.js";
+import { CheckFlags, SyntaxKind, SymbolFlags, SymbolFormatFlags, NodeFlags, ModifierFlags, JSDocParsingMode, ModuleKind, StructureIsReused, EmitHint, EmitFlags, InternalSymbolName, type EmitHost, type Path, type Program, ScriptKind, type TypeChecker } from "./types.js";
 import { emitFiles, getTsBuildInfoEmitOutputFilePath, createPrinterWithRemoveComments, notImplementedResolver } from "./emitter.js";
 import { noTransformers } from "./transformer.js";
-import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall } from "./utilities.js";
+import { usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, ensureScriptKind } from "./utilities.js";
 import { getParseTreeNode, isFunctionLike, isFunctionLikeKind, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
 import { setEmitFlags, addEmitFlags } from "./factory/emitNode.js";
 import { getModeForResolutionAtIndex } from "./program.js";
-import { installTsgoBackedSourceFileLoader, inferScriptKind, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
+import { installTsgoBackedSourceFileLoader, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { BridgeClient, guardStats, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
@@ -753,7 +753,7 @@ class SharedLightStub {
         this.resolvedPath = tsgoPath;
         this.originalFileName = hostFileName;
         this.languageVersion = languageVersion;
-        this.scriptKind = inferScriptKind(hostFileName);
+        this.scriptKind = ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
         this.isDeclarationFile = ts.isDeclarationFileName(hostFileName);
         this.__tnbConfigFilePath = configFilePath;
         this.__tnbMetaEnabled = metaEnabled;
@@ -2008,21 +2008,12 @@ function resolveTsconfigPath(configFilePath: string, host?: { getCurrentDirector
 }
 /** Host script text — prefers getScriptSnapshot (host SSOT) over readFile. */
 function getHostScriptContent(host: any, fileName: string, options: any): { text: string; scriptKind: number; fromHost: boolean } | undefined {
-    let scriptKind = inferScriptKind(fileName);
     const snap = host?.getScriptSnapshot?.(fileName);
-    if (snap) {
-        const text = snap.getText(0, snap.getLength());
-        scriptKind = resolveLanguageServiceScriptKind(host, fileName, fileName, /*fromHostSnapshot*/ true);
-        return { text, scriptKind, fromHost: true };
-    }
+    if (snap) return { text: snap.getText(0, snap.getLength()), scriptKind: getHostScriptKind(host, fileName), fromHost: true };
     const sf = host?.getSourceFile?.(fileName, options.target ?? 99);
-    if (sf && typeof sf.text === "string") {
-        if (typeof sf.scriptKind === "number") scriptKind = sf.scriptKind;
-        else scriptKind = resolveLanguageServiceScriptKind(host, fileName, fileName, /*fromHostSnapshot*/ true);
-        return { text: sf.text, scriptKind, fromHost: true };
-    }
+    if (sf && typeof sf.text === "string") return { text: sf.text, scriptKind: sf.scriptKind ?? getHostScriptKind(host, fileName), fromHost: true };
     const text = host?.readFile?.(fileName);
-    if (typeof text === "string") return { text, scriptKind, fromHost: false };
+    if (typeof text === "string") return { text, scriptKind: ensureScriptKind(fileName, /*scriptKind*/ undefined), fromHost: false };
     return undefined;
 }
 
@@ -2040,7 +2031,7 @@ function sourceFileFromHostSnapshot(host: any, hostFileName: string, requestFile
     if (!snap) return undefined;
     const text = snap.getText(0, snap.getLength());
     if (!text.length) return undefined;
-    const scriptKind = resolveLanguageServiceScriptKind(host, requestFileName, hostFileName, /*fromHostSnapshot*/ true);
+    const scriptKind = getHostScriptKind(host, requestFileName, hostFileName);
     const sf = createSourceFile(hostFileName, text, hostSourceFileOptions(languageTarget), /*setParentNodes*/ true, scriptKind);
     return attachHostSourceFileMetadata(sf, hostFileName);
 }
@@ -4725,23 +4716,14 @@ function getHostBoundSymbolAtLocation(node: any): any | undefined {
             return undefined;
     }
 }
-/** ScriptKind for LS parse — host.getScriptKind is SSOT for snapshot overlays. */
-function resolveLanguageServiceScriptKind(
-    host: any,
-    requestFileName: string,
-    hostFileName: string,
-    fromHostSnapshot = false,
-): number {
-    const fromHost = host?.getScriptKind?.(requestFileName) ?? host?.getScriptKind?.(hostFileName);
-    if (fromHost === ts.ScriptKind.TS || fromHost === ts.ScriptKind.TSX
-        || fromHost === ts.ScriptKind.JS || fromHost === ts.ScriptKind.JSX) {
-        return fromHost;
-    }
-    if (fromHostSnapshot) {
-        // Snapshot text is embedded TS; host may report Unknown/Deferred for .vue paths.
-        return ts.ScriptKind.TS;
-    }
-    return inferScriptKind(hostFileName);
+/**
+ * Stock's getScriptKind (services/utilities.ts): the host says, else the file
+ * name. A name the compiler does not know, an extra extension that the host may
+ * report as Deferred, holds embedded TypeScript.
+ */
+function getHostScriptKind(host: any, requestFileName: string, hostFileName = requestFileName): ScriptKind {
+    const kind = host?.getScriptKind?.(requestFileName) ?? host?.getScriptKind?.(hostFileName);
+    return ensureScriptKind(hostFileName, kind === ScriptKind.Deferred || kind === ScriptKind.External ? undefined : kind);
 }
 /** Host text differs from disk (or disk lacks the file) — see planOverlayPush. */
 function shouldSendHostOverlay(fileName: string, hostText: string): boolean {
@@ -4820,7 +4802,7 @@ function isExtraExtensionFileName(fileName: string): boolean {
  * ts.extensionFromPath Debug-fails on extra extensions ("File x.vue has
  * unknown extension") — the thin program resolves .vue module specifiers, so
  * it must compute the extension field without tripping that assert. Extra
- * extensions hold embedded TS (resolveLanguageServiceScriptKind reports them
+ * extensions hold embedded TS (getHostScriptKind reports them
  * as TS), so Extension.Ts is their honest value.
  */
 function extensionFromPathOrTs(fileName: string): any {
@@ -6408,18 +6390,18 @@ export function createTsgoProgram(
         const snap = ls?.getScriptSnapshot?.(requestFileName) ?? ls?.getScriptSnapshot?.(hostFileName);
         if (snap) {
             const text = snap.getText(0, snap.getLength());
-            if (text.length) return parseHostSourceFile(hostFileName, text, resolveLanguageServiceScriptKind(ls, requestFileName, hostFileName, /*fromHostSnapshot*/ true));
+            if (text.length) return parseHostSourceFile(hostFileName, text, getHostScriptKind(ls, requestFileName, hostFileName));
         }
 
         const hasSnapshot = !!snap;
         const content = hostContentByFile.get(hostFileName);
         if (content?.text && (!hasSnapshot || content.fromHost)) {
-            return parseHostSourceFile(hostFileName, content.text, resolveLanguageServiceScriptKind(ls, requestFileName, hostFileName, hasSnapshot));
+            return parseHostSourceFile(hostFileName, content.text, getHostScriptKind(ls, requestFileName, hostFileName));
         }
 
         if (!hasSnapshot) {
             const text = syncedOverlayTextOf(hostFileName) ?? ls?.readFile?.(hostFileName);
-            if (typeof text === "string" && text.length) return parseHostSourceFile(hostFileName, text, inferScriptKind(hostFileName));
+            if (typeof text === "string" && text.length) return parseHostSourceFile(hostFileName, text, ensureScriptKind(hostFileName, /*scriptKind*/ undefined));
         }
 
         return undefined;
@@ -6427,7 +6409,7 @@ export function createTsgoProgram(
 
     const createBoundHostSourceFile = (hostFileName: string, requestFileName: string, text: string): any | undefined => {
         if (!text.length) return undefined;
-        const sf = parseHostSourceFile(hostFileName, text, resolveLanguageServiceScriptKind(hostForLs(), requestFileName, hostFileName, /*fromHostSnapshot*/ true));
+        const sf = parseHostSourceFile(hostFileName, text, getHostScriptKind(hostForLs(), requestFileName, hostFileName));
         ensureHostSourceFileBound(sf, options);
         return sf;
     };
@@ -6495,7 +6477,7 @@ export function createTsgoProgram(
                     sfCache.set(cacheKey, hostSf);
                     return rememberStable(hostSf);
                 }
-                const scriptKind = resolveLanguageServiceScriptKind(ls, fileName, hostFileName, /*fromHostSnapshot*/ true);
+                const scriptKind = getHostScriptKind(ls, fileName, hostFileName);
                 const sf = attachHostSourceFileMetadata(
                     createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind),
                     hostFileName,
@@ -6555,7 +6537,7 @@ export function createTsgoProgram(
                 tnbNoteExternalFileChange(hostFileName);
             }
             if (typeof hostText === "string" && hostText.length) {
-                const hostSf = parseHostSourceFile(hostFileName, hostText, resolveLanguageServiceScriptKind(ls, fileName, hostFileName, /*fromHostSnapshot*/ false));
+                const hostSf = parseHostSourceFile(hostFileName, hostText, getHostScriptKind(ls, fileName, hostFileName));
                 ensureHostSourceFileBound(hostSf, options);
                 ensureTnbVersion(hostSf, hostFileName);
                 sfCache.set(cacheKey, hostSf);
@@ -6574,7 +6556,7 @@ export function createTsgoProgram(
         // installRemoteNodeTraversalHooks.
         const hostContent = hostContentByFile.get(hostFileName);
         const text = hostContent?.text ?? host?.readFile?.(hostFileName) ?? "";
-        const scriptKind = hostContent?.scriptKind ?? inferScriptKind(hostFileName);
+        const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
         const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
         const anySf = sf as any;
@@ -6653,7 +6635,7 @@ export function createTsgoProgram(
         if (diagnosticSfCache.has(hostFileName)) return diagnosticSfCache.get(hostFileName);
         const hostContent = hostContentByFile.get(fileName) ?? hostContentByFile.get(hostFileName);
         const text = hostContent?.text ?? syncedOverlayTextOf(hostFileName) ?? host?.readFile?.(fileName) ?? "";
-        const scriptKind = hostContent?.scriptKind ?? inferScriptKind(hostFileName);
+        const scriptKind = hostContent?.scriptKind ?? ensureScriptKind(hostFileName, /*scriptKind*/ undefined);
         const sf = createSkeletonSourceFile(hostFileName, text, options.target ?? 99, scriptKind);
         const canon = canonicalSourceFilePath(hostFileName);
         const anyDiagSf = sf as any;
@@ -12018,7 +12000,7 @@ export function createTsgoChecker(program: any): any {
                 }
                 // Related info may point at other files; return a minimal
                 // skeleton so convertTsgoDiagnostic doesn't NPE on .file.
-                return createSkeletonSourceFile(fn, "", options.target ?? 99, inferScriptKind(fn));
+                return createSkeletonSourceFile(fn, "", options.target ?? 99, ensureScriptKind(fn, /*scriptKind*/ undefined));
             };
             return [
                 ...mapTsgoDiagnostics(project.program.getSyntacticDiagnostics?.(fileArg), getSf),

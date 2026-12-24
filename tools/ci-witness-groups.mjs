@@ -49,7 +49,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOTAL = 113;
+const TOTAL = 114;
 
 // Witnesses intentionally NOT in the matrix — run on demand (reasons above).
 const LOCAL_ONLY = [
@@ -183,6 +183,7 @@ const groups = [
 			'triage-rpcsym-nameless',
 			// 2026-08-03 convergence audit: eleven ≤11s witnesses wired.
 			'triage-ambient-order', // ~0s
+			'triage-script-kind', // ~10s
 			'triage-custom-transformers', // ~0s
 			'triage-lazy-accessor-retry', // ~0s
 			'triage-symbol-global-exports', // ~0s
