@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * The declarations of a symbol, a signature and an index signature are the nodes
- * in the trees of their files, as in stock 6.0.3: those of a library and of a
- * package.
+ * in the trees of their files, as in stock 6.0.3: those of a library, of a
+ * package, and those that a JSDoc comment writes.
  *
  * A tool compares nodes and walks from them, so a declaration is what its own
  * parent has (`parent.parameters.indexOf(declaration)`), its file is what
@@ -32,7 +32,7 @@ const write = (name, text) => {
 	fs.mkdirSync(path.dirname(`${root}/${name}`), { recursive: true });
 	fs.writeFileSync(`${root}/${name}`, text);
 };
-const config = target => JSON.stringify({ compilerOptions: { strict: true, types: [], lib: ['esnext', 'dom'], module: 'esnext', moduleResolution: 'bundler', target, noEmit: true }, files: ['a.ts'] });
+const config = target => JSON.stringify({ compilerOptions: { strict: true, types: [], lib: ['esnext', 'dom'], module: 'esnext', moduleResolution: 'bundler', target, noEmit: true, allowJs: true, checkJs: true }, files: ['a.ts', 'b.js'] });
 write('tsconfig.json', config('esnext'));
 write('tsconfig.es2020.json', config('es2020'));
 write('node_modules/dep/package.json', '{ "name": "dep", "version": "1.0.0", "types": "index.d.ts" }');
@@ -45,6 +45,33 @@ name; event; let e: External;
 [1].map(x => x); document.title; "x"[0]; Object.keys({}); f(1);
 class C implements Shape { [key: string]: unknown; area() { return 1 } }
 export { e, C };
+`);
+write('b.js', `/** @typedef {{ one: number, two: string }} Pair */
+/** @typedef {Object} Box
+ * @property {number} width the width
+ * @property {string} [label]
+ */
+/** @callback Fn
+ * @param {number} count
+ * @returns {string}
+ */
+/** @overload
+ * @param {string} v
+ * @returns {string}
+ */
+/** @overload
+ * @param {number} v
+ * @returns {number}
+ */
+/** @param {any} v @returns {any} */
+function over(v) { return v }
+/** @param {object} options @param {string} options.name */
+function named(options) { return options.name }
+/** @type {Pair} */ const p = { one: 1, two: "" };
+/** @type {Box} */ const b = { width: 1 };
+/** @type {Fn} */ const g = count => String(count);
+p.one; p.two; b.width; b.label; g(1); over(1); over(""); named({ name: "" });
+export { p, b, g };
 `);
 
 function createProgram(ts, name) {
@@ -69,7 +96,7 @@ function declarations(ts, program) {
 			`tags ${ts.getJSDocTags(node).map(t => t.tagName.text)}`,
 		].join(' | '));
 	};
-	for (const name of ['a.ts']) {
+	for (const name of ['a.ts', 'b.js']) {
 		(function visit(node) {
 			if (ts.isIdentifier(node)) {
 				const symbol = checker.getSymbolAtLocation(node);
@@ -112,8 +139,8 @@ const programs = Object.fromEntries(Object.entries(sides).map(([side, ts]) => [s
 let count = 0;
 for (const i of [0, 1, 0]) {
 	const [stock, tnb] = Object.entries(sides).map(([side, ts]) => declarations(ts, programs[side][i]));
-	assert(stock.rows.length > 20 && stock.rows.every(row => row.includes('root true')), 'the fixture says something');
-	assert(stock.rows.some(row => /parameter [1-9]/.test(row)));
+	assert(stock.rows.length > 60 && stock.rows.every(row => row.includes('root true')), 'the fixture says something');
+	assert(stock.rows.some(row => row.includes('JSDocPropertyTag')) && stock.rows.some(row => row.includes('JSDocSignature')) && stock.rows.some(row => /parameter [1-9]/.test(row)));
 	assert.deepStrictEqual(stock.tagged, { name: [1], event: [1], External: [1, 1] }, 'stock finds @deprecated on them');
 	assert.deepStrictEqual(tnb.tagged, stock.tagged);
 	assert.deepStrictEqual(Object.keys(tnb.symbols).filter(name => stock.symbols[name] && !tnb.symbols[name]), [], 'the symbol of a declaration is the one that it was found with');

@@ -2233,17 +2233,20 @@ function declarationNeedsHostRemap(decl: any): boolean {
 }
 /** The node of a file the host has parsed that has this kind and this text. */
 function hostNodeWithSpan(sf: any, start: number, end: number, kind: SyntaxKind): any | undefined {
-    let found: any;
+    let found: any, inComment: any;
     const visit = (node: any): boolean => {
         if (node.pos > start || node.end < end) return false;
         if (sameDeclarationKind(node.kind, kind) && node.end === end && ts.getTokenPosOfNode(node, sf) === start) {
             found = node;
             return true;
         }
+        // TypeScript 7 puts the function of an `@overload` at the name of the tag, and the type of a `@callback` or a `@typedef` at the first tag in it.
+        if ((node.kind === SyntaxKind.JSDocOverloadTag || node.kind === SyntaxKind.JSDocCallbackTag) && ts.isFunctionLikeKind(kind)) inComment = node.typeExpression;
+        else if (node.kind === SyntaxKind.JSDocTypeLiteral && kind === SyntaxKind.TypeLiteral && node.end === end) inComment ??= node;
         return !!ts.forEachChild(node, visit) || !!node.jsDoc?.some(visit);
     };
     visit(sf);
-    return found;
+    return found ?? inComment;
 }
 /**
  * Post-filter for getSymbolsInScope results (tsgo+Soft-P′ may still surface
@@ -2304,14 +2307,19 @@ function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | un
     }
     return undefined;
 }
-/** `@typedef` and `@callback` declare a type: the host's parser has the tag for it, TypeScript 7's makes a type alias with the same text. */
+/** What a comment declares is a tag in the host's tree. TypeScript 7's parser makes of it the node that TypeScript code would have, with the same text. */
+const jsDocDeclarationKinds = new Map<SyntaxKind, readonly SyntaxKind[]>([
+    [SyntaxKind.TypeAliasDeclaration, [SyntaxKind.JSDocTypedefTag, SyntaxKind.JSDocCallbackTag]],
+    [SyntaxKind.PropertySignature, [SyntaxKind.JSDocPropertyTag, SyntaxKind.JSDocParameterTag]],
+    [SyntaxKind.Parameter, [SyntaxKind.JSDocParameterTag]],
+    [SyntaxKind.TypeLiteral, [SyntaxKind.JSDocTypeLiteral]],
+]);
 function sameDeclarationKind(hostKind: SyntaxKind, tsgoKind: SyntaxKind): boolean {
-    return hostKind === tsgoKind
-        || tsgoKind === SyntaxKind.TypeAliasDeclaration && (hostKind === SyntaxKind.JSDocTypedefTag || hostKind === SyntaxKind.JSDocCallbackTag);
+    return hostKind === tsgoKind || !!jsDocDeclarationKinds.get(tsgoKind)?.includes(hostKind);
 }
 /**
  * The host's node for a node of Go's tree. The two parsers make the same nodes from the
- * same text; a node that only Go's parser makes (from a JSDoc comment) stays as it is.
+ * same text, but for what a comment declares (hostNodeWithSpan).
  */
 function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any | undefined): any {
     if (!decl || !declarationNeedsHostRemap(decl)) return decl;
@@ -5290,7 +5298,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         // literal, `export default …`) has no symbol "at" its node.
         const tsgoNode = tsgoNodeOf(decl.name ?? decl);
         if (!tsgoNode) return undefined;
-        return decl.name ? project.checker.getSymbolAtLocation(tsgoNode) : project.checker.getSymbolOfDeclaration(tsgoNode);
+        return (decl.name ? project.checker.getSymbolAtLocation(tsgoNode) : project.checker.getSymbolOfDeclaration(tsgoNode)) ?? undefined;
     }
 
     /**
