@@ -116,6 +116,11 @@ const rows = {
 		},
 		steps: [open('shared/s.ts'), open(B), open(A), edit('shared/s.ts', () => 'export const s = 1 as number;\n'), prepend(A, 'import { v } from "./x";\nv;\n'), edit('shared/s.ts', () => 'export const s = "s" as string;\n'), close('shared/s.ts'), open('shared/s.ts'), edit('shared/s.ts', () => 'export const s = 1 as number;\n')],
 	},
+	'the last open file of a project is closed': {
+		why: 'the project stayed while a file that it shares with another one was open: references and a rename in the shared file went into it',
+		files: { 'c/tsconfig.json': config(), 'c/src/main.ts': 'dup;\n', 'shared/s.ts': 'export const s = 1;\n', 'a/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n', 'b/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n' },
+		steps: [open(A), open(B), open('shared/s.ts'), ask('shared/s.ts', 'references', 's| ='), close(B), open('c/src/main.ts'), ask('shared/s.ts', 'references', 's| ='), ask('shared/s.ts', 'rename', 's| ='), open(B), edit('shared/s.ts', text => text.replace('= 1', '= "x"')), close(A), open('a/src/x.ts')],
+	},
 	'a file that both projects import': {
 		why: 'the project that was opened later read it from the disk, so the text in the editor and its edits did not count there',
 		files: { 'shared/s.ts': 'export const s = 1;\n', 'a/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n', 'b/src/main.ts': 'import { s } from "../../shared/s";\nexport const t: number = s;\n' },
@@ -151,6 +156,12 @@ const rows = {
 		why: 'like the same file on disk',
 		saved: true,
 		steps: [unsaved('a/lib/fresh.ts', 'dup;\ndeclare global { var fromFresh: 1 }\n'), open(A), edit('a/lib/fresh.ts'), edit(A, text => text + 'fromFresh;\n')],
+	},
+	'the only open file of a project is a .vue file': {
+		why: 'its project was removed as soon as a file of another one was opened (issue #7)',
+		vue: true,
+		files: { 'a/src/one.vue': '<template/>\n', 'c/tsconfig.json': config(), 'c/src/main.ts': 'dup;\n', 'c/src/glob.d.ts': 'declare const dup: string;\n' },
+		steps: [open('a/src/one.vue'), open(B), open('c/src/main.ts'), edit('a/src/one.vue'), close(B), open('c/src/glob.d.ts'), edit('a/src/one.vue')],
 	},
 	'a .vue file is in the project that includes it': {
 		why: 'its options and globals, whether it is on disk or not',

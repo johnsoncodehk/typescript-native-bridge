@@ -16,7 +16,8 @@
  * Expected values are stock 6.0.3's (measured with the same sequence).
  *
  * The last part is about which of two projects an open file is in when only
- * imports bring it into both. It asks stock too: the answers differ.
+ * imports bring it into both: the one that has another open file. A project
+ * without one was kept for as long as it had the shared file.
  *
  * Usage: node tools/triage-shared-file-other-project.mjs
  * Exit: 0 = PASS.
@@ -85,8 +86,8 @@ for (const withImporter of [false, true]) {
 	}
 }
 
-// Ledger(ts7-shared-file-project) — README row: no tsconfig.json lists s.ts, and
-// both projects import it. b alone is strict, so the error says which one it is in.
+// No tsconfig.json lists s.ts, and both projects import it. b alone is strict, so
+// the error says which one it is in.
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-shared-imported-')));
 try {
 	const files = {
@@ -101,7 +102,7 @@ try {
 		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
 		fs.writeFileSync(path.join(root, file), text);
 	}
-	for (const [name, server, kept] of [['stock', stockPath, [2322]], ['TNB', tsserverPath, []]]) {
+	for (const [name, server] of [['stock', stockPath], ['TNB', tsserverPath]]) {
 		await withTsserver({ tsserverPath: server, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], env: tnbHarnessEnv() }, async ({ send }) => {
 			const open = file => send('updateOpen', { openFiles: [{ file: path.join(root, file), fileContent: files[file], projectRootPath: root }] });
 			const close = file => send('updateOpen', { closedFiles: [path.join(root, file)] });
@@ -113,7 +114,7 @@ try {
 			await open('shared/s.ts');
 			await close('a/main.ts');
 			await open('b/other.ts');
-			check(`${name}: s.ts opened with a, then only b has other open files`, await errors(), kept);
+			check(`${name}: s.ts opened with a, then only b has other open files`, await errors(), [2322]);
 			await close('shared/s.ts');
 			await open('shared/s.ts');
 			check(`${name}: s.ts opened again`, await errors(), [2322]);
