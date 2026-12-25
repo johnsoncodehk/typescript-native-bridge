@@ -832,7 +832,16 @@ func triBool(b uint32) *bool {
 // commit characters.
 func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletionsAtPositionParams, program *compiler.Program, sourceFile *ast.SourceFile, result *ls.CompletionList) *CompletionInfoResponse {
 	fileName := params.File.ToFileName(program.BaseDirectory())
-	items, providerDeps := filterAutoImportItemsByPackageJsonVisibility(result.Items, string(fileName), s.FS())
+	inProgram := func(item *ls.CompletionItem) bool {
+		return program.GetSourceFileByPath(item.AutoImportModule.DeclaringPath) != nil
+	}
+	offered := result.Items
+	if params.ProgramModulesOnly {
+		offered = core.Filter(offered, func(item *ls.CompletionItem) bool {
+			return item.Data == nil || item.Data.AutoImport == nil || inProgram(item)
+		})
+	}
+	items, providerDeps := filterAutoImportItemsByPackageJsonVisibility(offered, string(fileName), s.FS())
 	for _, item := range items {
 		// The vscode-derived LSP layer appends "?" to optional members for its
 		// client UI; stock tsserver never does — strip it for protocol parity
@@ -883,7 +892,7 @@ func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletion
 				// not the smaller package-json provider.
 				if providerDeps != nil &&
 					providerDeps.Has(declaringPackageName(item.AutoImportModule)) &&
-					program.GetSourceFileByPath(item.AutoImportModule.DeclaringPath) == nil {
+					!inProgram(item) {
 					entry.IsPackageJsonImport = ptrTrue()
 				}
 				entry.Data = &CompletionEntryDataResponse{
