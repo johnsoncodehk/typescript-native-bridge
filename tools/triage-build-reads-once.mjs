@@ -116,8 +116,11 @@ function run(ts, { files, imports, during = {}, between, watch }) {
 	const builder = build();
 	if (between) write(between);
 	if (watch) {
+		// Not the time stamp of the build info: that would be a project without a change.
+		const later = new Date(Date.now() + 2000);
 		for (const fileName of [`${dir}/first/src/index.ts`, `${dir}/last/src/index.ts`]) {
 			fs.appendFileSync(fileName, '// edited\n');
+			fs.utimesSync(fileName, later, later);
 			watchers.get(fileName)(fileName, ts.FileWatcherEventKind.Changed);
 		}
 		for (let i = 0; i < timers.length; i++) timers[i]?.();
