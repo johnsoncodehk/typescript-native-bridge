@@ -139,7 +139,8 @@ interface FileState {
     readonly format: ts.ResolutionMode;
 }
 
-const fileStatesOf = ({ versions, formats }: ReturnType<TsgoSync.Program["getSourceFileStates"]>): FileState[] => versions.map((version, i) => ({ version, format: (formats?.[i] || undefined) as ts.ResolutionMode }));
+const fileStatesOf = ({ versions, formats }: { versions: readonly string[]; formats?: readonly number[] | undefined; }): FileState[] =>
+    versions.map((version, i) => ({ version, format: (formats?.[i] || undefined) as ts.ResolutionMode }));
 const stateInGraph = ({ version, impliedFormat }: TnbBuilderMeta): FileState => ({ version, format: impliedFormat as ts.ResolutionMode });
 
 let _programs = 0;
