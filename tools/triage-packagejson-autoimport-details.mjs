@@ -19,6 +19,11 @@
  *             workspace, built and as sources alone. Their files are outside of
  *             node_modules, so the entry carries no flag (stock's does); the
  *             import and the type come all the same.
+ *   packages-off, -auto, -on  every kind of package at once: installed or linked
+ *             from the workspace, with a file or an ambient module, imported by
+ *             another file (`-used`) or not. The quick fix has to offer the same
+ *             ones. With "off" stock offers what the program has, however the
+ *             package got into node_modules.
  *   node10, no-exports  packages that say where their types are only in
  *             `exports`: with .d.mts and .d.ts apart (`dual`), and with a
  *             subpath alone (`subonly/one`). TypeScript 6 does not read
@@ -55,6 +60,30 @@ const ufo = {
 	'node_modules/ufo/dist/host.mjs': 'export function parsePath() {}\nexport function joinURL() {}\n',
 	'main.ts': 'joinURL;\n',
 };
+
+const packageFiles = (dir, name, text) => ({
+	[`${dir}/${name}/package.json`]: JSON.stringify({ name, main: './index.js', types: './index.d.ts' }),
+	[`${dir}/${name}/index.d.ts`]: text,
+});
+const zebraAndUsed = 'export declare const zebra: number;\nexport declare const used: number;\n';
+const everyKindOfPackage = {
+	files: {
+		'package.json': JSON.stringify({ dependencies: Object.fromEntries(['installed', 'installed-used', 'installed-ambient', 'linked', 'linked-used', 'linked-ambient'].map(name => [name, '*'])) }),
+		'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['*.ts'] }),
+		...packageFiles('node_modules', 'installed', zebraAndUsed),
+		...packageFiles('node_modules', 'installed-used', zebraAndUsed),
+		...packageFiles('node_modules', 'installed-ambient', 'declare module "in-installed" { export const zebra: number; }\n'),
+		...packageFiles('packages', 'linked', zebraAndUsed),
+		...packageFiles('packages', 'linked-used', zebraAndUsed),
+		...packageFiles('packages', 'linked-ambient', 'declare module "in-linked" { export const zebra: number; }\n'),
+		'used.ts': 'import { used } from "installed-used";\nimport { used as other } from "linked-used";\nused; other;\n',
+		'main.ts': 'zebra;\n',
+	},
+	links: Object.fromEntries(['linked', 'linked-used', 'linked-ambient'].map(name => [`node_modules/${name}`, `packages/${name}`])),
+	query: 'zebra',
+	fixes: true,
+};
+const withProvider = [['in-installed', true], ['in-linked', false], ['installed', true], ['installed-used', false], ['linked', false], ['linked-used', false]];
 
 const onlyInExports = compilerOptions => ({
 	'package.json': JSON.stringify({ dependencies: { dual: '*', subonly: '*' } }),
@@ -104,6 +133,9 @@ const phases = [
 		expected: [['built', false], ['sources', false]],
 		shown: 'const zebra: number',
 	},
+	{ name: 'packages-off', ...everyKindOfPackage, preferences: { includePackageJsonAutoImports: 'off' }, expected: [['installed-used', false], ['linked-used', false]] },
+	{ name: 'packages-auto', ...everyKindOfPackage, preferences: { includePackageJsonAutoImports: 'auto' }, expected: withProvider },
+	{ name: 'packages-on', ...everyKindOfPackage, preferences: { includePackageJsonAutoImports: 'on' }, expected: withProvider },
 	// Ledger(ts7-autoimport-exports): stock offers `dual`, and nothing of `subonly`.
 	...Object.entries({
 		node10: { moduleResolution: 'node10', ignoreDeprecations: '6.0' },
@@ -139,7 +171,7 @@ const phases = [
 	},
 ];
 
-const runPhase = async ({ name, files, links = {}, preferences, query, expected, shown }) => {
+const runPhase = async ({ name, files, links = {}, preferences, query, expected, shown, fixes }) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), `tnb-packagejson-autoimport-${name}-`));
 	try {
 		for (const [file, text] of Object.entries(files)) {
@@ -166,6 +198,12 @@ const runPhase = async ({ name, files, links = {}, preferences, query, expected,
 			const got = [...bySource.keys()].sort();
 			const want = expected.map(([source]) => source).sort();
 			if (got.join() !== want.join()) throw new Error(`${name}: expected ${query} from [${want.join(', ')}], got [${got.join(', ')}]`);
+
+			if (fixes) {
+				const fix = await send('getCodeFixes', { file: main, startLine: 1, startOffset: 1, endLine: 1, endOffset: offset, errorCodes: [2304] });
+				const offered = [...new Set(fix.body?.map(({ description }) => /^Add import from "(.*)"$/.exec(description)?.[1]))].sort();
+				if (offered.join() !== want.join()) throw new Error(`${name}: expected quick fixes from [${want.join(', ')}], got [${offered.join(', ')}]`);
+			}
 
 			const results = [];
 			for (const [source, expectedFlag] of expected) {
