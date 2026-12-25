@@ -4,7 +4,7 @@
 // slot.
 
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
-import type { SessionRecord } from "./tsgoProgramRecord.js";
+import type { SessionRecord } from "./tsgoSnapshots.js";
 import type { BridgeClient } from "./tsgoTransport.js";
 
 const TNB_BRIDGE_STATE_KEY = Symbol.for("typescript-native-bridge.bridgeState");
@@ -18,12 +18,8 @@ export type TnbBridgeProcessState = {
     useCaseSensitive?: boolean;
     version?: string;
     debugAnnounced?: boolean;
-    /** What the adapter knows of the Go session (tsgoProgramRecord.ts). */
+    /** What the programs of the process share (tsgoSnapshots.ts). */
     session?: SessionRecord;
-    /** Routing target for the NodeHandle/Symbol/Signature prototype hooks.
-     * The native-preview prototypes are process-global (shared require cache),
-     * so the project ref those hooks consult must be process-global too. */
-    currentProjectRef?: { project: TsgoSync.Project | undefined };
     /** RemoteNode prototype kind getters are wrapped exactly once per process —
      * a second wrap would remap SyntaxKind values twice. */
     kindRemapApplied?: boolean;

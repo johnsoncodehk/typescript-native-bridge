@@ -141,6 +141,26 @@ func TestAnUpdateNamesTheFilesOfAnotherModuleFormat(t *testing.T) {
 	assert.DeepEqual(t, client.statesOf(changed, "/p/a.ts", "/p/b.mts").Formats, []int32{1, 99})
 }
 
+// Before, the update did not say that the program is another one, and the client went
+// on with what it knew of the imports.
+func TestAnUpdateNamesAProgramWithAnotherResolution(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts":                    `import "x";`,
+		"/p/node_modules/x/a.d.ts":       `export {};`,
+		"/p/node_modules/x/b.d.ts":       `export {};`,
+		"/p/node_modules/x/package.json": `{"name":"x","types":"a.d.ts"}`,
+	})
+	first, err := client.create(`{"createPrograms":[{"rootFiles":["/p/index.ts","/p/node_modules/x/a.d.ts","/p/node_modules/x/b.d.ts"],"compilerOptions":{"noLib":true,"module":99,"moduleResolution":100}}]}`)
+	assert.NilError(t, err)
+	client.write(map[string]string{"/p/node_modules/x/package.json": `{"name":"x","types":"b.d.ts"}`})
+	changed, err := client.update(first, `{"compareFiles":["/p/node_modules/x/package.json"]}`)
+	assert.NilError(t, err)
+	report := changed.Changes.ChangedProjects[client.project(changed).ID()]
+	assert.Assert(t, report != nil)
+	assert.Equal(t, len(report.ChangedFiles)+len(report.AddedFiles)+len(report.DeletedFiles), 0)
+}
+
 // Before, the client had the hashes of all files of a program only, and asked for
 // the module format of each file on its own.
 func TestSourceFileStates(t *testing.T) {

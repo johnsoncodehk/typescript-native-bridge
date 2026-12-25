@@ -11,8 +11,10 @@ import * as ts from "./_namespaces/ts.js";
 import { createSourceFile } from "./parser.js";
 import { createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { canonicalSourceFilePath, ensureHostSourceFileBound, hostSourceFileOptions } from "./tsgoChecker.js";
+import { setUnreadFiles } from "./tsgoHostReads.js";
 import { isHostLibFile } from "./tsgoLibPaths.js";
 import { type ScriptKind, SyntaxKind } from "./types.js";
+import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 
 /**
  * What a program knows of its files. It never changes: a program that takes in an edit (tsserver) gets another one. All
@@ -28,6 +30,8 @@ export interface TnbFileSource {
     hasSameFile(other: TnbFileSource, hostFileName: string): boolean;
     impliedNodeFormatOf(hostFileName: string): ts.ResolutionMode;
     scriptKindOf(hostFileName: string): ScriptKind;
+    /** TypeScript 7's project, as long as the program is not closed. */
+    readonly openProject: TsgoSync.Project | undefined;
 }
 
 export interface TnbProgramFilesInput {
@@ -51,8 +55,8 @@ export interface TnbProgramFiles {
     fullFileOf(hostFileName: string): any;
     /** What fullFileOf gave, while the file has that text and its tree. */
     givenFileOf(hostFileName: string): any | undefined;
-    /** The program has taken in an edit. A file that has another text now is another object. */
-    advance(source: TnbFileSource, names: readonly string[]): void;
+    /** The program has taken in an edit. A file that has another text now is another object. Returns the files that the program has no more or as another object, and those of them whose text nobody has read. */
+    advance(source: TnbFileSource, names: readonly string[]): { replaced: string[]; unread: string[]; };
     /** The program is done: its trees go at once, and what other programs have too is theirs. Its files can still be read. */
     close(): void;
 }
@@ -136,7 +140,7 @@ class ProgramFiles implements TnbProgramFiles, FileTable {
         return file?.[tnbParsed] && this.given.has(file) ? file : undefined;
     }
 
-    advance(source: TnbFileSource, names: readonly string[]): void {
+    advance(source: TnbFileSource, names: readonly string[]): { replaced: string[]; unread: string[]; } {
         const { files, source: earlier, parsedFor } = this;
         for (const path of this.libraries.keys()) {
             if (!source.hasSameFile(earlier, files.get(path)!.fileName)) this.libraries.delete(path);
@@ -149,6 +153,8 @@ class ProgramFiles implements TnbProgramFiles, FileTable {
         this.packageJsons = undefined;
         this.generation = ++_generations;
         giveUpTreesLater();
+        const replaced = ts.arrayFrom(files.values()).filter(file => this.files.get(file.path) !== file);
+        return { replaced: replaced.map(file => file.fileName), unread: replaced.filter(file => file[tnbText] === undefined).map(file => file.fileName) };
     }
 
     close(): void {
@@ -161,7 +167,8 @@ class ProgramFiles implements TnbProgramFiles, FileTable {
         takeTreeBack(file);
         if (file[tnbParsed]) return file;
         // The client's object needs a program that TypeScript 7 still has.
-        if (isHostLibFile(file.fileName) && !this.isClosed) return this.libraryOf(file);
+        const project = isHostLibFile(file.fileName) ? this.source.openProject : undefined;
+        if (project) return this.libraryOf(file, project);
         const text = file.__tnbTextOf();
         file.__tnbTakeTree(
             createSourceFile(file.fileName, text, {
@@ -232,13 +239,13 @@ class ProgramFiles implements TnbProgramFiles, FileTable {
      * A default library (lib.*.d.ts) is the client's object: its nodes carry statements and positions for the token walks of
      * the services at a small part of the memory of a syntax tree here (issue #6).
      */
-    private libraryOf(file: SharedLightStub): any {
+    private libraryOf(file: SharedLightStub, project: TsgoSync.Project): any {
         const held = this.libraries.get(file.path);
         if (held) return held;
         const { fileName, path } = file;
         const shell = createSkeletonSourceFile(fileName, file.text, ts.getEmitScriptTarget(this.options), file.scriptKind) as any;
         shell.path = shell.resolvedPath = path;
-        const library = getTsgoBackedSourceFile(shell) ?? shell;
+        const library = getTsgoBackedSourceFile(shell, project) ?? shell;
         Object.defineProperty(library, "version", { get: () => (file as any).version, configurable: true });
         // Canonical path identity: BuilderState keys fileInfos and the referencedMap by resolvedPath.
         for (const [name, value] of [["path", path], ["resolvedPath", path], ["originalFileName", fileName]]) {
@@ -320,7 +327,7 @@ class SharedLightStub {
     declare readonly scriptKind: ScriptKind;
     readonly pos = 0;
     /** The last program that took the file, an open one while there is any: it is asked for what the file does not carry. */
-    [tnbProgram]!: ProgramFiles;
+    [tnbProgram]!: Pick<ProgramFiles, "read" | "packageJsonOf">;
     /** That program's knowledge of the file. It stays with the file when the program takes in an edit of it. */
     [tnbSource]!: TnbFileSource;
     [tnbText]: string | undefined = undefined;
@@ -438,6 +445,33 @@ function takeTreeBack(file: any): void {
 function isWritten(file: any): boolean {
     return file[tnbParsed] ? file.text !== file[tnbText] : file[tnbWrittenText] !== undefined;
 }
+
+/** A file that a host is given while it is asked for its text (askHostForText): it is read, and parsed, when the host looks into it. */
+function createUnreadFile(fileName: string, readText: () => string, languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions, setParentNodes: boolean | undefined): ts.SourceFile {
+    installSourceFileMethods();
+    const file = new SharedLightStub(fileName, canonicalSourceFilePath(fileName));
+    file[tnbSource] = {
+        textOf: readText,
+        versionOf: () => undefined,
+        hasSameFile: ts.returnFalse,
+        impliedNodeFormatOf: () => typeof languageVersionOrOptions === "object" ? languageVersionOrOptions.impliedNodeFormat : undefined,
+        scriptKindOf: () => ts.ensureScriptKind(fileName, /*scriptKind*/ undefined),
+        openProject: undefined,
+    };
+    file[tnbProgram] = {
+        read: () => {
+            takeTreeBack(file);
+            if (!file[tnbParsed]) {
+                const text = file.__tnbTextOf();
+                file.__tnbTakeTree(createSourceFile(fileName, text, languageVersionOrOptions, setParentNodes, file.scriptKind), text);
+            }
+            return file;
+        },
+        packageJsonOf: () => typeof languageVersionOrOptions === "object" ? languageVersionOrOptions : {},
+    };
+    return file as any;
+}
+setUnreadFiles({ create: createUnreadFile, isWritten });
 
 /** A field that is asked for when somebody reads it. As on stock's object, somebody can write another value. */
 const askedField = (name: string, get: (file: SharedLightStub) => any): PropertyDescriptor => ({

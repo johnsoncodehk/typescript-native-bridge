@@ -1,0 +1,418 @@
+// The programs as TypeScript 7 has them.
+//
+// Each program here has one in a snapshot of its own there (GoProgram), made of what the caller gave: the root files, the
+// options, and the texts of files that the host has otherwise than the disk. The next program of the same caller is an update
+// of that snapshot, which leaves everything as it is that did not change. No program knows of another one: neither the
+// tsconfig's path nor the process says what a program has.
+//
+// A program whose place another one has taken is closed: TypeScript 7 lets go of its syntax trees and types, and keeps the
+// table of the files that it read. Its texts can still be read, and somebody who asks it about a type gets the program back,
+// made of those files.
+
+import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
+import * as ts from "./_namespaces/ts.js";
+import { canonicalSourceFilePath, tnbGetTextVersion } from "./tsgoChecker.js";
+import type { TnbProgramFiles } from "./tsgoFiles.js";
+import { wireFileNameToHost } from "./tsgoLibPaths.js";
+import { tnbBridgeProcessState } from "./tsgoProcessState.js";
+import { rpcTraceEvent } from "./tsgoTransport.js";
+
+/** A text that the host has for a file, where the disk has another one or none. */
+export interface HostText {
+    readonly text: string;
+    readonly scriptKind: ts.ScriptKind;
+}
+
+/** What a program is made of, beside the texts of its files. */
+export interface GoProgramRequest {
+    readonly program: TsgoSync.CreateSnapshotProgramParams;
+    /** The extensions beyond TypeScript's own that a config lists files with. */
+    readonly extraFileExtensions: TsgoSync.CreateSnapshotParams["extraFileExtensions"];
+}
+
+/** What the caller knows of the files that the program before does not. */
+export interface FileChanges {
+    /** Texts of the host. */
+    readonly texts?: ReadonlyMap<string, HostText>;
+    /** Files that the host had a text for, and has none any more: they are read from disk. */
+    readonly released?: readonly string[];
+    /** Files that may have changed on disk. TypeScript 7 compares, and only one with another text is a change. */
+    readonly changed?: readonly string[];
+    /** Paths that have come into being. */
+    readonly created?: readonly string[];
+    /** Nobody has watched: any file may have changed. */
+    readonly any?: boolean;
+    /** The last signal that this takes in (FileSignals). */
+    readonly seen: number;
+}
+
+/** Program file names: the list, and what it is looked up by. */
+export interface TnbProgramNames {
+    readonly names: readonly string[];
+    readonly nameSet: ReadonlySet<string>;
+    /** By path as the session compares paths. */
+    readonly canonicalToHost: ReadonlyMap<string, string>;
+    readonly sortedNames: readonly string[];
+    /** Raw absolute path → host file name, for the walks of a builder. */
+    readonly byRawPath: Map<string, string>;
+}
+export interface TnbBuilderMeta { version: string; affectsGlobalScope: true | undefined; impliedFormat: number | undefined; referencedPaths: readonly string[] | undefined; }
+export interface DuplicatePackageFile { fileName: string; target: string; index: number; }
+/** Answers of TypeScript 7 for the whole program, each from the first time that somebody asks. */
+export interface TnbProgramInfo {
+    /** Stock shape: Map<toPath(missingFileName), missingFileName>. */
+    missingFilePaths?: Map<string, string>;
+    /** Wrapper because the fetched value itself can be undefined (tristate). */
+    usesUriStyle?: { value: boolean | undefined; };
+    includeReasons?: any;
+    /** The files that are modules; set with includeReasons. */
+    modulePaths?: Set<string>;
+    resolutions?: {
+        modules: Map<string, any>;
+        typeRefs: Map<string, any>;
+        automaticTypeDirectiveNames: string[];
+        automaticTypeDirectiveResolutions: any;
+    };
+    classifiableNames?: Set<string>;
+    /** Files of packages that are installed twice with the same version, by path. */
+    duplicatePackageFiles?: Map<string, DuplicatePackageFile>;
+    /** By path. */
+    builderMeta?: Map<string, TnbBuilderMeta>;
+}
+
+interface FileState {
+    /** TypeScript 7's hash of the text. */
+    readonly version: string;
+    readonly format: ts.ResolutionMode;
+}
+
+let _programs = 0;
+
+/** One program of TypeScript 7, with these options and these texts. An edit makes another one (next). */
+export class GoProgram {
+    private readonly number = ++_programs;
+    /** Undefined while the program is closed. */
+    private snapshot: TsgoSync.Snapshot | undefined;
+    private presentProject: TsgoSync.Project | undefined;
+    /** The files of the closed program. */
+    private table: TsgoSync.SnapshotFiles | undefined;
+    private presentNames: TnbProgramNames | undefined;
+    /** Those of the program before, until this one's are known: most edits leave the list as it is. */
+    private earlierNames: TnbProgramNames | undefined;
+    readonly info: TnbProgramInfo = {};
+    /** By file: the state in the program that somebody asked for the states first. The programs after it share the map. */
+    private states: ReadonlyMap<string, FileState> | undefined;
+    /** The files with another state since, undefined until somebody asks. */
+    private movedStates = new Map<string, FileState | undefined>();
+    /** Whether to know the states of all files at the first question for one. */
+    knowsStates = true;
+    /** Texts that were read from TypeScript 7, and that nobody has taken yet. */
+    private readonly read = new Map<string, string>();
+    private lastRead = -1;
+    private ahead = 1;
+    /** The program that this one is an update of, by number, and the paths of the files that are not the same in both. */
+    private since: { readonly number: number; readonly changed: ReadonlySet<string>; } | undefined;
+    /** More than one program of the caller has been made of it. */
+    isShared = false;
+    /** The files of the last of those. */
+    files: WeakRef<TnbProgramFiles> | undefined;
+
+    private constructor(
+        private readonly api: TsgoSync.API<true>,
+        readonly request: GoProgramRequest,
+        /** The host's texts that the program has. */
+        public texts: ReadonlyMap<string, HostText>,
+        /** The last signal that it has taken in (FileSignals). */
+        public seen: number,
+        snapshot: TsgoSync.Snapshot,
+        private readonly id: TsgoSync.ProjectId,
+    ) {
+        this.open(snapshot);
+    }
+
+    static create(api: TsgoSync.API<true>, request: GoProgramRequest, { texts, seen }: FileChanges, prefetchDiagnostics?: boolean): GoProgram {
+        const snapshot = api.createSnapshot({
+            createPrograms: [request.program],
+            extraFileExtensions: request.extraFileExtensions,
+            fileSystem: texts?.size ? layerOf(texts) : undefined,
+            prefetchDiagnostics,
+        });
+        return new GoProgram(api, request, texts ?? new Map(), seen, snapshot, snapshot.getProjects()[0].id);
+    }
+
+    /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
+    next(request: GoProgramRequest, changes: FileChanges, options?: { prefetchDiagnostics?: boolean; warmAutoImports?: TsgoSync.CreateSnapshotParams["warmAutoImports"]; }): GoProgram {
+        const { texts, released = [], changed, created, any, seen } = changes;
+        const isSameRequest = request === this.request || sameRequest(request, this.request);
+        const base = this.present.snapshot;
+        const snapshot = base.update({
+            ensurePrograms: true,
+            reconfigurePrograms: isSameRequest ? undefined : [{ id: this.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...request.program }],
+            extraFileExtensions: sameJson(request.extraFileExtensions, this.request.extraFileExtensions) ? undefined : request.extraFileExtensions ?? [],
+            fileSystem: texts?.size || released.length ? layerOf(texts ?? new Map(), released) : undefined,
+            compareFiles: changed?.length ? changed : undefined,
+            compareDisk: any,
+            fileNotifications: created?.length ? { created: created as string[] } : undefined,
+            ...options,
+        });
+        let held = this.texts;
+        if (texts?.size || released.length) {
+            const map = new Map([...held, ...texts ?? []]);
+            for (const f of released) map.delete(f);
+            held = map;
+        }
+        const report = snapshot === base ? undefined : snapshot.changes?.changedProjects?.[this.id];
+        if (isSameRequest && !report) {
+            this.texts = held;
+            this.seen = seen;
+            if (snapshot !== base) {
+                this.open(snapshot);
+                base.dispose();
+            }
+            return this;
+        }
+        const next = new GoProgram(this.api, request, held, seen, snapshot, this.id);
+        next.earlierNames = this.presentNames;
+        const { changedFiles = [], addedFiles = [], deletedFiles = [] } = report ?? {};
+        next.since = { number: this.number, changed: new Set<string>([...changedFiles, ...addedFiles, ...deletedFiles]) };
+        // Not where most of them moved, one for one.
+        if (this.states && this.movedStates.size + next.since.changed.size <= this.states.size / 4) {
+            next.states = this.states;
+            next.movedStates = new Map(this.movedStates);
+            for (const path of [...changedFiles, ...addedFiles]) next.movedStates.set(next.names.canonicalToHost.get(path) ?? path, undefined);
+        }
+        return next;
+    }
+
+    /** next, for a program that nobody has got yet: the result takes its place. */
+    replace(request: GoProgramRequest, changes: FileChanges, options?: { prefetchDiagnostics?: boolean; }): GoProgram {
+        const next = this.next(request, changes, options);
+        if (next === this) return next;
+        next.since = this.since && { number: this.since.number, changed: new Set([...this.since.changed, ...next.since!.changed]) };
+        this.snapshot!.dispose();
+        this.snapshot = this.presentProject = undefined;
+        return next;
+    }
+
+    get isOpen(): boolean {
+        return !!this.snapshot;
+    }
+
+    /** TypeScript 7's project. A closed program is made again. */
+    get project(): TsgoSync.Project {
+        return this.present.project;
+    }
+
+    private get present(): { snapshot: TsgoSync.Snapshot; project: TsgoSync.Project; } {
+        if (!this.snapshot) {
+            if (!this.table) throw new Error("tsgoChecker: the program has taken in an edit since, and what it was before is gone");
+            rpcTraceEvent("program.reopen", this.request.program.options!.configFile!.fileName as string);
+            this.open(this.api.createSnapshot({ filesOf: this.table.id, createPrograms: [this.request.program], extraFileExtensions: this.request.extraFileExtensions }));
+            this.table.dispose();
+            this.table = undefined;
+        }
+        return { snapshot: this.snapshot!, project: this.presentProject! };
+    }
+
+    private open(snapshot: TsgoSync.Snapshot): void {
+        this.snapshot = snapshot;
+        // A program that is made again is the only one of its snapshot, and has another id.
+        this.presentProject = this.id !== undefined && snapshot.getProject(this.id) || snapshot.getProjects()[0];
+    }
+
+    /** Another program has taken the place of this one, or nobody needs it. */
+    close(): void {
+        if (!this.snapshot) return;
+        this.stateOf(this.names.names[0]);
+        // The largest of the answers, and nobody builds on this program any more.
+        this.info.builderMeta = undefined;
+        this.table = this.api.closeSnapshot(this.snapshot);
+        this.snapshot = this.presentProject = undefined;
+    }
+
+    /**
+     * The one program of the caller that was made of this goes on with the next. Of this one, only files can still be asked
+     * for, the ones that are not the same in the next and that somebody may have the object of: `replaced`, and among them
+     * `unread`, whose text nobody has read.
+     */
+    retire(replaced: readonly string[], unread: readonly string[]): void {
+        if (this.isShared || !this.snapshot) return this.close();
+        const texts = unread.filter(f => !this.texts.has(f) && !this.read.has(f));
+        if (texts.length) this.takeTexts(texts);
+        const states = replaced.filter(f => !(this.movedStates.has(f) ? this.movedStates.get(f) : this.states?.get(f)));
+        if (states.length) this.fetchStates(states).forEach((state, i) => this.movedStates.set(states[i], state));
+        this.snapshot.dispose();
+        this.snapshot = this.presentProject = undefined;
+    }
+
+    get names(): TnbProgramNames {
+        if (this.presentNames) return this.presentNames;
+        const names = this.project.program.getSourceFileNames().map(name => internNameString(wireFileNameToHost(name)));
+        const earlier = this.earlierNames;
+        this.earlierNames = undefined;
+        if (earlier && ts.arrayIsEqualTo(earlier.names, names)) return this.presentNames = earlier;
+        const nameSet = new Set<string>();
+        const canonicalToHost = new Map<string, string>();
+        for (const name of names) {
+            // Callers ask with the host's name or with a path, which has no upper case where the file system does not tell
+            // the cases apart (NodeHandle.path, the walks of the builder).
+            nameSet.add(name);
+            const path = canonicalSourceFilePath(name);
+            nameSet.add(path);
+            if (!canonicalToHost.has(path)) canonicalToHost.set(path, name);
+        }
+        return this.presentNames = { names, nameSet, canonicalToHost, sortedNames: [...names].sort(), byRawPath: new Map() };
+    }
+
+    /** The text that the program has for the file. */
+    textOf(fileName: string): string | undefined {
+        const held = this.texts.get(fileName);
+        if (held) return held.text;
+        if (!this.read.has(fileName) && (this.snapshot || this.table)) this.takeTexts(this.filesToRead(fileName));
+        const text = this.read.get(fileName);
+        // A program that went on keeps what it has: nobody can ask again.
+        if (this.snapshot || this.table) this.read.delete(fileName);
+        return text;
+    }
+
+    private takeTexts(files: readonly string[]): void {
+        const texts = this.snapshot ? this.snapshot.getFileTexts(files) : this.table!.getTexts(files);
+        texts.forEach((text, i) => {
+            if (text !== undefined) this.read.set(files[i], text);
+        });
+    }
+
+    /** A search goes through the files of the program in their order, and reads each: they come together, more with every request. */
+    private filesToRead(fileName: string): readonly string[] {
+        const { names } = this.names, index = names.indexOf(fileName);
+        this.ahead = index > this.lastRead && index <= this.lastRead + 2 * this.ahead ? Math.min(2 * this.ahead, 64) : 1;
+        this.lastRead = index + this.ahead - 1;
+        return index < 0 ? [fileName] : names.slice(index, index + this.ahead).filter(f => !this.texts.has(f) && !this.read.has(f));
+    }
+
+    /** The hash of the file's text (SourceFile.version). */
+    versionOf(fileName: string): string | undefined {
+        const version = this.stateOf(fileName)?.version;
+        if (version !== undefined) return version;
+        const text = this.textOf(fileName);
+        return text === undefined ? undefined : tnbGetTextVersion(text);
+    }
+
+    formatOf(fileName: string): ts.ResolutionMode {
+        return (this.stateOf(fileName) ?? this.fetchStates([fileName])[0]).format;
+    }
+
+    /** Whether the two programs have the same text for a file that both have. It is asked for every file of a new program, and sends no request for one. */
+    hasSameText(other: GoProgram, fileName: string): boolean {
+        if (this === other) return true;
+        if (this.since?.number === other.number) return !this.since.changed.has(canonicalSourceFilePath(fileName));
+        const version = this.stateOf(fileName)?.version;
+        return version !== undefined && version === other.stateOf(fileName)?.version;
+    }
+
+    private stateOf(fileName: string): FileState | undefined {
+        const hasMoved = this.movedStates.has(fileName);
+        const state = hasMoved ? this.movedStates.get(fileName) : this.states?.get(fileName);
+        if (state || !this.snapshot || !this.knowsStates) return state;
+        if (!this.states) {
+            const { names } = this.names;
+            this.states = new Map(this.fetchStates().map((state, i) => [names[i], state]));
+            this.movedStates.clear();
+            return this.states.get(fileName);
+        }
+        if (!hasMoved) return undefined;
+        const files = [...this.movedStates.keys()].filter(f => !this.movedStates.get(f));
+        this.fetchStates(files).forEach((state, i) => this.movedStates.set(files[i], state));
+        return this.movedStates.get(fileName);
+    }
+
+    private fetchStates(files?: readonly string[]): FileState[] {
+        const { versions, formats } = this.project.program.getSourceFileStates(files);
+        return versions.map((version, i) => ({ version, format: (formats?.[i] || undefined) as ts.ResolutionMode }));
+    }
+}
+
+function layerOf(texts: ReadonlyMap<string, HostText>, releasedPaths?: readonly string[]): NonNullable<TsgoSync.CreateSnapshotParams["fileSystem"]> {
+    const files: Record<string, string> = {}, scriptKinds: Record<string, number> = {};
+    texts.forEach(({ text, scriptKind }, f) => {
+        files[f] = text;
+        scriptKinds[f] = scriptKind;
+    });
+    return { kind: "layer", files, scriptKinds: scriptKinds as any, releasedPaths: releasedPaths?.length ? releasedPaths as string[] : undefined };
+}
+
+const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+function sameRequest(a: GoProgramRequest, b: GoProgramRequest): boolean {
+    const { referencedProjects: ours = [], configFile: config, ...options } = a.program.options!;
+    const { referencedProjects: theirs = [], configFile: otherConfig, ...otherOptions } = b.program.options!;
+    return ts.arrayIsEqualTo(a.program.rootFiles as readonly string[], b.program.rootFiles as readonly string[])
+        && sameJson(a.program.compilerOptions, b.program.compilerOptions)
+        && sameJson(options, otherOptions)
+        && config!.fileName === otherConfig!.fileName && config!.text === otherConfig!.text
+        // `tsc -b` parses a config once, and many projects reference it (wireReferenceOptions).
+        && ours.length === theirs.length && ours.every((r, i) => r.file === theirs[i].file && r.compilerOptions === theirs[i].compilerOptions)
+        && sameJson(a.extraFileExtensions, b.extraFileExtensions);
+}
+
+// Every program asks for the same path strings again: one string for each path (issue #11).
+const _internedNames = new Map<string, string>();
+function internNameString(name: string): string {
+    const interned = _internedNames.get(name);
+    if (interned === undefined) _internedNames.set(name, name);
+    return interned ?? name;
+}
+
+declare class WeakRef<T extends object> {
+    constructor(target: T);
+    deref(): T | undefined;
+}
+
+/**
+ * What hosts and watchers have said of files, each with a number that counts up. Every program takes in what is new since it
+ * was made or since it last asked, so it does not matter which one asks first.
+ */
+interface FileSignals {
+    last: number;
+    /** Files that may have changed: a watcher's event, a new text in an editor or a watch host. */
+    readonly changed: Map<string, number>;
+    /**
+     * Paths that have come into being, in a directory that a build listed or found missing. TypeScript 7 makes a program anew for
+     * one below a directory that it found missing, but for a changed one only when it looked for that very path, and a resolver
+     * that found no `node_modules` never looked for the files that `npm install` writes there.
+     */
+    readonly created: Map<string, number>;
+}
+
+/** What the copies of the bundle in this process share (tsgoProcessState.ts), beside the bridge itself. */
+export interface SessionRecord {
+    readonly signals: FileSignals;
+    /** By tsconfig: the program that createProgram made last without a language service or a watch. One that names no program before it is an update of that. */
+    readonly directPrograms: Map<string, WeakRef<GoProgram>>;
+    /** The project that `tsc -b` built last. It finishes a project before it goes on, so that one is closed when the next is there. */
+    build?: { readonly configFilePath: string; readonly program: GoProgram; readonly files: TnbProgramFiles; };
+    /**
+     * Counts the times that a program went on to another snapshot: a symbol's tables hold symbols of the host's trees, and an
+     * edit replaces those. The memos are on the symbols, which the copies share.
+     */
+    symbolTableEpoch: number;
+}
+
+export function sessionRecord(): SessionRecord {
+    return tnbBridgeProcessState().session ??= {
+        signals: { last: 0, changed: new Map(), created: new Map() },
+        directPrograms: new Map(),
+        symbolTableEpoch: 0,
+    };
+}
+
+export function noteFileSignal(kind: "changed" | "created", fileName: string): void {
+    const { signals } = sessionRecord();
+    signals[kind].set(fileName, ++signals.last);
+}
+
+export function fileSignalsSince(seen: number): { changed: ReadonlySet<string>; created: readonly string[]; last: number; } {
+    const { last, changed, created } = sessionRecord().signals;
+    const newer = (signals: ReadonlyMap<string, number>) => last === seen ? [] : [...signals].filter(([, number]) => number > seen).map(([fileName]) => fileName);
+    return { changed: new Set(newer(changed)), created: newer(created), last };
+}

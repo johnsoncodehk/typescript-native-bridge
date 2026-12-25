@@ -98,6 +98,16 @@ const rows = {
 		files: { 'a/tsconfig.json': config(undefined, { compilerOptions: { noUnusedLocals: true } }), 'a/src/y.ts': 'export const v = dup;\nconst unused = 1;\n', 'a/src/main.ts': 'import { v } from "./y";\nexport const n: number = v;\n' },
 		steps: [open('a/src/y.ts'), disk('a/tsconfig.json', config(['src/main.ts', 'src/glob.d.ts'], { compilerOptions: { noUnusedLocals: true } })), edit('a/src/y.ts', text => '\n' + text), open(A), edit('a/src/y.ts', text => text.replace('dup', '1'))],
 	},
+	'`include` gets smaller after an open file was edited': {
+		why: 'the file stayed in the project, with its options and globals, also while it was typed in',
+		files: { 'a/src/alone.ts': 'export const uniqAlone = dup;\n', 'a/src/also.ts': 'export const uniqAlso = dup;\n' },
+		steps: [open(A), open('a/src/alone.ts'), open('a/src/also.ts'), edit('a/src/alone.ts'), disk('a/tsconfig.json', config(['src/main.ts', 'src/glob.d.ts'])), autoImports, edit('a/src/alone.ts'), edit('a/src/also.ts'), autoImports, edit(A), disk('a/tsconfig.json', config()), autoImports],
+	},
+	'only the other project still takes a file that was edited': {
+		why: 'the project without the file offered its exports, once it was typed in',
+		files: { 'a/src/shared.ts': 'export const uniqShared = 1;\n', 'b/tsconfig.json': config(['src', '../a/src/shared.ts']) },
+		steps: [open(A), open(B), open('a/src/shared.ts'), edit('a/src/shared.ts'), disk('a/tsconfig.json', config(['src/main.ts', 'src/glob.d.ts'])), autoImports, edit('a/src/shared.ts'), autoImports, edit(A)],
+	},
 	'an import brings an open file of the other project, and goes away again': {
 		why: 'the file stayed in the project without the import',
 		steps: [open(B), open(Z), open(A), edit(Z, text => text.replace('= 1', '= "x"')), prepend(A, 'import { z } from "../../b/src/z";\nexport const q: number = z;\n'), edit(Z, text => text.replace('"x"', '2')), edit(A, text => text.replace(/^.*\n.*\n/, '')), edit(Z), edit(A)],

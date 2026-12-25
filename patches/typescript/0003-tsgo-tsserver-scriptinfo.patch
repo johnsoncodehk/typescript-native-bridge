@@ -1,5 +1,5 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..848bdc5e9c 100644
+index 88fa23c1bc..4510162378 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
 @@ -20,11 +20,13 @@ import {
@@ -158,7 +158,7 @@ index 88fa23c1bc..848bdc5e9c 100644
 +                    this.getCachedDirectoryStructureHost()?.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
 +                    this.onInvalidatedResolution();
 +                },
-+            })).update(this.compilerOptions.configFilePath as string);
++            })).update(this.program!);
 +        }
          tracing?.push(tracing.Phase.Session, "finishCachingPerDirectoryResolution");
          this.resolutionCache.finishCachingPerDirectoryResolution(this.program, oldProgram);

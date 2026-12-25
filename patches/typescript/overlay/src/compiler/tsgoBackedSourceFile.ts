@@ -22,22 +22,12 @@ import {
     computePositionOfLineAndCharacter,
 } from "./scanner.js";
 import { normalizePath } from "./path.js";
+import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 
-const _backedCache = new Map<string, any>();
-const _lineStartsCache = new Map<string, readonly number[]>();
-let _tsgoProjectGetter: (() => any) | undefined;
-
-function installLazyLineHelpers(target: any, getText: () => string, cacheKey?: string): void {
+function installLazyLineHelpers(target: any, getText: () => string): void {
     if (typeof target.getLineStarts === "function") return;
-    const ensureLineStarts = (): readonly number[] => {
-        if (cacheKey) {
-            const cached = _lineStartsCache.get(cacheKey);
-            if (cached) return cached;
-        }
-        const ls = computeLineStarts(getText());
-        if (cacheKey) _lineStartsCache.set(cacheKey, ls);
-        return ls;
-    };
+    let lineStarts: readonly number[] | undefined;
+    const ensureLineStarts = (): readonly number[] => lineStarts ??= computeLineStarts(getText());
     target.getLineStarts = () => ensureLineStarts();
     target.getLineAndCharacterOfPosition = (pos: number) =>
         computeLineAndCharacterOfPosition(ensureLineStarts(), pos);
@@ -50,16 +40,6 @@ function installLazyLineHelpers(target: any, getText: () => string, cacheKey?: s
             get() { return ensureLineStarts(); },
         });
     }
-}
-
-export function installTsgoBackedSourceFileLoader(getProject: () => any): void {
-    _tsgoProjectGetter = getProject;
-    // Clear cache across project switches: RemoteSourceFile node handles are
-    // tied to a specific tsgo snapshot. Reusing them across projects causes
-    // "handle could not be resolved" errors. The per-program sfCache in
-    // createTsgoProgram handles intra-project caching.
-    _backedCache.clear();
-    _lineStartsCache.clear();
 }
 
 /** Minimal SourceFile shell (text + line map only) — skips the real TS parse; tsgo supplies the AST. */
@@ -98,7 +78,7 @@ export function createSkeletonSourceFile(
     anySf.languageVariant = (opts as any).languageVariant ?? 0;
     anySf.scriptKind = scriptKind ?? ScriptKind.TS;
     // Lazy line map — only computed when tokens/rules ask for line/col.
-    installLazyLineHelpers(anySf, () => anySf.text as string, fileName);
+    installLazyLineHelpers(anySf, () => anySf.text as string);
     anySf.forEachChild = (cb: (n: any) => void) => {
         for (const s of sf.statements) cb(s);
         cb(sf.endOfFileToken);
@@ -139,20 +119,9 @@ function patchLineHelpers(shell: any, realSf: any): void {
         computePositionOfLineAndCharacter(ls, line, ch, realSf.text as string | undefined, allowEdits);
 }
 
-export function getTsgoBackedSourceFile(realSf: any): any | undefined {
-    if (!_tsgoProjectGetter) return undefined;
-    const fileName = realSf.fileName;
-    if (_backedCache.has(fileName)) return _backedCache.get(fileName);
-
-    const project = _tsgoProjectGetter();
-    if (!project) return undefined;
-
-    let tsgoSf: any;
-    try {
-        tsgoSf = project.program.getSourceFile(toTsgoFileName(fileName));
-    } catch {
-        return undefined;
-    }
+/** TypeScript 7's object for a file of the project, with what the services need of a SourceFile. undefined: the project does not have the file. */
+export function getTsgoBackedSourceFile(realSf: any, project: TsgoSync.Project): any | undefined {
+    const tsgoSf: any = project.program.getSourceFile(toTsgoFileName(realSf.fileName));
     if (!tsgoSf) return undefined;
 
     // RemoteSourceFile has forEachChild but not getChildren — Language Service
@@ -172,7 +141,6 @@ export function getTsgoBackedSourceFile(realSf: any): any | undefined {
     ] as const) {
         if (shell[k] === undefined && realSf[k] !== undefined) shell[k] = realSf[k];
     }
-    _backedCache.set(fileName, shell);
     return shell;
 }
 

@@ -441,7 +441,7 @@ index 6990c96e5f..470a022c64 100644
  	}
  	return nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..5b37ed5217 100644
+index 04c8946d53..c4f320145e 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -948,17 +948,25 @@ index 04c8946d53..5b37ed5217 100644
  				func(path tspath.PathKey, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -5764,7 +5925,8 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5764,12 +5925,12 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
 -			if len(projectChanges.ChangedFiles) > 0 || len(projectChanges.DeletedFiles) > 0 {
+-				if changes.ChangedProjects == nil {
+-					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
+-				}
+-				changes.ChangedProjects[newProj.ID()] = &projectChanges
 +			projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, filesOfOtherFormat(oldProj.GetProgram(), newProj.GetProgram())...)
-+			if len(projectChanges.ChangedFiles) > 0 || len(projectChanges.DeletedFiles) > 0 || len(projectChanges.AddedFiles) > 0 {
- 				if changes.ChangedProjects == nil {
- 					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
- 				}
-@@ -5852,15 +6014,21 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
++			// Also without another file: an import can lead to another one that the program has too.
++			if changes.ChangedProjects == nil {
++				changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
+ 			}
++			changes.ChangedProjects[newProj.ID()] = &projectChanges
+ 		},
+ 	)
+ 
+@@ -5852,15 +6013,21 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
  // regardless of their ref counts.
  func (s *Session) Close() {
  	s.closeOnce.Do(func() {
@@ -980,7 +988,7 @@ index 04c8946d53..5b37ed5217 100644
  		s.snapshotsMu.Unlock()
  		for _, snapshot := range snapshots {
  			snapshot.Deref()
-@@ -5993,8 +6161,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
+@@ -5993,8 +6160,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // @gen-proto-nullable
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -998,7 +1006,7 @@ index 04c8946d53..5b37ed5217 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,33 +6221,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,33 +6220,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -1036,7 +1044,7 @@ index 04c8946d53..5b37ed5217 100644
  }
  
  // resolveOptionalSourceFile resolves an optional DocumentIdentifier to a source file.
-@@ -6165,19 +6326,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6165,19 +6325,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if params.IncludeSymbol {
  		ctx = core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI)
  	}
@@ -1065,7 +1073,7 @@ index 04c8946d53..5b37ed5217 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6186,7 +6353,9 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6186,7 +6352,9 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil {
  		return nil, err
  	}
@@ -1076,7 +1084,7 @@ index 04c8946d53..5b37ed5217 100644
  	if errors.Is(err, ls.ErrNeedsAutoImports) {
  		if params.IncludeSymbol {
  			return nil, fmt.Errorf("%w: snapshot is not prepared for auto-imports for %s", ErrClientError, params.File)
-@@ -6195,10 +6364,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6195,10 +6363,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -1092,7 +1100,7 @@ index 04c8946d53..5b37ed5217 100644
  		defer preparedSnapshot.Deref()
  		if err = ctx.Err(); err != nil {
  			return nil, err
-@@ -6217,33 +6388,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6217,33 +6387,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil || result == nil {
  		return nil, err
  	}
