@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -124,6 +125,26 @@ type ReferenceEntryResponse struct {
 type ReferencedSymbolResponse struct {
 	Definition *DefinitionInfoResponse   `json:"definition"`
 	References []*ReferenceEntryResponse `json:"references"`
+}
+
+// ImplementationsParams are the parameters for the implementations method. Without File it goes on with the last search.
+type ImplementationsParams struct {
+	Snapshot SnapshotID          `json:"snapshot"`
+	Project  project.Handle      `json:"project"`
+	File     *DocumentIdentifier `json:"file,omitempty"`
+	Position uint32              `json:"position,omitempty"`
+}
+
+// ImplementationsResponse is the end of a search.
+type ImplementationsResponse struct {
+	Implementations []*ImplementationResponse `json:"implementations,omitzero"`
+}
+
+// ImplementationResponse mirrors Strada's ImplementationLocation.
+type ImplementationResponse struct {
+	DocumentSpanResponse
+	Kind         string                `json:"kind"`
+	DisplayParts []DisplayPartResponse `json:"displayParts,omitempty"`
 }
 
 // DefinitionAndBoundSpanResponse mirrors Strada's DefinitionInfoAndBoundSpan.
@@ -291,6 +312,39 @@ func (s *Session) handleReferences(ctx context.Context, params *ReferencesParams
 		out = append(out, payload)
 	}
 	return out, nil
+}
+
+// handleImplementations answers null as long as the search goes on: the client asks again.
+// @gen-proto-nullable
+func (s *Session) handleImplementations(ctx context.Context, params *ImplementationsParams) (*ImplementationsResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	if params.File != nil {
+		sourceFile, internalPos, err := fileAndPosition(program, *params.File, params.Position)
+		if err != nil {
+			return nil, err
+		}
+		langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
+		if err != nil {
+			return nil, err
+		}
+		sd.implementations = langSvc.SearchImplementationsForAPI(ctx, sourceFile, internalPos)
+	}
+	if !sd.implementations.Run(ctx, 100*time.Millisecond) {
+		return nil, nil
+	}
+	answers := sd.implementations.Answers(ctx)
+	sd.implementations = nil
+	conv := lsNavContext{program}
+	return &ImplementationsResponse{core.Map(answers, func(d *ls.ImplementationPayload) *ImplementationResponse {
+		return &ImplementationResponse{DocumentSpanResponse: conv.documentSpan(d.DocumentSpanPayload), Kind: d.Kind, DisplayParts: displayParts(d.DisplayParts)}
+	})}, nil
 }
 
 // @gen-proto-nullable
