@@ -296,10 +296,13 @@ export class GoProgram {
 
     /**
      * `last`: the program of another project that nobody needs any more. The new one takes its place in the snapshot, so
-     * TypeScript 7 keeps the configs and the files that both have.
+     * TypeScript 7 keeps the configs and the files that both have. Not for one of the same project: that is another run of
+     * `tsc -b` in the process, which goes by the build info on disk, and TypeScript 7 would give it the same program with what
+     * that has emitted.
      */
     static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), seen }: FileChanges, prefetchDiagnostics?: boolean, last?: GoProgram): GoProgram {
         const { program, extraFileExtensions = [] } = request;
+        if (last?.request.program.options!.configFile!.fileName === program.options!.configFile!.fileName) last = undefined;
         const released = last?.snapshot ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
         const input = { extraFileExtensions, fileSystem: texts.size || released.length ? layerOf(texts, /*editsOfTexts*/ undefined, released) : undefined, prefetchDiagnostics };
         const snapshot = last?.snapshot
