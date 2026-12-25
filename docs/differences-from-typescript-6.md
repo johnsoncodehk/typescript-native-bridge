@@ -17,6 +17,10 @@ not do it either, please [open an issue](https://github.com/johnsoncodehk/typesc
   `(alias) add(a: number): number` and a second line, `import add`.
 - A variable that is called shows its signature: `const c: (x: string) => number`. TypeScript 6 shows the
   name of its type first: `const c: Callable`.
+- The members of a union can stand in another order than in the source: `Pick<T, "label" | "value">` for
+  `Pick<T, "value" | "label">`.
+- The hover of a parameter shows the text of its `@param` without the tag. The word `@param` itself has no
+  hover and no definition. In TypeScript 6 it leads to the parameter.
 
 ### Completions with an import
 
@@ -30,6 +34,7 @@ not do it either, please [open an issue](https://github.com/johnsoncodehk/typesc
 - With `moduleResolution: node10` or `resolvePackageJsonExports: false`, you are also offered what a package
   names only in its `exports`. With the second setting, such an import can then be an error (TS2307), and it
   shows no type before you accept it.
+- The properties of an `export =` value are not offered. For `export = box` you see `box`, but not what is in it.
 
 ### The quick fix that adds a missing import
 <!-- Ledger: ts7-import-fix-list -->
@@ -37,6 +42,9 @@ not do it either, please [open an issue](https://github.com/johnsoncodehk/typesc
 It offers more than TypeScript 6:
 
 - a package that another file of the project imports, but that `package.json` does not list
+- a package that no file imports yet, also when `dependencies` has more than 10 packages. TypeScript 6 then
+  offers it only with `includePackageJsonAutoImports: "on"`. The completion list has such a package only if it
+  is linked from your workspace.
 - `fs` after `node:fs`, in a project that writes `node:`
 
 And it does not offer:
@@ -66,6 +74,11 @@ And it does not offer:
   example a declaration file of a package, or a source file outside of `include`. TypeScript 6 says that the
   project is up to date, even when it has errors now. (With `incremental` or `composite`, a changed
   `package.json` of a package does not count.)
+<!-- Ledger: ts7-deleted-output -->
+- **`tsc -b` after you delete an output folder.** If you delete `a/dist` but not `a/tsconfig.tsbuildinfo`,
+  `tsc -b b` takes `a` for up to date and reports TS6305 in `b`. Running it again does not help: use
+  `tsc -b --force`, or `tsc -b --clean` instead of deleting the folder. TypeScript 6 does not write `a/dist`
+  again either, but reports the error only after a file of `b` has changed.
 <!-- Ledger: ts7-jsx-runtime-edit -->
 - **`tsc --incremental` can miss an error after a change of your own JSX runtime**, if `jsxImportSource` leads to
   a file of the project through `paths`. Delete the `.tsbuildinfo` file to see it.
