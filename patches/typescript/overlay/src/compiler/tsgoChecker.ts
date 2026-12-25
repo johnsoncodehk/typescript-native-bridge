@@ -566,8 +566,12 @@ export interface TnbLookupWatchHost {
 
 /** A host's lookup watch (createTnbLookupWatch). @internal */
 export interface TnbLookupWatch {
-    /** Re-read what the program was built from and move the watchers to it. */
-    update(program: ts.Program): void;
+    /**
+     * Re-read what the program was built from and move the watchers to it. `watchedBefore`: the paths of files that already had
+     * a watcher when the program was made. It has told of every change since, so they are not compared: 50 projects can share
+     * the same 1,500 files.
+     */
+    update(program: ts.Program, watchedBefore?: ReadonlySet<string>): void;
     /** Whether there may be something for takeEvents. */
     hasEvents(): boolean;
     /** Has Go judge what the watchers have told. True if the program is out of date by it. */
@@ -797,14 +801,14 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             });
         }
     };
-    const follow = () => {
+    const follow = (watchedBefore?: ReadonlySet<string>) => {
         if (!watched) return;
         const { project, fileNames: present } = watched.go;
         const hasOtherFiles = fileNames !== present;
         if (hasOtherFiles) {
             const before = fileSet;
             fileSet = new Set(fileNames = present);
-            fileSet.forEach(name => !before.has(name) && !isBundledLibPath(name) && unwatchedFiles.push(name));
+            fileSet.forEach(name => !before.has(name) && !isBundledLibPath(name) && !watchedBefore?.has(host.toPath(name)) && unwatchedFiles.push(name));
             before.forEach(name => !fileSet.has(name) && lostFiles.set(host.toPath(name), name));
             programFiles = new Map();
         }
@@ -873,10 +877,10 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         if (hasEvents()) host.scheduleInvalidateResolutionsOfFailedLookupLocations();
     };
     const watch: TnbLookupWatch = {
-        update(program) {
+        update(program, watchedBefore) {
             watched = getProgramContext(program)!;
             watched.lookupWatch = watch;
-            follow();
+            follow(watchedBefore);
         },
         hasEvents: () => isBehind || hasEvents(),
         takeEvents,

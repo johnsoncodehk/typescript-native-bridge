@@ -1,5 +1,5 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..48c2e7acdd 100644
+index 88fa23c1bc..000c0d21bd 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
 @@ -25,6 +25,7 @@ import {
@@ -58,7 +58,7 @@ index 88fa23c1bc..48c2e7acdd 100644
  
      private builderState: BuilderState | undefined;
      /**
-@@ -711,11 +725,28 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -711,11 +725,34 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          return addRange(result, this.typingFiles) || ts.emptyArray;
      }
  
@@ -69,15 +69,21 @@ index 88fa23c1bc..48c2e7acdd 100644
 +     * texts; and a file that the program does not have any more is let go. A walk over 1,500 files that 50 projects share takes
 +     * 12 ms, so an edit does without: a ScriptInfo that leaves the project, also of a file that is there again, says so
 +     * (onFileAddedOrRemoved).
++     *
++     * Returns the paths of the attached ones that had a watcher already.
 +     */
-+    private attachProgramFiles(): void {
-+        const files: ReadonlyMap<string, string> | undefined = (this.program as any)?.__tnbFilesByPath?.(), before = this.tnbProgramFiles;
-+        if (files === before && !this.hasAddedorRemovedFiles) return;
++    private attachProgramFiles(): ReadonlySet<string> {
++        const files: ReadonlyMap<string, string> | undefined = (this.program as any)?.__tnbFilesByPath?.(), before = this.tnbProgramFiles, watched = new Set<string>();
++        if (files === before && !this.hasAddedorRemovedFiles) return watched;
 +        files?.forEach((fileName, path) => {
-+            if (!this.projectService.getScriptInfoForPath(path as Path)?.isAttached(this)) this.getOrCreateScriptInfoAndAttachToProject(fileName, programFilesExist);
++            const info = this.projectService.getScriptInfoForPath(path as Path);
++            if (info?.isAttached(this)) return;
++            if (info?.fileWatcher) watched.add(path);
++            this.getOrCreateScriptInfoAndAttachToProject(fileName, programFilesExist);
 +        });
 +        this.tnbProgramFiles = files;
 +        if (files !== before) before?.forEach((fileName, path) => !files?.has(path) && this.detachScriptInfoFromProject(fileName));
++        return watched;
 +    }
 +
 +    private getOrCreateScriptInfoAndAttachToProject(fileName: string, directoryStructureHost = this.directoryStructureHost) {
@@ -89,7 +95,7 @@ index 88fa23c1bc..48c2e7acdd 100644
              /*deferredDeleteOk*/ false,
          );
          if (scriptInfo) {
-@@ -875,8 +906,9 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -875,8 +912,9 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      invalidateResolutionsOfFailedLookupLocations(): void {
@@ -100,7 +106,7 @@ index 88fa23c1bc..48c2e7acdd 100644
              this.resolutionCache.invalidateResolutionsOfFailedLookupLocations()
          ) {
              this.markAsDirty();
-@@ -884,6 +916,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -884,6 +922,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          }
      }
  
@@ -117,7 +123,7 @@ index 88fa23c1bc..48c2e7acdd 100644
      /** @internal */
      onInvalidatedResolution(): void {
          this.projectService.delayUpdateProjectGraphAndEnsureProjectStructureForOpenFiles(this);
-@@ -1074,6 +1116,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1074,6 +1122,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          }
          this.autoImportProviderHost = undefined;
          this.resolutionCache.closeTypeRootsWatch();
@@ -125,7 +131,7 @@ index 88fa23c1bc..48c2e7acdd 100644
          this.clearGeneratedFileWatch();
          this.projectService.verifyDocumentRegistry();
          this.projectService.onUpdateLanguageServiceStateForProject(this, /*languageServiceEnabled*/ false);
-@@ -1139,6 +1182,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1139,6 +1188,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          this.builderState = undefined;
          this.resolutionCache.clear();
          this.resolutionCache = undefined!;
@@ -133,7 +139,7 @@ index 88fa23c1bc..48c2e7acdd 100644
          this.cachedUnresolvedImportsPerFile = undefined!;
          this.packageJsonWatches?.forEach(watcher => {
              watcher.projects.delete(this);
-@@ -1448,7 +1492,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1448,7 +1498,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              // 3. new files were added/removed, but compilation settings stays the same - collect unresolved imports for all new/modified files
              // (can reuse cached imports for files that were not changed)
              // 4. compilation settings were changed in the way that might affect module resolution - drop all caches and collect all data from the scratch
@@ -149,11 +155,11 @@ index 88fa23c1bc..48c2e7acdd 100644
                  this.lastCachedUnresolvedImportsList = getUnresolvedImports(this.program!, this.cachedUnresolvedImportsPerFile);
              }
  
-@@ -1672,6 +1723,32 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1672,6 +1729,32 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          this.updateFromProjectInProgress = true;
          this.program = this.languageService.getProgram(); // TODO: GH#18217
          this.updateFromProjectInProgress = false;
-+        this.attachProgramFiles();
++        const watchedBefore = this.attachProgramFiles();
 +        // Every update, not only a new program: Go rebuilds a kept thin
 +        // program's project when the overlay push carries an edit. An event
 +        // dirties the project like an invalidated resolution; the update's
@@ -177,12 +183,12 @@ index 88fa23c1bc..48c2e7acdd 100644
 +                onInvalidatedResolution: () => this.onInvalidatedResolution(),
 +                // One of the packages that the package.json lists may be there now.
 +                onEvents: () => this.markAutoImportProviderAsDirty(),
-+            })).update(this.program!);
++            })).update(this.program!, watchedBefore);
 +        }
          tracing?.push(tracing.Phase.Session, "finishCachingPerDirectoryResolution");
          this.resolutionCache.finishCachingPerDirectoryResolution(this.program, oldProgram);
          tracing?.pop();
-@@ -1956,6 +2033,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1956,6 +2039,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      print(writeProjectFileNames: boolean, writeFileExplaination: boolean, writeFileVersionAndText: boolean): void {
@@ -197,7 +203,7 @@ index 88fa23c1bc..48c2e7acdd 100644
          this.writeLog(`Project '${this.projectName}' (${ProjectKind[this.projectKind]})`);
          this.writeLog(this.filesToStringWorker(
              writeProjectFileNames && this.projectService.logger.hasLevel(LogLevel.verbose),
-@@ -2375,9 +2460,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -2375,9 +2466,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              types: ts.emptyArray,
              lib: ts.emptyArray,
              noLib: true,
@@ -214,7 +220,7 @@ index 88fa23c1bc..48c2e7acdd 100644
  
  function getUnresolvedImports(program: Program, cachedUnresolvedImportsPerFile: Map<Path, readonly string[]>): SortedReadonlyArray<string> {
      const sourceFiles = program.getSourceFiles();
-@@ -2751,10 +2843,20 @@ export class AutoImportProviderProject extends Project {
+@@ -2751,10 +2849,20 @@ export class AutoImportProviderProject extends Project {
              return undefined;
          }
  
@@ -239,7 +245,7 @@ index 88fa23c1bc..48c2e7acdd 100644
  
          const rootNames = this.getRootFileNames(dependencySelection, hostProject, host, compilerOptions);
          if (!rootNames.length) {
-@@ -2815,7 +2917,13 @@ export class AutoImportProviderProject extends Project {
+@@ -2815,7 +2923,13 @@ export class AutoImportProviderProject extends Project {
          this.rootFileNames = rootFileNames;
          const oldProgram = this.getCurrentProgram();
          const hasSameSetOfFiles = super.updateGraph();

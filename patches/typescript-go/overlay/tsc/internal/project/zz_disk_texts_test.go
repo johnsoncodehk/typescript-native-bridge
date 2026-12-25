@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/osvfs"
@@ -77,7 +78,13 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "shared.ts")
 	fileName := tspath.RootedFilePathFromAbsolute(name)
 	counting := &readCountingFS{FS: osvfs.FS()}
-	disk := diskFS{counting, &diskTexts{}}
+	host := NewSnapshotHost(&SessionInit{Options: &SessionOptions{CurrentDirectory: fileName.Directory(), PositionEncoding: lsproto.PositionEncodingKindUTF8}, FS: counting})
+	open := func(fileName tspath.RootedFilePath) FileHandle {
+		t.Helper()
+		snapshot, err := host.CloneSnapshot(t.Context(), host.NewRootSnapshot(), FileChangeSummary{}, nil)
+		assert.NilError(t, err)
+		return snapshot.GetFile(fileName)
+	}
 	write := func(text string) {
 		t.Helper()
 		assert.NilError(t, os.WriteFile(name, []byte(text), 0o644))
@@ -86,7 +93,7 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	read := func(text string, reads int) *cachedFile {
 		t.Helper()
 		counting.reads = 0
-		file := disk.GetFile(fileName).(*cachedFile)
+		file := open(fileName).(*cachedFile)
 		assert.Equal(t, file.Content(), text)
 		assert.Equal(t, file.Hash(), xxh3.HashString128(text))
 		assert.Equal(t, file.Kind(), core.ScriptKindTS)
@@ -105,7 +112,7 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	runtime.KeepAlive(clone)
 
 	// Read by who compares, and by nobody who holds it.
-	hash, exists, _ := disk.texts.hashOf(counting, disk.CaseSensitivity().PathKey(fileName.AsPath()), fileName)
+	hash, exists, _ := host.diskTexts.hashOf(counting, host.caseSensitivity.PathKey(fileName.AsPath()), fileName)
 	assert.Assert(t, exists && hash == xxh3.HashString128(two))
 	last := read(two, 1)
 	read(two, 0)
@@ -125,6 +132,6 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	read(two, 1)
 
 	assert.NilError(t, os.Remove(name))
-	assert.Assert(t, disk.GetFile(fileName) == nil)
-	assert.Assert(t, disk.GetFile(tspath.RootedFilePathFromAbsolute(filepath.Dir(name))) == nil)
+	assert.Assert(t, open(fileName) == nil)
+	assert.Assert(t, open(tspath.RootedFilePathFromAbsolute(filepath.Dir(name))) == nil)
 }
