@@ -1,0 +1,14 @@
+diff --git a/tsc/internal/ast/utilities.go b/tsc/internal/ast/utilities.go
+index c63ce7238c..be767b6f47 100644
+--- a/tsc/internal/ast/utilities.go
++++ b/tsc/internal/ast/utilities.go
+@@ -1704,7 +1704,8 @@ func IsAmbientModuleSymbolName(s string) bool {
+ // Ambient module symbols are either of the form `"modulename"` or `InternalSymbolNamePrefix + "\"modulename\"pattern@nodeId"`;
+ // see `getDeclarationName`.
+ func TryGetAmbientModuleNameFromSymbolName(s string) (string, bool) {
+-	if strings.HasPrefix(s, "\"") && strings.HasSuffix(s, "\"") {
++	// Ledger(tsgo-name-of-one-quote): the property `'"'` has no second quote.
++	if len(s) > 1 && strings.HasPrefix(s, "\"") && strings.HasSuffix(s, "\"") {
+ 		return s[1 : len(s)-1], true
+ 	}
+ 

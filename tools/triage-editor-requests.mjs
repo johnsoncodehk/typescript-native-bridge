@@ -193,6 +193,11 @@ zero.toFixed();
 const guess = 1;
 `,
 
+	// ── names that are quotes ──
+	'quotes.ts': `export const escapes = { '&': '&amp;', '"': '&quot;', "'": '&#39;', '""': 'two', '"q"': 'quoted' };
+escapes['"'] + escapes["'"] + escapes['""'] + escapes['"q"'];
+`,
+
 	// ── a property that JavaScript takes out of what it requires ──
 	'taken/all.ts': `export const all = { taken: 1, given: 2, deep: { below: 3 } };
 `,
@@ -616,6 +621,15 @@ const table = [
 	{ at: ['use.ts', 'new Ma|de'], ask: 'implementation', expect: '"file":"/made.ts"', why: 'the same' },
 	{ at: ['use.ts', 'new Ma|de'], ask: 'rename', expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'the same' },
 	{ at: ['made.ts', '// T|he first'], ask: 'implementation', expect: "Cannot read properties of undefined (reading 'kind')", why: 'a comment: TypeScript 6 fails, and TNB in the same way' },
+
+	...[`{ '&': '&amp;', '"|':`, `escapes['"|']`, `"'|": '&#39;'`, `escapes["'|"]`].flatMap(place => [
+		{ at: ['quotes.ts', place], ...references, expect: '"file":"/quotes.ts"', why: 'a property whose name is a quote: one quote is no name between quotes. Asking for its uses ended the process' },
+		{ at: ['quotes.ts', place], ask: 'rename', expect: '"file":"/quotes.ts"', why: 'the same' },
+	]),
+	...[`'"|"': 'two'`, `escapes['"|"']`, `'"|q"': 'quoted'`, `escapes['"|q"']`].flatMap(place => [
+		{ at: ['quotes.ts', place], ...references, expect: '"refs":[]', why: 'a name between two quotes is taken for that of a module, also by TypeScript 6' },
+		{ at: ['quotes.ts', place], ask: 'rename', expect: '"locs":[]', why: 'the same' },
+	]),
 
 	// ── hover ──
 	{ at: ['types.ts', 'function re|st('], ask: 'quickinfo', expect: ['function rest(first: number, ...others: number[]): number', 'Sums.'], why: 'a name' },
