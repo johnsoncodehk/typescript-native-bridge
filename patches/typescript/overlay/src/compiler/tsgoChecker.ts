@@ -1486,6 +1486,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     const watchers = new Map<string, ts.FileWatcher>();
     let lookupDirectories: WatchedDirectories = new Map();
     let packageDirectories: WatchedDirectories = new Map();
+    /** The `node_modules` that a lookup failed in, and that stock's rule does not watch for it: two folders below the root of the disk. */
+    let unwatchedLookups = new Set<string>();
     const fileWatchers = new Map<Path, ts.FileWatcher>();
     let programNames: readonly string[] | undefined;
     /** Program files that the host does not watch, those of packages apart. */
@@ -1554,7 +1556,9 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     };
     const moveDirectoryWatchers = () => {
         watchers.forEach((watcher, key) => {
-            if (lookupDirectories.has(key) || packageDirectories.has(key)) return;
+            // Without its last package a `node_modules` is still where they come back to. Stock keeps the
+            // ScriptInfo of a deleted file, and its watcher.
+            if (lookupDirectories.has(key) || packageDirectories.has(key) || unwatchedLookups.has(key)) return;
             watcher.close();
             watchers.delete(key);
         });
@@ -1582,7 +1586,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (project === readProject) return;
             readProject = project;
             const { names: sourceFileNames } = tsgoSourceFileNames(configFilePath, project);
-            if (programNames !== sourceFileNames) {
+            const hasOtherFiles = programNames !== sourceFileNames;
+            if (hasOtherFiles) {
                 programNames = sourceFileNames;
                 programFiles = new Map();
                 packageFiles = new Map();
@@ -1600,11 +1605,15 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                     const dir = name.slice(0, end) + "/node_modules";
                     packageDirectories.set(host.toPath(dir) + "/**", { dir, nonRecursive: undefined });
                 }
-                moveFileWatchers();
-                moveDirectoryWatchers();
             }
             const locations = project.program.getLookupLocations(readKey);
-            if (!locations) return;
+            if (!locations) {
+                if (hasOtherFiles) {
+                    moveFileWatchers();
+                    moveDirectoryWatchers();
+                }
+                return;
+            }
             readKey = locations.key;
             // Go answers the names the build looked up (not its folded paths):
             // stock's rule names the watched directory from the name.
@@ -1615,6 +1624,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
             lookupDirectories = new Map();
+            unwatchedLookups = new Set();
             const symlinked = new Map<Path, boolean>();
             for (let i = 0; i < names.length; i++) {
                 if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
@@ -1622,7 +1632,11 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                     continue;
                 }
                 const toWatch = ts.getDirectoryToWatchFailedLookupLocation(names[i], paths[i], rootDir, rootPath, rootPathComponents, isRootWatchable, host.getCurrentDirectory, host.preferNonRecursiveWatch);
-                if (!toWatch) continue;
+                if (!toWatch) {
+                    const end = `${paths[i]}/`.indexOf("/node_modules/");
+                    if (end !== -1) unwatchedLookups.add(paths[i].slice(0, end) + "/node_modules/**");
+                    continue;
+                }
                 let { dir, dirPath } = toWatch;
                 const { nonRecursive, packageDir, packageDirPath } = toWatch;
                 if (packageDir && packageDirPath && host.realpath) {
