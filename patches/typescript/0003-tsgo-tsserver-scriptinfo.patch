@@ -1,5 +1,5 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..87b5455ee9 100644
+index 88fa23c1bc..c1a3370697 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
 @@ -25,6 +25,7 @@ import {
@@ -57,7 +57,7 @@ index 88fa23c1bc..87b5455ee9 100644
 +     */
 +    private tnbLookupWatch: TnbLookupWatch | undefined;
 +    /** @internal The files that attachProgramFiles has attached, by path. */
-+    private tnbProgramFiles: ReadonlyMap<string, string> | undefined;
++    private tnbProgramFiles: ReadonlyMap<Path, string> | undefined;
  
      private builderState: BuilderState | undefined;
      /**
@@ -83,11 +83,11 @@ index 88fa23c1bc..87b5455ee9 100644
 +     *
 +     * Returns the paths of the attached ones that had a watcher already.
 +     */
-+    private attachProgramFiles(): ReadonlySet<string> {
-+        const files: ReadonlyMap<string, string> | undefined = (this.program as any)?.__tnbFilesByPath?.(), before = this.tnbProgramFiles, watched = new Set<string>();
++    private attachProgramFiles(): ReadonlySet<Path> {
++        const files: ReadonlyMap<Path, string> | undefined = (this.program as any)?.__tnbFilesByPath?.(), before = this.tnbProgramFiles, watched = new Set<Path>();
 +        if (files === before && !this.hasAddedorRemovedFiles) return watched;
 +        files?.forEach((fileName, path) => {
-+            const info = this.projectService.getScriptInfoForPath(path as Path);
++            const info = this.projectService.getScriptInfoForPath(path);
 +            if (info?.isAttached(this)) return;
 +            if (info?.fileWatcher) watched.add(path);
 +            this.getOrCreateScriptInfoAndAttachToProject(fileName, programFilesExist);
