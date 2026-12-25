@@ -117,7 +117,7 @@ If TNB does something that neither TypeScript 6 nor TypeScript 7 does, it is a b
 
 | | |
 |---|---|
-| Type checkers | `tsc`, `vue-tsc`, `svelte-check`, `astro check`, `glint`, `mdx-tsc` |
+| Type checkers | `tsc`, `vue-tsc`, `svelte-check`, `astro check`, Glint 1, `mdx-tsc` |
 | Linters | typescript-eslint with type-aware rules, `tsslint` |
 | Editors | VS Code and other editors that use `tsserver`, also with the Vue plugin |
 
@@ -132,6 +132,10 @@ It runs on Node.js 20.19 and later, on macOS and Windows (x64 and arm64), and on
 - **Alpine Linux** and other systems with musl, because of [a limit of Go](https://github.com/golang/go/issues/13492).
   In Docker, run the type check in a stage with `node:24-slim`, and copy the result into your Alpine stage.
 - **Yarn Plug'n'Play.** TypeScript 7 cannot find packages through it, so `nodeLinker: node-modules` is needed.
+- **Tools that change the output with code of their own:** `ng build` and `ngc` of Angular, `ts-jest`, and `mtc` of Marko.
+  TypeScript 7 writes the output itself and cannot run that code, so these tools stop with an error. The editor extension of
+  Angular works.
+- **Glint 2** (`ember-tsc`). It changes the source text of `tsc` when it starts, and does not find the text that it looks for.
 
 ## If something goes wrong
 
