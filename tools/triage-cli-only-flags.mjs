@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 /**
- * CLI-only compiler options must reach the Go program. TNB's tsc path has two
- * options consumers: the JS adapter sees stock parseCommandLine's merged
- * result (CLI + tsconfig + extends), while tsgo re-parses the tsconfig from
- * disk — so a flag that exists only on the CLI never reached the checker
- * (`tsconfig "strict": false` + `tsc --strict` silently reported nothing).
- * The bridge now sends the host's effective compiler options on updateSnapshot
- * (openProject entries) and Go builds the program from them.
+ * CLI-only compiler options must reach the Go program: it is made of the
+ * options that stock's parseCommandLine merged (CLI + tsconfig + extends).
+ * When tsgo read the tsconfig from disk instead, a flag that exists only on
+ * the CLI never reached the checker (`tsconfig "strict": false` +
+ * `tsc --strict` silently reported nothing).
  *
  * The flags of `tsc -b` count for the referenced projects too, whose configs
  * tsgo read from disk without them: with --noEmit it did not say that a
