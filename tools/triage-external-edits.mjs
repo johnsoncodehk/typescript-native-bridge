@@ -1118,6 +1118,47 @@ const watching = () => {
 		return p.getSourceFiles().flatMap(f => p.getSemanticDiagnostics(f)).map(d => path.basename(d.file.fileName) + ':' + d.code);
 	};
 };
+if (kind === 'returns' || kind === 'service') {
+	// The text of a file that nobody imports for a while, and what changed about it meanwhile.
+	const texts = new Map(), versions = new Map(), watchers = new Map();
+	const give = (file, content) => {
+		texts.set(file, content);
+		versions.set(file, (versions.get(file) ?? 0) + 1);
+		watchers.get(file)?.(file, ts.FileWatcherEventKind.Changed);
+	};
+	fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, files: ['b.ts'] }));
+	const read = (file, ...rest) => texts.get(path.resolve(file)) ?? ts.sys.readFile(file, ...rest);
+	let program;
+	if (kind === 'service') {
+		const service = ts.createLanguageService({ ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames, readFile: read, getScriptFileNames: () => [b], getCompilationSettings: () => cfg.options, getScriptVersion: f => String(versions.get(f) ?? 0), getScriptSnapshot: f => { const t = read(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); }, getCurrentDirectory: () => dir, getDefaultLibFileName: ts.getDefaultLibFilePath });
+		program = () => service.getProgram();
+	}
+	else {
+		const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { watchers.set(path.resolve(f), callback); return none(); } };
+		const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, system, ts.createAbstractBuilder, () => {}, () => {});
+		host.readFile = read;
+		host.afterProgramCreate = () => {};
+		const watch = ts.createWatchProgram(host);
+		program = () => watch.getProgram().getProgram();
+	}
+	const errors = () => JSON.stringify(program().getSemanticDiagnostics(program().getSourceFile(b)).map(d => path.basename(d.file.fileName) + ':' + d.code));
+	const imports = fs.readFileSync(b, 'utf8'), without = 'export {};\\n';
+	give(a, bad);
+	console.log('stage own:', errors());
+	give(b, without);
+	console.log('stage left:', errors());
+	give(b, imports);
+	console.log('stage back:', errors());
+	give(a, undefined);
+	console.log('stage disk:', errors());
+	give(b, without);
+	errors();
+	give(a, bad);
+	errors();
+	give(b, imports);
+	console.log('stage changed-meanwhile:', errors());
+	process.exit();
+}
 if (kind === 'watch') {
 	// typescript-eslint in an editor: nobody has saved the buffer, and no program was there before.
 	text = bad;
@@ -1142,9 +1183,9 @@ function runHosttextCase() {
 	const driver = path.join(scratchRoot, 'hosttext-driver.mjs');
 	fs.writeFileSync(driver, HOSTTEXT_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
-	for (const kind of ['noconfig', 'snapshot', 'imported', 'read', 'dependency', 'watch']) {
+	for (const kind of ['noconfig', 'snapshot', 'imported', 'read', 'dependency', 'watch', 'returns', 'service']) {
 		const error = '["b.ts:2322"]';
-		const expectedStock = kind === 'watch' ? { first: error, disk: '[]', again: error } : { disk: '[]', 'host-1': error, 'host-2': error, 'host-3': error };
+		const expectedStock = kind === 'returns' || kind === 'service' ? { own: error, left: '[]', back: error, disk: '[]', 'changed-meanwhile': error } : kind === 'watch' ? { first: error, disk: '[]', again: error } : { disk: '[]', 'host-1': error, 'host-2': error, 'host-3': error };
 		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), kind], scratchRoot);
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), kind], scratchRoot);
 		const tnb = parse(outTnb), stock = parse(outStock);
@@ -1155,7 +1196,7 @@ function runHosttextCase() {
 			return fail('hosttext', `${kind}: stage mismatch vs stock:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[hosttext] ok (the text of a host for a root, an imported file and one that nobody reads, in every program, and in the first one of a watch, stock-identical)');
+	console.log('[hosttext] ok (the text of a host for a root, an imported file and one that nobody reads, in every program, in the first one of a watch, and when the file comes back to the program of a watch or a language service, stock-identical)');
 	return true;
 }
 

@@ -4,6 +4,7 @@
 // slot.
 
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
+import type { LibraryFiles } from "./tsgoFiles.js";
 import type { SessionRecord } from "./tsgoSnapshots.js";
 import type { BridgeClient } from "./tsgoTransport.js";
 
@@ -20,6 +21,8 @@ export type TnbBridgeProcessState = {
     debugAnnounced?: boolean;
     /** What the programs of the process share (tsgoSnapshots.ts). */
     session?: SessionRecord;
+    /** The files of the default libraries, of every program in the process. */
+    libraries?: LibraryFiles;
     /** RemoteNode prototype kind getters are wrapped exactly once per process —
      * a second wrap would remap SyntaxKind values twice. */
     kindRemapApplied?: boolean;

@@ -6,6 +6,9 @@
  * a referenced project (another branch in git). And "Reload Projects" reads
  * every file of every project again, also one that changed without an event.
  *
+ * A tab keeps its unsaved text whatever happens around it: also when its file
+ * is in no project for a while.
+ *
  * Every answer is compared with stock 6.0.3's, through the protocol of tsserver
  * only. `editor`: the editor watches the files (VS Code), and tells tsserver of
  * those that tsserver asked it to watch; otherwise tsserver watches them itself,
@@ -44,7 +47,15 @@ const left = { ...project('a'), ...project('b'), ...installed, 'a/src/x.ts': 'de
 const forgotten = [at => fs.writeFileSync(at('a/tsconfig.json'), config({}, { include: ['src/main.ts'] })), (at, server) => server.send('open', { file: at('c/main.ts') })];
 const wide = config({}, { include: ['src', '../a/src/x.ts'] });
 
-/** `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers; `deep`: the projects are deep on the disk, since close to its root stock watches less. */
+/** A tab has another type for `v`, and nobody saves it. */
+const shared = { ...files, 'a/src/main.ts': main('../../shared/x'), 'shared/x.ts': 'export const v = 1;\n' }, unsaved = { 'shared/x.ts': 'export const v = "";\n' };
+const link = at => {
+	fs.mkdirSync(at('node_modules'));
+	fs.symlinkSync(at('shared'), at('node_modules/linked'), 'junction');
+};
+const firstLine = text => (at, server) => server.send('change', { file: at('a/src/main.ts'), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: `${text}\n` });
+
+/** `unsaved`: the texts of open tabs; `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers; `deep`: the projects are deep on the disk, since close to its root stock watches less. */
 const cases = {
 	'only the types change': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')) },
 	'the types and the version change': {
@@ -108,6 +119,21 @@ const cases = {
 		change: [...forgotten, at => fs.rmSync(at('a/src/x.ts')), at => fs.writeFileSync(at('b/tsconfig.json'), wide)],
 		stays: true,
 	},
+	'unsaved text: the import of the file goes and comes back': { files: shared, unsaved, change: [firstLine('// nothing'), firstLine('import { v } from "../../shared/x";')], heard: true },
+	'unsaved text: node_modules, with the link to the package of the file, goes and comes back': {
+		files: { ...project('a'), ...project('b'), 'a/src/main.ts': main('linked'), 'b/src/main.ts': 'export {};\n\n', 'shared/x.ts': shared['shared/x.ts'], 'shared/package.json': JSON.stringify({ name: 'linked', version: '1.0.0', types: 'x.ts' }) },
+		prepare: link,
+		unsaved,
+		change: [at => fs.rmSync(at('node_modules'), { recursive: true }), link],
+		deep: true,
+		heard: true,
+	},
+	'unsaved text: the config leaves out what imports the file, and takes it in again': {
+		files: { ...shared, 'a/src/main.ts': 'export const n: number = fromX;\n\n', 'a/src/y.ts': 'import { v } from "../../shared/x";\ndeclare global { var fromX: typeof v; }\n' },
+		unsaved: { 'shared/x.ts': 'export const v: string = "";\n' },
+		change: [{ include: ['src/main.ts'] }, {}].map(include => at => fs.writeFileSync(at('a/tsconfig.json'), config({ noEmit: true }, include))),
+		heard: true,
+	},
 	'reload: a package that changed without an event': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')), silent: true, reload: true },
 	'reload: a file outside of the projects that changed without an event': {
 		files: { ...files, 'a/src/main.ts': main('../../shared/x'), 'b/src/main.ts': main('../../shared/x'), 'shared/x.ts': 'export const v = 1;\n' },
@@ -136,7 +162,8 @@ const cases = {
 function contents(dir, found = new Map()) {
 	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 		const file = path.join(dir, entry.name);
-		if (entry.isDirectory()) contents(file, found);
+		if (entry.isSymbolicLink()) found.set(file, 'a link');
+		else if (entry.isDirectory()) contents(file, found);
 		else found.set(file, fs.readFileSync(file, 'utf8'));
 	}
 	return found;
@@ -183,7 +210,7 @@ function start(tsserverPath, cwd, editor) {
 	};
 }
 
-async function run(tsserverPath, editor, { files: own = files, change, silent, reload, open, heard, deep, edit = {} }) {
+async function run(tsserverPath, editor, { files: own = files, prepare, unsaved = {}, change, silent, reload, open, heard, deep, edit = {} }) {
 	const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'disk-changes-'));
 	const at = file => path.join(root, deep ? 'some/folders/deep' : '', file);
 	let server;
@@ -192,9 +219,14 @@ async function run(tsserverPath, editor, { files: own = files, change, silent, r
 			fs.mkdirSync(path.dirname(at(name)), { recursive: true });
 			fs.writeFileSync(at(name), text);
 		}
+		prepare?.(at);
 		server = start(tsserverPath, root, editor);
 		const asked = ['a/src/main.ts', 'b/src/main.ts'].map(at);
 		for (const file of [...asked, ...open ? [at(open)] : []]) server.send('open', { file });
+		for (const [name, text] of Object.entries(unsaved)) {
+			server.send('open', { file: at(name) });
+			server.send('change', { file: at(name), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: text });
+		}
 		const ask = async () => {
 			const answers = [];
 			for (const file of asked) {

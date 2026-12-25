@@ -22,19 +22,43 @@ export function tnbReadsThrough<T extends Reader>(reader: T, next: () => Reader 
 /** @internal Marks the system's function that reads a file. */
 export function tnbReadsDisk<T extends (fileName: string, encoding?: string) => string | undefined>(reader: T): T {
     const read = ((fileName, encoding) => {
+        const stamp = _asking ? stampOf(fileName) : undefined;
         const text = reader(fileName, encoding);
-        if (_asking) _lastRead = { fileName, text };
+        if (stamp !== undefined && text !== undefined) _lastRead = { fileName, stamp, text };
         return text;
     }) as T;
     _readers.set(read, "disk");
     _readDisk ??= read;
     return read;
 }
-/** What a host has just read, so that the disk is not read again to compare. */
-let _lastRead: { readonly fileName: string; readonly text: string | undefined; } | undefined;
 /** The text of a file on disk, as TypeScript reads it. */
 export function readDiskText(fileName: string): string | undefined {
     return _readDisk?.(fileName);
+}
+/** What a host has just read, so that the disk is not read again to compare. */
+let _lastRead: { readonly fileName: string; readonly stamp: string; readonly text: string; } | undefined;
+/** Moves with every change of a file on disk; undefined where there is none. */
+function stampOf(fileName: string): string | undefined {
+    const stat = (require("fs") as typeof import("fs")).statSync(fileName, { throwIfNoEntry: false });
+    return stat && `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+}
+/** By what a host gave for a file (a file object, a snapshot): its text is the one that the disk had with this stamp. */
+const _diskStamps = new WeakMap<object, string>();
+/** Whether the text of what a host gave, which never changes, is the one on disk now. It is compared once for each state of the disk. */
+export function isTextOnDisk(given: object, fileName: string, textOf: () => string): boolean {
+    const stamp = stampOf(fileName);
+    if (stamp === undefined) return false;
+    if (_diskStamps.get(given) === stamp) return true;
+    const read = _lastRead;
+    _lastRead = undefined;
+    if (textOf() !== (read?.fileName === fileName && read.stamp === stamp ? read.text : readDiskText(fileName))) return false;
+    _diskStamps.set(given, stamp);
+    return true;
+}
+/** The same, where it is known without a look at the text. */
+export function isTextStillOnDisk(given: object, fileName: string): boolean {
+    const stamp = _diskStamps.get(given);
+    return stamp !== undefined && stamp === stampOf(fileName);
 }
 /** Whether what a host reads with is TypeScript's own down to the system. */
 export function readsDisk(reader: Reader | undefined): boolean {
@@ -56,7 +80,8 @@ const _unreadFiles = new WeakMap<object, Reader>();
 /** This module is loaded before the system: the one of the file objects (tsgoFiles.ts) gives it these. */
 interface UnreadFiles {
     create(fileName: string, readText: () => string, languageVersionOrOptions: ScriptTarget | CreateSourceFileOptions, setParentNodes: boolean | undefined): SourceFile;
-    isWritten(file: SourceFile): boolean;
+    /** Whether the file has no text yet. */
+    isUnread(file: SourceFile): boolean;
 }
 let _files: UnreadFiles | undefined;
 export function setUnreadFiles(files: UnreadFiles): void {
@@ -82,21 +107,19 @@ export function tnbUnreadFile(fileName: string, readFile: (fileName: string) => 
 /** TypeScript 7 has found the file on disk. */
 let _isThere = false;
 
-/**
- * The text and the script kind that a host has for a file; undefined where that is the disk's for sure, and where the host has
- * no such file. `isThere`: the file is on disk.
- */
-export function askHostForText(host: { getSourceFile: Reader; }, fileName: string, languageVersion: ScriptTarget, isThere: boolean): { readonly text: string; readonly scriptKind: ScriptKind | undefined; } | undefined {
+/** What a host gives for a file. `isThere`: the file is on disk. */
+export function askHostForFile(host: { getSourceFile: Reader; }, fileName: string, languageVersion: ScriptTarget, shouldCreateNewSourceFile: boolean, isThere: boolean): SourceFile | undefined {
     _asking = true;
     _isThere = isThere;
+    _lastRead = undefined;
     try {
-        const file = host.getSourceFile(fileName, languageVersion) as SourceFile | undefined;
-        if (!file || readsDisk(_unreadFiles.get(file)) && !_files!.isWritten(file)) return undefined;
-        const { text, scriptKind } = file;
-        return _lastRead?.fileName === fileName && _lastRead.text === text ? undefined : { text, scriptKind };
+        return host.getSourceFile(fileName, languageVersion, /*onError*/ undefined, shouldCreateNewSourceFile) as SourceFile | undefined;
     }
     finally {
         _asking = false;
-        _lastRead = undefined;
     }
+}
+/** Whether nobody has looked into what a host gave for a file, and TypeScript's own functions read it from disk when somebody does. */
+export function isUnreadOnDisk(file: SourceFile): boolean {
+    return readsDisk(_unreadFiles.get(file)) && _files!.isUnread(file);
 }

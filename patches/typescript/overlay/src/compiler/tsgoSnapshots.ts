@@ -13,6 +13,7 @@ import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api
 import * as ts from "./_namespaces/ts.js";
 import { canonicalSourceFilePath, tnbGetTextVersion } from "./tsgoChecker.js";
 import type { TnbProgramFiles } from "./tsgoFiles.js";
+import { isTextOnDisk } from "./tsgoHostReads.js";
 import { wireFileNameToHost } from "./tsgoLibPaths.js";
 import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 import { rpcTraceEvent } from "./tsgoTransport.js";
@@ -27,11 +28,16 @@ interface ScriptText {
 /** A text that the host has for a file, where the disk has another one or none. */
 export class HostText {
     /** An editor's is a tree of lines, which one keystroke leaves as it is but for a branch. The text is made of it when somebody asks. */
-    constructor(private readonly given: string | ScriptText, readonly scriptKind: ts.ScriptKind) {}
+    constructor(private readonly given: string | ScriptText, readonly scriptKind: ts.ScriptKind, private readonly source: object = given as ScriptText) {}
 
     private made: string | undefined;
     get text(): string {
         return this.made ??= typeof this.given === "string" ? this.given : this.given.getText(0, this.given.getLength());
+    }
+
+    /** Whether the file on disk has this text now. */
+    isOnDisk(fileName: string): boolean {
+        return isTextOnDisk(this.source, fileName, () => this.text);
     }
 
     /** What an edit has done to `earlier`; undefined where the host does not say. */
@@ -224,10 +230,20 @@ export class ProgramTexts {
 
     /** The hash of the file's text (SourceFile.version). */
     versionOf(fileName: string): string | undefined {
-        const version = this.stateOf(fileName)?.version;
+        const version = this.knownVersionOf(fileName);
         if (version !== undefined) return version;
         const text = this.textOf(fileName);
         return text === undefined ? undefined : tnbGetTextVersion(text);
+    }
+
+    /** Undefined where nobody asks this program for the states of its files, or did before it was closed. */
+    knownVersionOf(fileName: string): string | undefined {
+        return this.stateOf(fileName)?.version;
+    }
+
+    /** Whether TypeScript 7 has told that this program has another text for the file than the one that it is an update of. */
+    isChanged(path: string): boolean {
+        return !!this.since?.changed.has(path);
     }
 
     /** Undefined for a program that is gone, and that nobody has asked before. */
@@ -284,6 +300,8 @@ export class GoProgram {
     isShared = false;
     /** The files of the last of those. */
     files: WeakRef<TnbProgramFiles> | undefined;
+    /** What the host has given for the files (HostRound). */
+    given: ReadonlyMap<string, unknown> = new Map();
 
     private constructor(
         private readonly api: TsgoSync.API,

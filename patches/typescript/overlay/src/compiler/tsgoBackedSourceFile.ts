@@ -1,8 +1,7 @@
-// tsgo-backed SourceFile — tsgo RemoteSourceFile AST with real/skeleton file metadata.
+// A SourceFile without a syntax tree, for a file that is not in a program.
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { toTsgoFileName } from "./tsgoLibPaths.js";
 import {
     NodeFlags,
     type Path,
@@ -22,7 +21,6 @@ import {
     computePositionOfLineAndCharacter,
 } from "./scanner.js";
 import { normalizePath } from "./path.js";
-import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 
 function installLazyLineHelpers(target: any, getText: () => string): void {
     if (typeof target.getLineStarts === "function") return;
@@ -107,59 +105,4 @@ export function createSkeletonSourceFile(
     // tsgo-backed shell gets the real RemoteNode walk in tsgoChecker).
     anySf.getNamedDeclarations = () => new Map<string, any[]>();
     return sf;
-}
-
-function patchLineHelpers(shell: any, realSf: any): void {
-    if (typeof shell.getLineStarts === "function") return;
-    const ls = realSf.getLineStarts();
-    shell.getLineStarts = () => ls;
-    shell.getLineAndCharacterOfPosition = (pos: number) => computeLineAndCharacterOfPosition(ls, pos);
-    shell.getPositionOfLineAndCharacter = (line: number, ch: number, allowEdits?: true) =>
-        // Stock contract: allowEdits=true clamps (declaration-map decoding passes it).
-        computePositionOfLineAndCharacter(ls, line, ch, realSf.text as string | undefined, allowEdits);
-}
-
-/** TypeScript 7's object for a file of the project, with what the services need of a SourceFile. undefined: the project does not have the file. */
-export function getTsgoBackedSourceFile(realSf: any, project: TsgoSync.Project): any | undefined {
-    const tsgoSf: any = project.program.getSourceFile(toTsgoFileName(realSf.fileName));
-    if (!tsgoSf) return undefined;
-
-    // RemoteSourceFile has forEachChild but not getChildren — Language Service
-    // token walks (findAllReferences/rename → getTouchingPropertyName) require it.
-    const shell = tsgoSf;
-    patchLineHelpers(shell, realSf);
-    installGetChildrenForLanguageService(shell, realSf);
-    // The shell is handed out as a program SourceFile (pure-disk lint —
-    // typescript-estree's astConverter reads ast.parseDiagnostics on every
-    // file). Take the skeleton's metadata defaults for anything the blob does
-    // not carry; the undefined guard preserves the RemoteSourceFile's real
-    // decoded getters (imports, referencedFiles, scriptKind, …).
-    for (const k of [
-        "parseDiagnostics", "bindDiagnostics", "amdDependencies", "pragmas",
-        "commentDirectives", "hasNoDefaultLib", "nodeCount", "identifierCount",
-        "symbolCount", "languageVersion",
-    ] as const) {
-        if (shell[k] === undefined && realSf[k] !== undefined) shell[k] = realSf[k];
-    }
-    return shell;
-}
-
-/** findAllReferences/rename call node.getChildren(sourceFile); RemoteSourceFile lacks it. */
-function installGetChildrenForLanguageService(shell: any, skeletonSf?: any): void {
-    if (typeof shell.getChildren === "function") return;
-    if (skeletonSf && typeof skeletonSf.getChildren === "function") {
-        shell.getChildren = (sourceFile?: any) => skeletonSf.getChildren(sourceFile ?? shell);
-        return;
-    }
-    if (typeof shell.forEachChild === "function") {
-        shell.getChildren = function (this: any) {
-            const children: any[] = [];
-            // RemoteNode.forEachChild short-circuits on a truthy visitor return;
-            // Array.push returns the new length, so a bare push callback stops
-            // after the first child and breaks findPrecedingToken / completion.
-            this.forEachChild((child: any) => { children.push(child); });
-            return children;
-        };
-        return;
-    }
 }

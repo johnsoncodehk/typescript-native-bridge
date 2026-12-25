@@ -37,7 +37,7 @@ import { withTsserver } from './tsserver-harness.mjs';
 import { resolveVolarRoot } from './volar-root.mjs';
 
 /** Rows that TNB answers in another way, with the reason: each has its line in the README. */
-const known = new Map([['a file of the library, listed and by name', 'its nodes are the client\'s, which are made when somebody asks for the file']]);
+const known = new Map();
 
 const require = createRequire(import.meta.url);
 const args = process.argv.slice(2);

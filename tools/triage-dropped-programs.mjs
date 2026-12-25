@@ -11,6 +11,11 @@
  * Also the trees: a dropped program's nodes must go with it. The heap is
  * compared with what it was before the packages.
  *
+ * And the programs of a watch that an edit replaces, when one edit follows the
+ * other (a linter that fixes, a test): what a WeakRef leads to stays until the
+ * job ends, so a program that looks at each one before it keeps them all. The
+ * collection is in the job of the edit, and counts the edited file's objects.
+ *
  * Usage: node tools/triage-dropped-programs.mjs
  * Exit: 0 = PASS, 1 = FAIL.
  */
@@ -59,6 +64,33 @@ function visit(config) {
 	return [new WeakRef(host), new WeakRef(program)];
 }
 
+/** The most objects of the edited file that are there after an edit. */
+async function type(edits) {
+	const main = path.join(root, 'p0/f0.ts'), nothing = () => ({ close() {} });
+	let text = body, changed, gone = 0, most = 0;
+	const system = { ...ts.sys, watchDirectory: nothing, setTimeout: undefined, clearTimeout: undefined, watchFile: (file, callback) => (path.resolve(file) === main && (changed = callback), nothing()) };
+	const host = ts.createWatchCompilerHost(path.join(root, 'p0/tsconfig.json'), { noEmit: true }, system, ts.createAbstractBuilder, () => {}, () => {});
+	const { readFile } = host;
+	host.readFile = (file, ...rest) => path.resolve(file) === main ? text : readFile(file, ...rest);
+	host.afterProgramCreate = () => {};
+	const watch = ts.createWatchProgram(host), registry = new FinalizationRegistry(() => gone++);
+	const edit = i => {
+		text = `${body}export const own${i} = ${i};\n`;
+		changed(main, ts.FileWatcherEventKind.Changed);
+		const file = watch.getProgram().getProgram().getSourceFile(main);
+		if (!file.text.includes(`own${i}`)) throw new Error('the program is not of the last edit');
+		registry.register(file, i);
+	};
+	for (let i = 1; i <= edits; i++) {
+		edit(i);
+		global.gc();
+		await new Promise(resolve => setImmediate(resolve));
+		most = Math.max(most, i - gone);
+	}
+	watch.close();
+	return most;
+}
+
 let failed = 0;
 const check = (name, ok, got) => {
 	if (!ok) failed++;
@@ -83,6 +115,8 @@ try {
 	check(`dropped programs that are still there`, alive(1) <= 1, alive(1));
 	check('heap that they leave, of what they took', after - before < (peak - before) / 3, `${Math.round(after - before)} of ${Math.round(peak - before)} MB`);
 	check('the files of the program that stayed', whole.getSourceFiles().length === files, files);
+	const most = await type(60);
+	check('programs of 60 edits that are there at once', most < 10, most);
 }
 finally {
 	fs.rmSync(root, { recursive: true, force: true });

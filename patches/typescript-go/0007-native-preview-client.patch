@@ -2844,6 +2844,27 @@ index 4e97e2fdf7..94b9bc31ce 100644
  
  export type BatchableAPIMethod = Exclude<keyof APIMethodInfo, "batchRequests">;
  export type APIRequest = { [K in BatchableAPIMethod]: { method: K; params: APIMethodInfo[K]["params"]; }; }[BatchableAPIMethod];
+diff --git a/packages/typescript/src/api/sourceFileCache.ts b/packages/typescript/src/api/sourceFileCache.ts
+index 4ddf29cbc9..f67efd1ad8 100644
+--- a/packages/typescript/src/api/sourceFileCache.ts
++++ b/packages/typescript/src/api/sourceFileCache.ts
+@@ -133,12 +133,15 @@ export class SourceFileCache<TSymbol> {
+         this.retainRecordForSnapshot(record, snapshotId, projectId);
+     }
+ 
++    /** The object for a file that has come from the server. TNB has one for a default library before anybody reads the file. */
++    objectFor: (file: RemoteSourceFile) => RemoteSourceFile = file => file;
++
+     /** Attach a source file fetched by its descriptor to its existing record. */
+     attachFile(record: CachedSourceFile<TSymbol>, file: RemoteSourceFile): RemoteSourceFile {
+         if (!descriptorsEqual(descriptorFromFile(file), record.descriptor)) {
+             throw new Error(`Source file does not match cached record '${record.descriptor.fileName}'`);
+         }
+-        const result = record.file ??= file;
++        const result = record.file ??= this.objectFor(file);
+         result.symbolCache = record;
+         return result;
+     }
 diff --git a/packages/typescript/src/api/sync/generatorSupport.ts b/packages/typescript/src/api/sync/generatorSupport.ts
 index d271ddf2b2..b6c830a1ab 100644
 --- a/packages/typescript/src/api/sync/generatorSupport.ts
