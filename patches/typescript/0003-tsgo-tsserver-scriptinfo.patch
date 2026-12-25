@@ -1,5 +1,5 @@
 diff --git a/src/server/project.ts b/src/server/project.ts
-index 88fa23c1bc..000c0d21bd 100644
+index 88fa23c1bc..daaf7758cc 100644
 --- a/src/server/project.ts
 +++ b/src/server/project.ts
 @@ -25,6 +25,7 @@ import {
@@ -26,16 +26,17 @@ index 88fa23c1bc..000c0d21bd 100644
      ScriptKind,
      some,
      sortAndDeduplicate,
-@@ -127,6 +130,8 @@ import {
+@@ -127,6 +130,9 @@ import {
      SymlinkCache,
      ThrottledCancellationToken,
      timestamp,
 +    TnbLookupWatch,
 +    tnbOwnModuleResolver,
++    tnbRegisterProject,
      toPath,
      toSorted,
      tracing,
-@@ -366,6 +371,9 @@ function unresolvedImportsChanged(imports1: SortedReadonlyArray<string> | undefi
+@@ -366,6 +372,9 @@ function unresolvedImportsChanged(imports1: SortedReadonlyArray<string> | undefi
      return !arrayIsEqualTo(imports1, imports2);
  }
  
@@ -45,7 +46,7 @@ index 88fa23c1bc..000c0d21bd 100644
  export abstract class Project implements LanguageServiceHost, ModuleResolutionHost {
      private rootFilesMap = new Map<Path, ProjectRootFile>();
      private program: Program | undefined;
-@@ -409,6 +417,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -409,6 +418,12 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      resolutionCache: ResolutionCache;
@@ -58,7 +59,15 @@ index 88fa23c1bc..000c0d21bd 100644
  
      private builderState: BuilderState | undefined;
      /**
-@@ -711,11 +725,34 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -580,6 +595,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+         currentDirectory: string,
+     ) {
+         projectService.logger.info(`Creating ${ProjectKind[projectKind]}Project: ${projectName}, currentDirectory: ${currentDirectory}`);
++        tnbRegisterProject(this);
+         this.projectName = projectName;
+         this.directoryStructureHost = directoryStructureHost;
+         this.currentDirectory = this.projectService.getNormalizedAbsolutePath(currentDirectory);
+@@ -711,11 +727,34 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          return addRange(result, this.typingFiles) || ts.emptyArray;
      }
  
@@ -95,7 +104,7 @@ index 88fa23c1bc..000c0d21bd 100644
              /*deferredDeleteOk*/ false,
          );
          if (scriptInfo) {
-@@ -875,8 +912,9 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -875,8 +914,9 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      invalidateResolutionsOfFailedLookupLocations(): void {
@@ -106,7 +115,7 @@ index 88fa23c1bc..000c0d21bd 100644
              this.resolutionCache.invalidateResolutionsOfFailedLookupLocations()
          ) {
              this.markAsDirty();
-@@ -884,6 +922,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -884,6 +924,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          }
      }
  
@@ -123,7 +132,7 @@ index 88fa23c1bc..000c0d21bd 100644
      /** @internal */
      onInvalidatedResolution(): void {
          this.projectService.delayUpdateProjectGraphAndEnsureProjectStructureForOpenFiles(this);
-@@ -1074,6 +1122,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1074,6 +1124,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          }
          this.autoImportProviderHost = undefined;
          this.resolutionCache.closeTypeRootsWatch();
@@ -131,7 +140,7 @@ index 88fa23c1bc..000c0d21bd 100644
          this.clearGeneratedFileWatch();
          this.projectService.verifyDocumentRegistry();
          this.projectService.onUpdateLanguageServiceStateForProject(this, /*languageServiceEnabled*/ false);
-@@ -1139,6 +1188,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1139,6 +1190,7 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          this.builderState = undefined;
          this.resolutionCache.clear();
          this.resolutionCache = undefined!;
@@ -139,7 +148,7 @@ index 88fa23c1bc..000c0d21bd 100644
          this.cachedUnresolvedImportsPerFile = undefined!;
          this.packageJsonWatches?.forEach(watcher => {
              watcher.projects.delete(this);
-@@ -1448,7 +1498,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1448,7 +1500,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              // 3. new files were added/removed, but compilation settings stays the same - collect unresolved imports for all new/modified files
              // (can reuse cached imports for files that were not changed)
              // 4. compilation settings were changed in the way that might affect module resolution - drop all caches and collect all data from the scratch
@@ -155,7 +164,7 @@ index 88fa23c1bc..000c0d21bd 100644
                  this.lastCachedUnresolvedImportsList = getUnresolvedImports(this.program!, this.cachedUnresolvedImportsPerFile);
              }
  
-@@ -1672,6 +1729,32 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1672,6 +1731,32 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
          this.updateFromProjectInProgress = true;
          this.program = this.languageService.getProgram(); // TODO: GH#18217
          this.updateFromProjectInProgress = false;
@@ -188,7 +197,7 @@ index 88fa23c1bc..000c0d21bd 100644
          tracing?.push(tracing.Phase.Session, "finishCachingPerDirectoryResolution");
          this.resolutionCache.finishCachingPerDirectoryResolution(this.program, oldProgram);
          tracing?.pop();
-@@ -1956,6 +2039,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -1956,6 +2041,14 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
  
      /** @internal */
      print(writeProjectFileNames: boolean, writeFileExplaination: boolean, writeFileVersionAndText: boolean): void {
@@ -203,7 +212,7 @@ index 88fa23c1bc..000c0d21bd 100644
          this.writeLog(`Project '${this.projectName}' (${ProjectKind[this.projectKind]})`);
          this.writeLog(this.filesToStringWorker(
              writeProjectFileNames && this.projectService.logger.hasLevel(LogLevel.verbose),
-@@ -2375,9 +2466,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
+@@ -2375,9 +2468,16 @@ export abstract class Project implements LanguageServiceHost, ModuleResolutionHo
              types: ts.emptyArray,
              lib: ts.emptyArray,
              noLib: true,
@@ -220,7 +229,7 @@ index 88fa23c1bc..000c0d21bd 100644
  
  function getUnresolvedImports(program: Program, cachedUnresolvedImportsPerFile: Map<Path, readonly string[]>): SortedReadonlyArray<string> {
      const sourceFiles = program.getSourceFiles();
-@@ -2751,10 +2849,20 @@ export class AutoImportProviderProject extends Project {
+@@ -2751,10 +2851,20 @@ export class AutoImportProviderProject extends Project {
              return undefined;
          }
  
@@ -245,7 +254,7 @@ index 88fa23c1bc..000c0d21bd 100644
  
          const rootNames = this.getRootFileNames(dependencySelection, hostProject, host, compilerOptions);
          if (!rootNames.length) {
-@@ -2815,7 +2923,13 @@ export class AutoImportProviderProject extends Project {
+@@ -2815,7 +2925,13 @@ export class AutoImportProviderProject extends Project {
          this.rootFileNames = rootFileNames;
          const oldProgram = this.getCurrentProgram();
          const hasSameSetOfFiles = super.updateGraph();
