@@ -163,6 +163,21 @@ func TestAnUpdateNamesAProgramWithAnotherResolution(t *testing.T) {
 
 // Before, the client had the hashes of all files of a program only, and asked for
 // the module format of each file on its own.
+func TestAFileOfAnyExtensionThatWasReadCanChange(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts": `/// <reference path="./a.vue" />`,
+		"/p/a.vue":    `<template/>`,
+	})
+	first, err := client.create(`{"createPrograms":[{"rootFiles":["/p/index.ts"],"compilerOptions":{"noLib":true,"allowNonTsExtensions":true}}]}`)
+	assert.NilError(t, err)
+	changed, err := client.update(first, `{"fileSystem":{"kind":"layer","files":{"/p/a.vue":"declare const a: number;"}}}`)
+	assert.NilError(t, err)
+	report := changed.Changes.ChangedProjects[client.project(changed).ID()]
+	assert.Assert(t, report != nil)
+	assert.DeepEqual(t, report.ChangedFiles, []tspath.PathKey{"/p/a.vue"})
+}
+
 func TestSourceFileStates(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{

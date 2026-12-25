@@ -1804,7 +1804,7 @@ index e51e9c79c8..c81c53901a 100644
  	for _, project := range newSnapshot.ProjectCollection.Projects() {
  		if project.Program != nil {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..a689d99e8e 100644
+index 6553749c90..e7f9a26662 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -15,7 +15,6 @@ import (
@@ -1929,16 +1929,20 @@ index 6553749c90..a689d99e8e 100644
  	})
  	return changed
  }
-@@ -679,7 +681,7 @@ func (s *snapshotFSBuilder) isRelevantFileName(uri lsproto.DocumentUri, contentM
+@@ -679,7 +681,11 @@ func (s *snapshotFSBuilder) isRelevantFileName(uri lsproto.DocumentUri, contentM
  	if contentMapperWatchedFiles != nil && contentMapperWatchedFiles.Has(s.caseSensitivity.PathKey(fileName.AsPath())) {
  		return true
  	}
 -	if fileName.ExtensionIsOneOf(contentMapperExtensions) {
 +	if fileName.ExtensionIsOneOf(contentMapperExtensions) || fileName.ExtensionIsOneOf(s.requestedExtensions) {
++		return true
++	}
++	// A `/// <reference path>` can name any file. Ledger(tsgo-extra-file-extensions)
++	if _, isRead := s.cacheFiles.Load(s.caseSensitivity.PathKey(fileName.AsPath())); isRead {
  		return true
  	}
  	if fileName.IsDynamic() {
-@@ -789,17 +791,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
+@@ -789,17 +795,21 @@ func (s *snapshotFSBuilder) collectFilesRecursive(dirPath tspath.PathKey, files
  }
  
  func (s *snapshotFSBuilder) convertOpenAndCloseToChanges(change FileChangeSummary, previousOpenFiles map[tspath.PathKey]FileHandle, openFiles map[tspath.PathKey]FileHandle) FileChangeSummary {
@@ -1964,7 +1968,7 @@ index 6553749c90..a689d99e8e 100644
  			}
  			s.deleteCacheEntry(entry)
  		}
-@@ -827,6 +833,7 @@ type sourceFS struct {
+@@ -827,6 +837,7 @@ type sourceFS struct {
  	tracking           bool
  	missingDirectories *collections.SyncSet[tspath.PathKey]
  	seenFiles          *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]
@@ -1972,7 +1976,7 @@ index 6553749c90..a689d99e8e 100644
  	source             FileSource
  	caseSensitivity    tspath.CaseSensitivity
  }
-@@ -840,6 +847,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
+@@ -840,6 +851,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
  		fs.missingDirectories = &collections.SyncSet[tspath.PathKey]{}
@@ -1980,7 +1984,7 @@ index 6553749c90..a689d99e8e 100644
  	}
  	return fs
  }
-@@ -863,6 +871,9 @@ func (fs *sourceFS) track(fileName tspath.RootedFilePath, path tspath.PathKey) {
+@@ -863,6 +875,9 @@ func (fs *sourceFS) track(fileName tspath.RootedFilePath, path tspath.PathKey) {
  	}
  	if _, ok := fs.seenFiles.Load(path); !ok {
  		fs.seenFiles.Store(path, fileName)
@@ -1990,7 +1994,7 @@ index 6553749c90..a689d99e8e 100644
  	}
  }
  
-@@ -903,14 +914,18 @@ func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
+@@ -903,14 +918,18 @@ func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
  
  func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
  	fs.track(fileName, path)
@@ -2011,7 +2015,7 @@ index 6553749c90..a689d99e8e 100644
  	}
  	return exists
  }
-@@ -919,12 +934,14 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
+@@ -919,12 +938,14 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  func (fs *sourceFS) FileExists(path tspath.RootedFilePath) bool {
  	pathKey := fs.caseSensitivity.PathKey(path.AsPath())
  	fs.track(path, pathKey)
