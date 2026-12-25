@@ -6,11 +6,13 @@ package project
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
@@ -27,18 +29,65 @@ func (s *Snapshot) Files() *SnapshotFS {
 }
 
 // AddDiskChanges adds to changes what the disk has now where the snapshot has read
-// something else: of names; with lookups, where nobody has told of anything but
-// the programs' own files, of every other file that was read and of the lookups
-// of the programs; and with all, of the programs' own files too.
+// something else: of names; with all, of every file that was read and every lookup
+// of the programs. lookups is for a client that tells of the programs' own files
+// only, at each edit: it compares the other files that were read, and looks at
+// all if one of those changed, or if a program has another answer where TypeScript 6
+// looks again too. For a program that is made anew, see IsMadeAnew.
 func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
 	projects := s.ProjectCollection.Projects()
-	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), func(path tspath.PathKey) bool {
-		return all || lookups && !slices.ContainsFunc(projects, func(p *Project) bool { return p.containsFile(path) })
-	}, names, s.lookedUp, changes)
-	if !all && !lookups {
-		return
+	isOwn := func(path tspath.PathKey) bool {
+		return slices.ContainsFunc(projects, func(p *Project) bool { return p.containsFile(path) })
 	}
-	for _, p := range projects {
+	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), func(path tspath.PathKey) bool {
+		return all || lookups && !isOwn(path)
+	}, names, s.lookedUp, changes)
+	if lookups && !all {
+		paths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
+			paths := make([]tspath.PathKey, 0, uris.Len())
+			for uri := range uris.Keys() {
+				paths = append(paths, uri.PathKey(s.fs.caseSensitivity))
+			}
+			return paths
+		}
+		changed := paths(changes.Changed)
+		all = changes.Created.Len()+changes.Deleted.Len() > 0 || !core.Every(changed, isOwn) ||
+			slices.ContainsFunc(projects, func(p *Project) bool { return p.looksUpOtherwise(changed, fs) })
+	}
+	if all {
+		s.AddChangedLookups(changes)
+	}
+}
+
+// looksUpOtherwise reports whether a program that goes on with the structure of the
+// project's has another answer in fileSystem: a package.json where there was none, which
+// can give files another module format, or what TypeScript 6 looks up again.
+func (p *Project) looksUpOtherwise(changed []tspath.PathKey, fileSystem vfs.FS) bool {
+	if p.Program == nil || p.host == nil || p.host.sourceFS.lookups == nil {
+		return false
+	}
+	lookups, found := p.host.sourceFS.lookups, false
+	lookups.settle(p.host.sourceFS.seenFiles, p.containsFile)
+	lookups.missingFiles.Range(func(path tspath.PathKey) bool {
+		found = strings.HasSuffix(string(path), "/package.json") && fileSystem.FileExists(tspath.RootedFilePath(path))
+		return !found
+	})
+	return found || p.Program.LooksUpOtherwise(changed, fileSystem)
+}
+
+// IsMadeAnew reports whether the snapshot was made with a program that does not go
+// on with the structure of the one before. Its lookups took the answers over that
+// the snapshots before got.
+func (s *Snapshot) IsMadeAnew() bool {
+	return slices.ContainsFunc(s.ProjectCollection.Projects(), func(p *Project) bool {
+		return p.ProgramLastUpdate == s.id && p.ProgramUpdateKind != ProgramUpdateKindCloned
+	})
+}
+
+// AddChangedLookups adds to changes the lookups of the programs of the snapshot
+// that would end otherwise now.
+func (s *Snapshot) AddChangedLookups(changes *FileChangeSummary) {
+	for _, p := range s.ProjectCollection.Projects() {
 		changed, created := s.ChangedLookups(p, nil, nil)
 		for _, name := range changed {
 			changes.Changed.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))

@@ -440,7 +440,7 @@ index a1f6884977..538f78f394 100644
  			return file.PathKey()
  		}),
 diff --git a/tsc/internal/module/cache.go b/tsc/internal/module/cache.go
-index 69742c3204..0a8c55b810 100644
+index 69742c3204..a20696b01b 100644
 --- a/tsc/internal/module/cache.go
 +++ b/tsc/internal/module/cache.go
 @@ -67,6 +67,7 @@ type ResolutionData struct {
@@ -459,6 +459,14 @@ index 69742c3204..0a8c55b810 100644
  	}
  	if opts.ContentMappers != nil {
  		data.contentMappers = *opts.ContentMappers
+@@ -99,6 +101,7 @@ func (c *ResolutionData) Clone() *ResolutionData {
+ 		projectName:                c.projectName,
+ 		contentMappers:             c.contentMappers,
+ 		allContentMapperExtensions: c.allContentMapperExtensions,
++		hostExtensions:             c.hostExtensions, // Ledger(tsgo-extra-file-extensions)
+ 		packageJsonInfoCache:       c.packageJsonInfoCache.Clone(),
+ 	}
+ }
 diff --git a/tsc/internal/module/resolver.go b/tsc/internal/module/resolver.go
 index f591066199..52a5305603 100644
 --- a/tsc/internal/module/resolver.go

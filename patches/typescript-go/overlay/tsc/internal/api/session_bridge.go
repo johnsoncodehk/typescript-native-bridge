@@ -1634,6 +1634,26 @@ func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, 
 	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.CompareLookups, core.Map(changes.CompareFiles, s.toFileName), fileChanges)
 }
 
+// lookAgain is for CompareLookups. The programs of snapshot that were made anew have
+// looked up everything, and got the answers of the snapshots before: where one is
+// not true any more, it returns a snapshot without those in the place of this one.
+func (s *Session) lookAgain(ctx context.Context, snapshot *project.Snapshot, request *project.APISnapshotRequest) (*project.Snapshot, error) {
+	if !snapshot.IsMadeAnew() {
+		return snapshot, nil
+	}
+	var changes project.FileChangeSummary
+	if snapshot.AddChangedLookups(&changes); changes.IsEmpty() {
+		return snapshot, nil
+	}
+	defer snapshot.Deref()
+	return s.snapshotHost.CloneSnapshot(ctx, snapshot, changes, &project.APISnapshotRequest{
+		EnsurePrograms:    request.EnsurePrograms,
+		EnsureAllPrograms: request.EnsureAllPrograms,
+		FileSystem:        request.FileSystem,
+		AutoImportFiles:   request.AutoImportFiles,
+	})
+}
+
 // fileTable is what is left of a snapshot that the client has closed: the files
 // that it read, with the answers to its lookups. The texts are the ones that all
 // snapshots share (project.sharedText).
