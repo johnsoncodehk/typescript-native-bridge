@@ -466,11 +466,11 @@ function ensureBridgeSession(): void {
     if (!_tnbDebugAnnounced) {
         _tnbDebugAnnounced = true;
         proc.debugAnnounced = true;
-        const tty = !!(process.stderr as any).isTTY;
+        const tty = (require("tty") as typeof import("tty")).isatty(2);
         const c = tty ? "\u001b[2m" : "";
         const off = tty ? "\u001b[0m" : "";
         const text = "\u258e TNB ACTIVE \u2014 \`typescript\` is the tsgo-backed fork";
-        process.stderr.write(`${c}${text}${off}\n`);
+        writeToStderr(`${c}${text}${off}\n`);
     }
     // initialize answers the session's case rule (tspath.CaseSensitivity:
     // 1 = sensitive), the one tsgo keys fileInfos with.
@@ -1172,7 +1172,7 @@ function traceMissing(method: string): void {
             fs.appendFileSync(_traceThrowFile, line, "utf8");
             return;
         }
-        process.stderr.write(line);
+        writeToStderr(line);
     } catch {
         // ignore tracing IO errors
     }
@@ -1241,6 +1241,18 @@ function resolveHostFileNameMemoized(fn: string, host: any): string {
 let _nodeFsCache: typeof import("fs") | undefined;
 function nodeFs(): typeof import("fs") {
     return _nodeFsCache ??= require("fs");
+}
+/**
+ * What TNB itself says. Never through `process.stderr`: Node makes that stream when it is first read, and then no write to
+ * its pipe waits any more. In `tsc 2>&1 | less` that is the pipe of stdout too, and `tsc` ends without the errors that did not
+ * fit in it.
+ */
+function writeToStderr(text: string): void {
+    try {
+        nodeFs().writeSync(2, text);
+    } catch {
+        // Closed, or full and made so that no write waits by who started the process.
+    }
 }
 /**
  * Whether a file's symbols are the ones the binder made for its host AST. Not
@@ -2461,7 +2473,7 @@ function _maybePrintStats(): void {
         .slice(0, 5)
         .map(([m, v]) => `${m}=${v.count}/${v.ms.toFixed(0)}ms`)
         .join(" ");
-    process.stderr.write(
+    writeToStderr(
         `[tsgo-profile] projectsLoaded=${_stats.projectsLoaded} projectLoadMs=${_stats.projectLoadMs}` +
         ` parentSet=${_stats.parentSetFiles}/${_stats.parentSetMs.toFixed(0)}ms` +
         ` queries=${_stats.queryCount} queryMs=${_stats.queryMs.toFixed(0)}` +

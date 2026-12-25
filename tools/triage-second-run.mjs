@@ -154,10 +154,10 @@ for (const [name, want] of stock) {
 	const got = fork.get(name) ?? { printed: [], files: [] };
 	const differences = [];
 	if (got.exit !== want.exit) differences.push(`exit code ${got.exit}, not ${want.exit}`);
-	// TypeScript 7 writes a map before its file and has another order of the files. A second `tsc -b` in the
-	// same process writes the outputs of a project with errors again; in a process of its own it does not.
+	// TypeScript 7 writes a map before its file and has another order of the files. `tsc -b` writes the
+	// build info of a project with errors each time, with the same text.
 	const again = name.startsWith('-b') && name.endsWith('again');
-	const lines = answer => answer.printed.filter(line => !again || !line.startsWith('TSFILE')).sort();
+	const lines = answer => answer.printed.filter(line => !again || !(line.startsWith('TSFILE') && line.endsWith('.tsbuildinfo'))).sort();
 	if (JSON.stringify(lines(got)) !== JSON.stringify(lines(want))) {
 		differences.push(`prints\n    ${got.printed.join('\n    ')}\n  not\n    ${want.printed.join('\n    ')}`);
 	}
