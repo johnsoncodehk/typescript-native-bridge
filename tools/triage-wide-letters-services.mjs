@@ -54,6 +54,7 @@ function openProject(change) {
 		getScriptVersion: () => '1',
 		getScriptSnapshot: f => { const t = ts.sys.readFile(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); },
 		getCurrentDirectory: () => dir,
+		useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
 		getCompilationSettings: () => options,
 		getDefaultLibFileName: o => ts.getDefaultLibFilePath(o),
 		fileExists: ts.sys.fileExists, readFile: ts.sys.readFile, readDirectory: ts.sys.readDirectory, directoryExists: ts.sys.directoryExists, getDirectories: ts.sys.getDirectories,
