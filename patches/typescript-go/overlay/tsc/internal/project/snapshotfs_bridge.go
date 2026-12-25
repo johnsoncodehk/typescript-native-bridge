@@ -100,6 +100,16 @@ func (d diskFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKe
 	return file
 }
 
+// sharedTexts are the texts that the snapshots hold, for one that reads fs. None for
+// the files of a closed program: one that it did not find is not there for it, also
+// when it came since and another snapshot has its text.
+func (h *SnapshotHost) sharedTexts(fs vfs.FS) *diskTexts {
+	if _, isClosed := fs.(*closedFileSystem); isClosed {
+		return nil
+	}
+	return &h.diskTexts
+}
+
 // holds reports whether a snapshot holds a text of the file.
 func (d *diskTexts) holds(path tspath.PathKey) bool {
 	if d == nil {
