@@ -1516,6 +1516,18 @@ index 6553749c90..a342b5be93 100644
  }
  
  // ReadFile implements vfs.FS.
+diff --git a/tsc/internal/project/snapshotfs_test.go b/tsc/internal/project/snapshotfs_test.go
+index e6fd1c67d2..fb0141c329 100644
+--- a/tsc/internal/project/snapshotfs_test.go
++++ b/tsc/internal/project/snapshotfs_test.go
+@@ -899,6 +899,7 @@ func TestAutoImportBuilderFS(t *testing.T) {
+ 		)
+ 
+ 		autoImportFS := &autoImportBuilderFS{
++			disk:              &diskTexts{},
+ 			snapshotFSBuilder: builder,
+ 		}
+ 
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
 index 7ca6e02444..c46711d994 100644
 --- a/tsc/internal/project/snapshothost.go
