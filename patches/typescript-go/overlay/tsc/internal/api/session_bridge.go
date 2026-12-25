@@ -1635,6 +1635,10 @@ func (s *Session) handleGetSourceFileStates(ctx context.Context, params *GetSour
 	if len(params.Files) > 0 {
 		files = core.Map(params.Files, program.GetSourceFile)
 	}
+	return statesOf(program, files), nil
+}
+
+func statesOf(program *compiler.Program, files []*ast.SourceFile) *SourceFileStates {
 	states := &SourceFileStates{Versions: make([]string, len(files))}
 	formats := make([]int32, len(files))
 	for i, file := range files {
@@ -1647,7 +1651,15 @@ func (s *Session) handleGetSourceFileStates(ctx context.Context, params *GetSour
 			states.Formats = formats
 		}
 	}
-	return states, nil
+	return states
+}
+
+func statesOfChanges(program *compiler.Program, changes *ProjectFileChanges) *SourceFileStates {
+	paths := slices.Concat(changes.ChangedFiles, changes.AddedFiles)
+	if len(paths) == 0 {
+		return nil
+	}
+	return statesOf(program, core.Map(paths, program.GetSourceFileByPath))
 }
 
 // addDiskChanges adds to fileChanges what the disk has otherwise than snapshot, an

@@ -1,5 +1,5 @@
 diff --git a/packages/typescript/scripts/generateSync.ts b/packages/typescript/scripts/generateSync.ts
-index ab3630c486..1c1d189469 100644
+index ab3630c486..1c1d189469 100755
 --- a/packages/typescript/scripts/generateSync.ts
 +++ b/packages/typescript/scripts/generateSync.ts
 @@ -320,16 +320,24 @@ function transformAsyncSource(source: string, fileName: string, attachGenerators

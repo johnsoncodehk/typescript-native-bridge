@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/api/proto.go b/tsc/internal/api/proto.go
-index 25439d5be1..d01f4cfeea 100644
+index 25439d5be1..3504dc5dad 100644
 --- a/tsc/internal/api/proto.go
 +++ b/tsc/internal/api/proto.go
 @@ -313,6 +313,10 @@ type InitializeResponse struct {
@@ -79,7 +79,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  type (
-@@ -617,6 +664,14 @@ type ProjectFileChanges struct {
+@@ -617,6 +664,16 @@ type ProjectFileChanges struct {
  	ChangedFiles []tspath.PathKey `json:"changedFiles,omitempty"`
  	// DeletedFiles lists source file paths removed from the project's program.
  	DeletedFiles []tspath.PathKey `json:"deletedFiles,omitempty"`
@@ -91,10 +91,12 @@ index 25439d5be1..d01f4cfeea 100644
 +	// KeepsStructure is set when the program went on with the structure of the
 +	// one before: the same files in the same order, with the same resolutions.
 +	KeepsStructure bool `json:"keepsStructure,omitempty"`
++	// States are those of ChangedFiles, and then of AddedFiles.
++	States *SourceFileStates `json:"states,omitempty"`
  }
  
  // SnapshotChanges describes what changed between a response base and a new
-@@ -1024,6 +1079,9 @@ type BatchResponse struct {
+@@ -1024,6 +1081,9 @@ type BatchResponse struct {
  // ReleaseParams are the parameters for the release method.
  type ReleaseParams struct {
  	Snapshot SnapshotID `json:"snapshot"`
@@ -104,7 +106,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  type ReleaseSourceFileParams struct {
-@@ -1149,6 +1207,8 @@ type ProjectResponse struct {
+@@ -1149,6 +1209,8 @@ type ProjectResponse struct {
  	CurrentDirectory  tspath.RootedDirectoryPath `json:"currentDirectory"`
  	Dirty             bool                       `json:"dirty"`
  	ParsedCommandLine *ConfigFileResponse        `json:"parsedCommandLine" nonnil:"true"`
@@ -113,7 +115,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  func NewConfigFileResponse(parsedCommandLine *tsoptions.ParsedCommandLine) *ConfigFileResponse {
-@@ -1188,13 +1248,18 @@ func NewProjectResponse(p *project.Project) *ProjectResponse {
+@@ -1188,13 +1250,18 @@ func NewProjectResponse(p *project.Project) *ProjectResponse {
  		value := p.ConfigFileName()
  		configFileName = &value
  	}
@@ -138,7 +140,7 @@ index 25439d5be1..d01f4cfeea 100644
  	}
  }
  
-@@ -1245,6 +1310,11 @@ type SymbolResponse struct {
+@@ -1245,6 +1312,11 @@ type SymbolResponse struct {
  	ValueDeclaration NodeHandle              `json:"valueDeclaration,omitempty"`
  	Parent           *CompactSymbolReference `json:"parent,omitempty"`
  	ExportSymbol     *CompactSymbolReference `json:"exportSymbol,omitempty"`
@@ -150,7 +152,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  type SymbolOwnerKind uint32
-@@ -1391,6 +1461,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1391,6 +1463,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		if flags&checker.TypeFlagsLiteral != 0 {
  			resp.Value = literalValueToJSON(lit.Value())
  		}
@@ -168,7 +170,7 @@ index 25439d5be1..d01f4cfeea 100644
  		if lit.FreshType() != nil {
  			resp.FreshType = TypeHandle(lit.FreshType())
  		}
-@@ -1401,10 +1482,20 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1401,10 +1484,20 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		resp.ObjectFlags = uint32(t.ObjectFlags())
  		resp.IsTupleType = checker.IsTupleType(t)
  		objectFlags := t.ObjectFlags()
@@ -191,7 +193,7 @@ index 25439d5be1..d01f4cfeea 100644
  				resp.ElementFlags = tuple.ElementFlags()
  				fixedLen := tuple.FixedLength()
  				resp.FixedLength = &fixedLen
-@@ -1420,9 +1511,6 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1420,9 +1513,6 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  			resp.TypeParameters = typeHandles(iface.TypeParameters())
  			resp.OuterTypeParameters = typeHandles(iface.OuterTypeParameters())
  			resp.LocalTypeParameters = typeHandles(iface.LocalTypeParameters())
@@ -201,7 +203,7 @@ index 25439d5be1..d01f4cfeea 100644
  		}
  	case flags&checker.TypeFlagsUniqueESSymbol != 0:
  		resp.EscapedName = ast.EscapeAllInternalSymbolNames(t.AsUniqueESSymbolType().Name())
-@@ -1683,9 +1771,10 @@ type GetSignaturePropertyParams struct {
+@@ -1683,9 +1773,10 @@ type GetSignaturePropertyParams struct {
  
  // GetContextualTypeParams returns the contextual type for a node.
  type GetContextualTypeParams struct {
@@ -215,7 +217,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  type GetContextualTypeForArgumentParams struct {
-@@ -1747,6 +1836,15 @@ type GetCompletionsAtPositionParams struct {
+@@ -1747,6 +1838,15 @@ type GetCompletionsAtPositionParams struct {
  	Position         uint32             `json:"position"`
  	TriggerCharacter *string            `json:"triggerCharacter,omitempty"`
  	IncludeSymbol    bool               `json:"includeSymbol,omitempty"`
@@ -231,7 +233,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  // FormatNodeForInsertionParams are the parameters for the formatNodeForInsertion method.
-@@ -1766,20 +1864,43 @@ type CompletionEntryLabelDetailsResponse struct {
+@@ -1766,20 +1866,43 @@ type CompletionEntryLabelDetailsResponse struct {
  
  // CompletionEntryResponse represents a single completion item.
  type CompletionEntryResponse struct {
@@ -285,7 +287,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  // GetIntrinsicTypeParams is used for intrinsic type getters (anyType, stringType, etc.).
-@@ -2201,6 +2322,9 @@ type GetDiagnosticsParams struct {
+@@ -2201,6 +2324,9 @@ type GetDiagnosticsParams struct {
  	Snapshot SnapshotID           `json:"snapshot"`
  	Project  project.Handle       `json:"project"`
  	Files    []DocumentIdentifier `json:"files,omitempty"`
@@ -295,7 +297,7 @@ index 25439d5be1..d01f4cfeea 100644
  }
  
  // GetProjectDiagnosticsParams are parameters for project-wide diagnostic methods.
-@@ -2372,7 +2496,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
+@@ -2372,7 +2498,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
  
  func unmarshallerFor[T any](data []byte) (any, error) {
  	var v T
@@ -519,7 +521,7 @@ index 6990c96e5f..7e56f1cafa 100644
  	}
  	return nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..62dba37c2c 100644
+index 04c8946d53..fb7c3bd64d 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -991,7 +993,7 @@ index 04c8946d53..62dba37c2c 100644
  				func(path tspath.PathKey, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -5764,12 +5907,13 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5764,12 +5907,16 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
@@ -1000,17 +1002,20 @@ index 04c8946d53..62dba37c2c 100644
 -					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
 -				}
 -				changes.ChangedProjects[newProj.ID()] = &projectChanges
-+			projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, filesOfOtherFormat(oldProj.GetProgram(), newProj.GetProgram())...)
 +			projectChanges.KeepsStructure = newProj.SharesStructure(oldProj)
++			if !projectChanges.KeepsStructure {
++				projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, filesOfOtherFormat(oldProj.GetProgram(), newProj.GetProgram())...)
+ 			}
++			projectChanges.States = statesOfChanges(newProj.GetProgram(), &projectChanges)
 +			// Also without another file: an import can lead to another one that the program has too.
 +			if changes.ChangedProjects == nil {
 +				changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
- 			}
++			}
 +			changes.ChangedProjects[newProj.ID()] = &projectChanges
  		},
  	)
  
-@@ -5852,15 +5996,21 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
+@@ -5852,15 +5999,21 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
  // regardless of their ref counts.
  func (s *Session) Close() {
  	s.closeOnce.Do(func() {
@@ -1032,7 +1037,7 @@ index 04c8946d53..62dba37c2c 100644
  		s.snapshotsMu.Unlock()
  		for _, snapshot := range snapshots {
  			snapshot.Deref()
-@@ -5993,8 +6143,19 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
+@@ -5993,8 +6146,19 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // @gen-proto-nullable
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -1054,7 +1059,7 @@ index 04c8946d53..62dba37c2c 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,33 +6207,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,33 +6210,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -1092,7 +1097,7 @@ index 04c8946d53..62dba37c2c 100644
  }
  
  // resolveOptionalSourceFile resolves an optional DocumentIdentifier to a source file.
-@@ -6165,19 +6312,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6165,19 +6315,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if params.IncludeSymbol {
  		ctx = core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI)
  	}
@@ -1121,7 +1126,7 @@ index 04c8946d53..62dba37c2c 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6186,19 +6339,20 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6186,19 +6342,20 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil {
  		return nil, err
  	}
@@ -1149,7 +1154,7 @@ index 04c8946d53..62dba37c2c 100644
  		defer preparedSnapshot.Deref()
  		if err = ctx.Err(); err != nil {
  			return nil, err
-@@ -6208,42 +6362,23 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6208,42 +6365,23 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if proj == nil {
  			return nil, fmt.Errorf("%w: project %d not found", ErrClientError, projectID)
  		}
@@ -1322,10 +1327,10 @@ index a2e5790772..397eba5de7 100644
  
  func TestCompletionWithSymbolsUsesPreparedSnapshot(t *testing.T) {
 diff --git a/tsc/internal/api/session_snapshot_filesystem_changes_test.go b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
-index 66796fe730..4f7b584bf0 100644
+index 66796fe730..3d285089d9 100644
 --- a/tsc/internal/api/session_snapshot_filesystem_changes_test.go
 +++ b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
-@@ -295,6 +295,20 @@ func TestSnapshotFileSystemGeneratedFilesAreRelativeToTarget(t *testing.T) {
+@@ -295,6 +295,23 @@ func TestSnapshotFileSystemGeneratedFilesAreRelativeToTarget(t *testing.T) {
  			assert.Equal(t, len(proj.GetProgram().SourceFiles()), count+1)
  			assert.Equal(t, proj.GetProgram().GetSourceFile("/index.ts").Text(), "export const value = 3;")
  			assert.Assert(t, snapshot.ProjectCollection.GetProject(project.ID("/other/tsconfig.json")).GetProgram() == unrelated)
@@ -1343,6 +1348,9 @@ index 66796fe730..4f7b584bf0 100644
 +			// The bridge's KeepsStructure: only a clone has the files of the program before.
 +			assert.Equal(t, projectChanges.KeepsStructure, targetHasGeneratedFiles)
 +			projectChanges.KeepsStructure = false
++			// The bridge's States: of the changed file, and then of the added ones.
++			assert.Equal(t, len(projectChanges.States.Versions), 1+len(expectedAdded))
++			projectChanges.States = nil
  			assert.DeepEqual(t, rebased.Changes, &SnapshotChanges{
  				ChangedProjects: map[project.ID]*ProjectFileChanges{
  					"/tsconfig.json": {ChangedFiles: []tspath.PathKey{"/index.ts"}},

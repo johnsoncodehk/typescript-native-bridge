@@ -139,6 +139,9 @@ interface FileState {
     readonly format: ts.ResolutionMode;
 }
 
+const fileStatesOf = ({ versions, formats }: ReturnType<TsgoSync.Program["getSourceFileStates"]>): FileState[] => versions.map((version, i) => ({ version, format: (formats?.[i] || undefined) as ts.ResolutionMode }));
+const stateInGraph = ({ version, impliedFormat }: TnbBuilderMeta): FileState => ({ version, format: impliedFormat as ts.ResolutionMode });
+
 let _programs = 0;
 
 /**
@@ -151,10 +154,11 @@ export class ProgramTexts {
     private table: TsgoSync.SnapshotFiles | undefined;
     private program: WeakRef<TsgoSync.Program> | undefined;
     names: TnbProgramNames | undefined;
-    /** By file: the state in the program that somebody asked for the states first. The programs after it share the map. */
-    private states: ReadonlyMap<string, FileState> | undefined;
-    /** The files with another state since, undefined until somebody asks. */
-    private movedStates = new Map<string, FileState | undefined>();
+    /** By file, and shared with the programs before this one: what is not in movedStates. */
+    private states: ReadonlyMap<string, FileState> = new Map();
+    /** TypeScript 7 tells the states of the changed files with each update, and of all files when it is asked once. */
+    private movedStates = new Map<string, FileState>();
+    private knowsStates = false;
     /** Texts that were read from TypeScript 7, and that nobody has taken yet. */
     private readonly read = new Map<string, string>();
     private lastRead = -1;
@@ -172,14 +176,13 @@ export class ProgramTexts {
         this.program = new WeakRef(program);
     }
 
-    /** These are the files of `earlier` after a change. `changed`: paths; `present`: those of them that are here. */
-    follow(earlier: ProgramTexts, changed: ReadonlySet<string>, present: readonly string[], nameOf: (path: string) => string): void {
+    /** These are the files of `earlier` after a change. `changed`: paths; `present`: the states of those of them that are here, by name. */
+    follow(earlier: ProgramTexts, changed: ReadonlySet<string>, present: ReadonlyMap<string, FileState>): void {
         this.since = { number: earlier.number, changed };
-        // Not where most of them moved, one for one.
-        if (!earlier.states || earlier.movedStates.size + changed.size > earlier.states.size / 4) return;
-        this.states = earlier.states;
-        this.movedStates = new Map(earlier.movedStates);
-        for (const path of present) this.movedStates.set(nameOf(path), undefined);
+        this.knowsStates = earlier.knowsStates;
+        const isLong = earlier.movedStates.size > 100;
+        this.states = isLong ? new Map([...earlier.states, ...earlier.movedStates]) : earlier.states;
+        this.movedStates = new Map([...isLong ? [] : earlier.movedStates, ...present]);
     }
 
     /** `earlier`, which this is an update of, was given to nobody: this is one of the program that `earlier` is an update of. */
@@ -188,17 +191,23 @@ export class ProgramTexts {
         earlier.forget();
     }
 
-    /** The program is closed. The table does not tell the states. */
-    close(): void {
-        this.stateOf(this.names!.names[0]);
+    /**
+     * The program is closed. The table does not tell the states. `next`: the program that was made of this one, which goes on with
+     * them. `graph`: the files by path, where a builder has asked for them.
+     */
+    close(next: ProgramTexts | undefined, graph: ReadonlyMap<string, TnbBuilderMeta> | undefined): void {
+        if (!this.knowsStates) this.readStates(graph);
         this.program = undefined;
+        if (next?.knowsStates !== false || next.since?.number !== this.number) return;
+        next.states = this.states;
+        next.knowsStates = true;
     }
 
     /** From here on only `files` are asked for, and of those `unread` have a text that nobody has read. */
     keepOnly(files: readonly string[], unread: readonly string[]): void {
         const texts = unread.filter(f => !this.held.has(f) && !this.read.has(f));
         if (texts.length) this.takeTexts(texts);
-        const states = files.filter(f => !(this.movedStates.has(f) ? this.movedStates.get(f) : this.states?.get(f)));
+        const states = files.filter(f => !this.movedStates.has(f) && !this.states.has(f));
         if (states.length) this.fetchStates(states)?.forEach((state, i) => this.movedStates.set(states[i], state));
         this.forget();
     }
@@ -268,20 +277,20 @@ export class ProgramTexts {
     }
 
     private stateOf(fileName: string): FileState | undefined {
-        const hasMoved = this.movedStates.has(fileName);
-        const state = hasMoved ? this.movedStates.get(fileName) : this.states?.get(fileName);
-        if (state) return state;
-        if (!this.states) {
-            const { names } = this.names!, states = this.fetchStates();
-            if (!states) return undefined;
-            this.states = new Map(states.map((state, i) => [names[i], state]));
-            this.movedStates.clear();
-            return this.states.get(fileName);
-        }
-        if (!hasMoved) return undefined;
-        const files = [...this.movedStates.keys()].filter(f => !this.movedStates.get(f));
-        this.fetchStates(files)?.forEach((state, i) => this.movedStates.set(files[i], state));
-        return this.movedStates.get(fileName);
+        const known = () => this.movedStates.get(fileName) ?? this.states.get(fileName), state = known();
+        if (state || this.knowsStates) return state;
+        this.readStates();
+        return known();
+    }
+
+    /** Of all files. */
+    private readStates(graph?: ReadonlyMap<string, TnbBuilderMeta>): void {
+        const { names } = this.names!;
+        const states = graph ? names.map(name => stateInGraph(graph.get(canonicalSourceFilePath(name))!)) : this.fetchStates();
+        if (!states) return;
+        this.states = new Map(states.map((state, i) => [names[i], state]));
+        this.movedStates.clear();
+        this.knowsStates = true;
     }
 
     /** The file as TypeScript 7 has parsed it for the program, while the program is there. */
@@ -292,8 +301,7 @@ export class ProgramTexts {
     private fetchStates(files?: readonly string[]): FileState[] | undefined {
         const program = this.program?.deref();
         if (!program) return undefined;
-        const { versions, formats } = program.getSourceFileStates(files);
-        return versions.map((version, i) => ({ version, format: (formats?.[i] || undefined) as ts.ResolutionMode }));
+        return fileStatesOf(program.getSourceFileStates(files));
     }
 }
 
@@ -382,10 +390,11 @@ export class GoProgram {
             return this;
         }
         const next = new GoProgram(this.api, request, new ProgramTexts(held), buildInfo, seen, snapshot, this.id);
-        const { changedFiles = [], addedFiles = [], deletedFiles = [], keepsStructure } = report ?? {}, present = [...changedFiles, ...addedFiles];
+        const { changedFiles = [], addedFiles = [], deletedFiles = [], keepsStructure, states } = report ?? {}, present = [...changedFiles, ...addedFiles];
         if (keepsStructure) next.keepStructure(this);
         else next.earlierNames = this.presentNames ?? this.earlierNames;
-        next.texts.follow(this.texts, new Set<string>([...present, ...deletedFiles]), present, path => next.names.canonicalToHost.get(path) ?? path);
+        const statesOfPresent = states ? fileStatesOf(states).map((state, i) => [next.names.canonicalToHost.get(present[i]) ?? present[i], state] as const) : [];
+        next.texts.follow(this.texts, new Set<string>([...present, ...deletedFiles]), new Map(statesOfPresent));
         return next;
     }
 
@@ -429,11 +438,11 @@ export class GoProgram {
         this.snapshot = this.presentProject = undefined;
     }
 
-    /** Another program has taken the place of this one, or nobody needs it. */
-    close(): void {
+    /** Nobody needs the program, or `next` has taken its place. */
+    close(next?: GoProgram): void {
         if (!this.snapshot) return;
         this.texts.names = this.names;
-        this.texts.close();
+        this.texts.close(next?.texts, this.info.builderMeta);
         // The largest of the answers, and nobody builds on this program any more.
         this.info.builderMeta = undefined;
         this.leaveSnapshot();
