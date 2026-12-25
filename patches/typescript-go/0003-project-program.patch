@@ -1445,7 +1445,7 @@ index e4b4917e42..039b3dfc98 100644
  
  		// If cancelled during clone, discard the incomplete result.
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..bc63597f33 100644
+index e51e9c79c8..71aa5abd1b 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1557,9 +1557,9 @@ index e51e9c79c8..bc63597f33 100644
  
 -	projectsWithNewProgramStructure := make(map[autoimport.ProjectID]bool)
 +	projectsWithNewProgramStructure := make(map[autoimport.ProjectID]struct{})
-+	// Fork-added: the client watches the files that its projects have. One that no project
-+	// has any more, because the client closed the project or the project lost the file, is
-+	// read again when a project gets it, and is no file of its folder until then.
++	// Ledger(tsgo-forget-dropped-files): the client watches the files that its projects have.
++	// One that no project has any more, because the client closed the project or the project
++	// lost the file, is read again when a project gets it, and is no file of its folder until then.
 +	cleanFileCache := change.cleanFileCache || change.apiRequest != nil && change.apiRequest.CloseProjects.Len() > 0
  	for _, project := range projectCollection.Projects() {
  		if project.ProgramLastUpdate == newSnapshotID && project.ProgramUpdateKind != ProgramUpdateKindCloned {
