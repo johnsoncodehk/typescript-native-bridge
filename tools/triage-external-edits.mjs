@@ -412,8 +412,10 @@ else if (root) {
 	else fs.renameSync(root, path.join(app, 'src', 'renamed.vue'));
 }
 else if (mode === 'renamed') {
-	fs.writeFileSync(o, string);
-	fs.renameSync(o, o + 'x');
+	// The new file first, as git does it. When o.ts is written and then renamed, macOS can report the write
+	// only: stock reads a file that is gone and answers "o.ts is not a module" (TS2306) from then on.
+	fs.writeFileSync(o + 'x', string);
+	fs.rmSync(o);
 }
 else if (mode === 'saved') {
 	await send('updateOpen', { changedFiles: [{ fileName: o, textChanges: [{ start: { line: 1, offset: 1 }, end: { line: 2, offset: 1 }, newText: string }] }] });
@@ -464,7 +466,20 @@ function runTsslookupCase() {
 
 // ── Repro 3: plain tsc -w ────────────────────────────────────────────────
 
+// `tsc -w` says that it watches before it does: on macOS a file is watched from when the event loop of the process
+// runs again, and an edit before that is never seen, by stock neither.
+const TSCWATCH_PRELOAD = `
+const { write } = process.stdout;
+process.stdout.write = function (text, ...rest) {
+	const written = write.call(this, text, ...rest);
+	if (String(text).includes('Watching for file changes.')) setImmediate(() => process.send('watches'));
+	return written;
+};
+`;
+
 function tscWatchOnce(tscPath) {
+	const preload = path.join(scratchRoot, 'tscwatch-preload.cjs');
+	fs.writeFileSync(preload, TSCWATCH_PRELOAD);
 	return new Promise((resolve) => {
 		const dir = path.join(scratchRoot, 'tscwatch');
 		fs.rmSync(dir, { recursive: true, force: true });
@@ -474,20 +489,17 @@ function tscWatchOnce(tscPath) {
 		fs.writeFileSync(path.join(dir, 'tsconfig.json'),
 			'{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}\n');
 
-		const proc = spawn('node', [tscPath, '-w', '--preserveWatchOutput', 'false'], { cwd: dir, env: tnbEnv, stdio: ['ignore', 'pipe', 'inherit'] });
+		const proc = spawn('node', ['--require', preload, tscPath, '-w', '--preserveWatchOutput', 'false'], { cwd: dir, env: tnbEnv, stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
 		let out = '';
 		let blockCount = 0;
-		const blocks = [];
+		let watches = 0;
 		let current = '';
 		const deadline = setTimeout(() => {
 			proc.kill('SIGKILL');
 			resolve({ out, error: `timeout waiting for watch block ${blockCount + 1}` });
 		}, 90_000);
-		proc.stdout.on('data', (d) => {
-			out += d;
-			current += d;
-			if (/Watching for file changes\./.test(current)) {
-				blocks.push(current);
+		const next = () => {
+			if (watches > blockCount && /Watching for file changes\./.test(current)) {
 				current = '';
 				blockCount++;
 				if (blockCount === 1) {
@@ -514,6 +526,15 @@ function tscWatchOnce(tscPath) {
 					resolve({ out });
 				}
 			}
+		};
+		proc.stdout.on('data', (d) => {
+			out += d;
+			current += d;
+			next();
+		});
+		proc.on('message', () => {
+			watches++;
+			next();
 		});
 	});
 }
