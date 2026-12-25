@@ -470,6 +470,7 @@ class ArenaClient {
                 v.setUint8(36, params.includeSymbol ? 1 : 0);
                 v.setUint8(37, params.snippetText ? 1 : 0);
                 v.setUint8(38, params.labelDetails ? 1 : 0);
+                v.setUint8(39, params.programModulesOnly ? 1 : 0);
                 putStr(params.preferences ? JSON.stringify(params.preferences) : "", 40);
                 break;
             }

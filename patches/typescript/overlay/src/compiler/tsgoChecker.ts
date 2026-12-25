@@ -4211,14 +4211,14 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
         ...(includeSymbol ? { includeSymbol } : {}),
         ...(preferences.includeCompletionsWithSnippetText ? { snippetText: true } : {}),
         ...(preferences.useLabelDetailsInCompletionEntries ? { labelDetails: true } : {}),
+        ...(preferences.includePackageJsonAutoImports === "off" ? { programModulesOnly: true } : {}),
         preferences: toTsgoUserPreferences(preferences, formatOptions),
     });
     if (r == null) return undefined;
     // An isPackageJsonImport entry sends stock's details path to the host's
-    // package.json auto-import provider. A host without one (preference
-    // includePackageJsonAutoImports "off", the provider's dependency cap, a
-    // plain language-service host) offers no such candidate in stock, and its
-    // details would read the absent provider.
+    // package.json auto-import provider. A host without one (the provider's
+    // dependency cap, a plain language-service host) offers no such candidate
+    // in stock, and its details would read the absent provider.
     const entries: any[] = r.entries ?? [];
     const withoutProvider = entries.some(e => e.isPackageJsonImport) && !host.getPackageJsonAutoImportProvider?.();
     return {
