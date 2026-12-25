@@ -35,10 +35,18 @@ index 5980b113e7..535719f306 100644
                  !(getCombinedModifierFlags(node) & ModifierFlags.Export)
              ) {
 diff --git a/src/compiler/builder.ts b/src/compiler/builder.ts
-index 34adf6e49b..60f787ff03 100644
+index 34adf6e49b..8751d6b916 100644
 --- a/src/compiler/builder.ts
 +++ b/src/compiler/builder.ts
-@@ -260,6 +260,32 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
+@@ -39,6 +39,7 @@ import {
+     emptyArray,
+     ensurePathIsNonModuleName,
+     FileIncludeKind,
++    filter,
+     filterSemanticDiagnostics,
+     forEach,
+     forEachEntry,
+@@ -260,6 +261,32 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
      /** Already seen program emit */
      seenProgramEmit: BuilderFileEmit | undefined;
      hasErrorsFromOldState?: boolean;
@@ -71,7 +79,7 @@ index 34adf6e49b..60f787ff03 100644
  }
  
  interface BuilderProgramStateWithDefinedProgram extends BuilderProgramState {
-@@ -369,6 +395,7 @@ function createBuilderProgramState(
+@@ -369,6 +396,7 @@ function createBuilderProgramState(
      else {
          // We arent using old state, so atleast emit buildInfo with current information
          state.buildInfoEmitPending = isIncrementalCompilation(compilerOptions);
@@ -79,7 +87,7 @@ index 34adf6e49b..60f787ff03 100644
      }
  
      // Update changed files and copy semantic diagnostics if we can
-@@ -753,12 +780,22 @@ function getNextAffectedFilePendingEmit(
+@@ -753,12 +781,22 @@ function getNextAffectedFilePendingEmit(
      emitOnlyDtsFiles: boolean | undefined,
      isForDtsErrors: boolean,
  ) {
@@ -106,7 +114,7 @@ index 34adf6e49b..60f787ff03 100644
          }
          const seenKind = state.seenEmittedFiles?.get(affectedFile.resolvedPath);
          const pendingKind = getPendingEmitKindWithSeen(
-@@ -768,7 +805,8 @@ function getNextAffectedFilePendingEmit(
+@@ -768,7 +806,8 @@ function getNextAffectedFilePendingEmit(
              isForDtsErrors,
          );
          if (pendingKind) return { affectedFile, emitKind: pendingKind };
@@ -116,7 +124,7 @@ index 34adf6e49b..60f787ff03 100644
  }
  
  function getNextPendingEmitDiagnosticsFile(
-@@ -826,6 +864,12 @@ function handleDtsMayChangeOfAffectedFile(
+@@ -826,6 +865,12 @@ function handleDtsMayChangeOfAffectedFile(
          return;
      }
      if (state.compilerOptions.assumeChangesOnlyAffectDirectDependencies) return;
@@ -129,7 +137,37 @@ index 34adf6e49b..60f787ff03 100644
      handleDtsMayChangeOfReferencingExportOfAffectedFile(
          state,
          affectedFile,
-@@ -1406,8 +1450,15 @@ function getBuildInfo(state: BuilderProgramStateWithDefinedProgram): BuildInfo {
+@@ -1070,6 +1115,29 @@ function getBinderAndCheckerDiagnosticsOfFile(
+     return filterSemanticDiagnostics(diagnostics, state.compilerOptions);
+ }
+ 
++/** TNB: what a builder and a program of tsgo tell each other. */
++type TnbProgramOfBuilder = Program & {
++    tnbErrorsOfFiles?: () => { emit: boolean; semantic: boolean | undefined; };
++    /** The files that the builder asks for next. The program checks them at the same time. */
++    tnbCheckFiles?: (files: readonly SourceFile[]) => void;
++};
++
++/** Whether a file has errors: of its emit, and of its types unless some file has not been asked for them. */
++function errorsOfFiles(state: BuilderProgramStateWithDefinedProgram) {
++    const semantic = map(state.program.getSourceFiles(), f => state.semanticDiagnosticsPerFile.get(f.resolvedPath));
++    return {
++        emit: !!state.emitDiagnosticsPerFile && some(arrayFrom(state.emitDiagnosticsPerFile.values()), d => !!d.length),
++        semantic: some(semantic, d => !!d?.length) || (some(semantic, d => !d) ? undefined : false),
++    };
++}
++
++/** Tells the program which of the files will be asked for: those without an answer, and of affected ones also those with an old one. */
++function askAhead(state: BuilderProgramStateWithDefinedProgram, files: readonly SourceFile[], isAffected?: boolean) {
++    if (state.compilerOptions.noCheck) return;
++    const unknown = filter(files, f => !state.semanticDiagnosticsPerFile.has(f.resolvedPath) || !!isAffected && !!state.semanticDiagnosticsFromOldState?.has(f.resolvedPath));
++    if (unknown.length > 1) (state.program as TnbProgramOfBuilder).tnbCheckFiles?.(unknown);
++}
++
+ /** @internal */
+ export type IncrementalBuildInfoFileId = number & { __incrementalBuildInfoFileIdBrand: any; };
+ /** @internal */
+@@ -1406,8 +1474,15 @@ function getBuildInfo(state: BuilderProgramStateWithDefinedProgram): BuildInfo {
      }
  
      function tryAddRoot(path: Path, fileId: IncrementalBuildInfoFileId) {
@@ -147,15 +185,46 @@ index 34adf6e49b..60f787ff03 100644
          // First fileId as is
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
-@@ -1684,6 +1735,7 @@ export function createBuilderProgram(
+@@ -1684,6 +1759,7 @@ export function createBuilderProgram(
  
      const state = createBuilderProgramState(newProgram, oldState);
      newProgram.getBuildInfo = () => getBuildInfo(toBuilderProgramStateWithDefinedProgram(state));
-+    (newProgram as Program & { tnbHasEmitErrors?: () => boolean; }).tnbHasEmitErrors = () => !!state.emitDiagnosticsPerFile && some(arrayFrom(state.emitDiagnosticsPerFile.values()), d => !!d.length);
++    (newProgram as TnbProgramOfBuilder).tnbErrorsOfFiles = () => errorsOfFiles(toBuilderProgramStateWithDefinedProgram(state));
  
      // To ensure that we arent storing any references to old program or new program without state
      newProgram = undefined!;
-@@ -2222,6 +2274,7 @@ function addToAffectedFilesPendingEmit(
+@@ -2126,10 +2202,13 @@ export function createBuilderProgram(
+     function getSemanticDiagnosticsOfNextAffectedFile(
+         cancellationToken: CancellationToken | undefined,
+         ignoreSourceFile?: (sourceFile: SourceFile) => boolean,
++        asksForAll?: boolean,
+     ): AffectedFileResult<readonly Diagnostic[]> {
+         Debug.assert(isBuilderProgramStateWithDefinedProgram(state));
+         while (true) {
++            const askedBefore = state.affectedFiles;
+             const affected = getNextAffectedFile(state, cancellationToken, host);
++            if (asksForAll && state.affectedFiles && state.affectedFiles !== askedBefore && !state.allFilesChangedOnCreate) askAhead(state, state.affectedFiles, /*isAffected*/ true);
+             let result;
+             if (!affected) {
+                 if (state.checkPending && !state.compilerOptions.noCheck) {
+@@ -2196,13 +2275,15 @@ export function createBuilderProgram(
+ 
+         // When semantic builder asks for diagnostics of the whole program,
+         // ensure that all the affected files are handled
++        askAhead(state, state.program.getSourceFiles());
+         while (true) {
+-            const affectedResult = getSemanticDiagnosticsOfNextAffectedFile(cancellationToken);
++            const affectedResult = getSemanticDiagnosticsOfNextAffectedFile(cancellationToken, /*ignoreSourceFile*/ undefined, /*asksForAll*/ true);
+             if (!affectedResult) break;
+             // If we already calculated diagnostics for all files, return them
+             if (affectedResult.affected === state.program) return affectedResult.result;
+         }
+ 
++        askAhead(state, state.program.getSourceFiles());
+         let diagnostics: Diagnostic[] | undefined;
+         for (const sourceFile of state.program.getSourceFiles()) {
+             diagnostics = addRange(diagnostics, getSemanticDiagnosticsOfFile(state, sourceFile, cancellationToken));
+@@ -2222,6 +2303,7 @@ function addToAffectedFilesPendingEmit(
  ) {
      const existingKind = state.affectedFilesPendingEmit?.get(affectedFilePendingEmit) || BuilderFileEmit.None;
      (state.affectedFilesPendingEmit ??= new Map()).set(affectedFilePendingEmit, existingKind | kind);
@@ -878,7 +947,7 @@ index c8f1766030..207629ef6c 100644
              watchFile,
              watchDirectory,
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..e3383ed594 100644
+index 04ca4db0fd..90439a4aeb 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
 @@ -40,10 +40,12 @@ import {
@@ -1018,7 +1087,23 @@ index 04ca4db0fd..e3383ed594 100644
      state.readFileWithCache = cache.originalReadFileWithCache;
      extendedConfigCache.clear();
      moduleResolutionCache?.clear();
-@@ -1094,6 +1122,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+@@ -1046,11 +1074,14 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+         state.typeReferenceDirectiveResolutionCache?.update(config.options);
+ 
+         // Create program
++        const oldProgram = getOldProgram(state, projectPath, config);
++        // tsgo starts to check every file as soon as it has the program, for a builder that has no answers yet.
++        (compilerHost as CompilerHost & { tnbHasOldBuilder?: boolean; }).tnbHasOldBuilder = !!oldProgram;
+         program = host.createProgram(
+             config.fileNames,
+             config.options,
+             compilerHost,
+-            getOldProgram(state, projectPath, config),
++            oldProgram,
+             getConfigFileParsingDiagnostics(config),
+             config.projectReferences,
+         );
+@@ -1094,6 +1125,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
              (name, text, writeByteOrderMark, onError, sourceFiles, data) => {
                  const path = toPath(state, name);
                  emittedOutputs.set(toPath(state, name), name);
@@ -1026,7 +1111,7 @@ index 04ca4db0fd..e3383ed594 100644
                  if (data?.buildInfo) {
                      // Update buildInfo cache
                      now ||= getCurrentTime(state.host);
-@@ -1155,6 +1184,8 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+@@ -1155,6 +1187,8 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
              buildResult |= BuildResultFlags.AnyErrors;
          }
          afterProgramDone(state, program);
@@ -1035,7 +1120,7 @@ index 04ca4db0fd..e3383ed594 100644
          step = BuildStep.QueueReferencingProjects;
          return emitResult;
      }
-@@ -1372,8 +1403,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
+@@ -1372,8 +1406,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
      return !!(value as FileWatcherWithModifiedTime).watcher;
  }
  
@@ -1045,7 +1130,7 @@ index 04ca4db0fd..e3383ed594 100644
      const existing = state.filesWatched.get(path);
      if (state.watch && !!existing) {
          if (!isFileWatcherWithModifiedTime(existing)) return existing;
-@@ -1382,11 +1412,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
+@@ -1382,11 +1415,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
      // In watch mode we store the modified times in the cache
      // This is either Date | FileWatcherWithModifiedTime because we query modified times first and
      // then after complete compilation of the project, watch the files so we dont want to loose these modified times.
@@ -1061,7 +1146,7 @@ index 04ca4db0fd..e3383ed594 100644
      return result;
  }
  
-@@ -1537,17 +1570,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1537,17 +1573,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -1093,7 +1178,7 @@ index 04ca4db0fd..e3383ed594 100644
      ) {
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
-@@ -1639,7 +1682,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1639,7 +1685,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
                  const resolvedInputPath = buildInfoVersionMap.roots.get(inputPath);
                  version = buildInfoVersionMap.fileInfos.get(resolvedInputPath ?? inputPath);
                  const text = version ? state.readFileWithCache(resolvedInputPath ?? inputFile) : undefined;
@@ -1102,7 +1187,7 @@ index 04ca4db0fd..e3383ed594 100644
                  if (version && version === currentVersion) pseudoInputUpToDate = true;
              }
  
-@@ -1777,6 +1820,26 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1777,6 +1823,26 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
      );
      if (dependentPackageFileStatus) return dependentPackageFileStatus;
  
@@ -1129,7 +1214,7 @@ index 04ca4db0fd..e3383ed594 100644
      // Up to date
      return {
          type: pseudoUpToDate ?
-@@ -1790,6 +1853,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1790,6 +1856,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
      };
  }
  
@@ -1172,7 +1257,7 @@ index 04ca4db0fd..e3383ed594 100644
  function hasSameBuildInfo<T extends BuilderProgram>(state: SolutionBuilderState<T>, buildInfoCacheEntry: BuildInfoCacheEntry, resolvedRefPath: ResolvedConfigFilePath) {
      const refBuildInfo = state.buildInfoCache.get(resolvedRefPath)!;
      return refBuildInfo.path === buildInfoCacheEntry.path;
-@@ -2167,6 +2266,8 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+@@ -2167,6 +2269,8 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
                          })
                      ) return;
  
@@ -1181,7 +1266,7 @@ index 04ca4db0fd..e3383ed594 100644
                      invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.RootNamesAndUpdate);
                  },
                  flags,
-@@ -2179,23 +2280,48 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+@@ -2179,23 +2283,48 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
  
  function watchInputFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
      if (!state.watch) return;

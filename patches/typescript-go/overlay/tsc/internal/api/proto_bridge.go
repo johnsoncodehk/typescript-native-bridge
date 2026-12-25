@@ -636,6 +636,9 @@ type EmitBuildInfoParams struct {
 	// finds, those of declaration files. The build info of a project without
 	// `incremental` has no more of errors than that there are some.
 	EmitErrors bool `json:"emitErrors,omitempty"`
+	// SemanticErrors is what a builder says that knows of every file whether it has
+	// errors of its types. No file is checked then for such a build info.
+	SemanticErrors *bool `json:"semanticErrors,omitempty"`
 }
 
 // withClientCapabilities gives a completion request the capabilities its client
@@ -868,7 +871,7 @@ func init() {
 		MethodSignatureHelp:                                       unmarshallerFor[SignatureHelpParams],
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
 		MethodGetEditsForRename:                                   unmarshallerFor[EditsForRenameParams],
-		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetProjectDiagnosticsParams],
+		MethodGetDiagnosticsBatch:                                 unmarshallerFor[GetDiagnosticsParams],
 		MethodGetFileProgramDiagnostics:                           unmarshallerFor[GetProjectDiagnosticsParams],
 		MethodEmitBuildInfo:                                       unmarshallerFor[EmitBuildInfoParams],
 		MethodGetTextVersion:                                      unmarshallerFor[GetTextVersionParams],

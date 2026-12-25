@@ -160,7 +160,8 @@ runScenario('small2', []);
 	console.log(`PASS[neighbours]: ${types} types`);
 }
 
-for (const incremental of [true, false]) {
+// `tsc --incremental` asks for all errors at once, a loader for those of one file after the other.
+for (const [incremental, all] of [[true, false], [true, true], [false, false], [false, true]]) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-diag-determinism-builder-')), digit = '${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}';
 	fs.writeFileSync(path.join(dir, 'types.ts'), `type Key = \`k${digit}${digit}${digit}\`;\nexport type Any = { [K in Key]: { is: K } }[Key];\n`);
 	const others = Array.from({ length: 80 }, (_, i) => `other${i}`);
@@ -172,12 +173,12 @@ const ts = require(process.argv[2]);
 const { fileNames, options } = ts.getParsedCommandLineOfConfigFile('tsconfig.json', JSON.parse(process.argv[3]), { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
 const builder = ts.createSemanticDiagnosticsBuilderProgram(fileNames, options, ts.createIncrementalCompilerHost(options));
 let errors = 0;
-for (let next; next = builder.getSemanticDiagnosticsOfNextAffectedFile(); ) errors += next.result.length;
+${all ? 'errors = builder.getSemanticDiagnostics().length' : 'for (let next; next = builder.getSemanticDiagnosticsOfNextAffectedFile(); ) errors += next.result.length'};
 console.log(errors + ' errors ' + builder.getProgram().getTypeCount() + ' types');
 `);
 	const options = JSON.stringify({ incremental });
 	const answers = Array.from({ length: 6 }, () => spawnSync(process.execPath, ['ask.cjs', path.join(repoRoot, 'lib', 'typescript.js'), options], { cwd: dir, encoding: 'utf8' }).stdout.split('\n').filter(line => line.includes(' errors ')).join());
-	const name = `builder, incremental: ${incremental}`, types = answers.map(answer => Number(/^0 errors (\d+) types$/.exec(answer)?.[1]));
+	const name = `builder, incremental: ${incremental}, all errors at once: ${all}`, types = answers.map(answer => Number(/^0 errors (\d+) types$/.exec(answer)?.[1]));
 	// TypeScript 6 makes 2,342 types. A second checker that checks files adds 2,221, one that only resolves imports 85.
 	if (!types.every(count => count > 2000 && count < 3500)) {
 		console.error(`FAIL[${name}]: not the types of one checker: ${answers.join(' | ')}`);
