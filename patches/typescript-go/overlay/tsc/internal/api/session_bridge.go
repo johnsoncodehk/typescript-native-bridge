@@ -47,6 +47,8 @@ type incrementalProgramEntry struct {
 // per-file state from disk and NewProgram computes the changed-files delta
 // against the live program. Non-incremental projects return nil and stay on
 // the plain-program path, mirroring the native IsIncremental gate.
+// Only for a request of a client that goes on from the build info: `tsc -b`,
+// or one with FromBuildInfo.
 func (sd *snapshotData) getIncrementalProgram(program *compiler.Program) *incremental.Program {
 	if !program.Options().IsIncremental() {
 		return nil
@@ -62,11 +64,25 @@ func (sd *snapshotData) getIncrementalProgram(program *compiler.Program) *increm
 	}
 	sd.incrementalProgramsMu.Unlock()
 	entry.once.Do(func() {
-		host := program.Host()
+		host := sd.hostForBuildInfo(program)
 		oldProgram := incremental.ReadBuildInfoProgram(program.CommandLine(), incremental.NewBuildInfoReader(host), host)
-		entry.program = incremental.NewProgram(program, oldProgram, incremental.CreateHost(host), time.Now, false)
+		entry.program = incremental.NewProgram(program, oldProgram, incremental.CreateHost(program.Host()), time.Now, false)
 	})
 	return entry.program
+}
+
+type buildInfoHost struct {
+	compiler.CompilerHost
+	fs vfs.FS
+}
+
+func (h buildInfoHost) FS() vfs.FS { return h.fs }
+
+// hostForBuildInfo is the host to read the program's build info with. It has the
+// files of this snapshot. The program's own host has those of the snapshot that the
+// program was made in, and a build info that a later one got makes no other program.
+func (sd *snapshotData) hostForBuildInfo(program *compiler.Program) compiler.CompilerHost {
+	return buildInfoHost{CompilerHost: program.Host(), fs: sd.snapshot.FS()}
 }
 
 // builderFileGraph returns the builder file graph for the program, serving it
@@ -75,7 +91,7 @@ func (sd *snapshotData) getIncrementalProgram(program *compiler.Program) *increm
 // it — recomputing doubled that whole-program cost per project on warm
 // vue-tsc -b runs). Results are memoized per program identity; the graph is
 // a pure function of the immutable program.
-func (sd *snapshotData) builderFileGraph(program *compiler.Program) []incremental.BuilderFileGraphEntry {
+func (sd *snapshotData) builderFileGraph(program *compiler.Program, fromBuildInfo bool) []incremental.BuilderFileGraphEntry {
 	sd.builderGraphMemoMu.Lock()
 	if entries, ok := sd.builderGraphMemo[program]; ok {
 		sd.builderGraphMemoMu.Unlock()
@@ -84,8 +100,10 @@ func (sd *snapshotData) builderFileGraph(program *compiler.Program) []incrementa
 	sd.builderGraphMemoMu.Unlock()
 
 	var entries []incremental.BuilderFileGraphEntry
-	if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
-		entries = incrementalProgram.BuilderFileGraph()
+	if fromBuildInfo {
+		if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
+			entries = incrementalProgram.BuilderFileGraph()
+		}
 	}
 	if entries == nil {
 		entries = incremental.ComputeBuilderFileGraph(program)
@@ -1328,7 +1346,13 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 	// this run's diagnostic RPCs (getIncrementalProgram): its per-file cache
 	// already holds the buildinfo-restored diagnostics plus any re-checked
 	// affected files, so no state is rebuilt or re-read here.
-	incrementalProgram := sd.getIncrementalProgram(program)
+	var incrementalProgram *incremental.Program
+	if params.Build {
+		incrementalProgram = sd.getIncrementalProgram(program)
+	} else if program.Options().IsIncremental() {
+		// A program without a builder: nobody has read a build info for it.
+		incrementalProgram = incremental.NewProgram(program, nil, incremental.CreateHost(program.Host()), time.Now, false)
+	}
 	if incrementalProgram == nil {
 		config := program.CommandLine()
 		// In `tsc -b` the build flag reaches every project's options via the CLI
@@ -1340,9 +1364,9 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 			buildOptions.Build = core.TSTrue
 			config = config.WithCompilerOptions(buildOptions)
 		}
-		host := program.Host()
+		host := sd.hostForBuildInfo(program)
 		oldProgram := incremental.ReadBuildInfoProgram(config, incremental.NewBuildInfoReader(host), host)
-		incrementalProgram = incremental.NewProgramWithOptions(program, oldProgram, incremental.CreateHost(host), config.CompilerOptions())
+		incrementalProgram = incremental.NewProgramWithOptions(program, oldProgram, incremental.CreateHost(program.Host()), config.CompilerOptions())
 
 		// Reuse the whole-program semantic pass already computed on this live
 		// program during this run (getDiagnosticsBatch waits for it): seed the
@@ -1476,13 +1500,13 @@ func (s *Session) prefetchProgram(ctx context.Context, sd *snapshotData, program
 	go sd.fullSemanticPass(pctx, program)
 }
 
-// semanticDiagnostics answers semantic diagnostics on the program's query
+// semanticDiagnosticsFromBuildInfo answers semantic diagnostics on the program's query
 // checkers (not one diagnostics-lifetime checker: the bridge pool runs the
 // pass in parallel). Incremental-capable projects answer from the
 // buildinfo-backed wrapper: unchanged files return their cached per-file
 // diagnostics and only affected files hit the checker — the same path
 // `tsgo --incremental` serves diagnostics from.
-func (sd *snapshotData) semanticDiagnostics(program *compiler.Program, ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
+func (sd *snapshotData) semanticDiagnosticsFromBuildInfo(program *compiler.Program, ctx context.Context, file *ast.SourceFile) []*ast.Diagnostic {
 	if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
 		return incrementalProgram.GetSemanticDiagnostics(ctx, file)
 	}
@@ -1556,7 +1580,7 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 		return nil, err
 	}
 
-	entries := sd.builderFileGraph(program)
+	entries := sd.builderFileGraph(program, params.FromBuildInfo)
 	response := &BuilderFileGraphResponse{Files: make([]*BuilderFileGraphEntry, len(entries))}
 	indexes := make(map[string]int32, len(entries))
 	for i := range entries {

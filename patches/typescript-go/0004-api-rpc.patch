@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/api/proto.go b/tsc/internal/api/proto.go
-index 25439d5be1..cc3183b3d8 100644
+index 25439d5be1..36100195c9 100644
 --- a/tsc/internal/api/proto.go
 +++ b/tsc/internal/api/proto.go
 @@ -313,6 +313,10 @@ type InitializeResponse struct {
@@ -279,7 +279,17 @@ index 25439d5be1..cc3183b3d8 100644
  }
  
  // GetIntrinsicTypeParams is used for intrinsic type getters (anyType, stringType, etc.).
-@@ -2372,7 +2487,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
+@@ -2201,6 +2316,9 @@ type GetDiagnosticsParams struct {
+ 	Snapshot SnapshotID           `json:"snapshot"`
+ 	Project  project.Handle       `json:"project"`
+ 	Files    []DocumentIdentifier `json:"files,omitempty"`
++	// FromBuildInfo (getSemanticDiagnostics) is set by a client that goes on from the
++	// build info of an earlier run. Fork-added.
++	FromBuildInfo bool `json:"fromBuildInfo,omitempty"`
+ }
+ 
+ // GetProjectDiagnosticsParams are parameters for project-wide diagnostic methods.
+@@ -2372,7 +2490,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
  
  func unmarshallerFor[T any](data []byte) (any, error) {
  	var v T
@@ -424,7 +434,7 @@ index 6990c96e5f..939bd6c425 100644
  	}
  	return nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..f271fc0e6f 100644
+index 04c8946d53..1ae07d7747 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -444,7 +454,7 @@ index 04c8946d53..f271fc0e6f 100644
  
  	openProjects collections.Set[tspath.PathKey]
  	openFiles    collections.Set[tspath.PathKey]
-@@ -127,6 +130,56 @@ type snapshotData struct {
+@@ -127,6 +130,58 @@ type snapshotData struct {
  
  	projectRegistries   map[project.Handle]*projectRegistryData
  	projectRegistriesMu sync.RWMutex
@@ -481,9 +491,11 @@ index 04c8946d53..f271fc0e6f 100644
 +	// incremental-capable project (incremental/composite) in an
 +	// incremental.Program seeded from the on-disk buildinfo — the read/serve
 +	// counterpart of handleEmitBuildInfo's write path, mirroring
-+	// performIncrementalCompilation in execute/tsc.go. Diagnostic RPCs route
-+	// through the wrapper so unchanged files hit the buildinfo's per-file
-+	// semantic diagnostics cache and only affected files are re-checked.
++	// performIncrementalCompilation in execute/tsc.go. Diagnostic RPCs with
++	// FromBuildInfo route through the wrapper so unchanged files hit the
++	// buildinfo's per-file semantic diagnostics cache and only affected files are
++	// re-checked. A program can be shared with clients that have read no build
++	// info (createProgram, an editor): they neither get a wrapper nor make one.
 +	// Keyed by program identity: a snapshot update replaces project programs,
 +	// which naturally invalidates the wrapper (and the rebuilt wrapper re-reads
 +	// the buildinfo handleEmitBuildInfo wrote back to disk in the meantime).
@@ -501,7 +513,7 @@ index 04c8946d53..f271fc0e6f 100644
  }
  
  type moduleResolverRegistration struct {
-@@ -270,6 +323,7 @@ func buildSymbolResponse(symbol *ast.Symbol, reference SymbolReference, owner *a
+@@ -270,6 +325,7 @@ func buildSymbolResponse(symbol *ast.Symbol, reference SymbolReference, owner *a
  	if symbol.ValueDeclaration() != nil {
  		resp.ValueDeclaration = symbolNodeHandleFrom(symbol.ValueDeclaration(), owner)
  	}
@@ -509,7 +521,7 @@ index 04c8946d53..f271fc0e6f 100644
  	return resp
  }
  
-@@ -352,14 +406,18 @@ func (sd *snapshotData) newTypeResponse(projectID project.Handle, t *checker.Typ
+@@ -352,14 +408,18 @@ func (sd *snapshotData) newTypeResponse(projectID project.Handle, t *checker.Typ
  		resp.NameType = sd.registerType(projectID, mapped.NameType())
  		resp.TemplateType = sd.registerType(projectID, mapped.TemplateType())
  	}
@@ -535,7 +547,7 @@ index 04c8946d53..f271fc0e6f 100644
  			}
  		}
  	}
-@@ -581,7 +639,9 @@ type Session struct {
+@@ -581,7 +641,9 @@ type Session struct {
  	// snapshot creation bookkeeping takes it for writing. This is what
  	// lets queries against an existing snapshot run concurrently with the building of
  	// the next one.
@@ -546,7 +558,7 @@ index 04c8946d53..f271fc0e6f 100644
  	snapshotsMu sync.RWMutex
  
  	// openProjects, openFiles, and createdPrograms are the canonical LSP-state resources
-@@ -592,6 +652,20 @@ type Session struct {
+@@ -592,6 +654,20 @@ type Session struct {
  
  	languageServerUpdateMu sync.Mutex
  
@@ -567,7 +579,7 @@ index 04c8946d53..f271fc0e6f 100644
  	buildOrchestrators map[BuildOrchestratorID]*build.Orchestrator
  	buildMu            sync.Mutex
  
-@@ -651,6 +725,7 @@ func newSession(snapshotHost *project.SnapshotHost, withLocale func(context.Cont
+@@ -651,6 +727,7 @@ func newSession(snapshotHost *project.SnapshotHost, withLocale func(context.Cont
  		snapshotHost:              snapshotHost,
  		withLocale:                withLocale,
  		snapshots:                 make(map[SnapshotID]*snapshotData),
@@ -575,7 +587,7 @@ index 04c8946d53..f271fc0e6f 100644
  		buildOrchestrators:        make(map[BuildOrchestratorID]*build.Orchestrator),
  		moduleResolvers:           make(map[ModuleResolverID]*moduleResolverRegistration),
  		programResolutionContexts: make(map[uint64]*programResolutionContext),
-@@ -708,7 +783,7 @@ func (s *Session) getSnapshotData(handle SnapshotID) (*snapshotData, error) {
+@@ -708,7 +785,7 @@ func (s *Session) getSnapshotData(handle SnapshotID) (*snapshotData, error) {
  	sd, ok := s.snapshots[handle]
  	s.snapshotsMu.RUnlock()
  	if !ok {
@@ -584,7 +596,7 @@ index 04c8946d53..f271fc0e6f 100644
  	}
  	return sd, nil
  }
-@@ -735,12 +810,14 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
+@@ -735,12 +812,14 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
  	sd.refCount--
  	if sd.refCount <= 0 {
  		delete(s.snapshots, handle)
@@ -599,7 +611,7 @@ index 04c8946d53..f271fc0e6f 100644
  	}
  	return nil
  }
-@@ -1317,7 +1394,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+@@ -1317,7 +1396,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  	case string(MethodFormatNodeForInsertion):
  		return s.handleFormatNodeForInsertion(ctx, parsed.(*FormatNodeForInsertionParams))
  	default:
@@ -608,7 +620,7 @@ index 04c8946d53..f271fc0e6f 100644
  	}
  }
  
-@@ -1442,7 +1519,9 @@ func isSourceFileResponseMethod(method Method) bool {
+@@ -1442,7 +1521,9 @@ func isSourceFileResponseMethod(method Method) bool {
  		MethodSymbolToParameterDeclaration,
  		MethodTypeParameterToDeclaration,
  		MethodIndexInfoToIndexSignatureDeclaration,
@@ -619,7 +631,7 @@ index 04c8946d53..f271fc0e6f 100644
  		return true
  	default:
  		return false
-@@ -1490,6 +1569,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
+@@ -1490,6 +1571,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
  	return &InitializeResponse{
  		CaseSensitivity:  s.caseSensitivity(),
  		CurrentDirectory: s.currentDirectory(),
@@ -627,7 +639,7 @@ index 04c8946d53..f271fc0e6f 100644
  	}, nil
  }
  
-@@ -1505,6 +1585,9 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+@@ -1505,6 +1587,9 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
  		return nil, err
  	}
  	apiRequest.UserPreferences = params.UserPreferences
@@ -637,7 +649,7 @@ index 04c8946d53..f271fc0e6f 100644
  	if params.PrepareAutoImports != nil {
  		apiRequest.PrepareAutoImports = params.PrepareAutoImports.ToURI(s.GetCurrentDirectory())
  	}
-@@ -1512,7 +1595,15 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+@@ -1512,7 +1597,15 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
  	openState := s.reconcileSnapshotOpens(apiRequest, snapshotOpenState{})
  	fileChanges := s.toFileChangeSummary(params.FileNotifications)
  	var snapshotFileSystem vfs.FS
@@ -654,7 +666,7 @@ index 04c8946d53..f271fc0e6f 100644
  		fileSystem, fileSystemErr := s.createRequestFileSystem(params.FileSystem, s.FS(), s.FS(), &fileChanges)
  		if fileSystemErr != nil {
  			return nil, fmt.Errorf("%w: %w", ErrClientError, fileSystemErr)
-@@ -1521,7 +1612,6 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+@@ -1521,7 +1614,6 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
  		apiRequest.FileSystem = fileSystem
  		apiRequest.ReplaceFileSystem = params.FileSystem.ReplacesFileSystem()
  	}
@@ -662,7 +674,7 @@ index 04c8946d53..f271fc0e6f 100644
  	snapshot, err := s.snapshotHost.CloneSnapshot(ctx, root, fileChanges, apiRequest)
  	root.Deref()
  	if err != nil {
-@@ -1538,7 +1628,10 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+@@ -1538,7 +1630,10 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
  	}
  
  	response := s.createSnapshotResponse(snapshot, nil, &params.SnapshotRequestChangesParams)
@@ -674,7 +686,7 @@ index 04c8946d53..f271fc0e6f 100644
  	return response, nil
  }
  
-@@ -1558,6 +1651,12 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -1558,6 +1653,12 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  		return nil, err
  	}
  	apiRequest.UserPreferences = changes.UserPreferences
@@ -687,7 +699,7 @@ index 04c8946d53..f271fc0e6f 100644
  	if changes.PrepareAutoImports != nil {
  		apiRequest.PrepareAutoImports = changes.PrepareAutoImports.ToURI(s.GetCurrentDirectory())
  	}
-@@ -1579,7 +1678,12 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -1579,7 +1680,12 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  		apiRequest.FileSystem = snapshotFileSystem
  		apiRequest.ReplaceFileSystem = changes.FileSystem.ReplacesFileSystem()
  	}
@@ -701,7 +713,7 @@ index 04c8946d53..f271fc0e6f 100644
  	if err != nil {
  		snapshot.Deref()
  		return nil, fmt.Errorf("%w: failed to update snapshot: %w", ErrClientError, err)
-@@ -1594,13 +1698,18 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+@@ -1594,13 +1700,18 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
  	}
  
  	response := s.createSnapshotResponse(snapshot, baseSD.snapshot, &changes.SnapshotRequestChangesParams)
@@ -722,7 +734,7 @@ index 04c8946d53..f271fc0e6f 100644
  			return nil, fmt.Errorf("%w: snapshot filesystem entries must be supplied in fileSystem", ErrClientError)
  		}
  		if params.FileSystem != nil && params.FileSystem.Kind != requestfilesystem.KindLayer && params.FileSystem.Kind != requestfilesystem.KindFull {
-@@ -1699,6 +1808,9 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
+@@ -1699,6 +1810,9 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
  			}
  			request.ModuleResolverFactory = factory
  			request.ModuleResolverID = uint64(programParams.Options.ModuleResolver)
@@ -732,7 +744,7 @@ index 04c8946d53..f271fc0e6f 100644
  		} else {
  			request.ConfigFileParsingDiagnostics = optionDiagnostics
  		}
-@@ -1741,6 +1853,9 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
+@@ -1741,6 +1855,9 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
  			}
  			request.ModuleResolverFactory = factory
  			request.ModuleResolverID = uint64(programParams.Options.ModuleResolver)
@@ -742,7 +754,7 @@ index 04c8946d53..f271fc0e6f 100644
  		} else {
  			request.ConfigFileParsingDiagnostics = optionDiagnostics
  		}
-@@ -1871,7 +1986,7 @@ func (s *Session) reconcileSnapshotOpens(apiRequest *project.APISnapshotRequest,
+@@ -1871,7 +1988,7 @@ func (s *Session) reconcileSnapshotOpens(apiRequest *project.APISnapshotRequest,
  	return state
  }
  
@@ -751,7 +763,7 @@ index 04c8946d53..f271fc0e6f 100644
  	// If the same snapshot ID is returned (no changes), we increment the ref count
  	// so each client-side Snapshot can be disposed independently.
  	handle := snapshotHandle(snapshot)
-@@ -1892,11 +2007,13 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
+@@ -1892,11 +2009,13 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
  			openFiles:               *openState.openFiles.Clone(),
  			symbolRegistry:          make(map[SymbolID]*ast.Symbol),
  			symbolCanonicalProjects: make(map[SymbolID]project.Handle),
@@ -765,7 +777,7 @@ index 04c8946d53..f271fc0e6f 100644
  }
  
  func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, params *GetCurrentLanguageServerSnapshotParams) (*CreateSnapshotResponse, error) {
-@@ -1943,6 +2060,12 @@ func (s *Session) handleRelease(ctx context.Context, params *ReleaseParams) (any
+@@ -1943,6 +2062,12 @@ func (s *Session) handleRelease(ctx context.Context, params *ReleaseParams) (any
  		return nil, fmt.Errorf("%w: empty handle", ErrClientError)
  	}
  
@@ -778,7 +790,7 @@ index 04c8946d53..f271fc0e6f 100644
  	if err := s.releaseSnapshot(params.Snapshot); err != nil {
  		return nil, err
  	}
-@@ -2490,21 +2613,24 @@ func transpileOutput(ctx context.Context, input string, options TranspileOptions
+@@ -2490,21 +2615,24 @@ func transpileOutput(ctx context.Context, input string, options TranspileOptions
  }
  
  func (s *Session) handleGetProgramStatistics(ctx context.Context, params *GetProjectDiagnosticsParams) (*ProgramStatisticsResponse, error) {
@@ -812,7 +824,7 @@ index 04c8946d53..f271fc0e6f 100644
  	}
  	return result, nil
  }
-@@ -2601,12 +2727,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
+@@ -2601,12 +2729,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
  		return nil, nil
  	}
  
@@ -827,7 +839,7 @@ index 04c8946d53..f271fc0e6f 100644
  
  	if s.useBinaryResponses {
  		return RawBinary(data), nil
-@@ -3300,7 +3425,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
+@@ -3300,7 +3427,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
  
  // @gen-proto-nullable
  func (s *Session) handleGetThisTypeOfType(ctx context.Context, params *GetTypePropertyParams) (*TypeResponse, error) {
@@ -838,7 +850,7 @@ index 04c8946d53..f271fc0e6f 100644
  }
  
  // @gen-proto-nullable
-@@ -3430,7 +3557,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
+@@ -3430,7 +3559,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
  		return nil, err
  	}
  	logicalProjectID := proj.ID()
@@ -848,7 +860,7 @@ index 04c8946d53..f271fc0e6f 100644
  	program, err := sd.getProgram(params.Project)
  	if err != nil {
  		return nil, err
-@@ -3443,10 +3571,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
+@@ -3443,10 +3573,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
  	userPreferences := workingSnapshot.UserPreferences()
  	if registry := workingSnapshot.AutoImportRegistry(); registry == nil ||
  		!registry.IsPreparedForImportingFile(sourceFile.FileName(), logicalProjectID, userPreferences) {
@@ -861,7 +873,7 @@ index 04c8946d53..f271fc0e6f 100644
  		defer preparedSnapshot.Deref()
  
  		workingSnapshot = preparedSnapshot
-@@ -3819,7 +3945,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
+@@ -3819,7 +3947,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
  		return nil, nil
  	}
  
@@ -870,7 +882,7 @@ index 04c8946d53..f271fc0e6f 100644
  	if t == nil {
  		return nil, nil
  	}
-@@ -5756,7 +5882,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5756,7 +5884,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  			var projectChanges ProjectFileChanges
  			core.DiffMaps(
  				oldFiles, newFiles,
@@ -881,7 +893,7 @@ index 04c8946d53..f271fc0e6f 100644
  				func(path tspath.PathKey, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -5764,12 +5892,12 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5764,12 +5894,12 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
@@ -899,7 +911,7 @@ index 04c8946d53..f271fc0e6f 100644
  		},
  	)
  
-@@ -5852,15 +5980,21 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
+@@ -5852,15 +5982,21 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
  // regardless of their ref counts.
  func (s *Session) Close() {
  	s.closeOnce.Do(func() {
@@ -921,7 +933,7 @@ index 04c8946d53..f271fc0e6f 100644
  		s.snapshotsMu.Unlock()
  		for _, snapshot := range snapshots {
  			snapshot.Deref()
-@@ -5993,8 +6127,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
+@@ -5993,8 +6129,19 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // @gen-proto-nullable
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -931,7 +943,11 @@ index 04c8946d53..f271fc0e6f 100644
 +	if err != nil {
 +		return nil, err
 +	}
-+	diags, err := s.getDiagnostics(ctx, params, sd.semanticDiagnostics)
++	getter := (*compiler.Program).GetSemanticDiagnostics
++	if params.FromBuildInfo {
++		getter = sd.semanticDiagnosticsFromBuildInfo
++	}
++	diags, err := s.getDiagnostics(ctx, params, getter)
 +	if err == nil && ctx.Err() != nil {
 +		return nil, ctx.Err()
 +	}
@@ -939,7 +955,7 @@ index 04c8946d53..f271fc0e6f 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,33 +6187,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,33 +6193,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -977,7 +993,7 @@ index 04c8946d53..f271fc0e6f 100644
  }
  
  // resolveOptionalSourceFile resolves an optional DocumentIdentifier to a source file.
-@@ -6165,19 +6292,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6165,19 +6298,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if params.IncludeSymbol {
  		ctx = core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI)
  	}
@@ -1006,7 +1022,7 @@ index 04c8946d53..f271fc0e6f 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6186,19 +6319,20 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6186,19 +6325,20 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if err != nil {
  		return nil, err
  	}
@@ -1034,7 +1050,7 @@ index 04c8946d53..f271fc0e6f 100644
  		defer preparedSnapshot.Deref()
  		if err = ctx.Err(); err != nil {
  			return nil, err
-@@ -6208,42 +6342,23 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6208,42 +6348,23 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if proj == nil {
  			return nil, fmt.Errorf("%w: project %d not found", ErrClientError, projectID)
  		}

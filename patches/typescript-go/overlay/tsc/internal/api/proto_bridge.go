@@ -45,6 +45,8 @@ type LightSymbolResponse struct {
 type GetBuilderFileGraphParams struct {
 	Snapshot SnapshotID     `json:"snapshot"`
 	Project  project.Handle `json:"project"`
+	// FromBuildInfo is the one of GetDiagnosticsParams: the client will ask for them too.
+	FromBuildInfo bool `json:"fromBuildInfo,omitempty"`
 }
 
 // BuilderFileGraphResponse is the response of getBuilderFileGraph. Paths are the
