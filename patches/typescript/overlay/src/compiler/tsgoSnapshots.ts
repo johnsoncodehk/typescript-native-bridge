@@ -286,6 +286,11 @@ export class ProgramTexts {
         return this.movedStates.get(fileName);
     }
 
+    /** The file as TypeScript 7 has parsed it for the program, while the program is there. */
+    parsedFileOf(fileName: string): unknown {
+        return this.program?.deref()?.getSourceFile(fileName);
+    }
+
     private fetchStates(files?: readonly string[]): FileState[] | undefined {
         const program = this.program?.deref();
         if (!program) return undefined;
