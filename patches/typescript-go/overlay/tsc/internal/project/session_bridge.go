@@ -27,27 +27,48 @@ func (s *Session) OverlayContent(path tspath.PathKey) (string, bool) {
 // for it. A file the session holds no text for never matches: a lookup may
 // have missed it.
 func (s *Session) MatchDisk(fileNames []tspath.RootedFilePath) []bool {
-	held := s.Snapshot().fs
+	snapshot := s.Snapshot()
+	held := snapshot.fs
 	overlays := held.fs.Overlays()
 	matches := make([]bool, len(fileNames))
 	wg := core.NewWorkGroup(0)
 	for i, fileName := range fileNames {
 		path := held.caseSensitivity.PathKey(fileName.AsPath())
-		var file FileHandle
+		var text string
 		if overlay := overlays[path]; overlay != nil {
-			file = overlay
+			text = overlay.Content()
 		} else if cached := held.cacheFiles[path]; cached != nil && !cached.needsReload {
-			file = cached
+			text = cached.Content()
+		} else if config, ok := s.configText(snapshot, path); ok {
+			text = config
 		} else {
 			continue
 		}
 		wg.Queue(func() {
 			content, ok := s.fs.host.ReadFile(fileName)
-			matches[i] = ok && content == file.Content()
+			matches[i] = ok && content == text
 		})
 	}
 	wg.RunAndWait()
 	return matches
+}
+
+// configText returns the text that a config, or one that a config extends, was
+// parsed from. No program sees these files, so the file cache drops them first.
+func (s *Session) configText(snapshot *Snapshot, path tspath.PathKey) (string, bool) {
+	config := snapshot.ConfigFileRegistry.configs[path]
+	if config == nil {
+		return "", false
+	}
+	if config.pendingReload != PendingReloadFull && config.commandLine != nil && config.commandLine.ConfigFile != nil {
+		return config.commandLine.ConfigFile.SourceFile.Text(), true
+	}
+	if extended, ok := s.extendedConfigCache.entries.Load(path); ok {
+		extended.mu.Lock()
+		defer extended.mu.Unlock()
+		return extended.value.Text()
+	}
+	return "", false
 }
 
 func (s *Session) SetAPIExtraFileExtensions(extras []tsoptions.FileExtensionInfo) {

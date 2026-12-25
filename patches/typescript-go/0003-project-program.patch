@@ -1445,7 +1445,7 @@ index e4b4917e42..039b3dfc98 100644
  
  		// If cancelled during clone, discard the incomplete result.
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..0547106e2b 100644
+index e51e9c79c8..71aa5abd1b 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1551,7 +1551,7 @@ index e51e9c79c8..0547106e2b 100644
  
  	if len(change.ataChanges) != 0 {
  		projectCollectionBuilder.DidUpdateATAState(change.ataChanges, logger.Fork("DidUpdateATAState"))
-@@ -608,27 +649,38 @@ func (s *Snapshot) Clone(
+@@ -608,24 +649,31 @@ func (s *Snapshot) Clone(
  
  	projectCollection, configFileRegistry := projectCollectionBuilder.Finalize(logger)
  
@@ -1589,14 +1589,7 @@ index e51e9c79c8..0547106e2b 100644
  			cleanFilesStart := time.Now()
  			removedFiles := 0
  			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
-+				// Fork-added: MatchDisk compares with the text of a config.
-+				if configFileRegistry.isTracked(entry.Key()) {
-+					return true
-+				}
- 				for _, project := range projectCollection.Projects() {
- 					if project.host != nil && project.host.sourceFS.SeenFile(entry.Key()) {
- 						return true
-@@ -660,24 +712,33 @@ func (s *Snapshot) Clone(
+@@ -660,24 +708,33 @@ func (s *Snapshot) Clone(
  	}
  	var prepareAutoImports tspath.PathKey
  	var prepareAutoImportsFileName tspath.RootedFilePath
