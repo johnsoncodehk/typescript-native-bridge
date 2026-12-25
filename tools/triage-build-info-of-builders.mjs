@@ -147,7 +147,7 @@ fs.rmSync(root, { recursive: true, force: true });
 let failed = 0;
 for (const [name, want] of stock) {
 	const got = fork.get(name);
-	// As in triage-second-run: a `tsc -b` of a project with errors writes its build info again.
+	// `tsc -b` writes the build info of a project with errors each time, with the same text.
 	if (got && name.endsWith('tsc -b after an error')) got.written = got.written.filter(file => file !== 'out/info.tsbuildinfo');
 	if (JSON.stringify(got) === JSON.stringify(want)) continue;
 	failed++;

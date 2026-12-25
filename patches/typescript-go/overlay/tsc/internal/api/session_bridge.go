@@ -28,6 +28,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
 // incrementalProgramEntry guards one-time construction of an incremental
@@ -62,11 +63,24 @@ func (sd *snapshotData) getIncrementalProgram(program *compiler.Program) *increm
 	sd.incrementalProgramsMu.Unlock()
 	entry.once.Do(func() {
 		host := program.Host()
-		oldProgram := incremental.ReadBuildInfoProgram(program.CommandLine(), incremental.NewBuildInfoReader(host), host)
+		oldProgram := sd.readOldProgram(program.CommandLine(), host)
 		entry.program = incremental.NewProgram(program, oldProgram, incremental.CreateHost(host), time.Now, false)
 	})
 	return entry.program
 }
+
+// readOldProgram restores what the build info says that is on disk now. The host of a program keeps what it read,
+// also that a file is not there, and one program can serve several builds of a process.
+func (sd *snapshotData) readOldProgram(config *tsoptions.ParsedCommandLine, host compiler.CompilerHost) *incremental.Program {
+	return incremental.ReadBuildInfoProgram(config, incremental.NewBuildInfoReader(diskHost{host, sd.disk}), host)
+}
+
+type diskHost struct {
+	compiler.CompilerHost
+	disk vfs.FS
+}
+
+func (h diskHost) FS() vfs.FS { return h.disk }
 
 // builderFileGraph returns the builder file graph for the program, serving it
 // from the incremental wrapper's snapshot when one exists (programToSnapshot
@@ -1422,7 +1436,7 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 			config = config.WithCompilerOptions(buildOptions)
 		}
 		host := program.Host()
-		oldProgram := incremental.ReadBuildInfoProgram(config, incremental.NewBuildInfoReader(host), host)
+		oldProgram := sd.readOldProgram(config, host)
 		incrementalProgram = incremental.NewProgramWithOptions(program, oldProgram, incremental.CreateHost(host), config.CompilerOptions())
 
 		// Reuse the whole-program semantic pass already computed on this live
@@ -1721,6 +1735,10 @@ func (s *Session) prefetchDiagnostics(ctx context.Context, changes *GetCurrentLa
 	if !changes.PrefetchDiagnostics || sd == nil {
 		return
 	}
+	// A build begins. It goes by the build info on disk, also when an earlier one had the same program.
+	sd.incrementalProgramsMu.Lock()
+	sd.incrementalPrograms = nil
+	sd.incrementalProgramsMu.Unlock()
 
 	opened := collections.NewSetWithSizeHint[tspath.PathKey](update.request.OpenProjects.Len())
 	for configFileName := range update.request.OpenProjects.Keys() {
