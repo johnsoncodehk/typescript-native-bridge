@@ -3052,6 +3052,8 @@ type preparedAutoImports struct {
 	// the end, so the events of that time are kept.
 	isPreparing bool
 	meanwhile   []project.LookupEvents
+	// meanwhileFiles are those of noteFiles.
+	meanwhileFiles []tspath.RootedFilePath
 	// isWarming is set until warmAutoImports is done.
 	isWarming atomic.Bool
 	// watched is the version of the places that the client has watchers at, and
@@ -3074,6 +3076,17 @@ func (a *preparedAutoImports) noteEvents(snapshot *project.Snapshot, events []pr
 	a.latest(snapshot).OutdatedAutoImports(events, &a.outdated)
 	if a.isPreparing {
 		a.meanwhile = append(a.meanwhile, events...)
+	}
+}
+
+// noteFiles is told of files that the client has asked to compare with the disk. One
+// that no program has can be one of the auto-imports.
+func (a *preparedAutoImports) noteFiles(snapshot *project.Snapshot, files []tspath.RootedFilePath) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.latest(snapshot).AutoImportsOutdatedOf(files, &a.outdated)
+	if a.isPreparing {
+		a.meanwhileFiles = append(a.meanwhileFiles, files...)
 	}
 }
 
@@ -3125,7 +3138,7 @@ func (a *preparedAutoImports) startMarking() autoimport.Outdated {
 func (a *preparedAutoImports) setPreparing(isPreparing bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.isPreparing, a.meanwhile = isPreparing, nil
+	a.isPreparing, a.meanwhile, a.meanwhileFiles = isPreparing, nil, nil
 }
 
 // goOn is called for an update of the snapshot that has base.
@@ -3154,7 +3167,8 @@ func (a *preparedAutoImports) replace(prepared *project.Snapshot, importingFiles
 	a.prepared, a.importingFiles = prepared, importingFiles
 	a.marking = autoimport.Outdated{}
 	prepared.OutdatedAutoImports(a.meanwhile, &a.outdated)
-	a.meanwhile = nil
+	prepared.AutoImportsOutdatedOf(a.meanwhileFiles, &a.outdated)
+	a.meanwhile, a.meanwhileFiles = nil, nil
 }
 
 func (a *preparedAutoImports) release() {

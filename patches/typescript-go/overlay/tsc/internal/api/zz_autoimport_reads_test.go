@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/microsoft/TypeScript/tsc/internal/ls/autoimport"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/vfstest"
@@ -306,4 +307,81 @@ func TestAutoImportsFollowWhatAnUpdateFindsBeingMarked(t *testing.T) {
 	c.response = before
 	assert.DeepEqual(t, c.outdated(), []string{})
 	c.offers("uniqB")
+}
+
+// A client names files that may be as before: those of a program that it has no word of,
+// and one that a watcher told of, which no program has. Only the registry knows what the
+// auto-imports were made from.
+func TestAutoImportsStayWhereComparedFilesAreTheSame(t *testing.T) {
+	t.Parallel()
+	c := newAutoImportClient(t, map[string]any{
+		"/w/package.json":                   `{"dependencies":{"@m/lib":"*","used":"1","lone":"1"}}`,
+		"/w/node_modules/lone/package.json": `{"name":"lone","types":"index.d.ts"}`,
+		"/w/node_modules/lone/index.d.ts":   `export declare const uniqA: number; export * from "./later";`,
+		"/w/node_modules/lone/later.d.ts":   `export {};`,
+		"/w/node_modules/used/package.json": `{"name":"used","types":"index.d.ts"}`,
+		"/w/node_modules/used/index.d.ts":   `export declare const uniqUsed: number;`,
+		"/w/node_modules/@m/lib":            vfstest.Symlink("/w/packages/lib"),
+		"/w/packages/lib/package.json":      `{"name":"@m/lib","types":"index.ts"}`,
+		"/w/packages/lib/index.ts":          `export const uniqLib = 1;`,
+	}, "/w/main.ts", "")
+	c.offers("uniqA", "uniqLib", "uniqUsed")
+
+	registry := func() *autoimport.Registry {
+		snapshot, _, _ := c.session.retainPrepared(c.data(c.response))
+		defer snapshot.Deref()
+		return snapshot.AutoImportRegistry()
+	}
+	compare := func(files string) {
+		t.Helper()
+		response, err := c.update(c.response, `{"compareFiles":[`+files+`]}`)
+		assert.NilError(t, err)
+		if response.Snapshot == c.response.Snapshot {
+			c.release(response, false)
+		}
+		c.response = response
+	}
+	// stays: no package is looked at again.
+	stays := func(files string, want ...string) {
+		t.Helper()
+		before := registry()
+		compare(files)
+		c.offers(want...)
+		assert.Assert(t, registry() == before)
+	}
+	const lone = `"/w/node_modules/lone/index.d.ts"`
+	const all = lone + `,"/w/main.ts","/w/node_modules/used/index.d.ts","/w/packages/lib/index.ts","/w/node_modules/none/index.d.ts"`
+	stays(all, "uniqA", "uniqLib", "uniqUsed")
+
+	// The watcher tells, and then the update that the client makes for it.
+	c.write(map[string]string{"/w/node_modules/lone/index.d.ts": `export declare const uniqB: number; export * from "./later";`})
+	c.tell("/w/node_modules/lone", "index.d.ts")
+	c.offers("uniqB", "uniqLib", "uniqUsed")
+	stays(all, "uniqB", "uniqLib", "uniqUsed")
+
+	// The update alone: another text, by the name of the link or its own, a file that went and one that came.
+	c.write(map[string]string{"/w/node_modules/lone/index.d.ts": `export declare const uniqC: number; export * from "./later";`})
+	compare(lone)
+	c.offers("uniqC", "uniqLib", "uniqUsed")
+	c.write(map[string]string{"/w/packages/lib/index.ts": `export const uniqOwn = 1;`})
+	compare(`"/w/packages/lib/index.ts"`)
+	c.offers("uniqC", "uniqOwn", "uniqUsed")
+	c.write(map[string]string{"/w/packages/lib/index.ts": `export const uniqLink = 1;`})
+	compare(`"/w/node_modules/@m/lib/index.ts"`)
+	c.offers("uniqC", "uniqLink", "uniqUsed")
+	c.write(map[string]string{"/w/node_modules/came/package.json": `{"name":"came","types":"index.d.ts"}`, "/w/node_modules/came/index.d.ts": `export declare const uniqCame: number;`, "/w/package.json": `{"dependencies":{"@m/lib":"*","used":"1","lone":"1","came":"1"}}`})
+	compare(`"/w/package.json","/w/node_modules/came/package.json"`)
+	c.offers("uniqC", "uniqCame", "uniqLink", "uniqUsed")
+	stays(all, "uniqC", "uniqCame", "uniqLink", "uniqUsed")
+
+	// While the registry is made again.
+	sd := c.data(c.response)
+	sd.autoImports.setPreparing(true)
+	c.write(map[string]string{"/w/node_modules/lone/index.d.ts": `export declare const uniqD: number;`})
+	compare(lone)
+	sd.autoImports.mu.Lock()
+	assert.DeepEqual(t, sd.autoImports.meanwhileFiles, []tspath.RootedFilePath{"/w/node_modules/lone/index.d.ts"})
+	sd.autoImports.mu.Unlock()
+	sd.autoImports.setPreparing(false)
+	c.offers("uniqCame", "uniqD", "uniqLink", "uniqUsed")
 }

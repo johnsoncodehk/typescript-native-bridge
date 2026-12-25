@@ -6,6 +6,7 @@ package project
 import (
 	"github.com/microsoft/TypeScript/tsc/internal/ls/autoimport"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/zeebo/xxh3"
 )
 
@@ -83,7 +84,17 @@ func (s *Snapshot) OutdatedAutoImports(events []LookupEvents, outdated *autoimpo
 // AutoImportsOutdatedNow is OutdatedAutoImports for what nobody has told of.
 func (s *Snapshot) AutoImportsOutdatedNow(outdated *autoimport.Outdated) {
 	fs := s.fs.uncached()
-	s.AutoImports.OutdatedNow(fs, func(name tspath.RootedFilePath) (hash xxh3.Uint128, exists bool, isLayer bool) {
+	s.AutoImports.OutdatedNow(fs, s.textsOf(fs), outdated)
+}
+
+// AutoImportsOutdatedOf is OutdatedAutoImports for files that may be as before.
+func (s *Snapshot) AutoImportsOutdatedOf(files []tspath.RootedFilePath, outdated *autoimport.Outdated) {
+	fs := s.fs.uncached()
+	s.AutoImports.OutdatedOf(fs, s.textsOf(fs), files, outdated)
+}
+
+func (s *Snapshot) textsOf(fs vfs.FS) autoimport.TextOf {
+	return func(name tspath.RootedFilePath) (hash xxh3.Uint128, exists bool, isLayer bool) {
 		return s.host.diskTexts.hashOf(fs, s.fs.caseSensitivity.PathKey(name.AsPath()), name)
-	}, outdated)
+	}
 }
