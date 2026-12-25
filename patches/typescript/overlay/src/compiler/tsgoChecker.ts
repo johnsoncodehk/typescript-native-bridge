@@ -387,7 +387,7 @@ function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncD
     const { fileName: file, referencedProjects, ...projectOptions } = openProject ?? {};
     // Go reads these now.
     const now = Date.now();
-    const changed = new Set([...fileChanges?.changed ?? [], ...fileChanges?.deleted ?? []]);
+    const changed = new Set(fileChanges?.invalidateAll ? _diskStampByFile.keys() : [...fileChanges?.changed ?? [], ...fileChanges?.deleted ?? []]);
     for (const f of [...changed, ...closeFiles ?? []]) {
         const stamp = _diskStampByFile.get(f);
         restampDiskFile(f, now, changed.has(f) || !!stamp && !stampShowsWrites(stamp));
@@ -1015,7 +1015,7 @@ type SteadySyncParams = {
 };
 /** The one-shot half: consumed by the send that carries it. */
 /** updateSnapshot fileChanges: the disk files Go must re-read or forget. */
-type DiskFileChanges = { changed?: string[]; created?: string[]; deleted?: string[] };
+type DiskFileChanges = { changed?: string[]; created?: string[]; deleted?: string[]; invalidateAll?: true };
 type SyncDelta = {
     openFilesWithContent?: any[];
     userPreferences?: TsgoSync.UserPreferences;
@@ -1302,16 +1302,38 @@ export function tnbNoteExternalFileChange(fileName: string): void {
  */
 const _pendingCreatedPaths: Set<string> = tnbBridgeProcessState().pendingCreatedPaths ??= new Set();
 
+/**
+ * A file or directory that a config includes, or that a build looked for, came
+ * or went. One that came is `created` as well as `changed`: Go lists a config's
+ * files again for the first only, and dirties a project that looked for this
+ * very path for the second only.
+ */
+export function tnbNoteFileCameOrWent(fileOrDirectory: string): void {
+    tnbNoteExternalFileChange(fileOrDirectory);
+    if (nodeFs().existsSync(fileOrDirectory)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
+}
+
+/**
+ * "Reload projects": Go reads every file again, for every project, whatever it
+ * was told of the disk so far. For a file that changed without an event.
+ */
+export function tnbNoteEveryFileMayHaveChanged(): void {
+    tnbBridgeProcessState().everyFileMayHaveChanged = true;
+}
+
 /** Drain the external-change signals: files that changed on disk, or may have, and created paths. */
 function drainExternalFileChanges(): ExternalFileSignals {
-    const signals: ExternalFileSignals = { changed: new Set(_pendingExternalChangePaths), created: [..._pendingCreatedPaths] };
+    const state = tnbBridgeProcessState();
+    const signals: ExternalFileSignals = { changed: new Set(_pendingExternalChangePaths), created: [..._pendingCreatedPaths], everyFile: state.everyFileMayHaveChanged };
     _pendingExternalChangePaths.clear();
     _pendingCreatedPaths.clear();
+    state.everyFileMayHaveChanged = undefined;
     return signals;
 }
 interface ExternalFileSignals {
     changed: ReadonlySet<string>;
     created: readonly string[];
+    everyFile?: true;
 }
 
 /**
@@ -1410,7 +1432,9 @@ export interface TnbLookupWatchHost {
     watchDirectoryOfFailedLookupLocation(directory: string, cb: ts.DirectoryWatcherCallback, flags: ts.WatchDirectoryFlags): ts.FileWatcher;
     watchAffectingFileLocation(fileName: string, cb: ts.FileWatcherCallback): ts.FileWatcher;
     /** Whether the host has a watcher of its own for a program file that is on disk. */
-    watchesProgramFile(fileName: string, path: Path): boolean;
+    watchesProgramFile(path: Path): boolean;
+    /** Whether the text of a program file is the client's now, not the one on disk. */
+    isOpen?(path: Path): boolean;
     /** An event went to Go: the host's program is out of date. */
     onLookupChange(fileOrDirectory: string, fileOrDirectoryPath: Path): void;
 }
@@ -1431,7 +1455,9 @@ export interface TnbLookupWatch {
  * files the build looked at, and the program files watchesProgramFile leaves
  * (tsserver: a file outside of the config's own, `../shared/x.ts` of a
  * monorepo). A directory watcher does not do for them: it tells of files that
- * come and go, not of a rewritten one.
+ * come and go, not of a rewritten one. Except for that of a `node_modules`,
+ * which tells of every change: the program files of packages share one, on the
+ * outermost `node_modules`, as in stock (watchClosedScriptInfoInNodeModules).
  *
  * Lookups that failed — a looked-up path not on disk, a directory the build
  * found missing — get directory watchers. Stock's
@@ -1444,10 +1470,10 @@ export interface TnbLookupWatch {
  * included as in stock: a package written into a node_modules the wildcard
  * watch covers lands before that watch has a watcher in the new directory. A
  * symlinked file's other name gets no watcher of its own, but an event on it
- * reaches Go like any lookup. An event goes to Go only for a path that dirties
- * the project there (markFilesChanged: a looked-up path is `changed`, one
- * under a missing directory `created`), so other files written in a watched
- * directory cost nothing.
+ * reaches Go like any lookup. An event goes to Go for every path that dirties
+ * the project there (markFilesChanged: a file that the build read or looked up
+ * is `changed`, one under a missing directory `created`; a directory stands for
+ * those in it), so other files written in a watched directory cost nothing.
  *
  * @internal
  */
@@ -1456,12 +1482,19 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     const rootPath = host.toPath(rootDir);
     const rootPathComponents = ts.getPathComponents(rootPath);
     const isRootWatchable = ts.canWatchDirectoryOrFile(rootPathComponents);
+    type WatchedDirectories = Map<string, { dir: string; nonRecursive: boolean | undefined; }>;
     const watchers = new Map<string, ts.FileWatcher>();
+    let lookupDirectories: WatchedDirectories = new Map();
+    let packageDirectories: WatchedDirectories = new Map();
     const fileWatchers = new Map<Path, ts.FileWatcher>();
     let programNames: readonly string[] | undefined;
+    /** Program files that the host does not watch, those of packages apart. */
     let programFiles = new Map<Path, string>();
+    let packageFiles = new Map<Path, string>();
+    /** Every directory above a file of `files` and `packageFiles`; made when an event asks for it. */
+    let directories: Set<Path> | undefined;
     let packageJsons = new Map<Path, string>();
-    let files = new Set<Path>();
+    let files = new Map<Path, string>();
     let missingDirectories = new Map<Path, string>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
@@ -1478,14 +1511,33 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (ts.getDirectoryPath(p) === p) return false;
         }
     };
+    const isKnownDirectory = (path: Path): boolean => {
+        if (!directories) {
+            directories = new Set();
+            for (const known of [files, packageFiles]) {
+                known.forEach((_, file) => {
+                    for (let dir = ts.getDirectoryPath(file); !directories!.has(dir); dir = ts.getDirectoryPath(dir)) directories!.add(dir);
+                });
+            }
+        }
+        return directories.has(path);
+    };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
-        if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
-        else if (isUnderMissingDirectory(path)) _pendingCreatedPaths.add(resolveHostFileName(fileOrDirectory));
+        if (packageFiles.has(path)) {
+            if (host.isOpen?.(path)) return;
+            tnbNoteExternalFileChange(fileOrDirectory);
+        }
+        else if (files.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
         else {
+            const isKnown = isKnownDirectory(path), prefix = path + ts.directorySeparator;
+            if (isKnown) {
+                files.forEach((name, file) => file.startsWith(prefix) && tnbNoteExternalFileChange(name));
+                packageFiles.forEach((name, file) => file.startsWith(prefix) && !host.isOpen?.(file) && tnbNoteExternalFileChange(name));
+            }
             // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
-            const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(path + ts.directorySeparator) && nodeFs().existsSync(name));
-            if (!created.length) return;
+            const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(prefix) && nodeFs().existsSync(name));
+            if (!isKnown && !created.length) return;
             for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
         }
         // The path may be on disk now where it was not, or the other way round:
@@ -1494,9 +1546,23 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         host.onLookupChange(fileOrDirectory, path);
     };
     const onFileEvent = (fileName: string) => {
+        const path = host.toPath(fileName);
+        if (programFiles.has(path) && host.isOpen?.(path)) return;
         tnbNoteExternalFileChange(fileName);
         readKey = undefined;
-        host.onLookupChange(fileName, host.toPath(fileName));
+        host.onLookupChange(fileName, path);
+    };
+    const moveDirectoryWatchers = () => {
+        watchers.forEach((watcher, key) => {
+            if (lookupDirectories.has(key) || packageDirectories.has(key)) return;
+            watcher.close();
+            watchers.delete(key);
+        });
+        for (const wanted of [lookupDirectories, packageDirectories]) {
+            wanted.forEach(({ dir, nonRecursive }, key) => {
+                if (!watchers.has(key)) watchers.set(key, host.watchDirectoryOfFailedLookupLocation(dir, onEvent, nonRecursive ? ts.WatchDirectoryFlags.None : ts.WatchDirectoryFlags.Recursive));
+            });
+        }
     };
     const moveFileWatchers = () => {
         fileWatchers.forEach((watcher, path) => {
@@ -1519,11 +1585,23 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (programNames !== sourceFileNames) {
                 programNames = sourceFileNames;
                 programFiles = new Map();
+                packageFiles = new Map();
+                packageDirectories = new Map();
+                directories = undefined;
                 for (const name of sourceFileNames) {
                     const path = host.toPath(name);
-                    if (!isBundledLibPath(name) && !host.watchesProgramFile(name, path)) programFiles.set(path, name);
+                    if (isBundledLibPath(name) || host.watchesProgramFile(path)) continue;
+                    const end = name.indexOf("/node_modules/");
+                    if (end === -1) {
+                        programFiles.set(path, name);
+                        continue;
+                    }
+                    packageFiles.set(path, name);
+                    const dir = name.slice(0, end) + "/node_modules";
+                    packageDirectories.set(host.toPath(dir) + "/**", { dir, nonRecursive: undefined });
                 }
                 moveFileWatchers();
+                moveDirectoryWatchers();
             }
             const locations = project.program.getLookupLocations(readKey);
             if (!locations) return;
@@ -1532,10 +1610,11 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             // stock's rule names the watched directory from the name.
             const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
             const paths = names.map(n => host.toPath(n));
-            files = new Set(paths.slice(0, locations.files.length));
+            files = new Map(names.slice(0, locations.files.length).map((name, i) => [paths[i], name]));
+            directories = undefined;
             missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
-            const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
+            lookupDirectories = new Map();
             const symlinked = new Map<Path, boolean>();
             for (let i = 0; i < names.length; i++) {
                 if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
@@ -1557,17 +1636,10 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                         dirPath = packageDirPath;
                     }
                 }
-                wanted.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
+                lookupDirectories.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
             }
             moveFileWatchers();
-            watchers.forEach((watcher, key) => {
-                if (wanted.has(key)) return;
-                watcher.close();
-                watchers.delete(key);
-            });
-            wanted.forEach(({ dir, nonRecursive }, key) => {
-                if (!watchers.has(key)) watchers.set(key, host.watchDirectoryOfFailedLookupLocation(dir, onEvent, nonRecursive ? ts.WatchDirectoryFlags.None : ts.WatchDirectoryFlags.Recursive));
-            });
+            moveDirectoryWatchers();
         },
         close() {
             watchers.forEach(watcher => watcher.close());
@@ -1730,7 +1802,7 @@ function planOverlayPush(fileName: string, host: HostText | undefined): { entry:
  * Per host, the files whose text was the text on disk when last looked at, with
  * what the host said of them then (diskTextState).
  */
-const _diskTextStatesByHost = new WeakMap<object, Map<string, string>>();
+let _diskTextStatesByHost = new WeakMap<object, Map<string, string>>();
 /**
  * While this stays, a file whose text was the disk's needs no second look. A
  * language service host says a change with the version only. tsserver's tab
@@ -1801,6 +1873,10 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 	const sentTexts = new Map<string, HostText>();
 	const readAgain = new Set([...signals.changed, ...closeFiles]);
 	const stampPass = ctx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() };
+	if (signals.everyFile) {
+		_diskTextStatesByHost = new WeakMap();
+		_hostSfStableGlobal.clear();
+	}
 	for (const f of files) {
 		const info = host?.projectService?.getScriptInfoForPath(canonicalSourceFilePath(f));
 		if (!hostTextMayDiffer(host, f, info, signals.changed.has(f))) continue;
@@ -1834,7 +1910,7 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 		states.set(f, state);
 	}
 	const userPreferences = openFilesWithContent.length ? editorPreferences(ctx, openFilesWithContent[0].fileName) : undefined;
-	return { openFilesWithContent, userPreferences, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
+	return { openFilesWithContent, userPreferences, closeFiles, fileChanges: signals.everyFile ? { invalidateAll: true } : diskFileChanges(readAgain, signals.created), sentTexts };
 }
 
 /**
