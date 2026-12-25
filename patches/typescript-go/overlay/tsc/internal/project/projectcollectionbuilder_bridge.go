@@ -32,6 +32,9 @@ type APIProgramHost struct {
 	// RootExtensions are the extensions that the client's compiler has for its own: a root
 	// file or a reference may have one without allowNonTsExtensions.
 	RootExtensions []string
+	// UnfoundFiles are files of the client that no import leads to. They are in the program
+	// as root files.
+	UnfoundFiles []tspath.RootedFilePath
 	// TypingsLocation is where the client's typings installer puts the types it installs.
 	TypingsLocation tspath.RootedDirectoryPath
 	// References are the projects that this one references, directly or through another one,
@@ -46,6 +49,7 @@ func (h *APIProgramHost) equals(other *APIProgramHost) bool {
 	return reflect.DeepEqual(h.ConfigFile, other.ConfigFile) &&
 		slices.Equal(h.ImportedExtensions, other.ImportedExtensions) &&
 		slices.Equal(h.RootExtensions, other.RootExtensions) &&
+		slices.Equal(h.UnfoundFiles, other.UnfoundFiles) &&
 		h.TypingsLocation == other.TypingsLocation &&
 		maps.EqualFunc(h.References, other.References, func(a, b *APIReference) bool {
 			return reflect.DeepEqual(a.Options, b.Options)
@@ -93,6 +97,9 @@ func (b *ProjectCollectionBuilder) withHostInput(commandLine *tsoptions.ParsedCo
 			commandLine = commandLine.WithConfigFile(host.ConfigFile.FileName, host.ConfigFile.Text, b.fs.fs)
 		}
 		commandLine = commandLine.WithHostExtensions(host.ImportedExtensions, host.RootExtensions)
+		if len(host.UnfoundFiles) > 0 {
+			commandLine = commandLine.WithUnfoundFiles(host.UnfoundFiles)
+		}
 	}
 	return commandLine.WithExtraFileExtensions(b.configFileRegistryBuilder.extraFileExtensions)
 }

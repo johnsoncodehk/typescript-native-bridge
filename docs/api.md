@@ -72,3 +72,27 @@ its name (`program.getSourceFile`). If your tool walks over `program.getSourceFi
 - `customTransformers` in `program.emit`, for a program that TypeScript 7 checks. It writes the output itself and
   cannot run a transformer that is written in JavaScript, so the call throws.
 - Two different versions of TNB in one process. The second one fails with a message that names both.
+
+In a program that TypeScript 7 checks, these answers of your host are not used either. Without `configFilePath` in the
+options, TypeScript 6 checks the program and uses all of them.
+
+- `fileExists` that hides a file on the disk: an import still leads to that file. For an import of a package, name the
+  file that you want in `paths`. A root file that is not on the disk is hidden as in TypeScript 6.
+- `fileExists` that shows a file which only your host has: an import of it is error TS2307. Add the file to the root
+  files as well.
+- `resolveTypeReferenceDirectives` and `resolveTypeReferenceDirectiveReferences`, and with them the option
+  `resolveTypeReferenceDirective` of ts-loader: `/// <reference types="x" />` leads to the file that the usual
+  resolution finds, and is error TS2688 when it finds none. Set `typeRoots` to the folder in which `x` is.
+- `getDefaultLibFileName` and `getDefaultLibLocation` that lead to library files of your own: the program has the
+  libraries of TypeScript, so a global that only your file declares is error TS2304. Set `noLib` and add your file to
+  the root files.
+- `getParsedCommandLine` that returns `undefined` for a project reference: imports still lead to the declaration files
+  of that project, and there is no error TS6053. Leave the reference out of the project references of the program.
+- `useCaseSensitiveFileNames` that returns `false` on Linux: an import that writes the name of a file with other upper
+  and lower case letters is error TS2307. Write the name as it is on the disk.
+- `createHash`, and a `version` that you set on a source file: a builder program does not use them, so another hash does
+  not make it check a file again. To have every file checked again, create the builder program without the old one.
+
+A host with a module resolution of its own is asked about its root files that are not on the disk: whether
+`./<name of the file>`, imported in the same folder, leads there. The answer counts for imports in every folder, and is
+asked for again when another file changes.

@@ -61,6 +61,8 @@ interface TnbProgramContext {
     /** The root files, resolved: every one that the host names. */
     readonly rootFiles: ReadonlySet<string>;
     extensions: ExtraExtensions;
+    /** The files of the host that no import finds (see unfoundFilesOf). */
+    unfoundFiles: readonly string[];
     go: GoProgram;
     /** The files that the program had when it was made. The one of a tsserver project goes on with the edits (__tnbSyncOverlay). */
     createdWith: TnbProgramNames;
@@ -406,7 +408,7 @@ function wireReferenceOptions(options: ts.CompilerOptions, host: any): Record<st
  * project where stock does so only for a host that opts in (tsserver's Project): tsc, createProgram and a plain language
  * service host read the declarations that the referenced project emitted.
  */
-function requestOf({ lsHost: host, configFilePath, options, projectReferences, referencedProjects, useSourceOfProjectReferenceRedirect, rootFiles, extensions }: TnbProgramContext): GoProgramRequest {
+function requestOf({ lsHost: host, configFilePath, options, projectReferences, referencedProjects, useSourceOfProjectReferenceRedirect, rootFiles, extensions, unfoundFiles }: TnbProgramContext): GoProgramRequest {
     const compilerOptions = toWireCompilerOptions(options, host);
     if (!useSourceOfProjectReferenceRedirect) compilerOptions.disableSourceOfProjectReferenceRedirect = true;
     return {
@@ -420,6 +422,7 @@ function requestOf({ lsHost: host, configFilePath, options, projectReferences, r
                 referencedProjects,
                 importedExtensions: extensions.imported,
                 rootExtensions: extensions.root,
+                unfoundFiles: unfoundFiles.length ? [...unfoundFiles] : undefined,
                 // Only a project of tsserver that acquires types has one.
                 typingsLocation: host?.getGlobalTypingsCacheLocation?.(),
             },
@@ -2331,19 +2334,49 @@ export function tnbOwnModuleResolver<T extends Function>(resolver: T): T {
     return resolver;
 }
 
-/** Whether the host's own module resolution takes an import of `fileName`, one of its root files, to that file. */
-function hostResolvesImportOf(host: any, fileName: string, options: any): boolean {
+/** The host's own module resolution, where it has one. */
+function moduleResolverOf(host: any): Function | undefined {
     const resolver = host.resolveModuleNameLiterals ?? host.resolveModuleNames;
-    if (!resolver || _ownModuleResolvers.has(resolver)) return false;
-    const name = `./${ts.getBaseFileName(fileName)}`;
+    return resolver && !_ownModuleResolvers.has(resolver) ? resolver : undefined;
+}
+/**
+ * Whether the host's own module resolution takes an import of `fileName`, one of its files, to that file. It is asked for an
+ * import in the file itself, so from its own folder, by the names that the file has there: `./a.vue`, but `./a` and `./a.js` for
+ * a.ts. A host with another answer for an import in another folder gives this one for all of them.
+ */
+function hostResolvesImportOf(host: any, fileName: string, options: any): boolean {
+    if (!moduleResolverOf(host)) return false;
+    const base = ts.getBaseFileName(fileName), stem = ts.removeFileExtension(base);
+    const names = (stem === base ? [base] : [stem, stem + ts.getOutputExtension(fileName, options)]).map(name => `./${name}`);
     // Resolvers read the mode from the import itself.
-    const importer: any = createSourceFile(fileName, `import ${JSON.stringify(name)}`, options.target, /*setParentNodes*/ true, ScriptKind.TS);
-    importer.imports = [importer.statements[0].moduleSpecifier];
+    const importer: any = createSourceFile(fileName, names.map(name => `import ${JSON.stringify(name)};`).join(""), options.target, /*setParentNodes*/ true, ScriptKind.TS);
+    importer.imports = importer.statements.map((statement: any) => statement.moduleSpecifier);
     importer.moduleAugmentations = [];
-    const resolved: ts.ResolvedModule | undefined = host.resolveModuleNameLiterals
-        ? host.resolveModuleNameLiterals(importer.imports, fileName, /*redirectedReference*/ undefined, options, importer, /*reusedNames*/ undefined)[0].resolvedModule
-        : host.resolveModuleNames([name], fileName, /*reusedNames*/ undefined, /*redirectedReference*/ undefined, options, importer)[0];
-    return !!resolved && resolveHostFileName(resolved.resolvedFileName, host) === fileName;
+    const resolved: (ts.ResolvedModule | undefined)[] = host.resolveModuleNameLiterals
+        ? host.resolveModuleNameLiterals(importer.imports, fileName, /*redirectedReference*/ undefined, options, importer, /*reusedNames*/ undefined).map((r: ts.ResolvedModuleWithFailedLookupLocations) => r.resolvedModule)
+        : host.resolveModuleNames(names, fileName, /*reusedNames*/ undefined, /*redirectedReference*/ undefined, options, importer);
+    return resolved.some(r => !!r && resolveHostFileName(r.resolvedFileName, host) === fileName);
+}
+
+/**
+ * The files that only the host has and that no import finds. TypeScript 7 finds a file by itself where it has a text for it; stock
+ * goes by the host's module resolution, or by its `fileExists`. ts-loader names the script of App.vue as the root file App.vue.ts,
+ * and says that there is none: `import "./App.vue"` is what `declare module "*.vue"` says.
+ *
+ * The host is asked for a file when it becomes a root file, and again for those that no import finds when another file has a new
+ * text: stock resolves the imports of such a file again. Stock also does it where TNB keeps the answer: for an import in a file of
+ * this kind that has a new text, and for every import when a root file comes. ts-loader makes a program for each such file and each
+ * of its texts, so that would take time in the square of their number. A file that an import has found stays found.
+ */
+function unfoundFilesOf({ lsHost: host, options }: TnbProgramContext, earlier: TnbProgramContext | undefined, base: GoProgram | undefined, { texts, released, onDisk }: HostTexts): readonly string[] {
+    const isFound = (f: string) => moduleResolverOf(host) ? hostResolvesImportOf(host, f, options) : host.fileExists?.(f) !== false, gone = new Set(released);
+    const before = base && base === earlier?.go && host === earlier.lsHost && !ts.changesAffectModuleResolution(earlier.options, options) ? base.texts.held : undefined;
+    const known = before ? earlier!.unfoundFiles.filter(f => !gone.has(f)) : [], knownSet = new Set(known);
+    // The answers of another host say nothing about this one.
+    const candidates = before ? [...texts.keys()].filter(f => !before.has(f)) : [...new Set([...base?.texts.held.keys() ?? [], ...texts.keys()])].filter(f => !gone.has(f));
+    const added = candidates.filter(f => !nodeFs().existsSync(f)), addedSet = new Set(added);
+    const isAskedAgain = known.length > 0 && (onDisk.length > 0 || ts.some([...texts.keys()], f => !knownSet.has(f) && !addedSet.has(f)));
+    return [...isAskedAgain ? known.filter(f => !isFound(f)) : known, ...added.filter(f => !isFound(f))].sort(ts.compareStringsCaseSensitive);
 }
 
 /**
@@ -3473,6 +3506,7 @@ export function createTsgoProgram(
         goesOnFromBuildInfo: _optionsWithBuildInfo.delete(options) || kind === "build",
         rootFiles,
         extensions,
+        unfoundFiles: [],
         isReplaced: false,
         hostServesOpenFiles: isTsserver,
         // These follow.
@@ -3483,9 +3517,11 @@ export function createTsgoProgram(
     const askHost = askerOf(programCtx, oldProgram), givenBefore = base?.given;
     const changes = fileSignalsSince(base ? base.seen : session.signals.last);
     const loadStart = profileEnabled ? Date.now() : 0;
+    const asked = askForTexts(programCtx, askHost, base, new Set([...rootFiles, ...base?.names.names ?? []]), changes.isChanged);
+    programCtx.unfoundFiles = unfoundFilesOf(programCtx, earlier, base, asked.own);
     const go = programCtx.go = makeGoProgram(programCtx, askHost, base, {
         request: requestOf(programCtx),
-        ...askForTexts(programCtx, askHost, base, new Set([...rootFiles, ...base?.names.names ?? []]), changes.isChanged),
+        ...asked,
         // Nobody gives signals to these two.
         changes: { ...changes, any: changes.any || kind === "direct" || kind === "build" },
         // Build mode: tsgo checks the program in the background as soon as it is made. That overlaps with the JS builder's
