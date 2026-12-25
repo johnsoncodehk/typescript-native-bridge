@@ -7,8 +7,8 @@
  * Per entry, one of four quadrants:
  *   OK               patched=PASS  pristine=FAIL  — stopgap alive, upstream open
  *   STOPGAP-BROKEN   patched=FAIL                  — the stopgap rotted; gate fails
- *   UPSTREAM-FIXED   pristine=PASS                 — remove the stopgap, its README
- *                                                    ledger row, and this repro
+ *   UPSTREAM-FIXED   pristine=PASS                 — remove the stopgap, its row in
+ *                                                    docs/changes-to-typescript-7.md, and this repro
  *   (both pass is unreachable: a test can't assert the bug on one side and not
  *    the other without one of the two above firing first)
  *
@@ -159,7 +159,7 @@ try {
 			console.error(`STOPGAP-BROKEN ${r.key}: patched side FAILS (${patched.out.split('\n').find(l => l.trim()) ?? ''})`);
 		} else if (pristine.pass) {
 			bad++;
-			console.error(`UPSTREAM-FIXED ${r.key}: pristine ${pin} PASSES — remove the stopgap, its README ledger row, and ${r.branch}`);
+			console.error(`UPSTREAM-FIXED ${r.key}: pristine ${pin} PASSES — remove the stopgap, its row in docs/changes-to-typescript-7.md, and ${r.branch}`);
 		} else if (!pristineFails) {
 			bad++;
 			console.error(`FAIL ${r.key}: pristine failed without signature ${r.signature}`);

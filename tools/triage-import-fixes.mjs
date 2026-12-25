@@ -31,6 +31,10 @@ const pkg = (name, declarations, manifest = {}) => ({
 	[`node_modules/${name}/package.json`]: { name, version: '1.0.0', types: 'index.d.ts', ...manifest },
 	[`node_modules/${name}/index.d.ts`]: declarations,
 });
+const linked = (name, text) => ({
+	[`packages/${name}/package.json`]: { name, version: '1.0.0', main: 'index.ts' },
+	[`packages/${name}/index.ts`]: text,
+});
 const react = {
 	'package.json': { name: 'app', dependencies: { react: '1' } },
 	...pkg('react', 'export = React;\nexport as namespace React;\ndeclare namespace React { function createElement(...a: any[]): any; const useState: any; interface FC {} }\ndeclare global { namespace JSX { interface IntrinsicElements { div: any } interface Element {} } }\n'),
@@ -51,10 +55,17 @@ const promoted = {
 	'src/n.ts': 'export class G {}\n',
 	'src/main.ts': 'import type { A, C } from "./a";\nimport type D from "./a";\nimport { type E, F } from "./b";\nimport type * as n from "./n";\nnew A();\nnew D();\nnew E();\nnew F();\nnew n.G();\nlet c: C;\n',
 };
+const declaredTwice = {
+	'tsconfig.json': tsconfig(),
+	'package.json': { name: 'app', dependencies: { shims: '1' } },
+	...pkg('shims', 'declare module "virtual" { export const virt: 1; }\n'),
+	'src/decl.d.ts': 'declare module "virtual" { export const virt: 1; }\n',
+	'src/main.ts': 'virt;\nexport {};\n',
+};
 const exportEquals = { 'src/eq.ts': 'class Eq {}\nnamespace Eq { export const member = 1; }\nexport = Eq;\n', 'src/main.ts': 'new Eq();\nmember;\nexport {};\n' };
 const generated = { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val = 1;\n', 'src/gen/a.ts': 'export const val = 1;\n', 'src/main.ts': 'val;\nexport {};\n' };
 
-// Ledger(ts7-import-fix-list) — README row: `known` has the places where
+// Ledger(ts7-import-fix-list) — docs/differences-from-typescript-6.md: `known` has the places where
 // TypeScript 7 offers something else than stock, and what it offers.
 // Code that moves takes its imports along: one of each way to export.
 const moved = {
@@ -150,6 +161,38 @@ const cases = {
 			'src/main.ts': 'fromListed;\nfromUsed;\nexport {};\n',
 		},
 	},
+	'packages linked from the folder of the project': {
+		files: {
+			'tsconfig.json': tsconfig({ paths: { '@aliased': ['./packages/aliased/index.ts'] } }),
+			'package.json': { name: 'app', dependencies: { used: '1', spaced: '1', aliased: '1', fresh: '1', installed: '1' } },
+			...linked('used', 'export const usedOther = 1;\nexport const fromUsed = 1;\n'),
+			...linked('spaced', 'export const fromSpaced = 1;\n'),
+			...linked('aliased', 'export const aliasedOther = 1;\nexport const fromAliased = 1;\n'),
+			...linked('fresh', 'export const fromFresh = 1;\n'),
+			...pkg('installed', 'export declare const installedOther: 1;\nexport declare const fromInstalled: 1;\n'),
+			'src/own.ts': 'export const fromOwn = 1;\n',
+			'src/other.ts': 'import { usedOther } from "used";\nimport { aliasedOther } from "aliased";\nimport { installedOther } from "installed";\nusedOther; aliasedOther; installedOther;\n',
+			'src/main.ts': 'import * as spaced from "spaced";\nspaced;\nfromUsed;\nfromSpaced;\nfromAliased;\nfromFresh;\nfromInstalled;\nfromOwn;\n',
+		},
+		links: { 'node_modules/used': 'packages/used', 'node_modules/spaced': 'packages/spaced', 'node_modules/aliased': 'packages/aliased', 'node_modules/fresh': 'packages/fresh' },
+		known: { '5:1 fromAliased': ['Add import from "@aliased"', 'Add import from "aliased"'] },
+	},
+	'a linked package that is a referenced project': {
+		files: {
+			'tsconfig.json': { ...tsconfig(), references: [{ path: 'packages/referenced' }] },
+			'package.json': { name: 'app', dependencies: { referenced: '1' } },
+			'packages/referenced/tsconfig.json': tsconfig({ noEmit: false, composite: true, rootDir: 'src', outDir: 'dist' }),
+			'packages/referenced/package.json': { name: 'referenced', version: '1.0.0', types: 'dist/index.d.ts' },
+			'packages/referenced/src/index.ts': 'export const other = 1;\nexport const fromReferenced = 1;\n',
+			'packages/referenced/dist/index.d.ts': 'export declare const other = 1;\nexport declare const fromReferenced = 1;\n',
+			'src/other.ts': 'import { other } from "referenced";\nother;\n',
+			'src/main.ts': 'fromReferenced;\nexport {};\n',
+		},
+		links: { 'node_modules/referenced': 'packages/referenced' },
+	},
+	// The program has one of the two, so `off` leaves the import.
+	'a module that the project and a package declare': { files: declaredTwice },
+	'a module that the project and a package declare, includePackageJsonAutoImports off': { preferences: { includePackageJsonAutoImports: 'off' }, files: declaredTwice },
 	'node: prefix': {
 		files: {
 			'tsconfig.json': tsconfig({ types: ['node'] }),
@@ -243,10 +286,14 @@ const only = process.argv.slice(2);
 const names = Object.keys(cases).filter(name => !only.length || only.includes(name));
 const require = createRequire(import.meta.url);
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-import-fixes-')));
-const write = (dir, files) => {
+const write = (dir, files, links = {}) => {
 	for (const [file, text] of Object.entries(files)) {
 		fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
 		fs.writeFileSync(path.join(dir, file), typeof text === 'string' ? text : JSON.stringify(text));
+	}
+	for (const [link, target] of Object.entries(links)) {
+		fs.mkdirSync(path.dirname(path.join(dir, link)), { recursive: true });
+		fs.symlinkSync(path.join(dir, target), path.join(dir, link), 'junction');
 	}
 };
 
@@ -343,7 +390,7 @@ function cost(ts, dir) {
 let failures = 0;
 const fail = message => { failures++; console.error(`FAIL ${message}`); };
 try {
-	names.forEach(name => write(path.join(root, String(Object.keys(cases).indexOf(name))), cases[name].files));
+	names.forEach(name => write(path.join(root, String(Object.keys(cases).indexOf(name))), cases[name].files, cases[name].links));
 	const stock = await answers(stockTsserver);
 	const tnb = await answers(tnbTsserver);
 	let places = 0;
