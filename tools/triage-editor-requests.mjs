@@ -132,6 +132,24 @@ exports.first = exports.second = exports.third = undefined;
 exports.first = 1;
 `,
 
+	// ── an import that says `type`, of a module that is there and of one that is not ──
+	'promoted.ts': `export default class {}
+export class NamedKnown {}
+`,
+	'promote.ts': `import type DefaultKnown from './promoted';
+import { type NamedKnown } from './promoted';
+import type * as AllKnown from './promoted';
+import type DefaultUnknown from './nowhere';
+import { type NamedUnknown } from './nowhere';
+import type * as AllUnknown from './nowhere';
+DefaultKnown;
+NamedKnown;
+AllKnown;
+DefaultUnknown;
+NamedUnknown;
+AllUnknown;
+`,
+
 	// ── a new name in places that keep the old one ──
 	'renamed.ts': `declare function state<T>(value: T): [T, (value: T) => void];
 export const [count, setCount] = state(0);
@@ -208,6 +226,42 @@ zero.toFixed();
 const guess = 1;
 `,
 
+	// ── implementations in a component, in another project and in a text that is not saved ──
+	'part.ts': `export interface Part { size(): number }
+export const small: Part = { size: () => 1 };
+import type { Slot } from './Part.vue';
+export const slot: Slot = { open: () => {} };
+`,
+	'Part.vue': `<script lang="ts">
+export interface Slot { open(): void }
+</script>
+<script setup lang="ts">
+import type { Part } from './part';
+const large: Part = { size: () => 2 };
+large.size();
+</script>
+`,
+	'part-draft.ts': `import type { Part } from './part';
+export const draft: Part = { size: () => 3 };
+`,
+	// Its declarations are built. One project reads them, the other one the source.
+	'referred/tsconfig.json': '{ "compilerOptions": { "composite": true, "declarationMap": true, "outDir": "out", "types": [] }, "include": ["*"] }',
+	'referred/far.ts': `export interface Far { size(): number }
+export const near: Far = { size: () => 1 };
+`,
+	'referred/out/far.d.ts': `export interface Far {
+    size(): number;
+}
+export declare const near: Far;
+//# sourceMappingURL=far.d.ts.map`,
+	'referred/out/far.d.ts.map': '{"version":3,"file":"far.d.ts","sourceRoot":"","sources":["../far.ts"],"names":[],"mappings":"AAAA,MAAM,WAAW,GAAG;IAAG,IAAI,IAAI,MAAM,CAAA;CAAE;AACvC,eAAO,MAAM,IAAI,EAAE,GAAuB,CAAC"}',
+	...Object.fromEntries(['refers-to-source', 'refers-to-output'].flatMap(name => [
+		[`${name}/tsconfig.json`, JSON.stringify({ compilerOptions: { composite: true, types: [], disableSourceOfProjectReferenceRedirect: name === 'refers-to-output' }, include: ['*'], references: [{ path: '../referred' }] })],
+		[`${name}/far.ts`, `import { type Far, near } from '../referred/far';
+export const far: Far = { size: () => near.size() };
+`],
+	])),
+
 	// ── a decorator where an expression has to be ──
 	'misplaced/argument.ts': `export {};
 declare function dec(...args: any[]): any;
@@ -235,6 +289,8 @@ escapes['"'] + escapes["'"] + escapes['""'] + escapes['"q"'];
 const given = require("./all").all.given;
 exports.sum = taken + given + below;
 module.exports = { taken, given };
+`,
+	'taken/require.js': `const { taken } = require("./take");
 `,
 
 	// ── a class that is exported apart from its declaration ──
@@ -303,6 +359,19 @@ export default nameMe;
 `,
 	'equals/use.ts': `export {};
 me`,
+	'whole/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "lib": ["es5"], "module": "esnext", "moduleResolution": "bundler", "esModuleInterop": true, "noEmit": true, "types": [] } }',
+	'whole/node_modules/one/package.json': '{ "name": "one", "version": "1.0.0", "types": "index.d.ts" }',
+	'whole/node_modules/one/index.d.ts': `declare function one(): void;
+export = one;
+`,
+	'whole/node_modules/two/package.json': '{ "name": "two", "version": "1.0.0", "types": "index.d.ts" }',
+	'whole/node_modules/two/index.d.ts': `declare class Two {}
+export = Two;
+`,
+	'whole/use.ts': `import one from 'one';
+one();
+import('two');
+`,
 	'again/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "lib": ["es5"], "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "types": [] } }',
 	'again/origin.ts': `export const offered = 1;
 `,
@@ -427,14 +496,16 @@ export const app = (
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-editor-requests-')));
 process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
-for (const [name, text] of Object.entries(files)) {
+// What is on disk where the editor has another text.
+const saved = { 'part-draft.ts': 'export {};\n' };
+for (const [name, text] of Object.entries({ ...files, ...saved })) {
 	fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
 	fs.writeFileSync(path.join(dir, name), text);
 }
 
-// The files at the top are open, one of the second project, and the second copy of a package.
+// The files at the top are open, those of the other projects, and the second copy of a package.
 const secondCopy = 'lib/node_modules/twice/index.d.ts';
-const open = Object.keys(files).filter(f => f === secondCopy || /^((other|equals|again)\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
+const open = Object.keys(files).filter(f => f === secondCopy || /^((other|equals|again|whole|refers-to-\w+)\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
 
 // What VS Code sends.
 const vscode = { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true };
@@ -606,7 +677,20 @@ const table = [
 	{ at: ['paths.ts', "math').V|ec"], ask: 'implementation', expect: '"file":"/paths.ts"', why: 'an interface that nothing implements: its uses' },
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'implementation', expect: '"file":"/paths.ts"', why: 'an import path' },
 	{ at: ['app.tsx', "<Pan|el"], ask: 'implementation', expect: '"file":"/ui.tsx"', why: 'a JSX tag' },
+	{ at: ['taken/require.js', 'require("./ta|ke")'], ask: 'implementation', expect: '"file":"/taken/require.js"', ts7: 'taken/take.js', why: 'a module that JavaScript requires: TypeScript 7 also names its `module.exports`' },
 	{ at: ['types.ts', "Pick<Squ|are"], ask: 'implementation', expect: '"file":"/types.ts"', why: 'a type argument' },
+	// The words of the second are those of a hover. Ledger(ts7-hover-text)
+	...[{ ask: 'implementation' }, { ask: 'implementation-full', without: ['displayParts'] }].flatMap(ask => [
+		{ at: ['part.ts', 'interface Pa|rt'], ...ask, expect: ['"/part.ts"', '"/Part.vue"', '"/part-draft.ts"'], why: 'in the file, in a component and in a text that is not saved' },
+		{ at: ['Part.vue', 'large.si|ze'], ...ask, expect: ['"/part.ts"', '"/Part.vue"', '"/part-draft.ts"'], why: 'the same, from a component' },
+		{ at: ['Part.vue', 'interface Sl|ot'], ...ask, expect: '"/part.ts"', why: 'an interface of a component' },
+		{ at: ['part.ts', 'import type { Sl|ot'], ...ask, expect: '"/part.ts"', why: 'the same, from its import' },
+		...[
+			['refers-to-source', 'type Fa|r,', 'referred'], ['refers-to-source', 'near.si|ze', 'referred'],
+			// The implementation in the other project is not in the declarations. A member of it is, and its place is the one in the source.
+			['refers-to-output', 'type Fa|r,', 'refers-to-output'], ['refers-to-output', 'near.si|ze', 'referred'],
+		].map(([name, place, folder]) => ({ at: [`${name}/far.ts`, place], ...ask, expect: `"/${folder}/far.ts"`, why: 'what a project refers to: its source, or the declarations that were built' })),
+	]),
 
 	...['tak|en: 1', 'giv|en: 2', 'bel|ow: 3'].flatMap(place => [
 		{ at: ['taken/all.ts', place], ask: 'implementation', expect: '"file":"/taken/all.ts"', why: 'a property that JavaScript takes out of what it requires: TypeScript 7 declares a variable there, no import. Asking where that import leads ended the process' },
@@ -661,7 +745,8 @@ const table = [
 	{ at: ['use.ts', 'new Ma|de'], ...references, expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'a class exported by `export { }`' },
 	{ at: ['use.ts', 'new Ma|de'], ask: 'implementation', expect: '"file":"/made.ts"', why: 'the same' },
 	{ at: ['use.ts', 'new Ma|de'], ask: 'rename', expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'the same' },
-	{ at: ['made.ts', '// T|he first'], ask: 'implementation', expect: "Cannot read properties of undefined (reading 'kind')", why: 'a comment: TypeScript 6 fails, and TNB in the same way' },
+	{ at: ['whole/use.ts', "'o|ne'"], ask: 'implementation', expect: '"start":{"line":2,"offset":1}', why: 'the name of a module with an `export =`: the word `export` is one of its places' },
+	{ at: ['whole/use.ts', "import('t|wo')"], ask: 'implementation', expect: '"start":{"line":2,"offset":1}', why: 'the same' },
 
 	...[`{ '&': '&amp;', '"|':`, `escapes['"|']`, `"'|": '&#39;'`, `escapes["'|"]`].flatMap(place => [
 		{ at: ['quotes.ts', place], ...references, expect: '"file":"/quotes.ts"', why: 'a property whose name is a quote: one quote is no name between quotes. Asking for its uses ended the process' },
@@ -704,6 +789,8 @@ const table = [
 	{ at: ['arrow.ts', 'const |identity'], ...fix(2322), expect: '"fixName":"returnValueCorrect"', why: 'and its fix' },
 
 	// ── completion ──
+	...[['Known', './promoted'], ['Unknown', './nowhere']].flatMap(([known, from]) => [['Default', 'import declaration'], ['Named', `import of 'Named${known}'`], ['All', 'import declaration']].map(([form, what]) => (
+		{ at: ['promote.ts', `\n${form}|${known};`], ask: 'completionEntryDetails', args: { entryNames: [{ name: form + known, source: 'TypeOnlyAlias/' }] }, expect: `Remove 'type' from ${what} from \\"${from}\\"`, why: 'the import says `type` itself, whether the module is found or not' }))),
 	{ at: ['types.ts', "shape.|area()"], ...completion, expect: ['"isMemberCompletion":true', '"name":"area"'], why: 'members' },
 	{ at: ['types.ts', "Shape = { |name: 'lit"], ...completion, expect: '"name":"name"', why: 'the properties that an object literal can have' },
 	{ at: ['types.ts', "Pick<|Square"], ...completion, expect: '"name":"Square"', why: 'a type argument' },

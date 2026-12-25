@@ -2863,7 +2863,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..5d1a09e0f3 100644
+index 9885093ed6..aa0c94466c 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -3042,22 +3042,17 @@ index 9885093ed6..5d1a09e0f3 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2466,13 @@ export function createLanguageService(
+@@ -2414,7 +2465,8 @@ export function createLanguageService(
+     /// Goto implementation
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
-         synchronizeHostData();
--        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
-+        // The request's file before the file list: a tsgo-backed program lists
-+        // a metadata stub for a file it has not served yet, and serving it here
-+        // after the list was taken left two SourceFiles for one file in this
-+        // request (reference search matches the declaration's file by
-+        // identity: a first request inside an unopened .d.ts answered []).
-+        const sourceFile = getValidSourceFile(fileName);
-+        return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), sourceFile, position);
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return tsgoProgram.getImplementationsTsgo(fileName, position, cancellationToken);
+         return FindAllReferences.getImplementationsAtPosition(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-     /// References and Occurrences
-@@ -2430,7 +2487,10 @@ export function createLanguageService(
+@@ -2430,7 +2482,10 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -3069,7 +3064,7 @@ index 9885093ed6..5d1a09e0f3 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2529,8 @@ export function createLanguageService(
+@@ -2469,7 +2524,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -3079,7 +3074,7 @@ index 9885093ed6..5d1a09e0f3 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2558,8 @@ export function createLanguageService(
+@@ -2497,7 +2553,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -3089,7 +3084,7 @@ index 9885093ed6..5d1a09e0f3 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3317,8 @@ export function createLanguageService(
+@@ -3255,7 +3312,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {

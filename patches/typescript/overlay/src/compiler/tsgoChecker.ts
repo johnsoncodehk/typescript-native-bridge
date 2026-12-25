@@ -167,57 +167,10 @@ function bundleVersion(): string {
     return require(path.join(getTnbPackageRoot(), "package.json")).version;
 }
 
-/** True when this process is a tsserver entry (IDE / harness), not tsc/vue-tsc. */
-function isTsserverProcess(): boolean {
-    const script = process.argv[1] ?? "";
-    if (/(?:^|[/\\])_?tsserver\.(?:js|cjs|mjs)$/.test(script)) return true;
-    // VS Code / Volar fork with --useNodeIpc even if the script path is wrapped.
-    if (process.argv.includes("--useNodeIpc")) return true;
-    return false;
-}
-
-/**
- * Install JS SIGTERM/SIGINT/SIGHUP handlers so Node's C++ SignalExit/ResetStdio
- * never runs in signal context alongside the embedded Go runtime (see loadBridgeDeps).
- * Idempotent via proc.signalExitBypassInstalled.
- */
-function installSignalExitBypass(proc: TnbBridgeProcessState): void {
-    if (proc.signalExitBypassInstalled) return;
-    if (!(process.env.VITEST
-        || process.env.JEST_WORKER_ID
-        || isTsserverProcess())) {
-        return;
-    }
-    proc.signalExitBypassInstalled = true;
-    const disposeBridgeBestEffort = () => {
-        // Dispose the NAPI bridge session.
-        try {
-            _api?.close?.();
-        }
-        catch { /* best-effort */ }
-    };
-    const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
-    for (const sig of signals) {
-        if (process.listenerCount(sig) === 0) {
-            process.on(sig, () => {
-                disposeBridgeBestEffort();
-                // tsserver: exit 0 (handout). test runners: keep 128+n
-                // so harnesses that inspect signal exit codes still work.
-                if (process.env.VITEST || process.env.JEST_WORKER_ID) {
-                    const n = sig === "SIGHUP" ? 1 : sig === "SIGINT" ? 2 : 15;
-                    process.exit(128 + n);
-                }
-                process.exit(0);
-            });
-        }
-    }
-}
-
 function loadBridgeDeps(): void {
     const proc = tnbBridgeProcessState();
     if (proc.bridgeAddon) {
         hydrateBridgeModuleLocals(proc);
-        installSignalExitBypass(proc);
         return;
     }
     const path = require("path") as typeof import("path");
@@ -295,13 +248,6 @@ function loadBridgeDeps(): void {
     proc.bridgeAddon = _bridgeAddon;
     proc.sync = _sync;
     proc.bridgeFns = _bridgeFns;
-    // ── SignalExit bypass (tsserver + test runners) ──
-    // See installSignalExitBypass. Stock tsserver has no SIGTERM/SIGHUP
-    // listeners (nodeServer listen uses disconnect/stdin-close → process.exit);
-    // we only install when none exist so we never override foreign handlers.
-    // NOTE: never touch SIGURG from JS — that would replace the Go runtime's
-    // own handler. Harness parent-watch (TNB_PARENT_PID) is independent.
-    installSignalExitBypass(proc);
     rpcTraceEvent("BRIDGE_LOAD", `pid=${process.pid} lib=${resolvedBridge}`);
 }
 
@@ -2935,7 +2881,7 @@ function installRemoteNodeTraversalHooks(s: any): void {
         // token's pos is the parent's (first-child convention), so it
         // must sit after jsDoc to keep child ends ascending for
         // getTokenAtPosition's binary search.
-        const kwKind = tnbLeadingOperatorKeywordKind(this);
+        const kwKind = tnbLeadingKeywordKind(this);
         if (kwKind !== undefined) {
             const token = tnbSynthesizeKeywordToken(this, kwKind);
             if (token) children.splice(jsDocCount, 0, token);
@@ -3070,8 +3016,8 @@ function installRemoteNodeTraversalHooks(s: any): void {
     proc.remoteNodeTraversalPatched = true;
 }
 
-/** Keyword kind of the leading operator token that stock exposes as a child but tsgo does not. */
-function tnbLeadingOperatorKeywordKind(node: any): number | undefined {
+/** Keyword kind of the leading token that stock exposes as a child but tsgo does not. */
+function tnbLeadingKeywordKind(node: any): number | undefined {
     switch (node.kind) {
         case SyntaxKind.TypeQuery:
             return SyntaxKind.TypeOfKeyword;
@@ -3082,6 +3028,9 @@ function tnbLeadingOperatorKeywordKind(node: any): number | undefined {
             const op = node.operator;
             return typeof op === "number" ? op : undefined;
         }
+        // The references of a module include the `export` of its `export =`: "Go to implementations" of the module's name asks for it.
+        case SyntaxKind.ExportAssignment:
+            return SyntaxKind.ExportKeyword;
     }
     return undefined;
 }
@@ -4391,6 +4340,15 @@ export function createTsgoProgram(
                     ...(e.isInString !== undefined ? { isInString: e.isInString } : {}),
                 })),
             }));
+        },
+        getImplementationsTsgo: (fileName: string, position: number, cancellationToken: CancellationToken) => {
+            const proj = syncedProjectForQuery(thinProgram);
+            let found = proj.request("implementations", { file: toTsgoFileName(fileName), position });
+            while (!found) {
+                cancellationToken.throwIfCancellationRequested();
+                found = proj.request("implementations", {});
+            }
+            return found.implementations?.map((r: any) => ({ ...lsNavDocumentSpanToStock(r), kind: r.kind, displayParts: r.displayParts ?? [] }));
         },
         getDefinitionAndBoundSpanTsgo: (fileName: string, position: number) => {
             const proj = syncedProjectForQuery(thinProgram);
@@ -6462,6 +6420,9 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         },
         getTypeOnlyAliasDeclaration(symbol: any): any {
             if (!symbol) return undefined;
+            // As in TypeScript 6, a declaration that says `type` itself is the answer, whatever it resolves to. TypeScript 7 has none for a default import of an unknown module.
+            const own = symbol.flags & SymbolFlags.Alias ? symbol.declarations?.[0] : undefined;
+            if (own && ts.isTypeOnlyImportOrExportDeclaration(own)) return remapDeclarationToHost(own, getHostBoundSf);
             ensureProject();
             const handle = rpc().getTypeOnlyAliasDeclaration(symbol);
             if (!handle) return undefined;

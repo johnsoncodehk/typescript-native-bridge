@@ -40,6 +40,9 @@ not do it either, please [open an issue](https://github.com/johnsoncodehk/typesc
 - A file of a package that exports something of a module that is not installed offers nothing at all.
 - An export that is called `_default` is not offered. TypeScript 6 has one entry with this name for each locale of
   `zod`.
+- When you complete a member of an interface that your class implements, its type can come without the import.
+  This happens when the type is from a package that `package.json` does not list and a listed package exports
+  it again, as `vue` does with `Ref` of `@vue/reactivity`. The quick fix at the name adds the import.
 
 ### The quick fix that adds a missing import
 <!-- Ledger: ts7-import-fix-list -->
@@ -51,6 +54,7 @@ It offers more than TypeScript 6:
   offers it only with `includePackageJsonAutoImports: "on"`. The completion list has such a package only if it
   is linked from your workspace.
 - `fs` after `node:fs`, in a project that writes `node:`
+- a package that a file of the project adds to with `declare module "…"`, also when `package.json` does not list it
 
 And it does not offer:
 

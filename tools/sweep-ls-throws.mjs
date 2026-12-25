@@ -212,7 +212,11 @@ export function ExtraPanel({ title }: { title: string }): JSX.Element {
  * TypeScript 7's own: in the tag of a JSX element without a type, inside the
  * arguments of a call, it helps with that call. Ledger(ts7-signature-help-in-jsx-tag)
  */
-const KNOWN = new Map(['b.tsx:44:6', 'b.tsx:44:9', 'b.tsx:44:14', 'b.tsx:44:16'].map((at) => [`signatureHelp ${at}`, 'signatureHelp: stock No content available., TNB an answer']));
+const KNOWN = new Map([
+	...['b.tsx:44:6', 'b.tsx:44:9', 'b.tsx:44:14', 'b.tsx:44:16'].map((at) => [`signatureHelp ${at}`, 'signatureHelp: stock No content available., TNB an answer']),
+	// The comment at the top: stock crashes there, and in TypeScript 7 nothing implements it.
+	...[4, 10, 18, 20, 25, 31, 42, 50, 54, 57, 63].map((at) => [`implementation a.ts:1:${at}`, "implementation: stock Error processing request. Cannot read properties of undefined (reading 'kind'), TNB an answer"]),
+]);
 
 /** Every request of the sweep, in order: what was asked, and the error, if it failed. */
 async function sweep(tsserverPath, env) {

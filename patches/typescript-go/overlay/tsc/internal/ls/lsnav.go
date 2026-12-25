@@ -10,6 +10,7 @@ package ls
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
@@ -812,6 +813,116 @@ func referenceEntryForAPI(entry *ReferenceEntry, symbol *ast.Symbol) *ReferenceE
 	}
 	if symbol != nil {
 		out.IsDefinition = boolPtr(entry.kind != entryKindRange && isDeclarationOfSymbol(entry.node, symbol))
+	}
+	return out
+}
+
+// ImplementationPayload mirrors Strada's ImplementationLocation.
+type ImplementationPayload struct {
+	DocumentSpanPayload
+	Kind         string
+	DisplayParts []DisplayPart
+}
+
+// ImplementationSearch mirrors findAllReferences.ts getImplementationsAtPosition: each answer is searched for again, but not
+// at `super`, a property access and a pattern. (provideSymbolsAndEntriesAtPosition does so there as well.)
+type ImplementationSearch struct {
+	l       *LanguageService
+	entries []*ReferenceEntry
+	seen    collections.Set[*ast.Node]
+	next    int
+}
+
+func (l *LanguageService) SearchImplementationsForAPI(ctx context.Context, file *ast.SourceFile, position int) *ImplementationSearch {
+	search := &ImplementationSearch{l: l}
+	node := astnav.GetTouchingPropertyName(file, position)
+	entries := l.implementationEntries(ctx, node, position)
+	if parent := node.Parent; node.Kind == ast.KindSuperKeyword || parent != nil &&
+		(ast.IsPropertyAccessExpression(parent) || ast.IsBindingElement(parent) || ast.IsElementAccessExpression(parent)) {
+		search.entries, search.next = entries, len(entries)
+	} else {
+		search.add(entries)
+	}
+	return search
+}
+
+func (s *ImplementationSearch) add(entries []*ReferenceEntry) {
+	for _, entry := range entries {
+		if entry.node == nil || s.seen.AddIfAbsent(entry.node) {
+			s.entries = append(s.entries, entry)
+		}
+	}
+}
+
+// Run goes on for some time and tells whether that was the end. A common name takes many seconds, and between two runs the
+// client can see that nobody waits for the answer any more.
+func (s *ImplementationSearch) Run(ctx context.Context, duration time.Duration) bool {
+	for start := time.Now(); s.next < len(s.entries); s.next++ {
+		if time.Since(start) > duration {
+			return false
+		}
+		if node := s.entries[s.next].node; node != nil {
+			s.add(s.l.implementationEntries(ctx, node, node.Pos()))
+		}
+	}
+	return true
+}
+
+func (s *ImplementationSearch) Answers(ctx context.Context) []*ImplementationPayload {
+	c, done := s.l.program.GetTypeChecker(ctx)
+	defer done()
+	return core.Map(s.entries, func(entry *ReferenceEntry) *ImplementationPayload { return s.l.implementationForAPI(ctx, c, entry) })
+}
+
+// implementationEntries mirrors findAllReferences.ts getImplementationReferenceEntries.
+func (l *LanguageService) implementationEntries(ctx context.Context, node *ast.Node, position int) []*ReferenceEntry {
+	if ast.IsSourceFile(node) {
+		return nil
+	}
+	var entries []*ReferenceEntry
+	if ast.IsShorthandPropertyAssignment(node.Parent) || node.Kind == ast.KindSuperKeyword || ast.IsSuperProperty(node.Parent) {
+		c, done := l.program.GetTypeChecker(ctx)
+		defer done()
+		if ast.IsShorthandPropertyAssignment(node.Parent) {
+			getReferenceEntriesForShorthandPropertyAssignment(node, c, func(declaration *ast.Node) { entries = append(entries, newNodeEntry(declaration)) })
+		} else if symbol := c.GetSymbolAtLocation(node); symbol != nil && symbol.ValueDeclaration() != nil {
+			entries = append(entries, newNodeEntry(symbol.ValueDeclaration()))
+		}
+		return entries
+	}
+	symbols := l.getReferencedSymbolsForNode(ctx, position, node, l.program, l.program.GetSourceFiles(), refOptions{use: referenceUseReferences, implementations: true})
+	if symbols != nil {
+		entries = []*ReferenceEntry{} // a symbol without an implementation
+	}
+	for _, symbol := range symbols {
+		entries = append(entries, symbol.references...)
+	}
+	return entries
+}
+
+// implementationForAPI mirrors Strada's toImplementationLocation.
+func (l *LanguageService) implementationForAPI(ctx context.Context, c *checker.Checker, entry *ReferenceEntry) *ImplementationPayload {
+	if entry.node == nil {
+		return &ImplementationPayload{DocumentSpanPayload: DocumentSpanPayload{FileName: entry.sourceFile.FileName(), TextSpan: *entry.textRange}}
+	}
+	node := entry.node
+	out := &ImplementationPayload{DocumentSpanPayload: documentSpanOfNode(node, entry.context)}
+	if symbol := c.GetSymbolAtLocation(node); symbol != nil {
+		out.Kind = symbolKindString(c, symbol, node)
+		out.DisplayParts = l.definitionDisplayParts(ctx, symbol, node)
+		return out
+	}
+	switch node.Kind {
+	case ast.KindObjectLiteralExpression:
+		out.Kind = "interface"
+		out.DisplayParts = []DisplayPart{{Text: "(", Kind: "punctuation"}, {Text: "object literal", Kind: "text"}, {Text: ")", Kind: "punctuation"}}
+	case ast.KindClassExpression:
+		out.Kind = "local class"
+		out.DisplayParts = []DisplayPart{{Text: "(", Kind: "punctuation"}, {Text: "anonymous local class", Kind: "text"}, {Text: ")", Kind: "punctuation"}}
+	case ast.KindClassDeclaration:
+		out.Kind = "class"
+	case ast.KindArrowFunction, ast.KindFunctionExpression:
+		out.Kind = "function"
 	}
 	return out
 }

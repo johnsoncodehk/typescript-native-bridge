@@ -1608,6 +1608,7 @@ const COVERAGE = new Map([
 	['getSymbolAtPosition', 'exempt: position API — IDE sims'],
 	['quickinfo', 'exempt: IDE hover path — arena-parity + IDE sims'],
 	['references', 'exempt: IDE path'],
+	['implementations', 'exempt: IDE path — triage-implementations'],
 	['definitionAndBoundSpan', 'exempt: IDE path'],
 	['getRootSymbols', 'exempt: services helper'],
 	['getExportsAndPropertiesOfModule', 'exempt: services helper (tsserver export maps)'],
