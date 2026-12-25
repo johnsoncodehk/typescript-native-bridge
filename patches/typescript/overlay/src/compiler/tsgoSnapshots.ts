@@ -583,6 +583,7 @@ function layerOf({ texts, edits: editsOfTexts, released = [], buildInfo }: Pick<
     });
     return {
         kind: "layer",
+        realpathsOfHost: true,
         files,
         edits: editsOfTexts?.size ? edits : undefined,
         scriptKinds: scriptKinds as any,

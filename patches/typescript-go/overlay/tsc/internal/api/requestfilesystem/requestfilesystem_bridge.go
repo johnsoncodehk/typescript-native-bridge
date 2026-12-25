@@ -82,6 +82,32 @@ func (s *requestFileSystem) setScriptKinds(scriptKinds map[string]core.ScriptKin
 	return nil
 }
 
+// setRealpathsOfHost: see RequestFileSystem.RealpathsOfHost. A directory that the request lists is its own.
+func (node *requestPathNode) setRealpathsOfHost() {
+	switch entry := node.entry.(type) {
+	case *requestFile:
+		entry.realpathOfHost = true
+	case *requestDirectory:
+		entry.realpathOfHost = entry.listing == nil
+	}
+	for _, child := range node.children {
+		child.setRealpathsOfHost()
+	}
+}
+
+func (s requestFileSystem) hasRealpathOfHost(lookup requestPathLookup) bool {
+	if s.kind != KindLayer || s.base == nil || s.blocksFallback(lookup.path) {
+		return false
+	}
+	switch entry := lookup.info.(type) {
+	case *requestFile:
+		return entry.realpathOfHost
+	case *requestDirectory:
+		return entry.realpathOfHost
+	}
+	return false
+}
+
 // spliceUTF16 applies one edit in UTF-16 code units (stock ScriptInfo's
 // native domain) to a Go string. Byte offsets are resolved with a single
 // rune walk per boundary — astral characters count as two units.
