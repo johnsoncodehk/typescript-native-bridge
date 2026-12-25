@@ -1,5 +1,7 @@
 diff --git a/packages/typescript/scripts/generateSync.ts b/packages/typescript/scripts/generateSync.ts
-index ab3630c486..1c1d189469 100755
+old mode 100755
+new mode 100644
+index ab3630c486..1c1d189469
 --- a/packages/typescript/scripts/generateSync.ts
 +++ b/packages/typescript/scripts/generateSync.ts
 @@ -320,16 +320,24 @@ function transformAsyncSource(source: string, fileName: string, attachGenerators
@@ -2675,6 +2677,22 @@ index b50660d1ef..8a5015facb 100644
      }
      throw new Error("Node has no server source-file identity");
  }
+diff --git a/packages/typescript/src/api/node/wtf8.ts b/packages/typescript/src/api/node/wtf8.ts
+index afd5e60757..4669c1c004 100644
+--- a/packages/typescript/src/api/node/wtf8.ts
++++ b/packages/typescript/src/api/node/wtf8.ts
+@@ -120,6 +120,11 @@ export function encodeWtf8(text: string): Uint8Array {
+ }
+ 
+ export class Wtf8Decoder extends TextDecoder {
++    /** A string starts where Go says: U+FEFF at its start is a character of it. */
++    constructor(label: string = "utf-8", options: { ignoreBOM?: boolean; } = { ignoreBOM: true }) {
++        super(label, options);
++    }
++
+     override decode(input?: DecodeInput, options?: DecodeOptions): string {
+         if (input == undefined) {
+             return super.decode(/*input*/ undefined, options);
 diff --git a/packages/typescript/src/api/proto.ts b/packages/typescript/src/api/proto.ts
 index 4e97e2fdf7..94b9bc31ce 100644
 --- a/packages/typescript/src/api/proto.ts

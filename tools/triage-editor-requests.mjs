@@ -117,6 +117,21 @@ const lazy = import('./lib/util');
 type V = import('./math').Vec;
 c + c2 + button + button2 + zero + zero2 + util + pkg;
 `,
+	// ── a text that begins with a byte order mark, as an editor may send it ──
+	'marked.ts': `\uFEFFclass Marked {
+	constructor(readonly size = 1) {}
+	twice() { return this.size * 2; }
+}
+const sign = '\uFEFFsign';
+export const marked = new Marked().twice() + sign.length;
+`,
+
+	// ── the head of a file that `tsc` wrote ──
+	'written.js': `// @ts-check
+exports.first = exports.second = exports.third = undefined;
+exports.first = 1;
+`,
+
 	// ── a new name in places that keep the old one ──
 	'renamed.ts': `declare function state<T>(value: T): [T, (value: T) => void];
 export const [count, setCount] = state(0);
@@ -629,6 +644,17 @@ const table = [
 	{ at: ['use.ts', 'as com|p3'], ...highlights, expect: '"file":"/use.ts"', why: 'the local name' },
 	{ at: ['use.ts', 'new Ma|de'], ...highlights, expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'a class exported by `export { }`' },
 
+	// ── a byte order mark ──
+	...['class Mar|ked', 'twi|ce() {', 'const si|gn', 'const mar|ked'].flatMap(place => ['quickinfo', 'definitionAndBoundSpan', 'references', 'rename', 'implementation'].map(ask => (
+		{ at: ['marked.ts', place], ...ask === 'references' ? references : { ask }, expect: '"start"', why: 'the byte order mark is a character of the text, so each place is behind it' }
+	))),
+	{ at: ['marked.ts', 'const|ructor('], ...references, expect: '"start"', why: 'the client took the mark off its copy of the text, and did not find the keyword there' },
+	{ at: ['marked.ts', 'const|ructor('], ask: 'implementation', expect: '"start"', why: 'the same' },
+	{ at: ['marked.ts', "const sign = |'"], ask: 'getEditsForRefactor', args: { refactor: 'Extract Symbol', action: 'function_scope_0', startLine: 6, startOffset: 23, endLine: 6, endOffset: 43 }, expect: 'newFunction', why: 'the edits have their places in the text with the mark' },
+	{ at: ['marked.ts', 'si|gn.length'], ask: 'quickinfo', expect: '\uFEFFsign', why: 'a string that begins with the mark' },
+
+	{ at: ['written.js', 'exports.se|cond'], ask: 'getCombinedCodeFix', args: ({ file }) => ({ scope: { type: 'file', args: { file } }, fixId: 'inferFromUsage' }), expect: '"changes":[]', why: 'TypeScript 7 reports another error for the name, and its fix took the assignment for a statement' },
+
 	// ── references ──
 	{ at: ['use.ts', 'def|ault as'], ...references, expect: '"file":"/comp.ts"', why: 'the keyword in an import is the default export' },
 	{ at: ['use.ts', 'as com|p3'], ...references, expect: '"file":"/use.ts"', why: 'the local name' },
@@ -721,7 +747,7 @@ const rows = table.filter(row => JSON.stringify(row).includes(process.argv[2] ??
 const requests = rows.map(row => {
 	const at = place(row.at);
 	// A code fix is asked for a span: this one is empty.
-	return { ...at, startLine: at.line, startOffset: at.offset, endLine: at.line, endOffset: at.offset, ...row.args };
+	return { ...at, startLine: at.line, startOffset: at.offset, endLine: at.line, endOffset: at.offset, ...typeof row.args === 'function' ? row.args(at) : row.args };
 });
 
 async function answers(tsserverPath, env) {
