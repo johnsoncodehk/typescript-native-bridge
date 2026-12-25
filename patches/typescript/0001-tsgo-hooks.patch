@@ -1482,7 +1482,7 @@ index 4bcedabb7e..47cbd9049c 100644
                          if (config.updateLevel !== ProgramUpdateLevel.Full) {
                              config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..e37678902b 100644
+index aa578c7ed0..e572490ba8 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
 @@ -121,6 +121,11 @@ import {
@@ -1568,7 +1568,16 @@ index aa578c7ed0..e37678902b 100644
      }
  
      /** @internal */
-@@ -2718,6 +2733,11 @@ export class ProjectService {
+@@ -2385,6 +2400,8 @@ export class ProjectService {
+ 
+     private deleteScriptInfo(info: ScriptInfo) {
+         Debug.assert(!info.isScriptOpen());
++        // Projects that keep no file alive can still have it: that of the auto-imports.
++        info.containingProjects.forEach(project => project.onFileAddedOrRemoved(info.isSymlink()));
+         this.filenameToScriptInfo.delete(info.path);
+         this.filenameToScriptInfoVersion.set(info.path, info.textStorage.version);
+         this.stopWatchingScriptInfo(info);
+@@ -2718,6 +2735,11 @@ export class ProjectService {
      }
  
      private printProjects() {
@@ -1580,7 +1589,7 @@ index aa578c7ed0..e37678902b 100644
          if (!this.logger.hasLevel(LogLevel.normal)) {
              return;
          }
-@@ -4072,6 +4092,8 @@ export class ProjectService {
+@@ -4072,6 +4094,8 @@ export class ProjectService {
  
          // Reload script infos
          this.sendSourceFileChange(/*inPath*/ undefined);
@@ -1589,7 +1598,7 @@ index aa578c7ed0..e37678902b 100644
          // Cancel all project updates since we will be updating them now
          this.pendingProjectUpdates.forEach((_project, projectName) => {
              this.throttledOperations.cancel(projectName);
-@@ -4331,6 +4353,10 @@ export class ProjectService {
+@@ -4331,6 +4355,10 @@ export class ProjectService {
          const project = this.findExternalProjectContainingOpenScriptInfo(info);
          let retainProjects: ConfigureProjectToLoadKind | undefined;
          let sentConfigDiag: Set<ConfiguredProject> | undefined;
@@ -1600,7 +1609,7 @@ index aa578c7ed0..e37678902b 100644
          if (!project && this.serverMode === LanguageServiceMode.Semantic) { // Checking semantic mode is an optimization
              const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
                  info,
-@@ -4495,6 +4521,8 @@ export class ProjectService {
+@@ -4495,6 +4523,8 @@ export class ProjectService {
      ) {
          // If info is root of the file
          if (config.fileNames.some(rootName => this.toPath(rootName) === info.path)) return true;

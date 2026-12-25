@@ -3903,8 +3903,9 @@ export function createTsgoProgram(
             if (!own.texts.size && !own.released.length && !own.onDisk.length && changes.last === go.seen) return;
             const next = makeGoProgram(programCtx, askHost, go, { request: go.request, ...input, changes });
             if (next === go) return;
-            programCtx.go = next;
+            // Before the switch, as it can fail: the program would leave the one before behind, and be half of each.
             const { replaced, unread } = files.advance(next);
+            programCtx.go = next;
             next.files = go.files;
             go.retire(replaced, unread);
             diagnosticSfCache.clear();

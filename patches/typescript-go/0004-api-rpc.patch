@@ -1289,10 +1289,10 @@ index a2e5790772..397eba5de7 100644
  
  func TestCompletionWithSymbolsUsesPreparedSnapshot(t *testing.T) {
 diff --git a/tsc/internal/api/session_snapshot_filesystem_changes_test.go b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
-index 66796fe730..f43082cc9c 100644
+index 66796fe730..4f7b584bf0 100644
 --- a/tsc/internal/api/session_snapshot_filesystem_changes_test.go
 +++ b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
-@@ -295,6 +295,17 @@ func TestSnapshotFileSystemGeneratedFilesAreRelativeToTarget(t *testing.T) {
+@@ -295,6 +295,20 @@ func TestSnapshotFileSystemGeneratedFilesAreRelativeToTarget(t *testing.T) {
  			assert.Equal(t, len(proj.GetProgram().SourceFiles()), count+1)
  			assert.Equal(t, proj.GetProgram().GetSourceFile("/index.ts").Text(), "export const value = 3;")
  			assert.Assert(t, snapshot.ProjectCollection.GetProject(project.ID("/other/tsconfig.json")).GetProgram() == unrelated)
@@ -1307,6 +1307,9 @@ index 66796fe730..f43082cc9c 100644
 +			projectChanges := rebased.Changes.ChangedProjects["/tsconfig.json"]
 +			assert.DeepEqual(t, projectChanges.AddedFiles, expectedAdded, cmpopts.SortSlices(func(a, b tspath.PathKey) bool { return a < b }))
 +			projectChanges.AddedFiles = nil
++			// The bridge's KeepsStructure: only a clone has the files of the program before.
++			assert.Equal(t, projectChanges.KeepsStructure, targetHasGeneratedFiles)
++			projectChanges.KeepsStructure = false
  			assert.DeepEqual(t, rebased.Changes, &SnapshotChanges{
  				ChangedProjects: map[project.ID]*ProjectFileChanges{
  					"/tsconfig.json": {ChangedFiles: []tspath.PathKey{"/index.ts"}},

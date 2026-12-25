@@ -185,7 +185,6 @@ function leaveFiles(table: FileTable): SharedLightStub[] {
 
 class ProgramFiles implements TnbProgramFiles {
     readonly table: FileTable;
-    private program: GoProgram;
     private readonly options: ts.CompilerOptions;
     private readonly host: any;
     /** Another number for every program, and after every edit that a program takes in. */
@@ -198,14 +197,10 @@ class ProgramFiles implements TnbProgramFiles {
 
     constructor({ program, options, host, previous }: TnbProgramFilesInput) {
         installSourceFileMethods();
-        this.program = program;
         this.options = options;
         this.host = host;
-        this.table = {
-            owner: this.ownerFor(program, [ts.getEmitScriptTarget(options), ts.getEmitModuleDetectionKind(options), ts.getEmitModuleKind(options), options.jsx].join()),
-            files: new Map(),
-        };
-        this.takeAll(openPrograms().sort((a, b) => +(b === previous) - +(a === previous)).map(({ table }) => table));
+        const owner = this.ownerFor(program, [ts.getEmitScriptTarget(options), ts.getEmitModuleDetectionKind(options), ts.getEmitModuleKind(options), options.jsx].join());
+        this.table = { owner, files: this.takeAll(program, owner, openPrograms().sort((a, b) => +(b === previous) - +(a === previous)).map(({ table }) => table)) };
         (previous as ProgramFiles | undefined)?.leave();
         _programs.open.unshift(this.ref);
         _unreachablePrograms.register(this, this.table, this);
@@ -245,10 +240,10 @@ class ProgramFiles implements TnbProgramFiles {
 
     advance(program: GoProgram): { replaced: string[]; unread: string[]; } {
         const { table, given } = this, { files, owner: earlier } = table;
-        this.program = program;
-        table.owner = this.ownerFor(program, earlier.parsedFor);
-        table.files = new Map();
-        this.takeAll([{ files, owner: earlier }, ...openPrograms().map(({ table }) => table)]);
+        // This asks TypeScript 7 and the host. When it fails, these are still the files of the program before.
+        const owner = this.ownerFor(program, earlier.parsedFor), taken = this.takeAll(program, owner, [table, ...openPrograms().map(({ table }) => table)]);
+        table.owner = owner;
+        table.files = taken;
         for (const file of given.keys()) if (table.files.get(file.path) !== file) given.delete(file);
         this.view = undefined;
         this.generation = ++_generations;
@@ -272,35 +267,36 @@ class ProgramFiles implements TnbProgramFiles {
         return leaveFiles(this.table);
     }
 
-    private takeAll(others: readonly FileTable[]): void {
-        for (const name of this.program.names.names) this.take(name, others);
+    private takeAll(program: GoProgram, owner: ProgramFileOwner, others: readonly FileTable[]): ReadonlyMap<string, SharedLightStub> {
+        const files = new Map<string, SharedLightStub>();
+        for (const name of program.names.names) {
+            const path = canonicalSourceFilePath(name);
+            files.set(path, this.take(name, path, program, owner, others));
+        }
+        return files;
     }
 
     /** The object that another program has for the file, if this one would make the same, or a new one. */
-    private take(hostFileName: string, others: readonly FileTable[]): SharedLightStub {
-        const path = canonicalSourceFilePath(hostFileName), { owner, files } = this.table;
-        const { texts } = this.program;
+    private take(hostFileName: string, path: string, { texts }: GoProgram, owner: ProgramFileOwner, others: readonly FileTable[]): SharedLightStub {
         // A tab of tsserver can have another text for a library.
         if (isHostLibFile(hostFileName) && !texts.held.has(hostFileName)) {
             const library = tnbBridgeProcessState().libraries!.of(hostFileName, path, texts.isChanged(path));
             library.languageVersion ??= ts.getEmitScriptTarget(this.options);
-            (files as Map<string, SharedLightStub>).set(path, library);
             return library;
         }
         const file = ts.firstDefined(others, other => {
             const file = other.owner.parsedFor === owner.parsedFor ? other.files.get(path) : undefined;
-            return file && !isWritten(file) && owner.hasSameFile(other.owner, hostFileName) && this.hasFormatOf(file) ? file : undefined;
+            return file && !isWritten(file) && owner.hasSameFile(other.owner, hostFileName) && hasFormatFor(file, owner) ? file : undefined;
         }) ?? new SharedLightStub(hostFileName, path);
         file[tnbOwner] = owner;
-        (files as Map<string, SharedLightStub>).set(path, file);
         return file;
     }
+}
 
-    /** Whether the file's tree, if it has one, is the one for the module format that it has in this program: that decides if a file without imports and exports is a module. */
-    private hasFormatOf(file: SharedLightStub): boolean {
-        const tree = file[tnbParsed] ? file as any : file[tnbTree]?.deref();
-        return !tree || file.isDeclarationFile || typeof tree.externalModuleIndicator === "object" || file[tnbParsedFormat] === this.table.owner.impliedNodeFormatOf(file.fileName);
-    }
+/** Whether the file's tree, if it has one, is the one for the module format that it has in this program: that decides if a file without imports and exports is a module. */
+function hasFormatFor(file: SharedLightStub, owner: ProgramFileOwner): boolean {
+    const tree = file[tnbParsed] ? file as any : file[tnbTree]?.deref();
+    return !tree || file.isDeclarationFile || typeof tree.externalModuleIndicator === "object" || file[tnbParsedFormat] === owner.impliedNodeFormatOf(file.fileName);
 }
 
 let _filesWithTrees: WeakRef<SharedLightStub>[] = [];

@@ -370,7 +370,7 @@ export class GoProgram {
         const next = new GoProgram(this.api, request, new ProgramTexts(held), seen, snapshot, this.id);
         const { changedFiles = [], addedFiles = [], deletedFiles = [], keepsStructure } = report ?? {}, present = [...changedFiles, ...addedFiles];
         if (keepsStructure) next.keepStructure(this);
-        else next.earlierNames = this.presentNames;
+        else next.earlierNames = this.presentNames ?? this.earlierNames;
         next.texts.follow(this.texts, new Set<string>([...present, ...deletedFiles]), present, path => next.names.canonicalToHost.get(path) ?? path);
         return next;
     }

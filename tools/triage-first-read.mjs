@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * tsserver reads the files of a project after TypeScript 7 has read them to
- * build the program: once for telemetry when the project opens, others when a
- * request needs their text. It reports each first read as a possible change,
+ * tsserver reads files of a project after TypeScript 7 has read them to build
+ * the program, when a request needs their text. It reports each first read as a possible change,
  * because the file may have been written in between, and TNB passed all of
  * them on. The first hover, completion or quick fix of a project then made a
  * new snapshot, and with more than 1000 files TypeScript 7 built the whole
@@ -13,7 +12,8 @@
  * A search reads every file, and needs none either: not the first one, nor one
  * after the syntax trees were given up.
  * Phase `between`: a file of the project and one of a package that are written
- * between the two reads are answered with the text that is on disk.
+ * between the two reads are answered with the text that is on disk. A
+ * search for references reads them again: it shows the lines.
  *
  * Exit: 0 = PASS, 1 = FAIL.
  */
@@ -105,12 +105,12 @@ try {
 		await step('a search 5.5 s later', [0, true], search);
 	});
 	await session({ NODE_OPTIONS: `--require ${JSON.stringify(preload)}` }, async send => {
-		check('between: a file of the project', await hover(send, 3), '(alias) const dep: "new"');
-		const answer = await hover(send, 4);
-		const written = fs.existsSync(rewritten) ? fs.readFileSync(rewritten, 'utf8').split('\n').filter(Boolean) : [];
-		check('between: the file of the project was written between the reads', written.includes(dep), true);
-		// Nobody reads the package a second time as long as TypeScript 7 has its text, and then there is nothing between.
-		check('between: a file of a package', answer, `(alias) const pack: "${written.includes(pack) ? 'new' : 'old'}"`);
+		for (const [name, file, line] of [['a file of the project', dep, 3], ['a file of a package', pack, 4]]) {
+			await send('references', { file: main, line, offset: 2 });
+			const written = fs.existsSync(rewritten) ? fs.readFileSync(rewritten, 'utf8').split('\n') : [];
+			check(`between: ${name} was written between the reads`, written.includes(file), true);
+			check(`between: ${name}`, await hover(send, line), `(alias) const ${path.basename(file) === 'dep.ts' ? 'dep' : 'pack'}: "new"`);
+		}
 	});
 } finally {
 	fs.rmSync(root, { recursive: true, force: true });
