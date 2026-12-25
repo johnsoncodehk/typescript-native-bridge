@@ -99,6 +99,16 @@ func (d diskFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKe
 	return file
 }
 
+// holds reports whether a snapshot holds a text of the file. A program that looks
+// whether the file is there takes the text at once: one look at the disk tells both.
+func (d *diskTexts) holds(path tspath.PathKey) bool {
+	if d == nil {
+		return false
+	}
+	known, _ := d.known.Load(path)
+	return known.text.Value() != nil
+}
+
 func (d *diskTexts) note(path tspath.PathKey, text diskText) {
 	// Windows finds out which file it is on the first question, and by the name.
 	os.SameFile(text.info, text.info)

@@ -57,6 +57,12 @@ const cases = {
 		imports: 'pkg',
 		between: { 'node_modules/pkg/index.d.ts': aString },
 	},
+	'a file of a package, written between two rounds of a watch that builds after an edit': {
+		files: { 'node_modules/pkg/index.d.ts': aNumber },
+		imports: 'pkg',
+		between: { 'node_modules/pkg/index.d.ts': aString },
+		watch: true,
+	},
 	'a package that is installed between two builds': {
 		files: {},
 		imports: 'pkg',
@@ -64,7 +70,7 @@ const cases = {
 	},
 };
 
-function run(ts, { files, imports, during = {}, between }) {
+function run(ts, { files, imports, during = {}, between, watch }) {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-build-reads-'))).replace(/\\/g, '/');
 	const write = files => {
 		for (const [name, text] of Object.entries(files)) {
@@ -87,24 +93,38 @@ function run(ts, { files, imports, during = {}, between }) {
 		...project('last', reads),
 		...files,
 	});
-	const answers = [];
-	const build = () => {
-		const errors = [], system = {
-			...ts.sys,
-			writeFile(fileName, ...rest) {
-				ts.sys.writeFile(fileName, ...rest);
-				if (fileName.endsWith('middle/out/index.js')) write(during);
-			},
-		};
-		const host = ts.createSolutionBuilderHost(system, undefined, d => errors.push(`${d.file ? path.relative(dir, d.file.fileName) : ''} ${d.code}`), () => {});
-		ts.createSolutionBuilder(host, [`${dir}/tsconfig.json`], { force: true }).build();
-		answers.push(errors.join(', ') || 'no errors');
+	const answers = [], errors = [], watchers = new Map(), timers = [];
+	const system = {
+		...ts.sys,
+		writeFile(fileName, ...rest) {
+			ts.sys.writeFile(fileName, ...rest);
+			if (fileName.endsWith('middle/out/index.js')) write(during);
+		},
+		watchFile: (fileName, callback) => (watchers.set(fileName, callback), { close: () => watchers.delete(fileName) }),
+		watchDirectory: () => ({ close() {} }),
+		setTimeout: (callback, _ms, ...args) => timers.push(() => callback(...args)),
+		clearTimeout: timer => timers[timer - 1] = undefined,
 	};
-	build();
-	if (between) {
-		write(between);
-		build();
+	const host = (watch ? ts.createSolutionBuilderWithWatchHost : ts.createSolutionBuilderHost)(system, undefined, d => errors.push(`${d.file ? path.relative(dir, d.file.fileName) : ''} ${d.code}`), () => {}, () => {});
+	const answer = () => answers.push(errors.splice(0).join(', ') || 'no errors');
+	const build = () => {
+		const builder = (watch ? ts.createSolutionBuilderWithWatch : ts.createSolutionBuilder)(host, [`${dir}/tsconfig.json`], { force: !watch });
+		builder.build();
+		answer();
+		return builder;
+	};
+	const builder = build();
+	if (between) write(between);
+	if (watch) {
+		for (const fileName of [`${dir}/first/src/index.ts`, `${dir}/last/src/index.ts`]) {
+			fs.appendFileSync(fileName, '// edited\n');
+			watchers.get(fileName)(fileName, ts.FileWatcherEventKind.Changed);
+		}
+		for (let i = 0; i < timers.length; i++) timers[i]?.();
+		answer();
+		builder.close();
 	}
+	else if (between) build();
 	fs.rmSync(dir, { recursive: true, force: true });
 	return answers.join(' | ');
 }

@@ -1071,7 +1071,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..c406fb2e50 100644
+index e51e9c79c8..e571ddb221 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -23,6 +23,7 @@ import (
@@ -1145,10 +1145,11 @@ index e51e9c79c8..c406fb2e50 100644
  }
  
  type SnapshotChange struct {
-@@ -520,6 +554,11 @@ func (s *Snapshot) Clone(
+@@ -520,6 +554,12 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
++	fs.diskTexts = &store.diskTexts
 +	extraFileExtensions := s.extraFileExtensions
 +	if change.apiRequest != nil && change.apiRequest.ExtraFileExtensions != nil {
 +		extraFileExtensions = change.apiRequest.ExtraFileExtensions
@@ -1157,7 +1158,7 @@ index e51e9c79c8..c406fb2e50 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,18 +586,23 @@ func (s *Snapshot) Clone(
+@@ -547,18 +587,23 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1181,7 +1182,7 @@ index e51e9c79c8..c406fb2e50 100644
  	if change.compilerOptionsForInferredProjects != nil && projectCollectionBuilder.inferredProject.Value() != nil {
  		projectCollectionBuilder.updateInferredProject(
  			projectCollectionBuilder.inferredProject.Value().CommandLine.FileNames(),
-@@ -606,18 +650,29 @@ func (s *Snapshot) Clone(
+@@ -606,18 +651,29 @@ func (s *Snapshot) Clone(
  		projectCollectionBuilder.DidRequestProjectTrees(change.ProjectTree, logger.Fork("DidRequestProjectTrees"))
  	}
  
@@ -1214,7 +1215,7 @@ index e51e9c79c8..c406fb2e50 100644
  		change.fileChanges.Opened != "" ||
  		change.fileChanges.Reopened != "" ||
  		change.fileChanges.Closed.Len() > 0 ||
-@@ -625,7 +680,7 @@ func (s *Snapshot) Clone(
+@@ -625,7 +681,7 @@ func (s *Snapshot) Clone(
  	if shouldCleanFileCache {
  		// The set of seen files can change only if a program was constructed (not cloned) during this snapshot.
  		// When cleanFileCache is explicitly set, always attempt cleaning.
@@ -1223,7 +1224,7 @@ index e51e9c79c8..c406fb2e50 100644
  			cleanFilesStart := time.Now()
  			removedFiles := 0
  			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
-@@ -634,6 +689,9 @@ func (s *Snapshot) Clone(
+@@ -634,6 +690,9 @@ func (s *Snapshot) Clone(
  						return true
  					}
  				}
@@ -1233,7 +1234,7 @@ index e51e9c79c8..c406fb2e50 100644
  				entry.Delete()
  				removedFiles++
  				return true
-@@ -658,26 +716,37 @@ func (s *Snapshot) Clone(
+@@ -658,26 +717,37 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1272,7 +1273,7 @@ index e51e9c79c8..c406fb2e50 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +771,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +772,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms
@@ -1281,7 +1282,7 @@ index e51e9c79c8..c406fb2e50 100644
  	for _, project := range newSnapshot.ProjectCollection.Projects() {
  		if project.Program != nil {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..a342b5be93 100644
+index 6553749c90..a6aab3ee34 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -15,7 +15,6 @@ import (
@@ -1292,7 +1293,7 @@ index 6553749c90..a342b5be93 100644
  )
  
  type FileHandleSource interface {
-@@ -183,10 +182,24 @@ func mergeCachedDirectoryEntries(directoryEntries vfs.Entries, cachedEntries dir
+@@ -183,11 +182,26 @@ func mergeCachedDirectoryEntries(directoryEntries vfs.Entries, cachedEntries dir
  			entries.Directories = append(entries.Directories, directoryName)
  		}
  	}
@@ -1315,9 +1316,21 @@ index 6553749c90..a342b5be93 100644
 +	requestedExtensions []string
 +
  	fs                         LayeredFileSystem
++	diskTexts                  *diskTexts
  	cacheFiles                 *dirty.SyncMap[tspath.PathKey, *cachedFile]
  	cacheDirectories           *dirty.Map[tspath.PathKey, dirty.CloneableMap[tspath.PathKey, string]]
-@@ -366,8 +379,8 @@ func (s *snapshotFSBuilder) GetAccessibleEntries(path tspath.RootedDirectoryPath
+ 	sourceBackedReplacements   collections.Set[tspath.PathKey]
+@@ -332,6 +346,9 @@ func (s *snapshotFSBuilder) FileExists(fileName tspath.RootedFilePath, path tspa
+ 		// Entry may be dirty - reload to check current state in the source filesystem.
+ 		return s.reloadEntryIfNeeded(entry) != nil
+ 	}
++	if s.diskTexts.holds(path) {
++		return s.GetFileByPath(fileName, path) != nil
++	}
+ 	// Path never loaded into cacheFiles - use cached stat (no file read).
+ 	return s.fs.FileExists(fileName)
+ }
+@@ -366,8 +383,8 @@ func (s *snapshotFSBuilder) GetAccessibleEntries(path tspath.RootedDirectoryPath
  }
  
  func (s *snapshotFSBuilder) cacheSourceFile(fileName tspath.RootedFilePath, path tspath.PathKey, source FileHandle) FileHandle {
@@ -1328,7 +1341,7 @@ index 6553749c90..a342b5be93 100644
  	entry, loaded := s.cacheFiles.LoadOrStore(path, file)
  	if entry == nil {
  		return nil
-@@ -420,17 +433,13 @@ func (s *snapshotFSBuilder) reloadEntry(entry *dirty.SyncMapEntry[tspath.PathKey
+@@ -420,17 +437,13 @@ func (s *snapshotFSBuilder) reloadEntry(entry *dirty.SyncMapEntry[tspath.PathKey
  		return nil
  	}
  	// Read file outside the lock to avoid blocking other goroutines.
@@ -1349,7 +1362,7 @@ index 6553749c90..a342b5be93 100644
  		} else {
  			e.Delete()
  		}
-@@ -450,17 +459,13 @@ func (s *snapshotFSBuilder) reloadEntryIfNeeded(entry *dirty.SyncMapEntry[tspath
+@@ -450,17 +463,13 @@ func (s *snapshotFSBuilder) reloadEntryIfNeeded(entry *dirty.SyncMapEntry[tspath
  	})
  	if fileName != "" {
  		// Read file outside the lock to avoid blocking other goroutines.
@@ -1370,7 +1383,7 @@ index 6553749c90..a342b5be93 100644
  			} else {
  				e.Delete()
  			}
-@@ -584,18 +589,18 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
+@@ -584,18 +593,18 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
  	if file == nil {
  		return true
  	}
@@ -1392,7 +1405,7 @@ index 6553749c90..a342b5be93 100644
  			changed = false
  			if !cur.MatchesDiskText() {
  				e.Change(func(file *cachedFile) {
-@@ -604,11 +609,7 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
+@@ -604,11 +613,7 @@ func (s *snapshotFSBuilder) reloadEntryIfContentChanged(entry *dirty.SyncMapEntr
  			}
  			return
  		}
@@ -1405,7 +1418,7 @@ index 6553749c90..a342b5be93 100644
  	})
  	return changed
  }
-@@ -679,7 +680,11 @@ func (s *snapshotFSBuilder) isRelevantFileName(uri lsproto.DocumentUri, contentM
+@@ -679,7 +684,11 @@ func (s *snapshotFSBuilder) isRelevantFileName(uri lsproto.DocumentUri, contentM
  	if contentMapperWatchedFiles != nil && contentMapperWatchedFiles.Has(s.caseSensitivity.PathKey(fileName.AsPath())) {
  		return true
  	}
@@ -1418,7 +1431,7 @@ index 6553749c90..a342b5be93 100644
  		return true
  	}
  	if fileName.IsDynamic() {
-@@ -827,6 +832,7 @@ type sourceFS struct {
+@@ -827,6 +836,7 @@ type sourceFS struct {
  	tracking           bool
  	missingDirectories *collections.SyncSet[tspath.PathKey]
  	seenFiles          *collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]
@@ -1426,7 +1439,7 @@ index 6553749c90..a342b5be93 100644
  	source             FileSource
  	caseSensitivity    tspath.CaseSensitivity
  }
-@@ -840,6 +846,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
+@@ -840,6 +850,7 @@ func newSourceFS(tracking bool, source FileSource) *sourceFS {
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
  		fs.missingDirectories = &collections.SyncSet[tspath.PathKey]{}
@@ -1434,7 +1447,7 @@ index 6553749c90..a342b5be93 100644
  	}
  	return fs
  }
-@@ -863,6 +870,9 @@ func (fs *sourceFS) track(fileName tspath.RootedFilePath, path tspath.PathKey) {
+@@ -863,6 +874,9 @@ func (fs *sourceFS) track(fileName tspath.RootedFilePath, path tspath.PathKey) {
  	}
  	if _, ok := fs.seenFiles.Load(path); !ok {
  		fs.seenFiles.Store(path, fileName)
@@ -1444,7 +1457,7 @@ index 6553749c90..a342b5be93 100644
  	}
  }
  
-@@ -897,20 +907,23 @@ func (fs *sourceFS) SeenFileOrMissingParentDirectory(path tspath.PathKey) bool {
+@@ -897,20 +911,23 @@ func (fs *sourceFS) SeenFileOrMissingParentDirectory(path tspath.PathKey) bool {
  }
  
  func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
@@ -1472,7 +1485,7 @@ index 6553749c90..a342b5be93 100644
  	}
  	return exists
  }
-@@ -919,12 +932,14 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
+@@ -919,12 +936,14 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  func (fs *sourceFS) FileExists(path tspath.RootedFilePath) bool {
  	pathKey := fs.caseSensitivity.PathKey(path.AsPath())
  	fs.track(path, pathKey)

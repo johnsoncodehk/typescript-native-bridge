@@ -20,7 +20,17 @@ import (
 
 type readCountingFS struct {
 	vfs.FS
-	reads int
+	reads, looks int
+}
+
+func (fs *readCountingFS) Stat(name tspath.RootedPath) vfs.FileInfo {
+	fs.looks++
+	return fs.FS.Stat(name)
+}
+
+func (fs *readCountingFS) FileExists(name tspath.RootedFilePath) bool {
+	fs.looks++
+	return fs.FS.FileExists(name)
 }
 
 func (fs *readCountingFS) ReadFile(name tspath.RootedFilePath) (string, bool) {
@@ -107,6 +117,17 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	runtime.KeepAlive(first)
 	runtime.GC()
 	read(one, 0)
+
+	// A program looks whether a file is there, and reads it: that is one look.
+	builder := newSnapshotFSBuilderFromSource(layerOverlayFileSystem(host.fs, nil, host.options.PositionEncoding), nil, nil, nil)
+	builder.diskTexts = &host.diskTexts
+	path := host.caseSensitivity.PathKey(fileName.AsPath())
+	counting.reads, counting.looks = 0, 0
+	assert.Assert(t, builder.FileExists(fileName, path))
+	assert.Equal(t, builder.GetFileByPath(fileName, path).Content(), one)
+	assert.Equal(t, counting.reads, 0)
+	assert.Equal(t, counting.looks, 1)
+
 	write(two)
 	assert.Equal(t, clone.Content(), one)
 	runtime.KeepAlive(clone)
