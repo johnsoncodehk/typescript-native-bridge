@@ -16,9 +16,9 @@ Time and memory on [element-plus](https://github.com/element-plus/element-plus),
 
 | | TypeScript 6.0.3 | TNB |
 |---|---|---|
-| Check the project with `vue-tsc` | 15.7 s, 1.0 GB | **5.4 s**, 0.9 GB |
-| Lint 190 files with the type-aware rules of typescript-eslint | 25.4 s, 1.4 GB | **17.0 s**, 1.2 GB |
-| Work on one component in the editor: 40 edits, hovers, errors, completions | 12.6 s, 1.0 GB | **6.9 s**, 0.8 GB |
+| Check the project with `vue-tsc` | 14.6 s, 1.0 GB | **4.6 s**, 0.9 GB |
+| Lint 190 files with the type-aware rules of typescript-eslint | 22.2 s, 1.4 GB | **12.9 s**, 1.2 GB |
+| Work on one component in the editor: 40 edits, hovers, errors, completions | 11.3 s, 1.0 GB | **6.1 s**, 0.8 GB |
 
 (December 2026, median of 3 to 5 runs on one GitHub runner with 4 cores.)
 
