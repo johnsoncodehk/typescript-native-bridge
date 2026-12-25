@@ -156,7 +156,7 @@ index 34adf6e49b..141ae30e14 100644
  }
  
 diff --git a/src/compiler/builderState.ts b/src/compiler/builderState.ts
-index 625a64e266..14339c0733 100644
+index 625a64e266..e0aea99d86 100644
 --- a/src/compiler/builderState.ts
 +++ b/src/compiler/builderState.ts
 @@ -13,6 +13,7 @@ import {
@@ -271,7 +271,17 @@ index 625a64e266..14339c0733 100644
                  const newReferences = getReferencedFiles(newProgram, sourceFile, newProgram.getCanonicalFileName);
                  if (newReferences) {
                      referencedMap.set(sourceFile.resolvedPath, newReferences);
-@@ -592,7 +638,12 @@ export namespace BuilderState {
+@@ -442,7 +488,8 @@ export namespace BuilderState {
+         const info = state.fileInfos.get(sourceFile.resolvedPath)!;
+         const prevSignature = info.signature;
+         let latestSignature: string | undefined;
+-        if (!sourceFile.isDeclarationFile && !useFileVersionAsSignature) {
++        // TNB: as in TypeScript 7, whose declaration of a .json file says nothing of its shape.
++        if (!sourceFile.isDeclarationFile && !isJsonSourceFile(sourceFile) && !useFileVersionAsSignature) {
+             computeDtsSignature(programOfThisState, sourceFile, cancellationToken, host, signature => {
+                 latestSignature = signature;
+                 if (host.storeSignatureInfo) (state.signatureInfo ??= new Map()).set(sourceFile.resolvedPath, SignatureInfo.ComputedDts);
+@@ -592,7 +639,12 @@ export namespace BuilderState {
          cancellationToken: CancellationToken | undefined,
          host: HostForComputeHash,
      ) {
