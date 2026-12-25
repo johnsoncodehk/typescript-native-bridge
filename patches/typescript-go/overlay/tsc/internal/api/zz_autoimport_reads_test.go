@@ -165,6 +165,87 @@ func TestAutoImportsFollowALocalPackage(t *testing.T) {
 	c.offers("uniqAll", "uniqBuilt", "uniqBuilt", "uniqLone")
 }
 
+// An edit does not change what the edited file itself can import. The package that the
+// file is of was made again for each completion while somebody typed in it: with all of
+// the files that it exports, in a repository whose root links to its packages. Where a
+// package that is not local reads the file, the entire bucket was.
+func TestAutoImportsOfAPackageWaitForAnotherFile(t *testing.T) {
+	t.Parallel()
+	t.Run("a local package", func(t *testing.T) { testAutoImportsWaitForAnotherFile(t, "@m/lib") })
+	t.Run("every package", func(t *testing.T) { testAutoImportsWaitForAnotherFile(t, "dep") })
+}
+
+func testAutoImportsWaitForAnotherFile(t *testing.T, source string) {
+	t.Parallel()
+	files := map[string]any{
+		"/w/package.json":              `{"dependencies":{"@m/lib":"*","dep":"*"}}`,
+		"/w/app.ts":                    `uniq`,
+		"/w/node_modules/@m/lib":       vfstest.Symlink("/w/packages/lib"),
+		"/w/packages/lib/package.json": `{"name":"@m/lib","types":"index.ts"}`,
+		"/w/packages/lib/index.ts":     `export * from "./one"; export * from "./two";`,
+		"/w/packages/lib/one.ts":       `uniq; export const uniqOne = 1;`,
+		"/w/packages/lib/two.ts":       `uniq; export const uniqTwo = 1;`,
+	}
+	if source == "dep" {
+		files["/w/node_modules/dep/package.json"] = `{"name":"dep","types":"index.d.ts"}`
+		files["/w/node_modules/dep/index.d.ts"] = `export * from "@m/lib";`
+	}
+	client := newProgramInputClient(t, files)
+	response, err := client.create(autoImportsOf + `/w/app.ts","/w/packages/lib/one.ts","/w/packages/lib/two.ts"],"compilerOptions":{"noLib":true,"module":99,"moduleResolution":100}}]}`)
+	assert.NilError(t, err)
+	edit := func(file string, text string) {
+		t.Helper()
+		response, err = client.update(response, `{"fileSystem":{"kind":"layer","files":{"`+file+`":"`+text+`"}},"fileNotifications":{"changed":["`+file+`"]}}`)
+		assert.NilError(t, err)
+	}
+	offers := func(want ...string) {
+		t.Helper()
+		names := []string{}
+		for _, entry := range client.completions(response, "/w/app.ts", "uniq").Entries {
+			if entry.Source == source {
+				names = append(names, entry.Name)
+			}
+		}
+		slices.Sort(names)
+		assert.DeepEqual(t, names, want)
+	}
+	// waits reports whether something is still to be made again after a request in the file.
+	waits := func(file tspath.RootedFilePath) bool {
+		t.Helper()
+		client.completions(response, file, "uniq")
+		snapshot, _, _ := client.session.retainPrepared(client.data(response))
+		defer snapshot.Deref()
+		buckets := snapshot.AutoImportRegistry().GetCacheStats().NodeModulesBuckets
+		assert.Equal(t, len(buckets), 1)
+		return buckets[0].State.Dirty()
+	}
+	const one, two = "/w/packages/lib/one.ts", "/w/packages/lib/two.ts"
+	offers("uniqOne", "uniqTwo")
+	assert.Assert(t, !waits(one))
+
+	// Nothing is made again while one.ts is edited and asks.
+	edit(one, "uniq; export const uniqOther = 1;")
+	assert.Assert(t, waits(one))
+	edit(one, "uniq; export const uniqNext = 1;")
+	assert.Assert(t, waits(one))
+	offers("uniqNext", "uniqTwo")
+	assert.Assert(t, !waits(one))
+
+	// An edit of another file does count.
+	edit(two, "uniq; export const uniqLast = 1;")
+	edit(one, "uniq; export const uniqOne = 1;")
+	assert.Assert(t, !waits(one))
+	offers("uniqLast", "uniqOne")
+
+	// So does a file that came.
+	edit(one, "uniq; export const uniqOne = 2;")
+	assert.Assert(t, waits(one))
+	client.write(map[string]string{"/w/packages/lib/three.ts": `export const uniqThree = 1;`, "/w/packages/lib/index.ts": `export * from "./one"; export * from "./three";`})
+	response = client.updateFrom(response, &ChangedLookupsResponse{Created: []string{"/w/packages/lib/three.ts"}, Changed: []string{"/w/packages/lib/index.ts"}})
+	assert.Assert(t, !waits(one))
+	offers("uniqOne", "uniqThree")
+}
+
 // A referenced project counts as built. What it writes is up to its config.
 func TestAutoImportsFollowTheConfigOfAReference(t *testing.T) {
 	t.Parallel()

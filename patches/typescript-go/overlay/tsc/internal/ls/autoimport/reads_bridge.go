@@ -575,16 +575,25 @@ func (r *Registry) Watched(visit func(name tspath.RootedPath, asked Asked)) {
 // markOutdated marks what a change makes out of date in the buckets of node_modules.
 func (b *registryBuilder) markOutdated(change RegistryChange) {
 	outdated := change.Outdated.Clone()
-	for _, uris := range []collections.Set[lsproto.DocumentUri]{change.Created, change.Deleted, change.Changed} {
+	tell := func(uris collections.Set[lsproto.DocumentUri], isEdit bool) {
 		for uri := range uris.Keys() {
 			if uri.FileName().IsDynamic() {
 				continue
 			}
-			name := uri.FileName().AsPath()
-			b.base.OutdatedBy(b.host.FS(), name.Directory(), []string{name.BaseName()}, &outdated)
+			name, by := uri.FileName().AsPath(), Outdated{}
+			b.base.OutdatedBy(b.host.FS(), name.Directory(), []string{name.BaseName()}, &by)
+			outdated.Directories.Union(&by.Directories)
+			if isEdit {
+				b.markReaders(&by.Readers, b.base.caseSensitivity.PathKey(name))
+			} else {
+				outdated.Readers.Union(&by.Readers)
+			}
 		}
 	}
-	b.markReaders(&outdated.Readers)
+	tell(change.Changed, true)
+	tell(change.Created, false)
+	tell(change.Deleted, false)
+	b.markReaders(&outdated.Readers, "")
 	if outdated.Directories.Len() > 0 {
 		// The projects may depend on other packages: the next request for one looks
 		// (updateIndexes), also if no program was made again.
@@ -595,7 +604,11 @@ func (b *registryBuilder) markOutdated(change RegistryChange) {
 	}
 }
 
-func (b *registryBuilder) markReaders(readers *collections.Set[string]) {
+// markReaders is given the file if an edit of it is all that has changed.
+func (b *registryBuilder) markReaders(readers *collections.Set[string], editedFile tspath.PathKey) {
+	if readers.Len() == 0 {
+		return
+	}
 	for dirPath := range maps.Clone(b.base.nodeModules) {
 		entry, ok := b.nodeModules.Get(dirPath)
 		if !ok || entry.Value().state.multipleFilesDirty {
@@ -609,12 +622,19 @@ func (b *registryBuilder) markReaders(readers *collections.Set[string]) {
 			if !entry.Value().canMakeAgainAlone(reader) {
 				packageName = anyPackage
 			}
-			entry.Change(func(bucket *RegistryBucket) { bucket.markNodeModulesDirty(packageName) })
+			entry.Change(func(bucket *RegistryBucket) { bucket.markNodeModulesDirty(packageName, editedFile) })
 		}
 		if readers.Has(anyPackage) {
-			entry.Change(func(bucket *RegistryBucket) { bucket.markNodeModulesDirty(anyPackage) })
+			entry.Change(func(bucket *RegistryBucket) { bucket.markNodeModulesDirty(anyPackage, editedFile) })
 		}
 	}
+}
+
+// hasDirtyPackagesFor reports whether a request in the file needs a package made
+// again. An edit does not change what the edited file itself can import: the rule of
+// a project bucket (hasDirtyFileBesides), here for the package that the file is of.
+func (b BucketState) hasDirtyPackagesFor(file tspath.PathKey) bool {
+	return b.dirtyPackages.Len() > 0 && b.packagesEditedIn != file
 }
 
 func (b *RegistryBucket) hasPackage(name string) bool {
@@ -655,7 +675,7 @@ func (b *registryBuilder) markOtherOutputs(outputs map[tspath.PathKey]tspath.Roo
 	}
 	compare(outputs, b.base.projectReferenceOutputs)
 	compare(b.base.projectReferenceOutputs, outputs)
-	b.markReaders(&outdated.Readers)
+	b.markReaders(&outdated.Readers, "")
 }
 
 // forPackage returns the builder to extract a package with. What a local package is
