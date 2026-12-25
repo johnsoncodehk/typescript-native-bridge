@@ -222,6 +222,21 @@ const cases = {
 			'src/main.ts': 'virt;\nbase;\nlet x: Augmented;\nexport {};\n',
 		},
 	},
+	// A package adds to its own module, as `@vue/runtime-core` does, and the project to that of the package it lists and to a file of its own.
+	'a type through packages that are augmented': {
+		paste: 'const pasted: Ref<Local> = ref(makeLocal());\n',
+		files: {
+			'tsconfig.json': tsconfig(),
+			'package.json': { name: 'app', dependencies: { vue: '1' } },
+			...pkg('vue', 'export * from "@vue/runtime-core";\n'),
+			...pkg('@vue/runtime-core', 'export { Ref, ref } from "@vue/reactivity";\nexport interface Properties {}\ndeclare module "@vue/runtime-core" { export interface Components {} }\n'),
+			...pkg('@vue/reactivity', 'export interface Ref<T = any> { value: T }\nexport declare function ref<T>(value: T): Ref<T>;\n'),
+			'src/local.ts': 'export interface Local { l: number }\nexport interface Options {}\nexport declare function makeLocal(): Local;\n',
+			'src/shims.ts': 'export {};\ndeclare module "vue" { interface Properties { $x: 1 } }\ndeclare module "./local" { interface Options { more: 1 } }\n',
+			'src/main.ts': 'import { ref } from "vue";\nlet a: Ref<Local> = ref(makeLocal());\nlet b: Properties, c: Options;\n',
+		},
+		known: { '3:8 Properties': ['Update import from "vue"', 'Add import from "vue"'] }, // TypeScript 7 also finds it in the project's `declare module "vue"`
+	},
 	'jsx: react': { main: 'src/main.tsx', files: { 'tsconfig.json': tsconfig({ jsx: 'react' }), ...react } },
 	'jsx: react-jsx': { main: 'src/main.tsx', files: { 'tsconfig.json': tsconfig({ jsx: 'react-jsx' }), ...react } },
 	'UMD globals': {
