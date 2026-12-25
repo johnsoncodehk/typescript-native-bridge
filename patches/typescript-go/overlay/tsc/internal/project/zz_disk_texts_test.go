@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/osvfs"
@@ -19,7 +20,17 @@ import (
 
 type readCountingFS struct {
 	vfs.FS
-	reads int
+	reads, looks int
+}
+
+func (fs *readCountingFS) Stat(name tspath.RootedPath) vfs.FileInfo {
+	fs.looks++
+	return fs.FS.Stat(name)
+}
+
+func (fs *readCountingFS) FileExists(name tspath.RootedFilePath) bool {
+	fs.looks++
+	return fs.FS.FileExists(name)
 }
 
 func (fs *readCountingFS) ReadFile(name tspath.RootedFilePath) (string, bool) {
@@ -77,7 +88,13 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "shared.ts")
 	fileName := tspath.RootedFilePathFromAbsolute(name)
 	counting := &readCountingFS{FS: osvfs.FS()}
-	disk := diskFS{counting, &diskTexts{}}
+	host := NewSnapshotHost(&SessionInit{Options: &SessionOptions{CurrentDirectory: fileName.Directory(), PositionEncoding: lsproto.PositionEncodingKindUTF8}, FS: counting})
+	open := func(fileName tspath.RootedFilePath) FileHandle {
+		t.Helper()
+		snapshot, err := host.CloneSnapshot(t.Context(), host.NewRootSnapshot(), FileChangeSummary{}, nil)
+		assert.NilError(t, err)
+		return snapshot.GetFile(fileName)
+	}
 	write := func(text string) {
 		t.Helper()
 		assert.NilError(t, os.WriteFile(name, []byte(text), 0o644))
@@ -86,7 +103,7 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	read := func(text string, reads int) *cachedFile {
 		t.Helper()
 		counting.reads = 0
-		file := disk.GetFile(fileName).(*cachedFile)
+		file := open(fileName).(*cachedFile)
 		assert.Equal(t, file.Content(), text)
 		assert.Equal(t, file.Hash(), xxh3.HashString128(text))
 		assert.Equal(t, file.Kind(), core.ScriptKindTS)
@@ -100,12 +117,26 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	runtime.KeepAlive(first)
 	runtime.GC()
 	read(one, 0)
+
+	// A program looks whether a file is there, and reads it: that is one look.
+	builder := newSnapshotFSBuilderFromSource(layerOverlayFileSystem(host.fs, nil, host.options.PositionEncoding), nil, nil, nil)
+	builder.diskTexts = &host.diskTexts
+	path := host.caseSensitivity.PathKey(fileName.AsPath())
+	counting.reads, counting.looks = 0, 0
+	assert.Assert(t, builder.FileExists(fileName, path))
+	// The next snapshot goes on with the files that this one has read, and hears of no change of the others.
+	_, isFile := builder.cacheFiles.Load(path)
+	assert.Assert(t, !isFile)
+	assert.Equal(t, builder.GetFileByPath(fileName, path).Content(), one)
+	assert.Equal(t, counting.reads, 0)
+	assert.Equal(t, counting.looks, 1)
+
 	write(two)
 	assert.Equal(t, clone.Content(), one)
 	runtime.KeepAlive(clone)
 
 	// Read by who compares, and by nobody who holds it.
-	hash, exists, _ := disk.texts.hashOf(counting, disk.CaseSensitivity().PathKey(fileName.AsPath()), fileName)
+	hash, exists, _ := host.diskTexts.hashOf(counting, host.caseSensitivity.PathKey(fileName.AsPath()), fileName)
 	assert.Assert(t, exists && hash == xxh3.HashString128(two))
 	last := read(two, 1)
 	read(two, 0)
@@ -125,6 +156,6 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	read(two, 1)
 
 	assert.NilError(t, os.Remove(name))
-	assert.Assert(t, disk.GetFile(fileName) == nil)
-	assert.Assert(t, disk.GetFile(tspath.RootedFilePathFromAbsolute(filepath.Dir(name))) == nil)
+	assert.Assert(t, open(fileName) == nil)
+	assert.Assert(t, open(tspath.RootedFilePathFromAbsolute(filepath.Dir(name))) == nil)
 }

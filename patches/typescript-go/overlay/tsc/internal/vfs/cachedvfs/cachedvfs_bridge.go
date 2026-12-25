@@ -23,6 +23,14 @@ func (fsys *FS) KnownRealpath(path tspath.RootedPath) (realpath tspath.RootedPat
 	return fsys.realpathCache.Load(path)
 }
 
+// NoteFileExists gives the answer to FileExists for the name, where the caller has
+// found it out by another question.
+func (fsys *FS) NoteFileExists(path tspath.RootedFilePath, exists bool) {
+	if fsys.enabled.Load() {
+		fsys.fileExistsCache.Store(path, exists)
+	}
+}
+
 // Answered is a file system that goes on with the answers of an FS and asks the one
 // below for the rest. A program looks up thousands of names, most of them of files
 // that are not there, and a client can have one closed program for each file of its

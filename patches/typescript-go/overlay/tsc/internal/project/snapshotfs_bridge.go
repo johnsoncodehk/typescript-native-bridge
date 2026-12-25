@@ -100,6 +100,43 @@ func (d diskFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKe
 	return file
 }
 
+// holds reports whether a snapshot holds a text of the file.
+func (d *diskTexts) holds(path tspath.PathKey) bool {
+	if d == nil {
+		return false
+	}
+	known, _ := d.known.Load(path)
+	return known.text.Value() != nil
+}
+
+// lookAtDisk reports whether a file is there whose text another snapshot holds. A
+// program that finds the file reads it next, and one look at the disk tells both.
+// The text is no file of the snapshot before somebody reads it: the next snapshot
+// goes on with those, and nobody tells it of a change of a file that was only
+// looked for.
+func (s *snapshotFSBuilder) lookAtDisk(fileName tspath.RootedFilePath, path tspath.PathKey) bool {
+	answers := s.fs.(*cachedLayeredFileSystem)
+	if exists, known := answers.KnownFileExists(fileName); known {
+		return exists
+	}
+	file := s.fs.GetFileByPath(fileName, path)
+	if file != nil {
+		s.looked.Store(path, file)
+	}
+	answers.NoteFileExists(fileName, file != nil)
+	return file != nil
+}
+
+// takeLooked returns the text that lookAtDisk has found, for the first reader.
+func (s *snapshotFSBuilder) takeLooked(path tspath.PathKey) FileHandle {
+	file, ok := s.looked.Load(path)
+	if !ok {
+		return nil
+	}
+	s.looked.Delete(path)
+	return file
+}
+
 func (d *diskTexts) note(path tspath.PathKey, text diskText) {
 	// Windows finds out which file it is on the first question, and by the name.
 	os.SameFile(text.info, text.info)
