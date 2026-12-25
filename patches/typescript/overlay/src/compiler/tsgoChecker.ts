@@ -1260,9 +1260,10 @@ const _syncedOverlayContentByFile: Map<string, string> = tnbBridgeProcessState()
 const _syncedOverlayVersionByFile: Map<string, number> = tnbBridgeProcessState().syncedOverlayVersionByFile ??= new Map();
 /** By config: the options the bridge session holds for a referenced project. They are sent once, not with every project that references it. */
 const _syncedReferenceOptions: Map<string, object> = tnbBridgeProcessState().syncedReferenceOptions ??= new Map();
+type OverlayEdit = { start: number; deleteLength: number; insertText: string };
 /** Host edit deltas captured from ScriptInfo.editContent since the last
  * overlay push, keyed by host fileName (resolved at capture time). */
-const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: number; insertText: string }[]> = tnbBridgeProcessState().pendingOverlayEditsByFile ??= new Map();
+const _pendingOverlayEditsByFile: Map<string, OverlayEdit[]> = tnbBridgeProcessState().pendingOverlayEditsByFile ??= new Map();
 
 /**
  * Files with an external-change signal since Go was last asked (issue
@@ -1494,10 +1495,12 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     /** Program files that the host does not watch, those of packages apart. */
     let programFiles = new Map<Path, string>();
     let packageFiles = new Map<Path, string>();
-    /** Every directory above a file of `files` and `packageFiles`; made when an event asks for it. */
-    let directories: Set<Path> | undefined;
+    /** The paths of `packageFiles`, `files` and `missingDirectories`, sorted: those below a directory are next to each other. Made when an event asks for it. */
+    let sortedPaths: Path[] | undefined;
     let packageJsons = new Map<Path, string>();
     let files = new Map<Path, string>();
+    /** Those of `files` that were on disk when the watchers were computed. */
+    let presentFiles = new Set<Path>();
     let missingDirectories = new Map<Path, string>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
@@ -1514,16 +1517,14 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (ts.getDirectoryPath(p) === p) return false;
         }
     };
-    const isKnownDirectory = (path: Path): boolean => {
-        if (!directories) {
-            directories = new Set();
-            for (const known of [files, packageFiles]) {
-                known.forEach((_, file) => {
-                    for (let dir = ts.getDirectoryPath(file); !directories!.has(dir); dir = ts.getDirectoryPath(dir)) directories!.add(dir);
-                });
-            }
-        }
-        return directories.has(path);
+    // An install tells of every file of every package: an event must not walk all paths.
+    const getPathsBelow = (directory: Path): readonly Path[] => {
+        sortedPaths ??= [...packageFiles.keys(), ...files.keys(), ...missingDirectories.keys()].sort();
+        const prefix = directory + ts.directorySeparator;
+        const found = ts.binarySearch(sortedPaths, prefix as Path, ts.identity, ts.compareStringsCaseSensitive), start = found < 0 ? ~found : found;
+        let end = start;
+        while (sortedPaths[end]?.startsWith(prefix)) end++;
+        return sortedPaths.slice(start, end);
     };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
@@ -1531,17 +1532,23 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (host.isOpen?.(path)) return;
             tnbNoteExternalFileChange(fileOrDirectory);
         }
+        // It did not come: Go compares its text, and a `package.json` with the same one is no change.
+        else if (presentFiles.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (files.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
         else {
-            const isKnown = isKnownDirectory(path), prefix = path + ts.directorySeparator;
-            if (isKnown) {
-                files.forEach((name, file) => file.startsWith(prefix) && tnbNoteExternalFileChange(name));
-                packageFiles.forEach((name, file) => file.startsWith(prefix) && !host.isOpen?.(file) && tnbNoteExternalFileChange(name));
+            let isAffected = false;
+            for (const below of getPathsBelow(path)) {
+                const present = packageFiles.get(below) ?? (presentFiles.has(below) ? files.get(below) : undefined);
+                // What was not there is no change until it comes with the directory: `node_modules/@types` with `node_modules`.
+                if (present === undefined) {
+                    const absent = (files.get(below) ?? missingDirectories.get(below))!;
+                    if (!nodeFs().existsSync(absent)) continue;
+                    tnbNoteFileCameOrWent(absent);
+                }
+                else if (!packageFiles.has(below) || !host.isOpen?.(below)) tnbNoteExternalFileChange(present);
+                isAffected = true;
             }
-            // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
-            const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(prefix) && nodeFs().existsSync(name));
-            if (!isKnown && !created.length) return;
-            for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
+            if (!isAffected) return;
         }
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
@@ -1593,7 +1600,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 programFiles = new Map();
                 packageFiles = new Map();
                 packageDirectories = new Map();
-                directories = undefined;
+                sortedPaths = undefined;
                 for (const name of sourceFileNames) {
                     const path = host.toPath(name);
                     if (isBundledLibPath(name) || host.watchesProgramFile(path)) continue;
@@ -1621,14 +1628,16 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
             const paths = names.map(n => host.toPath(n));
             files = new Map(names.slice(0, locations.files.length).map((name, i) => [paths[i], name]));
-            directories = undefined;
+            sortedPaths = undefined;
             missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
+            presentFiles = new Set();
             lookupDirectories = new Map();
             unwatchedLookups = new Set();
             const symlinked = new Map<Path, boolean>();
             for (let i = 0; i < names.length; i++) {
                 if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
+                    presentFiles.add(paths[i]);
                     if (ts.getBaseFileName(names[i]) === "package.json") packageJsons.set(paths[i], names[i]);
                     continue;
                 }
@@ -1746,21 +1755,33 @@ export function tnbNoteHostEdit(fileName: string, start: number, end: number, ne
 	else _pendingOverlayEditsByFile.set(key, [edit]);
 }
 
+/** `edit` with the half of a character that stands before or after it. Go's text is UTF-8: it cannot be cut
+ * between the two halves (surrogates) of an emoji, and an unpaired half is U+FFFD there (unmarshallerFor in
+ * proto.go). An editor cuts there when it sends the difference of two texts: many emoji share a half. */
+function overlayEditOfWholeCharacters(text: string, { start, deleteLength, insertText }: OverlayEdit): OverlayEdit {
+	const end = start + deleteLength;
+	const from = (text.charCodeAt(start - 1) & 0xFC00) === 0xD800 ? start - 1 : start;
+	const to = (text.charCodeAt(end) & 0xFC00) === 0xDC00 ? end + 1 : end;
+	return { start: from, deleteLength: to - from, insertText: text.slice(from, start) + insertText + text.slice(end, to) };
+}
+
 /** Splice recorded edit deltas into a base text (UTF-16 code units — JS strings' native domain). */
-function applyOverlayEdits(base: string, edits: readonly { start: number; deleteLength: number; insertText: string }[]): string {
+function applyOverlayEdits(base: string, edits: readonly OverlayEdit[]): { text: string; edits: OverlayEdit[] } {
 	let text = base;
-	for (const e of edits) {
-		text = text.slice(0, e.start) + e.insertText + text.slice(e.start + e.deleteLength);
-	}
-	return text;
+	const applied = edits.map(e => {
+		const edit = overlayEditOfWholeCharacters(text, e);
+		text = text.slice(0, edit.start) + edit.insertText + text.slice(edit.start + edit.deleteLength);
+		return edit;
+	});
+	return { text, edits: applied };
 }
 
 /** Commit the overlay mirror after a successful updateSnapshot send: full
  * pushes reset the file's version to 0, delta pushes splice + bump. */
-function commitSyncedOverlay(f: { fileName: string; content: string; edits?: { start: number; deleteLength: number; insertText: string }[] }): void {
+function commitSyncedOverlay(f: { fileName: string; content: string; edits?: OverlayEdit[] }): void {
 	if (f.edits?.length) {
 		const base = _syncedOverlayContentByFile.get(f.fileName) ?? "";
-		_syncedOverlayContentByFile.set(f.fileName, applyOverlayEdits(base, f.edits));
+		_syncedOverlayContentByFile.set(f.fileName, applyOverlayEdits(base, f.edits).text);
 		_syncedOverlayVersionByFile.set(f.fileName, (_syncedOverlayVersionByFile.get(f.fileName) ?? 0) + 1);
 	}
 	else {
@@ -1806,9 +1827,9 @@ function planOverlayPush(fileName: string, host: HostText | undefined): { entry:
 		return { entry: undefined, own: false, close: synced !== undefined };
 	}
 	const { text: hostText, scriptKind } = host;
-	if (synced !== undefined && pendingEdits?.length && !isExtraExtensionFileName(fileName)
-		&& applyOverlayEdits(synced, pendingEdits) === hostText) {
-		return { entry: { fileName, content: "", scriptKind, edits: pendingEdits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, own: true, close: false };
+	const edited = synced !== undefined && pendingEdits?.length && !isExtraExtensionFileName(fileName) ? applyOverlayEdits(synced, pendingEdits) : undefined;
+	if (edited?.text === hostText) {
+		return { entry: { fileName, content: "", scriptKind, edits: edited.edits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, own: true, close: false };
 	}
 	return { entry: { fileName, content: hostText, scriptKind }, own: true, close: false };
 }
@@ -2509,6 +2530,11 @@ function checkerForBridgeObject(obj: any): any {
     return (proj as TnbFacadeProject | undefined)?.__tnbTypeChecker;
 }
 
+/** Stock's types and signatures name their checker. */
+function defineChecker(proto: object): void {
+    Object.defineProperty(proto, "checker", { configurable: true, get() { return checkerForBridgeObject(this); } });
+}
+
 // Raw nested wire handles (type.target = id 73, not the TypeObject) and
 // the tsgo-layout objectFlags are converted at the registry creation site
 // (patchRegistryWireShapes → convertTypeWireShape), so every TypeObject is
@@ -2542,6 +2568,7 @@ function patchTypeProto(sample: any, s: any): void {
     }
     proc.typeProtoPatched = true;
     installTypePredicates(proto, s);
+    defineChecker(proto);
     definePublicSymbol(proto, "symbol", function () { return this.objectRegistry.fetchSymbol(this, "getSymbolOfType", this.symbolReference); });
     definePublicSymbol(proto, "aliasSymbol", function () { return this.objectRegistry.fetchSymbol(this, "getAliasSymbolOfType", this.aliasSymbolReference); });
     defineProtoMethod(proto, "getSymbol", function () { return this.symbol; });
@@ -2643,6 +2670,7 @@ function patchSignatureProto(s: any): void {
     if (!SignatureCtor?.prototype) return;
     const proto = SignatureCtor.prototype;
     proc.signatureProtoPatched = true;
+    defineChecker(proto);
     definePublicSymbol(proto, "parameters", function () { return this.objectRegistry.fetchSymbols(this, "getParametersOfSignature", this.parameterReferences); });
     definePublicSymbol(proto, "thisParameter", function () { return this.objectRegistry.fetchSymbol(this, "getThisParameterOfSignature", this.thisParameterReference); });
     defineProtoMethod(proto, "getParameters", function () { return this.parameters; });
@@ -3271,8 +3299,9 @@ function convertTsgoMessageChain(d: any): any {
 function convertTsgoDiagnostic(d: any, getSourceFile: (fileName: string) => any): any {
     return {
         file: d.fileName ? getSourceFile(wireFileNameToHost(d.fileName)) : undefined,
-        start: d.pos,
-        length: (d.end ?? d.pos) - d.pos,
+        // An error of the program has no place, where Go says 0 or -1.
+        start: d.fileName ? d.pos : undefined,
+        length: d.fileName ? (d.end ?? d.pos) - d.pos : undefined,
         messageText: d.messageChain?.length ? convertTsgoMessageChain(d) : d.text,
         category: d.category,
         code: d.code,
@@ -5761,7 +5790,7 @@ export function createTsgoProgram(
                 file: toTsgoFileName(fileName),
                 position,
             });
-            if (symbols == null) return undefined;
+            if (!symbols?.length) return undefined;
             return symbols.map((s: any) => ({
                 definition: lsNavDefinitionToStock(s.definition),
                 references: s.references.map((e: any) => ({
