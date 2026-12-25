@@ -351,9 +351,70 @@ func TestAutoImportRegistryIsPreparedAfterAPause(t *testing.T) {
 		excluding.AutoImportFileExcludePatterns = []string{"**/other/**"}
 		edit("testFn", &excluding)
 		snapshot := projectSession.Snapshot()
-		request := projectSession.CloneSnapshotWithAutoImportsForProject(ctx, snapshot, mainURI, snapshot.GetDefaultProject(mainURI).ID(), &excluding, nil)
+		request := projectSession.CloneSnapshotWithAutoImportsForProject(ctx, snapshot, mainURI, snapshot.GetDefaultProject(mainURI).ID(), &excluding, nil, nil)
 		defer request.Deref()
 		time.Sleep(time.Second)
 		assert.Assert(t, !prepared(excluding), "prepared a second time while a request prepares it")
+	})
+}
+
+// The same for the snapshots that a client makes, one after the other: no session
+// adopts them.
+func TestClientSnapshotPreparesAutoImportsAfterAPause(t *testing.T) {
+	t.Parallel()
+	if !bundled.Embedded {
+		t.Skip("bundled files are not embedded")
+	}
+	const mainName, options = "/p/main.ts", `"compilerOptions":{"strict":true,"module":99,"moduleResolution":100}`
+	synctest.Test(t, func(t *testing.T) {
+		projectSession, utils := projecttestutil.SetupWithOptions(map[string]any{
+			"/p/exporter.ts": `export function testFn() {}`,
+			mainName:         ``,
+		}, &project.SessionOptions{
+			CurrentDirectory:   tspath.RootedDirectoryPathFromNormalized("/"),
+			DefaultLibraryPath: bundled.LibPath(),
+			PositionEncoding:   lsproto.PositionEncodingKindUTF8,
+			DebounceDelay:      500 * time.Millisecond,
+		})
+		defer projectSession.Close()
+		session := NewLSPSession(projectSession, nil)
+		defer session.Close()
+		client := &programInputClient{t: t, session: session, fs: utils.FS()}
+		response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/main.ts","/p/exporter.ts"],` + options + `}]}`)
+		assert.NilError(t, err)
+		preferences := func(name string) lsutil.UserPreferences {
+			prefs := lsutil.NewDefaultUserPreferences()
+			prefs.AutoImportFileExcludePatterns = []string{name}
+			return prefs
+		}
+		prepared := func(prefs lsutil.UserPreferences) bool {
+			synctest.Wait()
+			snapshot, _ := session.retainPrepared(client.data(response))
+			defer snapshot.Deref()
+			return snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, client.project(response).ID(), prefs)
+		}
+		edit := func(content string, warm string) {
+			next, err := client.update(response, `{"fileSystem":{"kind":"layer","files":{"/p/main.ts":"`+content+`"}}`+warm+`}`)
+			assert.NilError(t, err)
+			client.release(response, false)
+			response = next
+			time.Sleep(300 * time.Millisecond)
+		}
+		const warm = `,"warmAutoImports":{"file":"/p/main.ts","userPreferences":{"autoImportFileExcludePatterns":["one"]}}`
+		edit("t", `,"warmAutoImports":{"file":"/p/main.ts","userPreferences":{"includeCompletionsForModuleExports":false}}`)
+		time.Sleep(time.Second)
+		assert.Assert(t, !prepared(lsutil.NewDefaultUserPreferences()), "prepared for an editor that does not ask for auto-imports")
+		for _, content := range []string{"te", "tes", "test"} {
+			edit(content, warm)
+			assert.Assert(t, !prepared(preferences("one")), "prepared between two edits")
+		}
+		time.Sleep(300 * time.Millisecond)
+		assert.Assert(t, prepared(preferences("one")), "not prepared after the pause, or with other preferences")
+
+		// An edit without a pause after it, and the release.
+		edit("testF", warm)
+		client.release(response, false)
+		time.Sleep(time.Second)
+		synctest.Wait()
 	})
 }

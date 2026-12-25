@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -86,12 +87,58 @@ func TestCompareFilesOnlyCountsWhatDiffers(t *testing.T) {
 	assert.NilError(t, err)
 	assert.DeepEqual(t, client.semanticErrors(repaired), []string{})
 
+	// Files that no lookup was for, and one below a directory that was missing.
+	client.write(map[string]string{"/p/other.ts": `export {};`})
+	unrelated, err := client.update(repaired, `{"compareFiles":["/p/other.ts","/p/gone.ts"]}`)
+	assert.NilError(t, err)
+	assert.Equal(t, unrelated.Snapshot, repaired.Snapshot)
+	client.release(unrelated, false)
+
 	// The disk is not asked about a text of the client.
 	held, err := client.update(repaired, `{"fileSystem":{"kind":"layer","files":{"/p/later.ts":"export const other = 1;"}}}`)
 	assert.NilError(t, err)
 	still, err := client.update(held, `{"compareFiles":["/p/later.ts"],"compareDisk":true}`)
 	assert.NilError(t, err)
 	assert.Equal(t, still.Snapshot, held.Snapshot)
+}
+
+// A package that is installed is a directory which a lookup missed, not a file.
+func TestCompareFilesFindsWhatIsBelowAMissingDirectory(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts": `import { v } from "dep"; export const text: string = v;`,
+	})
+	first, err := client.create(`{"createPrograms":[{"rootFiles":["/p/index.ts"],` + lookupOptions + `}}]}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(first), []string{"Cannot find module 'dep' or its corresponding type declarations."})
+	client.write(map[string]string{
+		"/p/node_modules/dep/package.json": `{"name":"dep","version":"1.0.0","types":"index.d.ts"}`,
+		"/p/node_modules/dep/index.d.ts":   `export declare const v: string;`,
+	})
+	installed, err := client.update(first, `{"compareFiles":["/p/node_modules/dep/index.d.ts"]}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(installed), []string{})
+}
+
+// The client keeps what it knows of the files that the answer does not name.
+// Before, a file whose module format alone had changed was not named.
+func TestAnUpdateNamesTheFilesOfAnotherModuleFormat(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts":     `import { a } from "./a.js"; export const text = a;`,
+		"/p/a.ts":         `export const a = 1;`,
+		"/p/b.mts":        `export const b = 1;`,
+		"/p/package.json": `{"type":"module"}`,
+	})
+	first, err := client.create(`{"createPrograms":[{"rootFiles":["/p/index.ts","/p/b.mts"],"compilerOptions":{"noLib":true,"module":199}}]}`)
+	assert.NilError(t, err)
+	client.write(map[string]string{"/p/package.json": `{"type":"commonjs"}`})
+	changed, err := client.update(first, `{"compareFiles":["/p/package.json"]}`)
+	assert.NilError(t, err)
+	files := changed.Changes.ChangedProjects[client.project(changed).ID()].ChangedFiles
+	slices.Sort(files)
+	assert.DeepEqual(t, files, []tspath.PathKey{"/p/a.ts", "/p/index.ts"})
+	assert.DeepEqual(t, client.statesOf(changed, "/p/a.ts", "/p/b.mts").Formats, []int32{1, 99})
 }
 
 // Before, the client had the hashes of all files of a program only, and asked for

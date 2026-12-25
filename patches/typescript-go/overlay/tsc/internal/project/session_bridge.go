@@ -5,6 +5,7 @@ package project
 
 import (
 	"sync/atomic"
+	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
@@ -84,7 +85,7 @@ func (s *Snapshot) Files() *SnapshotFS {
 // has told of anything since the snapshot was made: the files of packages count
 // too, and the lookups of the programs that end otherwise now.
 func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
-	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), all, names, changes)
+	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), all, names, s.lookedUp, changes)
 	if !all {
 		return
 	}
@@ -100,6 +101,26 @@ func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, names []tspath.RootedFile
 			changes.IncludesWatchChangeOutsideNodeModules = true
 		}
 	}
+}
+
+// lookedUp reports whether a program of the snapshot was built with the answer for
+// a file, or with a directory above it missing.
+func (s *Snapshot) lookedUp(path tspath.PathKey) (file bool, directory bool) {
+	if _, ok := s.ConfigFileRegistry.configs[path]; ok {
+		return true, false
+	}
+	for _, p := range s.ProjectCollection.Projects() {
+		if p.containsFile(path) || p.host != nil && p.host.sourceFS.SeenFile(path) {
+			return true, false
+		}
+		directory = directory || p.host != nil && p.host.sourceFS.SeenFileOrMissingParentDirectory(path)
+	}
+	return false, directory
+}
+
+// DebounceDelay is the pause after which the user has stopped typing.
+func (h *SnapshotHost) DebounceDelay() time.Duration {
+	return h.options.DebounceDelay
 }
 
 // NewSnapshotOfFiles creates an independent root snapshot that has read these files.

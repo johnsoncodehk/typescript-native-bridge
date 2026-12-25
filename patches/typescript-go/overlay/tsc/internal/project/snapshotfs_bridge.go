@@ -81,8 +81,10 @@ func (d *diskTexts) hashOf(fs vfs.FS, path tspath.PathKey, fileName tspath.Roote
 // everything built on the text (volar #5847). Files of packages are left out: they
 // have watchers, or a client that names what may have changed (names), or one that
 // makes a new program and wants what is there now (all). An entry already marked
-// for reload is read on its next use anyway.
-func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot tspath.RootedDirectoryPath, all bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
+// for reload is read on its next use anyway. Of a named file that the snapshot has
+// not read, lookedUp says whether a build looked for it, or for a directory above
+// it that was missing.
+func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot tspath.RootedDirectoryPath, all bool, names []tspath.RootedFilePath, lookedUp func(tspath.PathKey) (file bool, directory bool), changes *FileChangeSummary) {
 	var mu sync.Mutex
 	add := func(set *collections.Set[lsproto.DocumentUri], fileName tspath.RootedFilePath) {
 		mu.Lock()
@@ -103,12 +105,16 @@ func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot t
 	for chunk := range slices.Chunk(names, diskCompareChunk) {
 		wg.Queue(func() {
 			for _, fileName := range chunk {
-				if cached := s.cacheFiles[s.caseSensitivity.PathKey(fileName.AsPath())]; cached != nil && !cached.needsReload {
+				path := s.caseSensitivity.PathKey(fileName.AsPath())
+				if cached := s.cacheFiles[path]; cached != nil && !cached.needsReload {
 					compare(cached)
-				} else if fs.FileExists(fileName) {
-					// A lookup may have missed it.
+				} else if file, directory := lookedUp(path); !file && !directory {
+					// No program of the snapshot has to do with it.
+				} else if exists := fs.FileExists(fileName); exists && file {
 					add(&changes.Changed, fileName)
-				} else {
+				} else if exists {
+					add(&changes.Created, fileName)
+				} else if file {
 					add(&changes.Deleted, fileName)
 				}
 			}

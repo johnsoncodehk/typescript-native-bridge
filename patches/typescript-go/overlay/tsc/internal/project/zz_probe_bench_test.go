@@ -40,7 +40,7 @@ func TestDiskStalenessProbeStatScanCost(t *testing.T) {
 	start := time.Now()
 	compare := func() int {
 		var changes FileChangeSummary
-		sfs.addDiskChanges(fs, disk, "/nonexistent-bundled-root", true, nil, &changes)
+		sfs.addDiskChanges(fs, disk, "/nonexistent-bundled-root", true, nil, nil, &changes)
 		return changes.Changed.Len() + changes.Deleted.Len()
 	}
 	stale := compare()

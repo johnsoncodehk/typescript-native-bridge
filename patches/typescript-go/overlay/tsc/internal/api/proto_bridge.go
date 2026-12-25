@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
@@ -120,6 +121,14 @@ type BuilderFileGraphEntry struct {
 type GetProgramInfoParams struct {
 	Snapshot SnapshotID     `json:"snapshot"`
 	Project  project.Handle `json:"project"`
+}
+
+// WarmAutoImportsParams names a file that the user edits. Its auto-imports are
+// prepared in the background once the updated snapshot is not replaced for a while,
+// for the completion that may follow, with the preferences that it will ask with.
+type WarmAutoImportsParams struct {
+	File            tspath.RootedFilePath   `json:"file"`
+	UserPreferences *lsutil.UserPreferences `json:"userPreferences,omitempty"`
 }
 
 // onlyCompares reports whether the request asks for nothing but what the disk has

@@ -51,7 +51,7 @@ func (s *Session) handleGetImportFixes(ctx context.Context, params *GetImportFix
 		}
 		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
 		fileName := params.File.ToFileName(requested.GetProgram().BaseDirectory())
-		prepared := s.prepareAutoImports(ctx, sd, base, fileName, requested.ID(), &params.Preferences)
+		prepared := s.prepareAutoImports(ctx, sd, fileName, requested.ID(), &params.Preferences)
 		defer prepared.Deref()
 		if err = ctx.Err(); err != nil {
 			return nil, err

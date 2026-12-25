@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -3333,6 +3334,10 @@ func (s *Session) toAPIProgramHost(options *CreateProgramOptions) (*project.APIP
 // independent one has no session, so without this every completion would build
 // the registry again.
 type preparedAutoImports struct {
+	// preparing is held while one is prepared. Who asks for the same meanwhile
+	// waits for it, instead of doing the work a second time.
+	preparing sync.Mutex
+
 	mu sync.Mutex
 	// prepared is the snapshot with the registry of the last request that
 	// needed one: the same programs, and the base of the next preparation and
@@ -3388,14 +3393,19 @@ func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspat
 	return snapshot, sd.autoImports.importingFiles
 }
 
-// prepareAutoImports derives from base (retainPrepared) a snapshot with
-// the file's auto-imports ready in the project, and keeps it for the next
-// request. The caller releases the result.
+// prepareAutoImports derives from the snapshot (retainPrepared) one with the
+// file's auto-imports ready in the project, and keeps it for the next request. The
+// caller releases the result.
 // Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, base *project.Snapshot, fileName tspath.RootedFilePath, projectID project.ID, preferences *lsutil.UserPreferences) *project.Snapshot {
-	sd.autoImports.mu.Lock()
-	importingFiles := maps.Clone(sd.autoImports.importingFiles)
-	sd.autoImports.mu.Unlock()
+func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, fileName tspath.RootedFilePath, projectID project.ID, preferences *lsutil.UserPreferences) *project.Snapshot {
+	sd.autoImports.preparing.Lock()
+	defer sd.autoImports.preparing.Unlock()
+	base, importingFiles := s.retainPrepared(sd)
+	if registry := base.AutoImportRegistry(); registry != nil && registry.IsPreparedForImportingFile(fileName, projectID, *preferences) {
+		return base
+	}
+	defer base.Deref()
+	importingFiles = maps.Clone(importingFiles)
 	if importingFiles == nil {
 		importingFiles = make(map[tspath.PathKey]tspath.RootedFilePath)
 	}
@@ -3410,6 +3420,65 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, base
 		sd.autoImports.replace(prepared, importingFiles)
 	}
 	return prepared
+}
+
+// warmAutoImports prepares the auto-imports of the file that the user edits, for
+// the completion that may follow. Work that the next edit throws away is not worth
+// starting while the user types, so it waits for a pause; the release of the
+// snapshot ends it.
+// Ledger(tsgo-autoimport-after-pause) — README behavior table row.
+func (s *Session) warmAutoImports(ctx context.Context, sd *snapshotData, params *WarmAutoImportsParams) {
+	if params == nil {
+		return
+	}
+	preferences := sd.snapshot.UserPreferences()
+	// Ledger(tsgo-autoimport-request-preferences) — README behavior table row.
+	if params.UserPreferences != nil {
+		preferences = *params.UserPreferences
+	}
+	projects := sd.snapshot.ProjectCollection.SyntheticProjects()
+	i := slices.IndexFunc(projects, func(p *project.Project) bool {
+		return p.GetProgram() != nil && p.GetProgram().GetSourceFile(params.File) != nil
+	})
+	if i < 0 || preferences.IncludeCompletionsForModuleExports.IsFalse() {
+		return
+	}
+	warmCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.snapshotsMu.Lock()
+	defer s.snapshotsMu.Unlock()
+	if sd.prefetchDead {
+		cancel()
+		return
+	}
+	sd.prefetchCancels = append(sd.prefetchCancels, cancel)
+	go func() {
+		select {
+		case <-time.After(s.snapshotHost.DebounceDelay()):
+		case <-warmCtx.Done():
+			return
+		}
+		if held, err := s.retainSnapshotData(sd.handle); err != nil || held != sd {
+			return
+		}
+		defer func() { _ = s.releaseSnapshot(sd.handle) }()
+		s.prepareAutoImports(warmCtx, sd, params.File, projects[i].ID(), &preferences).Deref()
+	}()
+}
+
+// filesOfOtherFormat returns the files that the two programs of a project have
+// alike but for the module format: `"type"` of a package.json has changed.
+func filesOfOtherFormat(old, new *compiler.Program) []tspath.PathKey {
+	if old == nil || new == nil || old == new {
+		return nil
+	}
+	var paths []tspath.PathKey
+	oldFiles := old.FilesByPath()
+	for path, file := range new.FilesByPath() {
+		if oldFiles[path] == file && old.GetSourceFileMetaData(path).ImpliedNodeFormat != new.GetSourceFileMetaData(path).ImpliedNodeFormat {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // withoutFiles returns files without the closed ones.

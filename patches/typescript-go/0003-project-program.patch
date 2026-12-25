@@ -1564,7 +1564,7 @@ index e4b4917e42..039b3dfc98 100644
  
  		// If cancelled during clone, discard the incomplete result.
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..36b9721ff2 100644
+index e51e9c79c8..c81c53901a 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1697,7 +1697,7 @@ index e51e9c79c8..36b9721ff2 100644
 +	if change.apiRequest != nil && change.apiRequest.CompareDisk {
 +		s.fs.compareWithDisk(baseFS, bundled.LibPath(), &change.fileChanges)
 +	} else if change.apiRequest == nil || !change.apiRequest.DiskCompared {
-+		s.fs.addDiskChanges(baseFS, &store.diskTexts, bundled.LibPath(), false, nil, &change.fileChanges)
++		s.fs.addDiskChanges(baseFS, &store.diskTexts, bundled.LibPath(), false, nil, s.lookedUp, &change.fileChanges)
 +	}
 +	extraFileExtensions := s.extraFileExtensions
 +	if change.apiRequest != nil && change.apiRequest.ExtraFileExtensions != nil {
