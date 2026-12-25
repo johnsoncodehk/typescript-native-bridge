@@ -38,6 +38,7 @@ TNB is a tsgo-backed TypeScript fork: upstream `microsoft/TypeScript` pinned twi
   - The checker API against stock: `checker-*`, `type-*`, `node-builder-text`, `remote-ast-shape`, `replaced-objects`, `rpcsym-*`, `symbol-*`
   - The wire and the process: `arena-parity`, `napi-fuzz`, `bridge-thread-race`, `wrong-kind-nodes`, `electron-abi`
   - Programs, builds, watch and what a host hands over: `program-*`, `build*`, `external-edits`, `extra-extension-*`, `first-read`, `ls-declaration-identity`, `module-format`, `prototype-refresh`
+  - Which project an open file is in, and which files a project has: `open-file-project` (one table: a new case is a session, not a file), `shared-file-other-project`, `unsaved-plugin-files`, `unopened-dts-project`
   - The editor's requests: `editor-requests` (one table: a new case is a row, not a file), `sweep-ls-throws` (all of them, at every name of two files), `sim-edit` and `sim-xfile` (sessions), `f2*`, `completion-*`, `refactor-edits`, `import-fixes`, `*-nav`, `*-details`
   - Frameworks: `framework-checks`, `vue-watch-overlay-text`, `build-second-project`, `nuxtui-exportstar`
   - Memory: `generation-retention`, `orphan-leak`, `idle-drain`

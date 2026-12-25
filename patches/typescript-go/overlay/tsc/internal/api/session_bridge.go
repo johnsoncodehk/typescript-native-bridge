@@ -987,30 +987,6 @@ func (s *Session) handleGetAccessibleSymbolChain(ctx context.Context, params *Ge
 	return results, nil
 }
 
-// handleGetContextualTypeForArgumentAtIndex returns the contextual type of a
-// call-like argument at the given index.
-func (s *Session) handleGetContextualTypeForArgumentAtIndex(ctx context.Context, params *GetContextualTypeForArgumentAtIndexParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return nil, err
-	}
-	if node == nil {
-		return nil, nil
-	}
-
-	t := setup.checker.GetContextualTypeForArgumentAtIndex(node, int(params.ArgIndex))
-	if t == nil {
-		return nil, nil
-	}
-	return setup.newTypeResponse(t), nil
-}
-
 // handleGetContextualTypeForJsxAttribute returns the contextual type of a JSX
 // attribute (Go has no contextFlags; LS callers omit flags).
 func (s *Session) handleGetContextualTypeForJsxAttribute(ctx context.Context, params *CheckerNodeParams) (*TypeResponse, error) {
@@ -1646,6 +1622,7 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 	}
 
 	apiRequest := update.request
+	apiRequest.UserPreferences = changes.UserPreferences
 	apiRequest.CompareDisk = changes.CompareDisk
 	// A file this session fed content for that the request closes: enqueue an
 	// LSP-style close so the overlay goes with this snapshot.
@@ -3008,8 +2985,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleIsPropertyAccessible(ctx, parsed.(*IsPropertyAccessibleParams))
 	case string(MethodGetAccessibleSymbolChain):
 		return s.handleGetAccessibleSymbolChain(ctx, parsed.(*GetAccessibleSymbolChainParams))
-	case string(MethodGetContextualTypeForArgumentAtIndex):
-		return s.handleGetContextualTypeForArgumentAtIndex(ctx, parsed.(*GetContextualTypeForArgumentAtIndexParams))
 	case string(MethodGetContextualTypeForJsxAttribute):
 		return s.handleGetContextualTypeForJsxAttribute(ctx, parsed.(*CheckerNodeParams))
 	case string(MethodAreValidPropertyAccesses):

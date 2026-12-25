@@ -51,7 +51,7 @@ interface TnbProgramContext {
          * their configs say (see optionsOfConfigAlone). */
         referencedProjects?: ReferencedProjectParam[];
     };
-    /** Files the host names at the creation: its roots and open files, resolved. */
+    /** The root files, resolved. */
     hostFiles: ReadonlySet<string>;
     /** Files where the host's text was its own when last looked at. A request
      * looks at them again: another host of this process, back at the text on
@@ -383,7 +383,7 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  * diagnostics prefetch — rides beside the changes.
  */
 function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncDelta): TsgoSync.Snapshot {
-    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics, compareDisk } = params;
+    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, userPreferences, fileChanges, closeFiles, closeProjects, prefetchDiagnostics, compareDisk } = params;
     const { fileName: file, referencedProjects, ...projectOptions } = openProject ?? {};
     // Go reads these now.
     const now = Date.now();
@@ -403,7 +403,7 @@ function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncD
     };
     const base = _lastLanguageServerSnapshot && !_lastLanguageServerSnapshot.isDisposed() ? _lastLanguageServerSnapshot : undefined;
     const snapshot = _api.getCurrentLanguageServerSnapshot(changes, base, {
-        ...(openFilesWithContent?.length ? { openFilesWithContent } : {}),
+        ...(openFilesWithContent?.length ? { openFilesWithContent, userPreferences } : {}),
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
         ...(fileChanges ? { fileChanges } : {}),
         ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
@@ -1018,6 +1018,7 @@ type SteadySyncParams = {
 type DiskFileChanges = { changed?: string[]; created?: string[]; deleted?: string[] };
 type SyncDelta = {
     openFilesWithContent?: any[];
+    userPreferences?: TsgoSync.UserPreferences;
     fileChanges?: DiskFileChanges;
     closeFiles?: string[];
     closeProjects?: string[];
@@ -1084,6 +1085,16 @@ function releaseClosedTabs(syncHost: any): string[] {
 
 /** Per-program fallback list: old generations keep their own names — their snapshots are disposed. */
 const _namesByProj = new WeakMap<object, TnbProgramNames>();
+
+/**
+ * Whether the program has this file, given as an absolute path. Callers pass raw
+ * user paths (stock program.getSourceFile normalizes via toPath): a Windows
+ * backslash path must resolve to the same member — the nameSet only carries
+ * forward-slash forms.
+ */
+function isNameOf({ nameSet }: TnbProgramNames, fileName: string): boolean {
+    return nameSet.has(toHostFileName(fileName)) || nameSet.has(canonicalSourceFilePath(fileName));
+}
 
 /** Program file names for a config's current project — memoized per content epoch (see noteProjectEpochs). */
 function tsgoSourceFileNames(configFilePath: string, proj: TsgoSync.Project): TnbProgramNames {
@@ -1764,6 +1775,8 @@ function hostTextMayDiffer(host: any, fileName: string, info: any, signalled: bo
 /** What an updateSnapshot tells Go about the host's files. */
 interface HostFilePlan {
 	openFilesWithContent: any[];
+	/** Those of the editor in the file of openFilesWithContent (editorPreferences). */
+	userPreferences: TsgoSync.UserPreferences | undefined;
 	closeFiles: string[];
 	fileChanges: DiskFileChanges | undefined;
 	/** The texts of openFilesWithContent. */
@@ -1776,6 +1789,10 @@ interface HostFilePlan {
  * holds the host's text where it is not the disk's, and reads every other file
  * itself: again after a change signal, after it held a text of the host, and
  * when the host has another text that is on disk too.
+ *
+ * `files` are the root files and files of this host's own program. A tsserver
+ * project takes in every file that it is asked about (getScriptSnapshot and
+ * getScriptKind attach it), and with it the requests about that file.
  */
 function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals: ExternalFileSignals): HostFilePlan {
 	const host = ctx.lsHost;
@@ -1784,8 +1801,7 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 	const sentTexts = new Map<string, HostText>();
 	const readAgain = new Set([...signals.changed, ...closeFiles]);
 	const stampPass = ctx.diskStampPass ?? { goReadStartMs: Date.now(), stamped: new Set() };
-	const heldAndChanged = [...signals.changed].filter(f => _syncedOverlayContentByFile.has(f));
-	for (const f of heldAndChanged.length ? new Set([...files, ...heldAndChanged]) : files) {
+	for (const f of files) {
 		const info = host?.projectService?.getScriptInfoForPath(canonicalSourceFilePath(f));
 		if (!hostTextMayDiffer(host, f, info, signals.changed.has(f))) continue;
 		// Go keeps a file that it holds a text for. One that the host neither names nor finds is
@@ -1817,7 +1833,19 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 		if (!states) _diskTextStatesByHost.set(host, states = new Map());
 		states.set(f, state);
 	}
-	return { openFilesWithContent, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
+	const userPreferences = openFilesWithContent.length ? editorPreferences(ctx, openFilesWithContent[0].fileName) : undefined;
+	return { openFilesWithContent, userPreferences, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
+}
+
+/**
+ * The preferences that the editor asks with in a file. Go prepares auto-imports
+ * after an edit, for the completion that may follow. tsserver knows them before
+ * a request comes; the host of another language service does not say, and a
+ * program without a language service has no editor.
+ */
+function editorPreferences({ lsHost, diskStampPass }: TnbProgramContext, fileName: string): TsgoSync.UserPreferences | undefined {
+	if (lsHost?.projectService) return toTsgoUserPreferences(lsHost.projectService.getPreferences(fileName), undefined);
+	return diskStampPass && toTsgoUserPreferences(undefined, undefined);
 }
 
 /** overlay.sync trace line for a send batch (witness + perf A/B read this). */
@@ -1854,7 +1882,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	keepDoubtfulTexts(configFilePath, content);
 	const snapshot = requestLanguageServerSnapshot({
 		...steady,
-		...(content.length > 0 ? { openFilesWithContent: content } : {}),
+		...(content.length > 0 ? { openFilesWithContent: content, userPreferences: delta.userPreferences } : {}),
 		...(delta.fileChanges ? { fileChanges: delta.fileChanges } : {}),
 		...(delta.closeFiles?.length ? { closeFiles: delta.closeFiles } : {}),
 		...(delta.closeProjects?.length ? { closeProjects: delta.closeProjects } : {}),
@@ -2022,62 +2050,53 @@ function traceMissing(method: string): void {
         // ignore tracing IO errors
     }
 }
-/** The host's root files as absolute paths: its script files, and the client's open tabs that no project has yet. */
-function collectTsgoOpenFileNames(syncHost: any, extra?: Iterable<string>): string[] {
-    const names = new Set<string>();
-    const add = (fn: string) => {
-        if (typeof fn === "string" && fn.length) names.add(resolveHostFileNameMemoized(fn, syncHost));
-    };
-    const scriptNames = syncHost?.getScriptFileNames?.();
-    if (scriptNames) {
-        for (const fn of scriptNames) add(fn);
-    }
-    const ps = syncHost?.projectService;
-    if (ps?.openFiles?.forEach) {
-        // tsserver Project — include open client tabs not listed in config roots.
-        ps.openFiles.forEach((_root: string, path: string) => {
-            const info = ps.getScriptInfoForPath(path);
-            if (!info?.isScriptOpen()) return;
-            const containing = info.containingProjects;
-            const inProject = containing?.includes?.(syncHost);
-            if (!inProject) {
-                // Foreign tabs must not be adopted into this project's tsgo
-                // roots. Never probe via project.getScriptSnapshot here — on a
-                // tsserver Project it ATTACHES the info to the project
-                // (getOrCreateScriptInfoAndAttachToProject), so multi-project
-                // reference search then routes the file into sibling projects
-                // whose program lacks it ("Could not find source file" throws).
-                if (containing && containing.length > 0) return;
-                // Unassigned tab (assignment may still be in flight during
-                // first project load). A configured project only adopts tabs
-                // living under its own config directory — a tab outside it
-                // belongs to a sibling config that hasn't loaded yet, and
-                // adopting it would route multi-project reference search into
-                // a program that lacks the file ("Could not find source
-                // file"). In-memory-only tabs (no disk file) under the config
-                // dir are legitimate members (include:**/* would match them).
-                if (syncHost.projectKind === 1 /* ProjectKind.Configured */) {
-                    const cfg: string | undefined = syncHost.canonicalConfigFilePath
-                        ?? syncHost.getProjectName?.();
-                    const cfgDir = typeof cfg === "string" ? cfg.slice(0, cfg.lastIndexOf("/") + 1) : "";
-                    if (!cfgDir) return;
-                    const tabPath = String(path);
-                    if (!tabPath.startsWith(cfgDir.toLowerCase()) && !info.fileName?.startsWith(cfgDir)) return;
-                }
-                if (!info.getSnapshot?.()) return;
-            }
-            add(info.fileName);
-        });
-    }
-    if (extra) {
-        for (const fn of extra) add(fn);
-    }
-    return [...names];
+/** By the specs of a config: the files that were asked for, with those of the same name beside them, and whether `include` takes them. */
+const _filesOfInclude = new WeakMap<object, Map<string, boolean>>();
+/**
+ * @internal Whether a config lists this file once it is on disk, whether it is there or not: by `include` and `exclude`, by the
+ * extensions that TypeScript or a plugin (.vue) reads, and not where a root file of the same name goes first (x.ts before x.tsx).
+ */
+export function tnbIncludeTakes(fileName: string, options: ts.CompilerOptions, host: { useCaseSensitiveFileNames: boolean; getCurrentDirectory(): string; }, isRoot: (fileName: string) => boolean): boolean {
+    const specs = options.configFile?.configFileSpecs;
+    if (!specs || !ts.isRootedDiskPath(fileName)) return false;
+    const pluginExtension = isExtraExtensionFileName(fileName) ? ts.getAnyExtensionFromPath(fileName) : undefined;
+    const stem = ts.removeFileExtension(fileName);
+    const beside = pluginExtension ? [] : ts.flatten(ts.getSupportedExtensions(options)).map(extension => stem + extension).filter(f => f !== fileName && isRoot(f));
+    const files = [...beside, fileName];
+    let known = _filesOfInclude.get(specs);
+    if (!known) _filesOfInclude.set(specs, known = new Map());
+    return ts.getOrUpdate(known, files.join("|"), () => {
+        const canonical = ts.createGetCanonicalFileName(host.useCaseSensitiveFileNames);
+        const folder = ts.getDirectoryPath(fileName);
+        const entries = (directory: string): ts.FileSystemEntries => {
+            if (canonical(directory) === canonical(folder)) return { files: files.map(f => ts.getBaseFileName(f)), directories: [] };
+            const parent = ts.ensureTrailingDirectorySeparator(directory);
+            return { files: [], directories: canonical(folder).startsWith(canonical(parent)) ? [folder.slice(parent.length).split("/")[0]] : [] };
+        };
+        return ts.getFileNamesFromConfigSpecs(specs, ts.getDirectoryPath(options.configFilePath!), options, {
+            useCaseSensitiveFileNames: host.useCaseSensitiveFileNames,
+            fileExists: ts.returnFalse,
+            readFile: ts.returnUndefined,
+            readDirectory: (root, extensions, excludes, includes, depth) => ts.matchFiles(root, extensions, excludes, includes, host.useCaseSensitiveFileNames, host.getCurrentDirectory(), depth, entries, ts.identity),
+        }, pluginExtension ? [{ extension: pluginExtension, isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }] : undefined).some(f => canonical(f) === canonical(fileName));
+    });
 }
 
-/** @internal Extend createProgram rootNames with open client files (e.g. unsaved foo.ts). */
-export function tnbCollectOpenRootFileNames(host: any): string[] {
-    return collectTsgoOpenFileNames(host);
+/**
+ * @internal The root files of a tsserver project that it does not name itself: the open files that its config's `include` takes.
+ * TypeScript 7 lists a file that is not on disk yet with the others of its folder, and one of a plugin's extension; 6.0.3 does not.
+ * Every other open file is in a program by what the project does name, or not at all: that its folder is below the tsconfig.json, or
+ * that it is attached to the project, says nothing.
+ */
+export function tnbOpenRootFiles(host: any): string[] {
+    if (host.projectKind !== 1 /* ProjectKind.Configured */) return [];
+    const { projectService } = host, roots = host.getRootFilesMap() as Map<string, unknown>, names: string[] = [];
+    projectService.openFiles.forEach((_root: string, path: string) => {
+        if (roots.has(path)) return;
+        const { fileName } = projectService.getScriptInfoForPath(path);
+        if (tnbIncludeTakes(fileName, host.getCompilationSettings(), projectService.host, f => roots.has(host.toPath(f)))) names.push(fileName);
+    });
+    return names;
 }
 function readDiskText(fileName: string): string | undefined {
     try {
@@ -4335,13 +4354,12 @@ export function createTsgoProgram(
     for (const fn of rootNames) {
         if (typeof fn === "string") names.add(fn);
     }
-    for (const f of collectTsgoOpenFileNames(lsHost)) names.add(f);
     const programCtx: TnbProgramContext = {
         lsHost,
-        // `names` mixes the host's own forms with resolved ones (Windows:
-        // backslash rootNames + forward collectTsgoOpenFileNames). A file that
-        // goes out twice in openFilesWithContent makes Go's processChanges
-        // panic ("should see no changes after open", win32 release gate).
+        // The host's own forms can be two of one file (Windows: backslash and
+        // forward slash). A file that goes out twice in openFilesWithContent
+        // makes Go's processChanges panic ("should see no changes after open",
+        // win32 release gate).
         hostFiles: new Set(Array.from(names, n => resolveHostFileNameMemoized(n, host))),
         ownTextFiles: new Set(),
         heldByService: lsHost !== host,
@@ -5093,14 +5111,7 @@ export function createTsgoProgram(
     // would fail with "source file not found". Names ride the shared epoch
     // entry (see tsgoSourceFileNames).
     const programContainsFile = (fileName: string): boolean => {
-        const { nameSet } = ownNames();
-        // Callers pass raw user paths (stock program.getSourceFile normalizes
-        // via toPath): a Windows backslash path must resolve to the same
-        // member — the nameSet only carries forward-slash forms.
-        const resolvedFn = resolveHostFileNameMemoized(fileName, host);
-        const hit = nameSet.has(toHostFileName(resolvedFn))
-            || nameSet.has(canonicalSourceFilePath(resolvedFn));
-        return hit;
+        return isNameOf(ownNames(), resolveHostFileNameMemoized(fileName, host));
     };
 
     // Go loads the lib files its table names and skips any other entry of
@@ -6620,8 +6631,11 @@ export function createTsgoChecker(program: any): any {
         const syncHost = hostForOverlaySyncLocal();
         if (!syncHost) return;
 
-        const names = collectTsgoOpenFileNames(syncHost, requestedFileName ? [requestedFileName] : undefined);
-        const hostFiles = planHostFiles(programCtx, new Set([...names, ...programCtx.ownTextFiles, ...alsoTexts ?? []]), drainExternalFileChanges());
+        const files = [...programCtx.ownTextFiles, ...alsoTexts ?? [], ...requestedFileName ? [requestedFileName] : []];
+        const { projectService } = syncHost;
+        projectService?.openFiles.forEach((_root: string, path: string) => files.push(projectService.getScriptInfoForPath(path).fileName));
+        const ownFiles = files.map(f => resolveHostFileNameMemoized(f, syncHost)).filter(f => isNameOf(own.names, f));
+        const hostFiles = planHostFiles(programCtx, new Set([...programCtx.hostFiles, ...ownFiles]), drainExternalFileChanges());
         const { openFilesWithContent, closeFiles, fileChanges } = hostFiles;
         if (!sendToTsgo(hostFiles)) return;
         for (const fileName of [...openFilesWithContent.map(f => f.fileName), ...fileChanges?.changed ?? [], ...fileChanges?.deleted ?? [], ...closeFiles]) {
@@ -6677,7 +6691,7 @@ export function createTsgoChecker(program: any): any {
     function getTsgoSourceFile(fileName: string): any {
         const hostFileName = toHostFileName(fileName);
         if (gen.tsgoSfCache.has(hostFileName)) return gen.tsgoSfCache.get(hostFileName);
-        if (!filesPushedForQuery.has(hostFileName)) {
+        if (!filesPushedForQuery.has(hostFileName) && isNameOf(own.names, hostFileName)) {
             filesPushedForQuery.add(hostFileName);
             pushHostOverlayToTsgo(hostFileName);
         }
