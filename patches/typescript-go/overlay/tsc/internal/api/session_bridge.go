@@ -3098,7 +3098,7 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, file
 	return prepared
 }
 
-// warmAutoImports prepares the auto-imports of the file that the user edits, for
+// warmAutoImports prepares the auto-imports of the file that the user works on, for
 // the completion that may follow. Work that the next edit throws away is not worth
 // starting while the user types, so it waits for a pause; the release of the
 // snapshot ends it.

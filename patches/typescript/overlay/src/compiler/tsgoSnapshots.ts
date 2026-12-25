@@ -268,6 +268,9 @@ export class ProgramTexts {
     }
 }
 
+/** What TypeScript 7 begins with when the program is there, before anybody asks. */
+type GoProgramOptions = Pick<TsgoSync.CreateSnapshotParams, "prefetchDiagnostics" | "warmAutoImports">;
+
 /** One program of TypeScript 7, with these options and these texts. An edit makes another one (next). */
 export class GoProgram {
     /** Undefined while the program is closed. */
@@ -300,11 +303,11 @@ export class GoProgram {
      * `tsc -b` in the process, which goes by the build info on disk, and TypeScript 7 would give it the same program with what
      * that has emitted.
      */
-    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), seen }: FileChanges, prefetchDiagnostics?: boolean, last?: GoProgram): GoProgram {
+    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
         const { program, extraFileExtensions = [] } = request;
         if (last?.request.program.options!.configFile!.fileName === program.options!.configFile!.fileName) last = undefined;
         const released = last?.snapshot ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
-        const input = { extraFileExtensions, fileSystem: texts.size || released.length ? layerOf(texts, /*editsOfTexts*/ undefined, released) : undefined, prefetchDiagnostics };
+        const input = { extraFileExtensions, fileSystem: texts.size || released.length ? layerOf(texts, /*editsOfTexts*/ undefined, released) : undefined, ...options };
         const snapshot = last?.snapshot
             ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], compareDisk: true })
             : api.createSnapshot({ ...input, createPrograms: [program] });
@@ -312,7 +315,7 @@ export class GoProgram {
     }
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
-    next(request: GoProgramRequest, changes: FileChanges, options?: { prefetchDiagnostics?: boolean; warmAutoImports?: TsgoSync.CreateSnapshotParams["warmAutoImports"]; }): GoProgram {
+    next(request: GoProgramRequest, changes: FileChanges, options?: GoProgramOptions): GoProgram {
         const { texts, edits, released = [], changed, created, any, lookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;

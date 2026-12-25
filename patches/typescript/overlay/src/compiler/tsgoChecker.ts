@@ -943,6 +943,7 @@ interface ProgramInput {
  * import that TypeScript 7 did not: that is repeated until there is nothing new.
  */
 function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
+    const options = { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, base && texts) };
     let go = base ? base.next(request, {
         texts,
         edits,
@@ -953,7 +954,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
         lookups: ctx.kind === "service" && !ctx.lsHost.projectService,
         seen,
-    }, { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, texts) }) : GoProgram.create(_api, request, { texts, seen }, prefetchDiagnostics, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
+    }, options) : GoProgram.create(_api, request, { texts, seen }, options, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
     for (let listed = base?.names.nameSet;;) {
         const { names, nameSet } = go.names;
         // The next program has the files of a new extension, and gets their texts at once.
@@ -969,11 +970,16 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
     }
 }
 
-/** TypeScript 7 prepares auto-imports after an edit, for the completion that may follow, with the preferences that the editor asks with. */
-function autoImportsToPrepare(lsHost: any, texts: ReadonlyMap<string, HostText>): TsgoSync.CreateSnapshotParams["warmAutoImports"] {
-    if (!lsHost.projectService || !texts.size) return undefined;
-    const [file] = texts.keys();
-    return { file: file as TsgoSync.RootedFilePath, userPreferences: toTsgoUserPreferences(lsHost.projectService.getPreferences(file), /*formatOptions*/ undefined) };
+/**
+ * TypeScript 7 prepares auto-imports for the completion that may follow, with the preferences that the editor asks with: after an
+ * edit of one of the files with these texts, and with the first program of a project (`edited` is undefined) for the file that
+ * was opened last. An editor opens the files of its last session at once, and not each of their projects needs them.
+ */
+function autoImportsToPrepare({ projectService }: any, edited: ReadonlyMap<string, HostText> | undefined): TsgoSync.CreateSnapshotParams["warmAutoImports"] {
+    if (!projectService) return undefined;
+    const file: string | undefined = edited ? edited.keys().next().value : projectService.getScriptInfoForPath([...projectService.openFiles.keys()].pop())?.fileName;
+    if (!file) return undefined;
+    return { file: file as TsgoSync.RootedFilePath, userPreferences: toTsgoUserPreferences(projectService.getPreferences(file), /*formatOptions*/ undefined) };
 }
 
 // Set once by ensureBridgeSession() from bridge initialize() — the rule tsgo

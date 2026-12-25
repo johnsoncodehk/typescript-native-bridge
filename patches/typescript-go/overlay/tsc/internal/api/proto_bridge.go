@@ -74,8 +74,8 @@ type GetProgramInfoParams struct {
 	Project  project.Handle `json:"project"`
 }
 
-// WarmAutoImportsParams names a file that the user edits. Its auto-imports are
-// prepared in the background once the updated snapshot is not replaced for a while,
+// WarmAutoImportsParams names a file that the user opens or edits. Its auto-imports
+// are prepared in the background once the snapshot is not replaced for a while,
 // for the completion that may follow, with the preferences that it will ask with.
 type WarmAutoImportsParams struct {
 	File            tspath.RootedFilePath   `json:"file"`
