@@ -17,6 +17,11 @@
  * importing file while they are typed in, a rename finds its places in the
  * typed text, and closing the tab unsaved takes the edit back.
  *
+ * And where it cuts: an edit may start or end between the two halves (UTF-16
+ * surrogates) of an emoji, or leave a half without the other. TypeScript 7 then
+ * has the text that saving the file would write, and every place after it is
+ * where the editor has it.
+ *
  * Usage: node tools/triage-overlay-delta-sync.mjs
  * Exit: 0 = PASS.
  */
@@ -203,6 +208,50 @@ await withTsserver(
 		check('default library, typed in', await codes(array), '2322');
 		await close(library);
 		check('default library, closed unsaved', await codes(array), '2339');
+	},
+);
+
+// ── Where an edit cuts ──────────────────────────────────────────────────────
+const faces = path.join(dir, 'faces', 'main.ts');
+const start = 'const face = "', end = '";\nexport const after = 1;\n';
+const pieces = ['\ud83d', '\ud83c', '\ude00', '\ude01', '😀', '😁', 'é', 'x', ''];
+let seed = 1;
+const random = n => (seed = seed * 48271 % 0x7fffffff) % n;
+fs.mkdirSync(path.dirname(faces));
+fs.writeFileSync(path.join(dir, 'faces', 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "types": [] } }');
+fs.writeFileSync(faces, '');
+await withTsserver(
+	{ tsserverPath: tnbPath, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], env: tnbHarnessEnv(), deadlineMs: 5 * 60 * 1000 },
+	async ({ send }) => {
+		const hover = async (line, offset) => {
+			const { body, message } = await send('quickinfo', { file: faces, line, offset }, CMD);
+			return body ? `${body.displayString} at ${body.start.line}:${body.start.offset}` : message.split('\n')[0];
+		};
+		const check = async what => {
+			const face = hostText.get(faces).slice(start.length, -end.length).toWellFormed();
+			const got = `${await hover(1, 7)}, ${await hover(2, 14)}`, expected = `const face: "${face}" at 1:7, const after: 1 at 2:14`;
+			if (got !== expected) fail(`where an edit cuts, ${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+			return got === expected;
+		};
+		const open = async (what, face) => {
+			hostText.set(faces, start + face + end);
+			await send('updateOpen', { changedFiles: [], closedFiles: [faces], openFiles: [] }, CMD);
+			await send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file: faces, fileContent: hostText.get(faces), projectRootPath: path.dirname(faces) }] }, CMD);
+			return await check(what);
+		};
+		await open('two emoji', '😀 x 😁');
+		await edit(send, faces, start.length + 1, 5, '');
+		await check('from the middle of one to the middle of the other');
+		await open('half an emoji in the text of a tab', '\ud83d');
+		let steps = 0;
+		for (let same = await open('more of them', '😀 \ud83d x 😁'); same && steps < 400; steps++) {
+			for (let edits = 1 + random(3); edits; edits--) {
+				const length = hostText.get(faces).length - start.length - end.length, at = random(length + 1);
+				await edit(send, faces, start.length + at, Math.min(length - at, random(length > 12 ? 9 : 4)), pieces[random(pieces.length)]);
+			}
+			same = await check(`step ${steps}`);
+		}
+		if (!bad) console.log(`ok where an edit cuts: ${steps} texts`);
 	},
 );
 fs.rmSync(dir, { recursive: true, force: true });

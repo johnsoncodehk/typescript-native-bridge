@@ -1259,9 +1259,10 @@ const _syncedOverlayContentByFile: Map<string, string> = tnbBridgeProcessState()
 const _syncedOverlayVersionByFile: Map<string, number> = tnbBridgeProcessState().syncedOverlayVersionByFile ??= new Map();
 /** By config: the options the bridge session holds for a referenced project. They are sent once, not with every project that references it. */
 const _syncedReferenceOptions: Map<string, object> = tnbBridgeProcessState().syncedReferenceOptions ??= new Map();
+type OverlayEdit = { start: number; deleteLength: number; insertText: string };
 /** Host edit deltas captured from ScriptInfo.editContent since the last
  * overlay push, keyed by host fileName (resolved at capture time). */
-const _pendingOverlayEditsByFile: Map<string, { start: number; deleteLength: number; insertText: string }[]> = tnbBridgeProcessState().pendingOverlayEditsByFile ??= new Map();
+const _pendingOverlayEditsByFile: Map<string, OverlayEdit[]> = tnbBridgeProcessState().pendingOverlayEditsByFile ??= new Map();
 
 /**
  * Files with an external-change signal since Go was last asked (issue
@@ -1753,21 +1754,33 @@ export function tnbNoteHostEdit(fileName: string, start: number, end: number, ne
 	else _pendingOverlayEditsByFile.set(key, [edit]);
 }
 
+/** `edit` with the half of a character that stands before or after it. Go's text is UTF-8: it cannot be cut
+ * between the two halves (surrogates) of an emoji, and an unpaired half is U+FFFD there (unmarshallerFor in
+ * proto.go). An editor cuts there when it sends the difference of two texts: many emoji share a half. */
+function overlayEditOfWholeCharacters(text: string, { start, deleteLength, insertText }: OverlayEdit): OverlayEdit {
+	const end = start + deleteLength;
+	const from = (text.charCodeAt(start - 1) & 0xFC00) === 0xD800 ? start - 1 : start;
+	const to = (text.charCodeAt(end) & 0xFC00) === 0xDC00 ? end + 1 : end;
+	return { start: from, deleteLength: to - from, insertText: text.slice(from, start) + insertText + text.slice(end, to) };
+}
+
 /** Splice recorded edit deltas into a base text (UTF-16 code units — JS strings' native domain). */
-function applyOverlayEdits(base: string, edits: readonly { start: number; deleteLength: number; insertText: string }[]): string {
+function applyOverlayEdits(base: string, edits: readonly OverlayEdit[]): { text: string; edits: OverlayEdit[] } {
 	let text = base;
-	for (const e of edits) {
-		text = text.slice(0, e.start) + e.insertText + text.slice(e.start + e.deleteLength);
-	}
-	return text;
+	const applied = edits.map(e => {
+		const edit = overlayEditOfWholeCharacters(text, e);
+		text = text.slice(0, edit.start) + edit.insertText + text.slice(edit.start + edit.deleteLength);
+		return edit;
+	});
+	return { text, edits: applied };
 }
 
 /** Commit the overlay mirror after a successful updateSnapshot send: full
  * pushes reset the file's version to 0, delta pushes splice + bump. */
-function commitSyncedOverlay(f: { fileName: string; content: string; edits?: { start: number; deleteLength: number; insertText: string }[] }): void {
+function commitSyncedOverlay(f: { fileName: string; content: string; edits?: OverlayEdit[] }): void {
 	if (f.edits?.length) {
 		const base = _syncedOverlayContentByFile.get(f.fileName) ?? "";
-		_syncedOverlayContentByFile.set(f.fileName, applyOverlayEdits(base, f.edits));
+		_syncedOverlayContentByFile.set(f.fileName, applyOverlayEdits(base, f.edits).text);
 		_syncedOverlayVersionByFile.set(f.fileName, (_syncedOverlayVersionByFile.get(f.fileName) ?? 0) + 1);
 	}
 	else {
@@ -1813,9 +1826,9 @@ function planOverlayPush(fileName: string, host: HostText | undefined): { entry:
 		return { entry: undefined, own: false, close: synced !== undefined };
 	}
 	const { text: hostText, scriptKind } = host;
-	if (synced !== undefined && pendingEdits?.length && !isExtraExtensionFileName(fileName)
-		&& applyOverlayEdits(synced, pendingEdits) === hostText) {
-		return { entry: { fileName, content: "", scriptKind, edits: pendingEdits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, own: true, close: false };
+	const edited = synced !== undefined && pendingEdits?.length && !isExtraExtensionFileName(fileName) ? applyOverlayEdits(synced, pendingEdits) : undefined;
+	if (edited?.text === hostText) {
+		return { entry: { fileName, content: "", scriptKind, edits: edited.edits, baseVersion: _syncedOverlayVersionByFile.get(fileName) ?? 0 }, own: true, close: false };
 	}
 	return { entry: { fileName, content: hostText, scriptKind }, own: true, close: false };
 }
