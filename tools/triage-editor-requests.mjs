@@ -70,7 +70,7 @@ const files = {
 			target: 'es2022', module: 'esnext', moduleResolution: 'bundler', jsx: 'preserve', strict: true, noEmit: true, types: [],
 			allowJs: true, allowArbitraryExtensions: true, allowImportingTsExtensions: true, paths: { '@/*': ['./lib/*'] },
 		},
-		include: ['*', 'button', 'lib', 'taken'],
+		include: ['*', 'button', 'lib', 'misplaced', 'taken'],
 	}),
 	// A second project: the first one does not hold its file.
 	'other/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "noUncheckedIndexedAccess": true } }',
@@ -191,6 +191,21 @@ exports.from = from;
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
 const guess = 1;
+`,
+
+	// ── a decorator where an expression has to be ──
+	'misplaced/argument.ts': `export {};
+declare function dec(...args: any[]): any;
+const extra = 1;
+dec(@dec);
+dec(1, @dec(extra), 2);
+`,
+	'misplaced/value.ts': `export {};
+declare function dec(...args: any[]): any;
+const made = @dec function () { return 1; };
+const arrow = @dec () => 2;
+const last = [@dec, 1, @dec];
+const field = { a: @dec, b: 1 };
 `,
 
 	// ── names that are quotes ──
@@ -630,6 +645,14 @@ const table = [
 		{ at: ['quotes.ts', place], ...references, expect: '"refs":[]', why: 'a name between two quotes is taken for that of a module, also by TypeScript 6' },
 		{ at: ['quotes.ts', place], ask: 'rename', expect: '"locs":[]', why: 'the same' },
 	]),
+
+	// TypeScript 6 itself fails at the uses of a decorator that the call or the value ends with, so its hover is asked there.
+	...[['argument', 'dec(@de|c);'], ['value', '= @de|c function'], ['value', '[@de|c'], ['value', '1, @de|c'], ['value', 'a: @de|c']].map(([file, place]) => (
+		{ at: [`misplaced/${file}.ts`, place], ask: 'quickinfo', expect: 'function dec(...args: any[]): any', why: 'a decorator where an expression has to be: the tree has it. The hover ended the process' }
+	)),
+	...[['argument', '1, @de|c'], ['argument', '(ext|ra)'], ['value', '= @de|c ()']].flatMap(([file, place]) => ['quickinfo', 'definitionAndBoundSpan', 'references', 'rename', 'implementation'].map(ask => (
+		{ at: [`misplaced/${file}.ts`, place], ...ask === 'references' ? references : { ask }, expect: '"start"', why: 'the same' }
+	))),
 
 	// ── hover ──
 	{ at: ['types.ts', 'function re|st('], ask: 'quickinfo', expect: ['function rest(first: number, ...others: number[]): number', 'Sums.'], why: 'a name' },

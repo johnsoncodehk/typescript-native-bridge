@@ -1,3 +1,15 @@
+diff --git a/tsc/internal/ast/precedence.go b/tsc/internal/ast/precedence.go
+index 78b434eb14..49fe204f1c 100644
+--- a/tsc/internal/ast/precedence.go
++++ b/tsc/internal/ast/precedence.go
+@@ -317,6 +317,7 @@ func GetOperatorPrecedence(nodeKind Kind, operatorKind Kind, flags OperatorPrece
+ 		KindNoSubstitutionTemplateLiteral,
+ 		KindTemplateExpression,
+ 		KindOmittedExpression,
++		KindMissingDeclaration, // Ledger(tsgo-decorator-without-class)
+ 		KindJsxElement,
+ 		KindJsxSelfClosingElement,
+ 		KindJsxFragment:
 diff --git a/tsc/internal/ast/utilities.go b/tsc/internal/ast/utilities.go
 index c63ce7238c..be767b6f47 100644
 --- a/tsc/internal/ast/utilities.go
@@ -12,3 +24,30 @@ index c63ce7238c..be767b6f47 100644
  		return s[1 : len(s)-1], true
  	}
  
+diff --git a/tsc/internal/parser/parser.go b/tsc/internal/parser/parser.go
+index cea0c61f11..dd101136c5 100644
+--- a/tsc/internal/parser/parser.go
++++ b/tsc/internal/parser/parser.go
+@@ -5942,7 +5942,8 @@ func (p *Parser) parseDecoratedExpression() *ast.Expression {
+ 		return p.parseClassDeclarationOrExpression(pos, jsdoc, modifiers, ast.KindClassExpression)
+ 	}
+ 	p.parseErrorAt(p.nodePos(), p.nodePos(), diagnostics.Expression_expected)
+-	return p.createMissingIdentifier()
++	// Ledger(tsgo-decorator-without-class): the decorators stay in the tree, as in parseDeclarationWorker.
++	return p.finishNode(p.factory.NewMissingDeclaration(modifiers), pos)
+ }
+ 
+ func (p *Parser) unparseExpressionWithTypeArguments(expression *ast.Node, typeArguments *ast.NodeList, result *ast.Node) {
+diff --git a/tsc/internal/printer/printer.go b/tsc/internal/printer/printer.go
+index d0cdb0b2db..9c74accd06 100644
+--- a/tsc/internal/printer/printer.go
++++ b/tsc/internal/printer/printer.go
+@@ -3339,6 +3339,8 @@ func (p *Printer) emitExpression(node *ast.Expression, precedence ast.OperatorPr
+ 		p.emitPartiallyEmittedExpression(node.AsPartiallyEmittedExpression())
+ 	case ast.KindSyntheticReferenceExpression:
+ 		panic("SyntheticReferenceExpression should not be printed")
++	case ast.KindMissingDeclaration:
++		// Ledger(tsgo-decorator-without-class): decorators without a class.
+ 
+ 	default:
+ 		panic(fmt.Sprintf("unexpected Expression: %v", node.Kind))
