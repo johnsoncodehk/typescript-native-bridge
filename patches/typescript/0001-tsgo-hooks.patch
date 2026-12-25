@@ -1610,7 +1610,7 @@ index 4bcedabb7e..88c30605cc 100644
                          if (config.updateLevel !== ProgramUpdateLevel.Full) {
                              config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..8d83e12b8c 100644
+index aa578c7ed0..97e0b3b449 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
 @@ -2,6 +2,7 @@ import {
@@ -1761,27 +1761,39 @@ index aa578c7ed0..8d83e12b8c 100644
                          // Update extended config cache
                          cleanExtendedConfigCache(this.extendedConfigCache, extendedConfigFilePath, fileName => this.toPath(fileName));
                          // Update projects
-@@ -3639,11 +3668,16 @@ export class ProjectService {
- 
-     private refreshScriptInfosInDirectory(dir: Path) {
-         dir = dir + directorySeparator as Path;
--        this.filenameToScriptInfo.forEach(info => {
--            if (isScriptInfoWatchedFromNodeModules(info) && startsWith(info.path, dir)) {
-+        // TNB: every file of a program has an entry, and an install tells of every folder: to go through all entries for each folder
-+        // grows with the square of the files.
-+        const paths = this.sortedScriptInfoPaths ??= arrayFrom(this.filenameToScriptInfo.keys()).sort(compareStringsCaseSensitive);
-+        const index = binarySearch(paths, dir, identity, compareStringsCaseSensitive);
-+        for (let i = index < 0 ? ~index : index; i < paths.length && startsWith(paths[i], dir); i++) {
-+            const info = this.filenameToScriptInfo.get(paths[i]);
-+            if (info && isScriptInfoWatchedFromNodeModules(info)) {
-                 this.refreshScriptInfo(info);
-             }
--        });
-+        }
+@@ -3638,14 +3667,28 @@ export class ProjectService {
      }
  
+     private refreshScriptInfosInDirectory(dir: Path) {
+-        dir = dir + directorySeparator as Path;
+-        this.filenameToScriptInfo.forEach(info => {
+-            if (isScriptInfoWatchedFromNodeModules(info) && startsWith(info.path, dir)) {
++        this.forEachScriptInfoStartingWith(dir + directorySeparator as Path, info => {
++            if (isScriptInfoWatchedFromNodeModules(info)) {
+                 this.refreshScriptInfo(info);
+             }
+         });
+     }
+ 
++    /**
++     * TNB: every file of a program has an entry, and an install tells of every file and folder: to go through all entries for each
++     * event grows with the square of the files.
++     *
++     * @internal
++     */
++    private forEachScriptInfoStartingWith(start: Path, action: (info: ScriptInfo) => void) {
++        const paths = this.sortedScriptInfoPaths ??= arrayFrom(this.filenameToScriptInfo.keys()).sort(compareStringsCaseSensitive);
++        const index = binarySearch(paths, start, identity, compareStringsCaseSensitive);
++        for (let i = index < 0 ? ~index : index; i < paths.length && startsWith(paths[i], start); i++) {
++            const info = this.filenameToScriptInfo.get(paths[i]);
++            if (info) action(info);
++        }
++    }
++
      private stopWatchingScriptInfo(info: ScriptInfo) {
-@@ -3730,6 +3764,7 @@ export class ProjectService {
+         if (info.fileWatcher) {
+             info.fileWatcher.close();
+@@ -3730,6 +3773,7 @@ export class ProjectService {
              }
              info = new ScriptInfo(this.host, fileName, scriptKind!, hasMixedContent, path, this.filenameToScriptInfoVersion.get(path));
              this.filenameToScriptInfo.set(info.path, info);
@@ -1789,7 +1801,38 @@ index aa578c7ed0..8d83e12b8c 100644
              this.filenameToScriptInfoVersion.delete(info.path);
              if (!openedByClient) {
                  this.watchClosedScriptInfo(info);
-@@ -4072,6 +4107,8 @@ export class ProjectService {
+@@ -4032,7 +4076,7 @@ export class ProjectService {
+     }
+ 
+     private sendSourceFileChange(inPath: Path | undefined) {
+-        this.filenameToScriptInfo.forEach(info => {
++        const send = (info: ScriptInfo) => {
+             if (this.openFiles.has(info.path)) return; // Skip open files
+             if (!info.fileWatcher) return; // not watched file
+             const eventKind = memoize(() =>
+@@ -4043,8 +4087,8 @@ export class ProjectService {
+                     FileWatcherEventKind.Deleted
+             );
+             if (inPath) {
+-                // Skip node modules and files that are not in path
+-                if (isScriptInfoWatchedFromNodeModules(info) || !info.path.startsWith(inPath)) return;
++                // Skip node modules
++                if (isScriptInfoWatchedFromNodeModules(info)) return;
+                 // If we are sending delete event and its already deleted, ignore
+                 if (eventKind() === FileWatcherEventKind.Deleted && info.deferredDelete) return;
+                 // In change cases, its hard to know if this is marked correctly across files and projects, so just send the event
+@@ -4056,7 +4100,9 @@ export class ProjectService {
+                 info,
+                 eventKind(),
+             );
+-        });
++        };
++        if (inPath) this.forEachScriptInfoStartingWith(inPath, send);
++        else this.filenameToScriptInfo.forEach(send);
+     }
+ 
+     /**
+@@ -4072,6 +4118,8 @@ export class ProjectService {
  
          // Reload script infos
          this.sendSourceFileChange(/*inPath*/ undefined);
@@ -1798,7 +1841,7 @@ index aa578c7ed0..8d83e12b8c 100644
          // Cancel all project updates since we will be updating them now
          this.pendingProjectUpdates.forEach((_project, projectName) => {
              this.throttledOperations.cancel(projectName);
-@@ -4331,6 +4368,10 @@ export class ProjectService {
+@@ -4331,6 +4379,10 @@ export class ProjectService {
          const project = this.findExternalProjectContainingOpenScriptInfo(info);
          let retainProjects: ConfigureProjectToLoadKind | undefined;
          let sentConfigDiag: Set<ConfiguredProject> | undefined;
@@ -1809,7 +1852,7 @@ index aa578c7ed0..8d83e12b8c 100644
          if (!project && this.serverMode === LanguageServiceMode.Semantic) { // Checking semantic mode is an optimization
              const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
                  info,
-@@ -4495,6 +4536,8 @@ export class ProjectService {
+@@ -4495,6 +4547,8 @@ export class ProjectService {
      ) {
          // If info is root of the file
          if (config.fileNames.some(rootName => this.toPath(rootName) === info.path)) return true;
