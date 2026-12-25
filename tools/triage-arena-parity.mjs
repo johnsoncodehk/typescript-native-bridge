@@ -142,6 +142,8 @@ function arenaCall(method, params) {
 			putHandle(params.location, 16); break;
 		case 'getContextualType':
 			putHandle(params.location, 16); view.setInt32(32, params.contextFlags ?? 0, true); break;
+		case 'getContextualTypeForArgument':
+			putHandle(params.location, 16); view.setInt32(32, params.index ?? 0, true); break;
 		case 'typeToString':
 			view.setUint32(16, typeId >>> 0, true); view.setInt32(20, params.flags ?? 0, true);
 			putHandle(params.location, 24);
@@ -740,9 +742,12 @@ query('getSymbolAtLocation', P({ location: req(symModel.valueDeclaration) }));
 query('getContextualType', P({ location: req(symAdd.valueDeclaration), contextFlags: 0 }));
 // getResolvedSignature needs a call-expression handle (not obtainable from
 // symbol declarations); its signature record decoder is covered via
-// getSignaturesOfType above. getContextualTypeForArgumentAtIndex likewise
-// needs a call-expression handle; its "type" result decoder and node-handle
-// request shape are covered via getContextualType / getTypeAtLocation.
+// getSignaturesOfType above.
+// `callResult = add(1, "s")`: the call is the second node after the declaration (its name is the first).
+const symCall = query('getSymbolAtPosition', P({ file: aTs, position: pos('callResult = add') }), '(call result)');
+const call = req(symCall.valueDeclaration).replace(/^\d+/, i => Number(i) + 2);
+const argumentTypes = [0, 1].map(index => query('getContextualTypeForArgument', P({ location: call, index }), `(argument ${index})`)?.id);
+if (!argumentTypes[0] || !argumentTypes[1] || argumentTypes[0] === argumentTypes[1]) { fail++; console.log(`FAIL getContextualTypeForArgument: no type for each of the two arguments: ${argumentTypes}`); }
 
 if (addType) {
 	const sigs = query('getSignaturesOfType', P({ type: addType.id, kind: 0 }));
@@ -952,7 +957,7 @@ query('getAccessibleSymbolChain', P({ symbol: symModel.reference, enclosingDecla
 // behave identically (either both error or both resolve to no-node).
 query('getTypeAtLocation', P({ location: undefined }), '(absent node)');
 query('getContextualType', P({ location: undefined }), '(absent contextual)');
-query('getContextualTypeForArgumentAtIndex', P({ location: undefined, argIndex: 0 }), '(absent contextualArg)');
+query('getContextualTypeForArgument', P({ location: undefined, index: 0 }), '(absent contextualArg)');
 query('getTypeOfSymbolAtLocation', P({ symbol: symModel.reference, location: undefined }), '(absent symbolNode)');
 query('tryGetThisTypeAt', P({ location: undefined, includeGlobalThis: false }), '(absent thisAt)');
 // getCandidateSignaturesForStringLiteralCompletions needs call-expression and

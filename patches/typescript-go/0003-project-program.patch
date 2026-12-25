@@ -1399,6 +1399,51 @@ index a279197edb..a3cb46427d 100644
  	entry.mu.Lock()
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
+diff --git a/tsc/internal/project/session.go b/tsc/internal/project/session.go
+index e4b4917e42..039b3dfc98 100644
+--- a/tsc/internal/project/session.go
++++ b/tsc/internal/project/session.go
+@@ -2089,6 +2089,12 @@ func (s *Session) warmAutoImportCache(ctx context.Context, change SnapshotChange
+ 			return
+ 		}
+ 		prefs := newSnapshot.UserPreferences()
++		var requestPreferences *lsutil.UserPreferences
++		// Ledger(tsgo-autoimport-request-preferences) — README behavior table row.
++		if change.apiRequest != nil && change.apiRequest.UserPreferences != nil {
++			requestPreferences = change.apiRequest.UserPreferences
++			prefs = *requestPreferences
++		}
+ 		if prefs.IncludeCompletionsForModuleExports.IsFalse() {
+ 			return
+ 		}
+@@ -2129,6 +2135,19 @@ func (s *Session) warmAutoImportCache(ctx context.Context, change SnapshotChange
+ 		}
+ 		defer cancel()
+ 
++		// Work that the next edit throws away is not worth starting while the
++		// user types, nor work that a request does already: the first one in a
++		// large project can take longer than the pause.
++		// Ledger(tsgo-autoimport-after-pause) — README behavior table row.
++		select {
++		case <-time.After(s.options.DebounceDelay):
++		case <-warmCtx.Done():
++			return
++		}
++		if s.Snapshot() != newSnapshot || s.autoImportsRequested.Load() == newSnapshot.id {
++			return
++		}
++
+ 		// Clone the snapshot with auto-imports using warmCtx so the expensive
+ 		// extraction work is cancelled if a file change arrives.
+ 		if !newSnapshot.tryRef() {
+@@ -2141,6 +2160,7 @@ func (s *Session) warmAutoImportCache(ctx context.Context, change SnapshotChange
+ 			Documents:   []lsproto.DocumentUri{changedFile},
+ 			AutoImports: changedFile,
+ 		}
++		warmChange.AutoImportsPreferences = requestPreferences
+ 		clonedSnapshot := newSnapshot.Clone(warmCtx, warmChange, newSnapshot.overlays(), s.logger, s.client)
+ 
+ 		// If cancelled during clone, discard the incomplete result.
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
 index e51e9c79c8..66152eb167 100644
 --- a/tsc/internal/project/snapshot.go
@@ -1646,7 +1691,7 @@ index 6553749c90..e4a818b663 100644
  	return exists
  }
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..6943ad2aa8 100644
+index 7ca6e02444..dc90c8b9e0 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -5,6 +5,7 @@ import (
@@ -1665,10 +1710,13 @@ index 7ca6e02444..6943ad2aa8 100644
  	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
-@@ -29,6 +31,22 @@ type SnapshotHost struct {
+@@ -29,6 +31,25 @@ type SnapshotHost struct {
  	contentMapperHost       contentmapper.Host
  
  	snapshotID atomic.Uint64
++	// autoImportsRequested is the last snapshot whose auto-imports a request
++	// prepared, or is preparing.
++	autoImportsRequested atomic.Uint64
 +
 +	// Host-provided extra file extensions (vue-tsc / Volar). Applied when
 +	// parsing tsconfigs for API snapshots. Atomic: an API request sets it
@@ -1688,7 +1736,7 @@ index 7ca6e02444..6943ad2aa8 100644
  }
  
  type SourceFileLease struct {
-@@ -141,6 +159,17 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
+@@ -141,6 +162,18 @@ func (s *SnapshotHost) update(ctx context.Context, baseSnapshot *Snapshot, chang
  // CloneSnapshotWithAutoImports derives a snapshot with auto-import preparation without
  // adopting the clone in the background.
  func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, logger logging.Logger) *Snapshot {
@@ -1703,10 +1751,11 @@ index 7ca6e02444..6943ad2aa8 100644
 +// retry).
 +// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
 +func (s *SnapshotHost) CloneSnapshotWithAutoImportsForProject(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, project ID, preferences *lsutil.UserPreferences, logger logging.Logger) *Snapshot {
++	s.autoImportsRequested.Store(baseSnapshot.id)
  	change := SnapshotChange{
  		reason:             UpdateReasonRequestedLanguageServiceWithAutoImports,
  		fs:                 baseSnapshot.fs.fs,
-@@ -148,6 +177,8 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
+@@ -148,6 +181,8 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
  		ResourceRequest:    baseSnapshot.resourceRequestForDocument(uri),
  	}
  	change.AutoImports = uri
