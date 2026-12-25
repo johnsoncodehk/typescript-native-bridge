@@ -10,6 +10,8 @@
  *
  * Both streams in one pipe, and each in its own. The reader begins after a second.
  *
+ * It needs `sh`, and Node keeps a pipe waiting on Windows (net.js), so there it does nothing.
+ *
  * Exit: 0 = PASS, 1 = FAIL.
  */
 import { spawnSync } from 'node:child_process';
@@ -17,6 +19,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+if (process.platform === 'win32') {
+	console.log('SKIP: a pipe always waits on Windows');
+	process.exit(0);
+}
 
 const tsc = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'lib', '_tsc.js');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-whole-output-'));
