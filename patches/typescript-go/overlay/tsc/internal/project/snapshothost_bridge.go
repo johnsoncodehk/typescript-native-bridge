@@ -6,7 +6,6 @@ package project
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -68,8 +67,8 @@ func (p *Project) looksUpOtherwise(changed []tspath.PathKey, fileSystem vfs.FS) 
 	}
 	lookups, found := p.host.sourceFS.lookups, false
 	lookups.settle(p.host.sourceFS.seenFiles, p.containsFile)
-	lookups.missingFiles.Range(func(path tspath.PathKey) bool {
-		found = strings.HasSuffix(string(path), "/package.json") && fileSystem.FileExists(tspath.RootedFilePath(path))
+	lookups.missingPackages.Range(func(path tspath.PathKey) bool {
+		found = fileSystem.FileExists(tspath.RootedFilePath(path))
 		return !found
 	})
 	return found || p.Program.LooksUpOtherwise(changed, fileSystem)

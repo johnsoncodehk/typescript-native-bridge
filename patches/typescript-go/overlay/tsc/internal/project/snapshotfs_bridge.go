@@ -172,6 +172,8 @@ type lookupRecord struct {
 	// later lookup of a cloned program finds stays: the resolutions that the
 	// clone keeps were made without it.
 	missingFiles collections.SyncSet[tspath.PathKey]
+	// missingPackages are those of them that are a package.json.
+	missingPackages collections.SyncSet[tspath.PathKey]
 	// readFiles are the seen files, none of the program, whose text was taken,
 	// not only found: each package.json.
 	readFiles collections.SyncSet[tspath.PathKey]
@@ -209,7 +211,7 @@ func (r *lookupRecord) settle(seenFiles *collections.SyncMap[tspath.PathKey, tsp
 		if files[path] != nil || overlays[path] != nil {
 			r.readFiles.Add(path)
 		} else if exists, _ := answers.KnownFileExists(fileName); !exists {
-			r.missingFiles.Add(path)
+			r.noteMissingFile(path)
 		}
 		if realpath, ok := answers.KnownRealpath(fileName.AsPath()); ok {
 			r.realpaths.Store(path, realpath)
@@ -222,7 +224,14 @@ func (r *lookupRecord) settle(seenFiles *collections.SyncMap[tspath.PathKey, tsp
 // noteLater writes down the answer for a file that only a cloned program looked up.
 func (fs *sourceFS) noteLater(path tspath.PathKey, exists bool) {
 	if fs.tracking && fs.lookups.built && !exists && fs.lookups.later.Has(path) {
-		fs.lookups.missingFiles.Add(path)
+		fs.lookups.noteMissingFile(path)
+	}
+}
+
+func (r *lookupRecord) noteMissingFile(path tspath.PathKey) {
+	r.missingFiles.Add(path)
+	if strings.HasSuffix(string(path), "/package.json") {
+		r.missingPackages.Add(path)
 	}
 }
 

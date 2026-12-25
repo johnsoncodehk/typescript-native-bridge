@@ -101,6 +101,32 @@ func TestCompareLookupsSeesAllButTheProgramsOwnFiles(t *testing.T) {
 	assert.DeepEqual(t, client.semanticErrors(unmoved), []string{})
 }
 
+// TypeScript 6 goes on with the structure of the program before while only texts change:
+// it looks again for the imports of the files that were edited, not for those of the others.
+func TestAnEditLooksAgainForTheImportsOfTheFile(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/a.ts":                          `import "late";`,
+		"/p/b.ts":                          `import "other";`,
+		"/p/node_modules/other/index.d.ts": `export {};`,
+	})
+	response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/a.ts","/p/b.ts"],"compilerOptions":{"noLib":true,"module":199}}]}`)
+	assert.NilError(t, err)
+	edit := func(file string, text string) *CreateSnapshotResponse {
+		t.Helper()
+		updated, err := client.update(response, `{"compareLookups":true,"fileSystem":{"kind":"layer","files":{"`+file+`":"`+text+`"}},"fileNotifications":{"changed":["`+file+`"]}}`)
+		assert.NilError(t, err)
+		return updated
+	}
+	hasLate := func(response *CreateSnapshotResponse) bool {
+		return client.program(response).GetSourceFile("/p/node_modules/late/index.d.ts") != nil
+	}
+	client.write(map[string]string{"/p/node_modules/late/index.d.ts": `export {};`})
+	assert.Assert(t, !hasLate(edit("/p/b.ts", `import 'other'; export {};`)))
+	assert.Assert(t, hasLate(edit("/p/a.ts", `import 'late'; export {};`)))
+	assert.Assert(t, hasLate(edit("/p/b.ts", `import 'other'; import './a';`)))
+}
+
 // Nobody tells of a file while no program has it. Before, a program that got one
 // back took the text of the first time, and the options of a reference likewise.
 // Ledger(tsgo-forget-dropped-files).
