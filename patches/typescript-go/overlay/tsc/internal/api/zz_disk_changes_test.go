@@ -128,6 +128,10 @@ func TestAnEditLooksAgainForTheImportsOfTheFile(t *testing.T) {
 	assert.Assert(t, !hasLate(edit("/p/b.ts", `import 'other'; export {};`)))
 	assert.Assert(t, hasLate(edit("/p/a.ts", `import 'late'; export {};`)))
 	assert.Assert(t, hasLate(edit("/p/b.ts", `import 'other'; import './a';`)))
+	// The client knows of another reason for TypeScript 6 to look again.
+	all, err := client.update(response, `{"compareLookups":true,"compareAllLookups":true}`)
+	assert.NilError(t, err)
+	assert.Assert(t, hasLate(all))
 }
 
 // Nobody tells of a file while no program has it. Before, a program that got one

@@ -11,6 +11,10 @@
  * A file whose time is newer and whose text is the same does not build the project again. The build
  * info has tsgo's hash of the text, so a hash of the host never matched it.
  *
+ * A build that watches is told of a change, and so the time of the file says nothing: a package manager gives the files
+ * that it unpacks a time long ago. A file that went, and that is missed since, is watched until it is there again. TypeScript
+ * 7.1.2 does the first, and not the second: its error stays until the next edit in the project.
+ *
  * A deleted output folder is not written again while the build info is there; the project that needs it has an
  * error in TypeScript 7.1.2 and none in TypeScript 6 (Ledger(ts7-deleted-output)).
  *
@@ -70,13 +74,24 @@ function check(name, got, want) {
 function write(dir, files) {
 	for (const [name, text] of Object.entries(files)) {
 		const file = path.join(dir, name);
-		if (text === undefined) fs.rmSync(file);
+		if (text === undefined) fs.rmSync(file, { recursive: true });
 		else {
 			fs.mkdirSync(path.dirname(file), { recursive: true });
 			fs.writeFileSync(file, text);
 		}
 	}
 }
+/** As a package manager does: the files are there at once, and their time is long ago. */
+function unpack(dir, files) {
+	const made = path.join(root, 'unpacked');
+	write(made, files);
+	for (const name of Object.keys(files)) {
+		fs.utimesSync(path.join(made, name), UNPACKED, UNPACKED);
+		fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+		fs.renameSync(path.join(made, name), path.join(dir, name));
+	}
+}
+const UNPACKED = new Date('1985-10-26T08:15:00Z');
 const errorsOf = output => output.match(/^\S+\(\d+,\d+\): error TS\d+/gm) ?? [];
 
 function project(name, files, compiler) {
@@ -161,8 +176,8 @@ async function watch(name, files, changes, compiler = [tsc]) {
 	};
 	try {
 		check(`${name}: start`, await round(), ['rounds 1']);
-		for (const [change, want] of changes) {
-			write(dir, change);
+		for (const [change, want, make = write] of changes) {
+			make(dir, change);
 			check(`${name}: ${Object.keys(change)}`, await round(), want);
 		}
 	}
@@ -180,6 +195,38 @@ await watch('watch, a package', packaged, [
 	[{ 'node_modules/p/a.d.ts': packaged['node_modules/p/b.d.ts'] }, [type, 'rounds 1']],
 	[{ 'node_modules/p/a.d.ts': packaged['node_modules/p/a.d.ts'] }, ['rounds 1']],
 	[{ 'node_modules/p/package.json': manifest('b.d.ts') }, [type, 'rounds 1']],
+]);
+const missing = 'app/i.ts(1,19): error TS2307';
+for (const [name, options] of Object.entries({ composite: { composite: true, outDir: '../out' }, incremental: noEmit })) {
+	const files = { ...packaged, 'app/tsconfig.json': config(options) }, { 'node_modules/p/a.d.ts': number, 'node_modules/p/b.d.ts': string } = packaged;
+	await watch(`watch, a package that is installed again, ${name}`, files, [
+		[{ 'node_modules/p/a.d.ts': string }, [type, 'rounds 1'], unpack],
+		[{ 'node_modules/p/a.d.ts': number }, ['rounds 1'], unpack],
+		[{ 'node_modules/p/package.json': manifest('b.d.ts') }, [type, 'rounds 1'], unpack],
+		[{ 'node_modules/p/package.json': manifest('a.d.ts') }, ['rounds 1'], unpack],
+		[{ 'node_modules/p/a.d.ts': undefined }, [missing, 'rounds 1']],
+		[{ 'node_modules/p/a.d.ts': string }, [type, 'rounds 1'], unpack],
+		[{ 'node_modules/p/a.d.ts': undefined, 'node_modules/p/b.d.ts': undefined, 'node_modules/p/package.json': undefined, 'node_modules/p': undefined }, [missing, 'rounds 1']],
+		// One after the other: a package.json that is not there is looked at less often, so both at once can take two rounds.
+		[{ 'node_modules/p/package.json': manifest('a.d.ts') }, [missing, 'rounds 1'], unpack],
+		[{ 'node_modules/p/a.d.ts': number }, ['rounds 1'], unpack],
+	]);
+}
+await watch('watch, a package of two projects', {
+	...packaged,
+	'core/i.ts': use('p'),
+	'core/tsconfig.json': config({ composite: true, outDir: '../out/core' }),
+	'app/tsconfig.json': config({ composite: true, outDir: '../out/app' }, { references: [{ path: '../core' }] }),
+}, [
+	[{ 'node_modules/p/a.d.ts': packaged['node_modules/p/b.d.ts'] }, [type.replace('app', 'core'), type, 'rounds 1'], unpack],
+	[{ 'node_modules/p/a.d.ts': undefined }, [missing.replace('app', 'core'), missing, 'rounds 1']],
+	[{ 'node_modules/p/a.d.ts': packaged['node_modules/p/a.d.ts'] }, ['rounds 1'], unpack],
+]);
+await watch('watch, a source file that goes and comes back', { ...source, 'app/tsconfig.json': config(noEmit) }, [
+	[{ 'lib/v.ts': undefined }, [missing, 'rounds 1']],
+	[{ 'lib/v.ts': right }, ['rounds 1']],
+	[{ 'lib/v.ts': undefined }, [missing, 'rounds 1']],
+	[{ 'lib/v.ts': wrong }, [type, 'rounds 1']],
 ]);
 await watch('watch, a referenced project', {
 	'core/v.ts': right,

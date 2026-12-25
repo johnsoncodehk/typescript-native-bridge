@@ -1349,7 +1349,9 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 		sd.seedFromSemanticDiagMemo(incrementalProgram, program)
 		incrementalProgram.SetHasEmitDiagnostics(params.EmitErrors)
 	}
-	incrementalProgram.GetSemanticDiagnostics(ctx, nil)
+	if program.Options().IsIncremental() || !incrementalProgram.SetHasSemanticErrors(ctx, params.SemanticErrors) {
+		incrementalProgram.GetSemanticDiagnostics(ctx, nil)
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -1614,7 +1616,7 @@ func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, 
 	if fileSystem == nil {
 		fileSystem = s.FS()
 	}
-	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.CompareLookups, core.Map(changes.CompareFiles, s.toFileName), reconfigured, fileChanges)
+	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.CompareLookups, changes.CompareAllLookups, core.Map(changes.CompareFiles, s.toFileName), reconfigured, fileChanges)
 }
 
 // fileTable is what is left of a snapshot that the client has closed: the files
@@ -2917,7 +2919,7 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 	case string(MethodGetEditsForRename):
 		return s.handleGetEditsForRename(ctx, parsed.(*EditsForRenameParams))
 	case string(MethodGetDiagnosticsBatch):
-		return s.handleGetDiagnosticsBatch(ctx, parsed.(*GetProjectDiagnosticsParams))
+		return s.handleGetDiagnosticsBatch(ctx, parsed.(*GetDiagnosticsParams))
 	case string(MethodGetFileProgramDiagnostics):
 		return s.handleGetFileProgramDiagnostics(ctx, parsed.(*GetProjectDiagnosticsParams))
 	case string(MethodEmitBuildInfo):

@@ -39,11 +39,13 @@ const CASES = {
 	'a file goes': [NEW, { 'lib/src/new.ts': undefined }, 'new'],
 	'a file is left out': [NEW, { 'lib/tsconfig.json': config({}, { exclude: ['src/new.ts'] }) }, 'new'],
 	'a file is left out that only the host has, a root file': [{ 'lib/out/new.d.ts': NEW['lib/out/new.d.ts'] }, { 'lib/tsconfig.json': config({}, { exclude: ['src/new.ts'] }) }, 'new', { 'lib/src/new.ts': NEW['lib/src/new.ts'] }],
+	'a package that an import has missed': [{ 'app/a.ts': "import { p } from 'p';\np satisfies 'x';\n" }, { 'app/node_modules/p/index.d.ts': 'export declare const p: number;\n' }],
+	'a .json file that an import has missed': [{ 'app/a.ts': "import data from './data.json';\ndata satisfies 'x';\n" }, { 'app/data.json': '{ "a": 1 }' }],
 	'the output comes': [{ 'lib/out/old.d.ts': undefined }, { 'lib/out/old.d.ts': 'export declare const old: "out";\n' }],
 };
 const NOT_SEEN = 'the base of the config was missing | another edit | language service';
 /** The answer of stock to compare with: of its `createProgram`, which reads the config again, where its service does not see the `exclude`. */
-const keyOfStock = key => key.startsWith('a file is left out') ? key.replace('language service', 'createProgram') : key;
+const keyOfStock = key => key.startsWith('a file is left out') && key.endsWith('| language service') ? key.replace('language service', 'createProgram') : key;
 const IMPORTS = {
 	old: "import { old } from '../lib/src/old';\nold satisfies 'y';\n",
 	new: "import { fresh } from '../lib/src/new';\nfresh satisfies 'x';\n",
@@ -57,7 +59,7 @@ if (process.argv[2] === '--child') {
 	let number = 0;
 	for (const [name, [before, after, what = 'old', ofHost]] of Object.entries(CASES)) {
 		for (const change of ['a new root file', 'a new import', 'another edit']) {
-			for (const by of ['language service', 'createProgram']) {
+			for (const by of ['language service', 'language service of a host that parses the configs', 'createProgram']) {
 				const root = path.join(dir, String(number++)).replace(/\\/g, '/'), at = f => `${root}/${f}`;
 				const write = files => {
 					for (const [f, text] of Object.entries(files)) {
@@ -85,8 +87,9 @@ if (process.argv[2] === '--child') {
 				const { options, fileNames, projectReferences } = ts.getParsedCommandLineOfConfigFile(at('app/tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
 				fileNames.push(...inHost.keys());
 				const versions = new Map();
-				const service = by === 'language service' && ts.createLanguageService({
+				const service = by !== 'createProgram' && ts.createLanguageService({
 					...sys,
+					...by !== 'language service' && { getParsedCommandLine: f => ts.getParsedCommandLineOfConfigFile(f, {}, { ...sys, onUnRecoverableConfigFileDiagnostic() {} }) },
 					useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
 					getCompilationSettings: () => options,
 					getProjectReferences: () => projectReferences,

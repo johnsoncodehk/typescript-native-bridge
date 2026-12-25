@@ -108,6 +108,8 @@ export interface FileChanges {
     readonly any?: boolean;
     /** The host tells of the program's own files only: what else it was made of may have changed. */
     readonly lookups?: boolean;
+    /** And TypeScript 6 makes the program without the one before: it looks for everything again. */
+    readonly allLookups?: boolean;
     /** The last signal that this takes in (FileSignals). */
     readonly seen: number;
 }
@@ -387,16 +389,10 @@ export class GoProgram {
     }
 
     /**
-     * Whether the first program of the project can take the place of this one, which nobody needs any more, in the snapshot:
-     * TypeScript 7 keeps the configs and the files that both have. Not for one of the same project: that is another run of
-     * `tsc -b` in the process, which goes by the build info that is there now, and TypeScript 7 would give it the same program with what
-     * that has emitted.
+     * `last`: the last program of `tsc -b`, which nobody needs any more. The new one takes its place in the snapshot, and TypeScript 7
+     * keeps the configs and the files that both have. It can be one of the same project: each snapshot reads the build info anew, and
+     * knows nothing of what an earlier one has emitted.
      */
-    givesWayTo(configPath: Path): boolean {
-        return !!this.snapshot && canonicalSourceFilePath(this.request.program.options!.configFile!.fileName as string) !== configPath;
-    }
-
-    /** `last`: the project whose program gives way. */
     static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, filesOfReferences, fileExists, seen }: FileChanges, options?: GoProgramOptions, last?: LastProject): GoProgram {
         const { program, extraFileExtensions = [] } = request;
         const before = last?.program;
@@ -416,7 +412,7 @@ export class GoProgram {
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: GoProgramOptions): GoProgram {
-        const { texts, edits, released, buildInfo, filesOfReferences, fileExists, changed, created, any, lookups, seen } = changes;
+        const { texts, edits, released, buildInfo, filesOfReferences, fileExists, changed, created, any, lookups, allLookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const news: Parameters<TsgoSync.Snapshot["update"]>[0] = {
@@ -426,6 +422,7 @@ export class GoProgram {
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
             compareLookups: lookups,
+            compareAllLookups: allLookups,
             fileNotifications: notificationsOf(created, this.filesOfReferences, filesOfReferences, fileExists),
         };
         // There is none when only the disk's text of an open file has changed.

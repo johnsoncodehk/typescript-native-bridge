@@ -81,8 +81,9 @@ And it does not offer:
 <!-- Ledger: ts7-build-other-inputs -->
 - **`tsc -b` builds a project again in more cases:** also when a file changed that the project only imports, for
   example a declaration file of a package, or a source file outside of `include`. TypeScript 6 says that the
-  project is up to date, even when it has errors now. (With `incremental` or `composite`, a changed
-  `package.json` of a package does not count.)
+  project is up to date, even when it has errors now. This needs `incremental` or `composite`; without them only a
+  changed `package.json` of a package counts. `tsc -b --watch` does it at once, also when a package is deleted or
+  installed again.
 <!-- Ledger: ts7-deleted-output -->
 - **`tsc -b` after you delete an output folder.** If you delete `a/dist` but not `a/tsconfig.tsbuildinfo`,
   `tsc -b b` takes `a` for up to date and reports TS6305 in `b`. Running it again does not help: use
@@ -91,8 +92,9 @@ And it does not offer:
 <!-- Ledger: ts7-build-errors-again -->
 - **`tsc -b` repeats an error in every build until it is gone.** TypeScript 6 is silent about some errors from the
   second build on: a `/// <reference path="…" />` to a file that does not exist, an option that needs another
-  one in a `composite` project, and with `noCheck` also errors of the syntax. And with `noEmitOnError`, an error
-  in `tsconfig.json` itself, such as an unknown option, counts too: nothing is written until it is gone.
+  one in a `composite` project, and with `noCheck` also errors of the syntax or of a declaration file. And with
+  `noEmitOnError`, an error in `tsconfig.json` itself, such as an unknown option, counts too: nothing is written
+  until it is gone.
 <!-- Ledger: ts7-jsx-runtime-edit -->
 - **`tsc --incremental` can miss an error after a change of your own JSX runtime**, if `jsxImportSource` leads to
   a file of the project through `paths`. Delete the `.tsbuildinfo` file to see it.
