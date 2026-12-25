@@ -838,8 +838,9 @@ function askerOf(ctx: TnbProgramContext, versionsBefore: ReadonlyMap<string, str
         return (fileName, held, isChanged) => {
             // An extension of a plugin: its text can depend on more than the file.
             if (isChanged || isExtraExtensionFileName(fileName) || !versionsBefore?.has(fileName) || versionsBefore.get(fileName) !== hostVersionOf(lsHost, fileName)) return isDeleted(fileName, held) ? undefined : snapshotOf(fileName);
-            // Like stock, whatever the version is: a host has no snapshot of a file that is gone.
-            return lsHost.getScriptSnapshot(fileName) && "unchanged";
+            // A host has no snapshot of a file that is gone, whatever the version is. Stock asks for every one; many hosts read
+            // the disk for that, so a file that is there is not asked for.
+            return !held && nodeFs().existsSync(fileName) || lsHost.getScriptSnapshot(fileName) ? "unchanged" : undefined;
         };
     }
     // Every file of such a host is the disk's.
