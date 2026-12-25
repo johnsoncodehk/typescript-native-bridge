@@ -1110,20 +1110,18 @@ interface ProgramInput {
  */
 function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, round, last, filesOfReferences, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
     const options = { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx, base, texts) };
-    const buildInfo = buildInfoOfHost(ctx);
+    const always = { buildInfo: buildInfoOfHost(ctx), filesOfReferences, fileExists: (f: string) => ctx.lsHost.fileExists?.(f) !== false, seen };
     let go = base ? base.next(request, {
         texts,
         edits,
         released,
-        buildInfo,
-        filesOfReferences,
+        ...always,
         changed: any ? undefined : [...new Set([...changed, ...onDisk])].filter(f => !texts.has(f) && (!base.texts.held.has(f) || released.includes(f))),
         created,
         any,
         // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
         lookups: ctx.kind === "service",
-        seen,
-    }, options) : GoProgram.create(_api, request, { texts, buildInfo, filesOfReferences, seen }, options, last);
+    }, options) : GoProgram.create(_api, request, { texts, ...always }, options, last);
     for (let before = base;;) {
         // The next program has the files of a new extension, and gets their texts at once.
         const learned = learnImportedExtensions(ctx, go.project.unknownExtensionFiles);
@@ -1137,7 +1135,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
             return go;
         }
         // The new snapshot takes the place of one that checks the program already (prefetchDiagnostics).
-        go = go === base ? base.next(request, { ...late, buildInfo, filesOfReferences, seen }, { prefetchDiagnostics }) : go.replace(request, { ...late, buildInfo, filesOfReferences, seen }, { prefetchDiagnostics });
+        go = go === base ? base.next(request, { ...late, ...always }, { prefetchDiagnostics }) : go.replace(request, { ...late, ...always }, { prefetchDiagnostics });
     }
 }
 
