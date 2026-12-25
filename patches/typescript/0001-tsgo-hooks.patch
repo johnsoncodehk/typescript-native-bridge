@@ -1610,7 +1610,7 @@ index 4bcedabb7e..88c30605cc 100644
                          if (config.updateLevel !== ProgramUpdateLevel.Full) {
                              config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..bd34ba61e7 100644
+index aa578c7ed0..8d83e12b8c 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
 @@ -2,6 +2,7 @@ import {
@@ -1646,7 +1646,7 @@ index aa578c7ed0..bd34ba61e7 100644
       * @internal
       */
      readonly filenameToScriptInfo: Map<Path, ScriptInfo> = new Map();
-+    /** The keys of filenameToScriptInfo in order, and some that it had. Undefined from a new key until something asks. */
++    /** @internal The keys of filenameToScriptInfo in order, and some that it had. Undefined from a new key until something asks. */
 +    private sortedScriptInfoPaths: readonly Path[] | undefined;
      private readonly nodeModulesWatchers = new Map<Path, NodeModulesWatcher>();
      /**
