@@ -70,7 +70,7 @@ const files = {
 			target: 'es2022', module: 'esnext', moduleResolution: 'bundler', jsx: 'preserve', strict: true, noEmit: true, types: [],
 			allowJs: true, allowArbitraryExtensions: true, allowImportingTsExtensions: true, paths: { '@/*': ['./lib/*'] },
 		},
-		include: ['*', 'button', 'lib'],
+		include: ['*', 'button', 'lib', 'taken'],
 	}),
 	// A second project: the first one does not hold its file.
 	'other/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "noUncheckedIndexedAccess": true } }',
@@ -191,6 +191,15 @@ exports.from = from;
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
 const guess = 1;
+`,
+
+	// ── a property that JavaScript takes out of what it requires ──
+	'taken/all.ts': `export const all = { taken: 1, given: 2, deep: { below: 3 } };
+`,
+	'taken/take.js': `const { taken, deep: { below } } = require("./all").all;
+const given = require("./all").all.given;
+exports.sum = taken + given + below;
+module.exports = { taken, given };
 `,
 
 	// ── a class that is exported apart from its declaration ──
@@ -563,6 +572,12 @@ const table = [
 	{ at: ['paths.ts', "{ c } from './co|mp'"], ask: 'implementation', expect: '"file":"/paths.ts"', why: 'an import path' },
 	{ at: ['app.tsx', "<Pan|el"], ask: 'implementation', expect: '"file":"/ui.tsx"', why: 'a JSX tag' },
 	{ at: ['types.ts', "Pick<Squ|are"], ask: 'implementation', expect: '"file":"/types.ts"', why: 'a type argument' },
+
+	...['tak|en: 1', 'giv|en: 2', 'bel|ow: 3'].flatMap(place => [
+		{ at: ['taken/all.ts', place], ask: 'implementation', expect: '"file":"/taken/all.ts"', why: 'a property that JavaScript takes out of what it requires: TypeScript 7 declares a variable there, no import. Asking where that import leads ended the process' },
+		{ at: ['taken/all.ts', place], ...references, expect: '"file":"/taken/all.ts"', why: 'the same' },
+	]),
+	...['const { tak|en', '= tak|en', '{ tak|en, g', 'const giv|en', 'taken, giv|en', '{ bel|ow'].map(place => ({ at: ['taken/take.js', place], ask: 'implementation', expect: '"file":"/taken/', why: 'the same, from the file that takes it' })),
 
 	// ── a package that is installed twice ──
 	{ at: [secondCopy, "const on|ce"], ask: 'references', expect: ['"file":"/node_modules/twice/index.d.ts"', '"file":"/twice.ts"', '"file":"/lib/twice.ts"'], why: 'the file of the second copy belongs to the project: the uses of both copies' },

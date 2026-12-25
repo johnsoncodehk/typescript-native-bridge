@@ -12,6 +12,28 @@ index bd9684e481..230192363b 100644
  export * from "../visitorPublic.js";
  export * from "../sourcemap.js";
  export * from "../transformers/utilities.js";
+diff --git a/src/compiler/binder.ts b/src/compiler/binder.ts
+index 5980b113e7..535719f306 100644
+--- a/src/compiler/binder.ts
++++ b/src/compiler/binder.ts
+@@ -220,7 +220,7 @@ import {
+     isTypeAliasDeclaration,
+     isTypeOfExpression,
+     isVariableDeclaration,
+-    isVariableDeclarationInitializedToBareOrAccessedRequire,
++    isVariableDeclarationInitializedToRequire,
+     isVariableStatement,
+     JSDocCallbackTag,
+     JSDocClassTag,
+@@ -3654,7 +3654,7 @@ function createBinder(): (file: SourceFile, options: CompilerOptions) => void {
+             const possibleVariableDecl = node.kind === SyntaxKind.VariableDeclaration ? node : node.parent.parent;
+             if (
+                 isInJSFile(node) &&
+-                isVariableDeclarationInitializedToBareOrAccessedRequire(possibleVariableDecl) &&
++                isVariableDeclarationInitializedToRequire(possibleVariableDecl) && // tsgo: as Go binds it; `require("./a").b` is no import
+                 !getJSDocTypeTag(node) &&
+                 !(getCombinedModifierFlags(node) & ModifierFlags.Export)
+             ) {
 diff --git a/src/compiler/builder.ts b/src/compiler/builder.ts
 index 34adf6e49b..141ae30e14 100644
 --- a/src/compiler/builder.ts
@@ -2326,6 +2348,38 @@ index 0a45cc3e3e..a25ff3b71e 100644
  /** @internal */
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
+diff --git a/src/services/importTracker.ts b/src/services/importTracker.ts
+index 316d3874fb..13d454f1e0 100644
+--- a/src/services/importTracker.ts
++++ b/src/services/importTracker.ts
+@@ -19,6 +19,7 @@ import {
+     getAssignmentDeclarationKind,
+     getFirstIdentifier,
+     getNameOfAccessExpression,
++    getPropertySymbolFromBindingElement,
+     getSourceFileOfNode,
+     getSymbolId,
+     hasSyntacticModifier,
+@@ -50,6 +51,7 @@ import {
+     isModuleExportsAccessExpression,
+     isNamedExports,
+     isNamespaceExport,
++    isObjectBindingElementWithoutPropertyName,
+     isPrivateIdentifier,
+     isPropertyAccessExpression,
+     isShorthandPropertyAssignment,
+@@ -667,7 +669,10 @@ export function getImportOrExportSymbol(node: Node, symbol: Symbol, checker: Typ
+         if (!isImport) return undefined;
+ 
+         // A symbol being imported is always an alias. So get what that aliases to find the local symbol.
+-        let importedSymbol = checker.getImmediateAliasedSymbol(symbol);
++        // tsgo: but `const { a } = require("./a").b` declares a variable; TypeScript 7 asks for the property here too.
++        let importedSymbol = symbol.flags & SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(symbol)
++            : isObjectBindingElementWithoutPropertyName(node.parent) ? getPropertySymbolFromBindingElement(checker, node.parent)
++            : undefined;
+         if (!importedSymbol) return undefined;
+ 
+         // Search on the local symbol in the exporting module, not the exported symbol.
 diff --git a/src/services/refactors/moveToFile.ts b/src/services/refactors/moveToFile.ts
 index 603f049a0d..aa14636b47 100644
 --- a/src/services/refactors/moveToFile.ts
