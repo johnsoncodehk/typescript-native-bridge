@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"github.com/microsoft/TypeScript/tsc/internal/json"
@@ -14,14 +15,16 @@ import (
 
 func (c *programInputClient) textOf(response *CreateSnapshotResponse, fileName tspath.RootedFilePath) string {
 	c.t.Helper()
-	texts, err := c.session.handleGetFileTexts(c.t.Context(), &GetFileTextsParams{Snapshot: response.Snapshot, Files: []tspath.RootedFilePath{fileName, "/p/none.ts"}})
+	result, err := c.session.handleGetFileTexts(c.t.Context(), &GetFileTextsParams{Snapshot: response.Snapshot, Files: []tspath.RootedFilePath{"/p/none.ts", fileName}})
 	assert.NilError(c.t, err)
-	assert.Equal(c.t, len(texts), 2)
-	assert.Assert(c.t, texts[1] == nil)
-	if texts[0] == nil {
+	data := result.(RawBinary)
+	assert.Equal(c.t, int32(binary.LittleEndian.Uint32(data)), int32(-1))
+	if length := int32(binary.LittleEndian.Uint32(data[4:])); length < 0 {
 		return "<none>"
+	} else {
+		assert.Equal(c.t, len(data), 8+int(length))
 	}
-	return *texts[0]
+	return string(data[8:])
 }
 
 func (c *programInputClient) release(response *CreateSnapshotResponse, keepFiles bool) {
