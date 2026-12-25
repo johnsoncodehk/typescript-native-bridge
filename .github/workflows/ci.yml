@@ -208,8 +208,8 @@ jobs:
           go-version: "1.27" # typescript-go/tsc/go.mod
           cache-dependency-path: typescript-go/tsc/go.sum
 
-      - name: README ledger
-        run: node tools/check-readme-ledger.mjs
+      - name: Ledger
+        run: node tools/check-ledger.mjs
 
       - name: Patch tsgo
         run: npm run patch:tsgo
@@ -226,7 +226,7 @@ jobs:
         # each one holds stands in its comment. ./internal/project/... and
         # ./internal/api/... run whole, upstream's tests too: where the bridge
         # changes what one holds, the patch changes that test and names the
-        # README row. About a minute; no cgo.
+        # row in docs/changes-to-typescript-7.md. About a minute; no cgo.
         run: |
           go test -count=1 ./internal/project/...
           go test -count=1 -run '^(TestQuickInfoForAPIStockDisplay|TestQuickInfoForAPIMatchesHover|TestSignatureHelpAndTypeQuickInfoStockDisplay|TestFindReferencesForAPITripleSlash)$' ./internal/ls/

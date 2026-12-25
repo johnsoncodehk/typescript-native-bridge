@@ -54,7 +54,7 @@ const promoted = {
 const exportEquals = { 'src/eq.ts': 'class Eq {}\nnamespace Eq { export const member = 1; }\nexport = Eq;\n', 'src/main.ts': 'new Eq();\nmember;\nexport {};\n' };
 const generated = { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val = 1;\n', 'src/gen/a.ts': 'export const val = 1;\n', 'src/main.ts': 'val;\nexport {};\n' };
 
-// Ledger(ts7-import-fix-list) — README row: `known` has the places where
+// Ledger(ts7-import-fix-list) — docs/differences-from-typescript-6.md: `known` has the places where
 // TypeScript 7 offers something else than stock, and what it offers.
 // Code that moves takes its imports along: one of each way to export.
 const moved = {

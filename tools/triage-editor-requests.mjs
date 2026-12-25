@@ -399,7 +399,7 @@ const invoked = { ask: 'signatureHelp', args: { triggerReason: { kind: 'invoked'
 const typed = character => ({ ask: 'signatureHelp', args: { triggerReason: { kind: 'characterTyped', triggerCharacter: character } } });
 const highlights = { ask: 'documentHighlights', args: { filesToSearch: open.map(f => path.join(dir, f)) } };
 // Not compared: the heading. It is the hover text of the name, and TypeScript 7
-// says something else there for an import (README: ts7-hover-text).
+// says something else there for an import (docs/differences-from-typescript-6.md: ts7-hover-text).
 const references = { ask: 'references', without: ['symbolDisplayString'] };
 const fix = code => ({ ask: 'getCodeFixes', args: { errorCodes: [code] } });
 const nothing = 'No content available.';
