@@ -37,6 +37,9 @@ not do it either, please [open an issue](https://github.com/johnsoncodehk/typesc
 - The properties of an `export =` value are not offered. For `export = box` you see `box`, but not what is in it.
 - From a package, you are offered what is in the files that you can import. The names in its other files are not
   offered, nor are those of a `declare module` there: with Astro, `getSecret` of `astro:env/server`.
+- A file of a package that exports something of a module that is not installed offers nothing at all.
+- An export that is called `_default` is not offered. TypeScript 6 has one entry with this name for each locale of
+  `zod`.
 
 ### The quick fix that adds a missing import
 <!-- Ledger: ts7-import-fix-list -->
