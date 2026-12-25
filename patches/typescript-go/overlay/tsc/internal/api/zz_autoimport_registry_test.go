@@ -94,9 +94,15 @@ func TestClientSnapshotPreparesAutoImportsAfterAPause(t *testing.T) {
 		}
 		prepared := func(prefs lsutil.UserPreferences) bool {
 			synctest.Wait()
-			snapshot, _ := client.session.retainPrepared(client.data(response))
+			snapshot, _, _ := client.session.retainPrepared(client.data(response))
 			defer snapshot.Deref()
 			return snapshot.AutoImportRegistry().IsPreparedForImportingFile(mainName, client.project(response).ID(), prefs)
+		}
+		// The client has its watchers there before the user asks for a completion.
+		isPreparing := func() bool {
+			locations, err := client.session.handleGetLookupLocations(t.Context(), &GetLookupLocationsParams{Snapshot: response.Snapshot, Project: client.project(response).Handle()})
+			assert.NilError(t, err)
+			return locations.IsPreparing
 		}
 		edit := func(content string, warm string) {
 			next, err := client.update(response, `{"fileSystem":{"kind":"layer","files":{"/p/main.ts":"`+content+`"}}`+warm+`}`)
@@ -126,7 +132,9 @@ func TestClientSnapshotPreparesAutoImportsAfterAPause(t *testing.T) {
 		response, err = client.create(`{"createPrograms":[{"rootFiles":["/p/main.ts","/p/exporter.ts"],` + options + `}]` + warm + `}`)
 		assert.NilError(t, err)
 		assert.Assert(t, !prepared(preferences("one")), "prepared before the errors that the editor asks for first")
+		assert.Assert(t, isPreparing())
 		time.Sleep(time.Second)
 		assert.Assert(t, prepared(preferences("one")), "not prepared after the first program")
+		assert.Assert(t, !isPreparing())
 	})
 }

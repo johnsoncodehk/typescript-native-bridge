@@ -519,7 +519,7 @@ index 6990c96e5f..7e56f1cafa 100644
  	}
  	return nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..62dba37c2c 100644
+index 04c8946d53..1e4605aff0 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -787,10 +787,10 @@ index 04c8946d53..62dba37c2c 100644
 +	if changes.CompareDisk {
 +		baseSD.autoImports.compareAll(baseSD.snapshot)
 +	}
-+	baseSnapshot, importingFiles := s.retainPrepared(baseSD)
++	baseSnapshot, importingFiles, outdated := s.retainPrepared(baseSD)
 +	defer baseSnapshot.Deref()
 +	apiRequest.AutoImportFiles = s.withoutFiles(importingFiles, changes.CloseFiles)
-+	apiRequest.AutoImportsOutdated = baseSD.autoImports.outdatedNow()
++	apiRequest.AutoImportsOutdated = outdated
  	if changes.PrepareAutoImports != nil {
  		apiRequest.PrepareAutoImports = changes.PrepareAutoImports.ToURI(s.GetCurrentDirectory())
  	}

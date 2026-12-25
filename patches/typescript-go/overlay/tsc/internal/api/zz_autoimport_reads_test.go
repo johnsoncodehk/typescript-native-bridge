@@ -53,10 +53,11 @@ func (c *autoImportClient) tell(directory string, names ...string) {
 }
 
 // locations is what a client asks for to have its watchers there.
-func (c *autoImportClient) locations() {
+func (c *autoImportClient) locations() *LookupLocationsResponse {
 	c.t.Helper()
-	_, err := c.session.handleGetLookupLocations(c.t.Context(), &GetLookupLocationsParams{Snapshot: c.response.Snapshot, Project: c.project(c.response).Handle()})
+	locations, err := c.session.handleGetLookupLocations(c.t.Context(), &GetLookupLocationsParams{Snapshot: c.response.Snapshot, Project: c.project(c.response).Handle()})
 	assert.NilError(c.t, err)
+	return locations
 }
 
 func (c *autoImportClient) outdated() []string {
@@ -273,4 +274,34 @@ func TestAutoImportsFollowWhatChangesBeforeTheClientWatches(t *testing.T) {
 		watch()
 		c.offers(step.want...)
 	}
+}
+
+// The registry is marked in the background, in a pause of the typing. An update that
+// comes before the marked one is there derives from the one that is not marked.
+func TestAutoImportsFollowWhatAnUpdateFindsBeingMarked(t *testing.T) {
+	t.Parallel()
+	c := newAutoImportClient(t, map[string]any{
+		"/w/package.json":                   `{"dependencies":{"lone":"1"}}`,
+		"/w/node_modules/lone/package.json": `{"name":"lone","types":"index.d.ts"}`,
+		"/w/node_modules/lone/index.d.ts":   `export declare const uniqA: number;`,
+	}, "/w/main.ts", "")
+	c.offers("uniqA")
+	c.write(map[string]string{"/w/node_modules/lone/index.d.ts": `export declare const uniqB: number;`})
+	c.tell("/w/node_modules/lone", "index.d.ts")
+
+	before, sd := c.response, c.data(c.response)
+	sd.autoImports.preparing.Lock()
+	outdated := sd.autoImports.startMarking()
+	assert.Equal(t, outdated.Readers.Len(), 1)
+	c.write(map[string]string{"/w/main.ts": `uniq `})
+	c.response = c.updateFrom(before, &ChangedLookupsResponse{Changed: []string{"/w/main.ts"}})
+	c.offers("uniqB")
+
+	base, importingFiles, _ := c.session.retainPrepared(sd)
+	sd.autoImports.replace(c.session.snapshotHost.CloneSnapshotWithOutdatedAutoImports(t.Context(), base, outdated, importingFiles), importingFiles)
+	base.Deref()
+	sd.autoImports.preparing.Unlock()
+	c.response = before
+	assert.DeepEqual(t, c.outdated(), []string{})
+	c.offers("uniqB")
 }

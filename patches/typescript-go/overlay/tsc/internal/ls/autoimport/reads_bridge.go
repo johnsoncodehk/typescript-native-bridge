@@ -14,6 +14,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
+	"github.com/microsoft/TypeScript/tsc/internal/project/dirty"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/zeebo/xxh3"
@@ -540,6 +541,14 @@ func (b *registryBuilder) markOutdated(change RegistryChange) {
 		}
 	}
 	b.markReaders(&outdated.Readers)
+	if outdated.Directories.Len() > 0 {
+		// The projects may depend on other packages: the next request for one looks
+		// (updateIndexes), also if no program was made again.
+		b.projects.Range(func(entry *dirty.MapEntry[ProjectID, *RegistryBucket]) bool {
+			entry.Change(func(bucket *RegistryBucket) { bucket.state.newProgramStructure = true })
+			return true
+		})
+	}
 }
 
 func (b *registryBuilder) markReaders(readers *collections.Set[string]) {

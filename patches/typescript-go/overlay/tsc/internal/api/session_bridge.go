@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/api/encoder"
@@ -1780,11 +1781,12 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	if err != nil {
 		return nil, err
 	}
-	prepared, _ := s.retainPrepared(sd)
+	isWarming := sd.autoImports.isWarming.Load() // before the registry is taken
+	prepared, _, _ := s.retainPrepared(sd)
 	defer prepared.Deref()
 	sd.autoImports.noteWatched(prepared)
 	locations := sd.snapshot.LookupLocations(proj, prepared, params.Known)
-	return &LookupLocationsResponse{Key: locations.Key, Folders: locations.Folders, Packages: locations.Packages}, nil
+	return &LookupLocationsResponse{Key: locations.Key, Folders: locations.Folders, Packages: locations.Packages, IsPreparing: isWarming}, nil
 }
 
 // handleGetChangedLookups returns what of the project would end otherwise now, by
@@ -3060,12 +3062,16 @@ type preparedAutoImports struct {
 	// importingFiles are the files whose auto-imports were prepared here or in
 	// a snapshot this one was updated from, until closeFiles names them.
 	importingFiles map[tspath.PathKey]tspath.RootedFilePath
-	// outdated is what changed on disk since of what the registry was made from.
-	outdated autoimport.Outdated
+	// outdated is what changed on disk since of what the registry was made from, and
+	// marking what the registry is being marked with. Who takes the registry before
+	// that one is there needs both.
+	outdated, marking autoimport.Outdated
 	// isPreparing is set while a registry is made. What it reads is not known before
 	// the end, so the events of that time are kept.
 	isPreparing bool
 	meanwhile   []project.LookupEvents
+	// isWarming is set until warmAutoImports is done.
+	isWarming atomic.Bool
 	// watched is the version of the places that the client has watchers at, and
 	// compared the last one that was compared with the disk since it has them.
 	watched, compared int64
@@ -3117,23 +3123,26 @@ func (a *preparedAutoImports) compareAll(snapshot *project.Snapshot) {
 func (a *preparedAutoImports) outdatedNow() autoimport.Outdated {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.outdated.Clone()
+	return a.outdatedLocked()
 }
 
-func (a *preparedAutoImports) takeOutdated() autoimport.Outdated {
+func (a *preparedAutoImports) outdatedLocked() autoimport.Outdated {
+	outdated := a.outdated.Clone()
+	outdated.Add(&a.marking)
+	return outdated
+}
+
+// startMarking returns what to mark the registry with, until replace.
+func (a *preparedAutoImports) startMarking() autoimport.Outdated {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	outdated := a.outdated
-	a.outdated = autoimport.Outdated{}
-	return outdated
+	a.marking, a.outdated = a.outdated, autoimport.Outdated{}
+	return a.marking
 }
 
 func (a *preparedAutoImports) setPreparing(isPreparing bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !isPreparing && a.prepared != nil {
-		a.prepared.OutdatedAutoImports(a.meanwhile, &a.outdated)
-	}
 	a.isPreparing, a.meanwhile = isPreparing, nil
 }
 
@@ -3148,7 +3157,8 @@ func (a *preparedAutoImports) goOn(base *preparedAutoImports, importingFiles map
 }
 
 // replace takes over one reference to prepared, or drops it when the snapshot
-// was released meanwhile.
+// was released meanwhile. From then on the registry has what it was marked with, and
+// what it has read is known.
 func (a *preparedAutoImports) replace(prepared *project.Snapshot, importingFiles map[tspath.PathKey]tspath.RootedFilePath) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -3160,6 +3170,9 @@ func (a *preparedAutoImports) replace(prepared *project.Snapshot, importingFiles
 		a.prepared.Deref()
 	}
 	a.prepared, a.importingFiles = prepared, importingFiles
+	a.marking = autoimport.Outdated{}
+	prepared.OutdatedAutoImports(a.meanwhile, &a.outdated)
+	a.meanwhile = nil
 }
 
 func (a *preparedAutoImports) release() {
@@ -3173,8 +3186,9 @@ func (a *preparedAutoImports) release() {
 }
 
 // retainPrepared returns the snapshot to answer an auto-import request from and
-// to derive an update from, and its importing files. The caller releases it.
-func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspath.PathKey]tspath.RootedFilePath) {
+// to derive an update from, its importing files, and what has changed that its
+// registry is not marked with. The caller releases it.
+func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspath.PathKey]tspath.RootedFilePath, autoimport.Outdated) {
 	sd.autoImports.mu.Lock()
 	defer sd.autoImports.mu.Unlock()
 	snapshot := sd.autoImports.prepared
@@ -3182,7 +3196,7 @@ func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspat
 		snapshot = sd.snapshot
 	}
 	s.snapshotHost.RetainSnapshot(snapshot)
-	return snapshot, sd.autoImports.importingFiles
+	return snapshot, sd.autoImports.importingFiles, sd.autoImports.outdatedLocked()
 }
 
 // retainMarked is retainPrepared for a request for auto-imports: where something has
@@ -3194,17 +3208,17 @@ func (s *Session) retainMarked(ctx context.Context, sd *snapshotData) *project.S
 		defer sd.autoImports.preparing.Unlock()
 		s.markOutdatedAutoImports(ctx, sd)
 	}
-	snapshot, _ := s.retainPrepared(sd)
+	snapshot, _, _ := s.retainPrepared(sd)
 	return snapshot
 }
 
 // markOutdatedAutoImports is called with autoImports.preparing held.
 func (s *Session) markOutdatedAutoImports(ctx context.Context, sd *snapshotData) {
-	outdated := sd.autoImports.takeOutdated()
+	outdated := sd.autoImports.startMarking()
 	if outdated.IsEmpty() {
 		return
 	}
-	base, importingFiles := s.retainPrepared(sd)
+	base, importingFiles, _ := s.retainPrepared(sd)
 	defer base.Deref()
 	marked := s.snapshotHost.CloneSnapshotWithOutdatedAutoImports(context.WithoutCancel(ctx), base, outdated, importingFiles)
 	sd.autoImports.replace(marked, importingFiles)
@@ -3218,7 +3232,7 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, file
 	sd.autoImports.preparing.Lock()
 	defer sd.autoImports.preparing.Unlock()
 	s.markOutdatedAutoImports(ctx, sd)
-	base, importingFiles := s.retainPrepared(sd)
+	base, importingFiles, _ := s.retainPrepared(sd)
 	if registry := base.AutoImportRegistry(); registry != nil && registry.IsPreparedForImportingFile(fileName, projectID, *preferences) {
 		return base
 	}
@@ -3268,7 +3282,9 @@ func (s *Session) warmAutoImports(ctx context.Context, sd *snapshotData, params 
 		return
 	}
 	sd.prefetchCancels = append(sd.prefetchCancels, cancel)
+	sd.autoImports.isWarming.Store(true)
 	go func() {
+		defer sd.autoImports.isWarming.Store(false)
 		select {
 		case <-time.After(s.snapshotHost.DebounceDelay()):
 		case <-warmCtx.Done():
