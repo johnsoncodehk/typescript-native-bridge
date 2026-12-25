@@ -1913,6 +1913,20 @@ index 6034c9dfc3..3526d99708 100644
  function getBestFix(fixes: readonly ImportFixWithModuleSpecifier[], sourceFile: SourceFile | FutureSourceFile, program: Program, packageJsonImportFilter: PackageJsonImportFilter, host: LanguageServiceHost, preferences: UserPreferences): ImportFixWithModuleSpecifier | undefined {
      if (!some(fixes)) return;
      // These will always be placed first if available, and are better than other kinds
+diff --git a/src/services/codefixes/inferFromUsage.ts b/src/services/codefixes/inferFromUsage.ts
+index 620542686a..d8747ad6c7 100644
+--- a/src/services/codefixes/inferFromUsage.ts
++++ b/src/services/codefixes/inferFromUsage.ts
+@@ -236,7 +236,8 @@ function doChange(changes: textChanges.ChangeTracker, sourceFile: SourceFile, to
+                 importAdder.writeFixes(changes);
+                 return parent;
+             }
+-            if (isPropertyAccessExpression(parent)) {
++            // TypeScript 7 reports it also at `exports.b` in `exports.a = exports.b = undefined`, where no statement of its own can take the tag.
++            if (isPropertyAccessExpression(parent) && isExpressionStatement(parent.parent.parent)) {
+                 const type = inferTypeForVariableFromUsage(parent.name, program, cancellationToken);
+                 const typeNode = getTypeNodeIfAccessible(type, parent, program, host);
+                 if (typeNode) {
 diff --git a/src/services/completions.ts b/src/services/completions.ts
 index 28d29136da..fa520bedd7 100644
 --- a/src/services/completions.ts

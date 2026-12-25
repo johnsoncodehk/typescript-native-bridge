@@ -126,6 +126,12 @@ const sign = '\uFEFFsign';
 export const marked = new Marked().twice() + sign.length;
 `,
 
+	// ── the head of a file that `tsc` wrote ──
+	'written.js': `// @ts-check
+exports.first = exports.second = exports.third = undefined;
+exports.first = 1;
+`,
+
 	// ── a new name in places that keep the old one ──
 	'renamed.ts': `declare function state<T>(value: T): [T, (value: T) => void];
 export const [count, setCount] = state(0);
@@ -612,6 +618,8 @@ const table = [
 	{ at: ['marked.ts', "const sign = |'"], ask: 'getEditsForRefactor', args: { refactor: 'Extract Symbol', action: 'function_scope_0', startLine: 6, startOffset: 23, endLine: 6, endOffset: 43 }, expect: 'newFunction', why: 'the edits have their places in the text with the mark' },
 	{ at: ['marked.ts', 'si|gn.length'], ask: 'quickinfo', expect: '\uFEFFsign', why: 'a string that begins with the mark' },
 
+	{ at: ['written.js', 'exports.se|cond'], ask: 'getCombinedCodeFix', args: ({ file }) => ({ scope: { type: 'file', args: { file } }, fixId: 'inferFromUsage' }), expect: '"changes":[]', why: 'TypeScript 7 reports another error for the name, and its fix took the assignment for a statement' },
+
 	// ── references ──
 	{ at: ['use.ts', 'def|ault as'], ...references, expect: '"file":"/comp.ts"', why: 'the keyword in an import is the default export' },
 	{ at: ['use.ts', 'as com|p3'], ...references, expect: '"file":"/use.ts"', why: 'the local name' },
@@ -687,7 +695,7 @@ const rows = table.filter(row => JSON.stringify(row).includes(process.argv[2] ??
 const requests = rows.map(row => {
 	const at = place(row.at);
 	// A code fix is asked for a span: this one is empty.
-	return { ...at, startLine: at.line, startOffset: at.offset, endLine: at.line, endOffset: at.offset, ...row.args };
+	return { ...at, startLine: at.line, startOffset: at.offset, endLine: at.line, endOffset: at.offset, ...typeof row.args === 'function' ? row.args(at) : row.args };
 });
 
 async function answers(tsserverPath, env) {
