@@ -41,7 +41,7 @@ func (s *Session) handleGetImportFixes(ctx context.Context, params *GetImportFix
 	if err != nil {
 		return nil, err
 	}
-	base, _ := s.retainPrepared(sd)
+	base := s.retainMarked(ctx, sd)
 	defer base.Deref()
 	fixes, err := importFixesIn(ctx, base, params)
 	if errors.Is(err, ls.ErrNeedsAutoImports) {

@@ -33,14 +33,15 @@ func TestLookupLocationsKeepSpelling(t *testing.T) {
 	_, err := session.GetLanguageService(context.Background(), uri)
 	assert.NilError(t, err)
 
-	project := session.Snapshot().ProjectCollection.ConfiguredProject(tspath.PathKey("/home/projects/ts/app/tsconfig.json"))
+	snapshot := session.Snapshot()
+	project := snapshot.ProjectCollection.ConfiguredProject(tspath.PathKey("/home/projects/ts/app/tsconfig.json"))
 	assert.Assert(t, project != nil)
-	locations := project.LookupLocations()
+	locations := snapshot.LookupLocations(project, snapshot, "")
 	names := func(directory string) (files, missingDirectories []string) {
 		for _, folder := range locations.Folders {
 			assert.Assert(t, !strings.HasPrefix(folder.Directory, "/home/projects/ts/"), "folded: %s", folder.Directory)
 			if folder.Directory == directory {
-				files, missingDirectories = folder.MissingFiles, folder.MissingDirectories
+				files, missingDirectories = append(files, folder.MissingFiles...), append(missingDirectories, folder.MissingDirectories...)
 			}
 		}
 		return files, missingDirectories

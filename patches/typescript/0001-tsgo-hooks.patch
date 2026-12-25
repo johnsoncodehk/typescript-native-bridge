@@ -711,7 +711,7 @@ index b44a155f01..b26189e11c 100644
  
      let processingDefaultLibFiles: SourceFile[] | undefined;
 diff --git a/src/compiler/resolutionCache.ts b/src/compiler/resolutionCache.ts
-index da7c2f2889..82243fb299 100644
+index da7c2f2889..d097d00bee 100644
 --- a/src/compiler/resolutionCache.ts
 +++ b/src/compiler/resolutionCache.ts
 @@ -72,6 +72,7 @@ import {
@@ -722,7 +722,16 @@ index da7c2f2889..82243fb299 100644
      trace,
      updateResolutionField,
      usesWildcardTypes,
-@@ -786,7 +787,13 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
+@@ -189,6 +190,8 @@ export interface ResolutionCacheHost extends MinimalResolutionCacheHost {
+     watchDirectoryOfFailedLookupLocation(directory: string, cb: DirectoryWatcherCallback, flags: WatchDirectoryFlags): FileWatcher;
+     watchAffectingFileLocation(file: string, cb: FileWatcherCallback): FileWatcher;
+     onInvalidatedResolution(): void;
++    /** TNB: TnbLookupWatch.takeEvents of a host with a tsgo-backed program, which has its resolutions in Go. */
++    tnbTakeLookupEvents?(): boolean;
+     watchTypeRootsDirectory(directory: string, cb: DirectoryWatcherCallback, flags: WatchDirectoryFlags): FileWatcher;
+     onChangedAutomaticTypeDirectiveNames(): void;
+     scheduleInvalidateResolutionsOfFailedLookupLocations(): void;
+@@ -786,7 +789,13 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
          allModuleAndTypeResolutionsAreInvalidated = false;
          watchFailedLookupLocationOfNonRelativeModuleResolutions();
          // Update file watches
@@ -737,6 +746,22 @@ index da7c2f2889..82243fb299 100644
              cleanupLibResolutionWatching(newProgram);
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
+@@ -1567,6 +1576,7 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
+     }
+ 
+     function invalidateResolutionsOfFailedLookupLocations() {
++        let invalidated = !!resolutionHost.tnbTakeLookupEvents?.();
+         if (allModuleAndTypeResolutionsAreInvalidated) {
+             affectingPathChecksForFile = undefined;
+             invalidatePackageJsonMap();
+@@ -1579,7 +1589,6 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
+             affectingPathChecks = undefined;
+             return true;
+         }
+-        let invalidated = false;
+         if (affectingPathChecksForFile) {
+             resolutionHost.getCurrentProgram()?.getSourceFiles().forEach(f => {
+                 if (some(f.packageJsonLocations, location => affectingPathChecksForFile!.has(location))) {
 diff --git a/src/compiler/sys.ts b/src/compiler/sys.ts
 index c8f1766030..207629ef6c 100644
 --- a/src/compiler/sys.ts
@@ -1263,7 +1288,7 @@ index 0bb26dedff..7eac1a0d02 100644
          getDirectories: path => system.getDirectories(path),
          readDirectory: (path, extensions, exclude, include, depth) => system.readDirectory(path, extensions, exclude, include, depth),
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..133856438f 100644
+index 4bcedabb7e..d3e5772618 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -1282,7 +1307,7 @@ index 4bcedabb7e..133856438f 100644
      ProgramUpdateLevel,
      ProjectReference,
      ResolutionCache,
-@@ -82,6 +84,13 @@ import {
+@@ -82,6 +84,14 @@ import {
      StringLiteralLike,
      sys,
      System,
@@ -1290,13 +1315,14 @@ index 4bcedabb7e..133856438f 100644
 +    tnbGetTextVersion,
 +    tnbNoteExternalFileChange,
 +    tnbNoteFileCameOrWent,
++    tnbNoteFileEvent,
 +    tnbOwnModuleResolver,
 +    tnbBuildInfoWasRead,
 +    tnbReadsThrough,
      toPath,
      toPath as ts_toPath,
      updateErrorForNoInputFiles,
-@@ -116,7 +125,10 @@ export function readBuilderProgram(compilerOptions: CompilerOptions, host: ReadB
+@@ -116,7 +126,10 @@ export function readBuilderProgram(compilerOptions: CompilerOptions, host: ReadB
          if (!content) return undefined;
          buildInfo = getBuildInfo(buildInfoPath, content);
      }
@@ -1308,7 +1334,7 @@ index 4bcedabb7e..133856438f 100644
      return createBuilderProgramUsingIncrementalBuildInfo(buildInfo, buildInfoPath, host);
  }
  
-@@ -448,6 +460,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -448,6 +461,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      let reportFileChangeDetectedOnCreateProgram = false; // True if synchronizeProgram should report "File change detected..." when a new program is created
  
      const sourceFilesCache = new Map<string, HostFileInfo>(); // Cache that stores the source file and version info
@@ -1336,7 +1362,7 @@ index 4bcedabb7e..133856438f 100644
      let missingFilePathsRequestedForRelease: Path[] | undefined; // These paths are held temporarily so that we can remove the entry from source file cache if the file is not tracked by missing files
      let hasChangedCompilerOptions = false; // True if the compiler options have changed between compilations
  
-@@ -494,7 +527,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -494,7 +528,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      setGetSourceFileAsHashVersioned(compilerHost);
      // Members for CompilerHost
      const getNewSourceFile = compilerHost.getSourceFile;
@@ -1345,7 +1371,13 @@ index 4bcedabb7e..133856438f 100644
      compilerHost.getSourceFileByPath = getVersionedSourceFileByPath;
      compilerHost.getNewLine = () => newLine;
      compilerHost.fileExists = fileExists;
-@@ -516,6 +549,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -511,11 +545,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     compilerHost.getCachedDirectoryStructureHost = () => cachedDirectoryStructureHost;
+     compilerHost.scheduleInvalidateResolutionsOfFailedLookupLocations = scheduleInvalidateResolutionsOfFailedLookupLocations;
+     compilerHost.onInvalidatedResolution = scheduleProgramUpdate;
++    compilerHost.tnbTakeLookupEvents = () => !!tnbLookupWatch?.takeEvents();
+     compilerHost.onChangedAutomaticTypeDirectiveNames = scheduleProgramUpdate;
+     compilerHost.fileIsOpen = returnFalse;
      compilerHost.getCurrentProgram = getCurrentProgram;
      compilerHost.writeLog = writeLog;
      compilerHost.getParsedCommandLine = getParsedCommandLine;
@@ -1355,7 +1387,7 @@ index 4bcedabb7e..133856438f 100644
  
      // Cache for the module resolution
      const resolutionCache = createResolutionCache(
-@@ -529,7 +565,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -529,7 +567,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
      compilerHost.resolveModuleNames = maybeBind(host, host.resolveModuleNames);
      if (!compilerHost.resolveModuleNameLiterals && !compilerHost.resolveModuleNames) {
@@ -1364,7 +1396,7 @@ index 4bcedabb7e..133856438f 100644
      }
      compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
      compilerHost.resolveTypeReferenceDirectives = maybeBind(host, host.resolveTypeReferenceDirectives);
-@@ -562,6 +598,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -562,6 +600,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      function close() {
          clearInvalidateResolutionsOfFailedLookupLocations();
          resolutionCache.clear();
@@ -1373,7 +1405,7 @@ index 4bcedabb7e..133856438f 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +744,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +746,46 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -1406,17 +1438,21 @@ index 4bcedabb7e..133856438f 100644
 +                watchDirectoryOfFailedLookupLocation: compilerHost.watchDirectoryOfFailedLookupLocation!,
 +                watchAffectingFileLocation: compilerHost.watchAffectingFileLocation!,
 +                watchesProgramFile: returnTrue,
++                // Without timers there is no pause: the next getProgram() takes them.
++                scheduleInvalidateResolutionsOfFailedLookupLocations: () => {
++                    if (host.setTimeout && host.clearTimeout) scheduleInvalidateResolutionsOfFailedLookupLocations();
++                },
 +                onLookupChange: (fileOrDirectory, fileOrDirectoryPath) => {
 +                    cachedDirectoryStructureHost?.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
 +                    tnbProgramFiles?.clear();
-+                    scheduleProgramUpdate();
 +                },
++                onInvalidatedResolution: scheduleProgramUpdate,
 +            })).update(builderProgram.getProgram());
 +        }
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -798,6 +872,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +878,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function nextSourceFileVersion(path: Path) {
@@ -1425,7 +1461,7 @@ index 4bcedabb7e..133856438f 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +887,19 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +893,19 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
@@ -1445,7 +1481,7 @@ index 4bcedabb7e..133856438f 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1142,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1148,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -1459,17 +1495,17 @@ index 4bcedabb7e..133856438f 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1070,6 +1166,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1070,6 +1172,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (cachedDirectoryStructureHost) {
              cachedDirectoryStructureHost.addOrDeleteFile(fileName, path, eventKind);
          }
 +        // Go has read the file too: a source file, the config of a referenced project, one that a config extends. The text may
 +        // also be the host's own (typescript-estree gives this event for the text that it lints).
-+        (eventKind === FileWatcherEventKind.Changed ? tnbNoteExternalFileChange : tnbNoteFileCameOrWent)(fileName);
++        tnbNoteFileEvent(fileName, eventKind);
      }
  
      function watchMissingFilePath(missingFilePath: Path, missingFileName: string) {
-@@ -1123,6 +1222,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1123,6 +1228,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
@@ -1485,7 +1521,7 @@ index 4bcedabb7e..133856438f 100644
  
                  if (
                      isIgnoredFileFromWildCardWatching({
-@@ -1239,6 +1347,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1239,6 +1353,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                              })
                          ) return;
  
@@ -1495,10 +1531,10 @@ index 4bcedabb7e..133856438f 100644
                          if (config.updateLevel !== ProgramUpdateLevel.Full) {
                              config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..e572490ba8 100644
+index aa578c7ed0..447f994be5 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
-@@ -121,6 +121,11 @@ import {
+@@ -121,6 +121,12 @@ import {
      startsWith,
      Ternary,
      TextChange,
@@ -1506,11 +1542,12 @@ index aa578c7ed0..e572490ba8 100644
 +    tnbIncludeTakes,
 +    tnbNoteExternalFileChange,
 +    tnbNoteFileCameOrWent,
++    tnbNoteFileEvent,
 +    tnbOpenRootFiles,
      toFileNameLowerCase,
      toPath,
      tracing,
-@@ -1900,6 +1905,9 @@ export class ProjectService {
+@@ -1900,6 +1906,9 @@ export class ProjectService {
  
      private onSourceFileChanged(info: ScriptInfo, eventKind: FileWatcherEventKind) {
          Debug.assert(!info.isScriptOpen());
@@ -1520,7 +1557,7 @@ index aa578c7ed0..e572490ba8 100644
          if (eventKind === FileWatcherEventKind.Deleted) {
              this.handleDeletedFile(info, /*deferredDelete*/ true);
          }
-@@ -2042,6 +2050,8 @@ export class ProjectService {
+@@ -2042,6 +2051,8 @@ export class ProjectService {
              })
          ) return;
  
@@ -1529,7 +1566,15 @@ index aa578c7ed0..e572490ba8 100644
          // Reload is pending, do the reload
          if (config.updateLevel !== ProgramUpdateLevel.Full) config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
          config.projects.forEach((watchWildcardDirectories, projectCanonicalPath) => {
-@@ -2191,7 +2201,28 @@ export class ProjectService {
+@@ -2137,6 +2148,7 @@ export class ProjectService {
+     }
+ 
+     private onConfigFileChanged(configFileName: NormalizedPath, canonicalConfigFilePath: NormalizedPath, eventKind: FileWatcherEventKind) {
++        tnbNoteFileEvent(configFileName, eventKind);
+         const configFileExistenceInfo = this.configFileExistenceInfoCache.get(canonicalConfigFilePath)!;
+         const project = this.getConfiguredProjectByCanonicalConfigFilePath(canonicalConfigFilePath);
+         const wasDefferedClose = project?.deferredClose;
+@@ -2191,7 +2203,28 @@ export class ProjectService {
          this.logger.info("`remove Project::");
          project.print(/*writeProjectFileNames*/ true, /*writeFileExplaination*/ true, /*writeFileVersionAndText*/ false);
  
@@ -1558,7 +1603,7 @@ index aa578c7ed0..e572490ba8 100644
          if (Debug.shouldAssert(AssertionLevel.Normal)) {
              this.filenameToScriptInfo.forEach(info =>
                  Debug.assert(
-@@ -2219,22 +2250,6 @@ export class ProjectService {
+@@ -2219,22 +2252,6 @@ export class ProjectService {
                  )
              );
          }
@@ -1581,7 +1626,7 @@ index aa578c7ed0..e572490ba8 100644
      }
  
      /** @internal */
-@@ -2385,6 +2400,8 @@ export class ProjectService {
+@@ -2385,6 +2402,8 @@ export class ProjectService {
  
      private deleteScriptInfo(info: ScriptInfo) {
          Debug.assert(!info.isScriptOpen());
@@ -1590,7 +1635,7 @@ index aa578c7ed0..e572490ba8 100644
          this.filenameToScriptInfo.delete(info.path);
          this.filenameToScriptInfoVersion.set(info.path, info.textStorage.version);
          this.stopWatchingScriptInfo(info);
-@@ -2718,6 +2735,11 @@ export class ProjectService {
+@@ -2718,6 +2737,11 @@ export class ProjectService {
      }
  
      private printProjects() {
@@ -1602,7 +1647,17 @@ index aa578c7ed0..e572490ba8 100644
          if (!this.logger.hasLevel(LogLevel.normal)) {
              return;
          }
-@@ -4072,6 +4094,8 @@ export class ProjectService {
+@@ -3041,7 +3065,8 @@ export class ProjectService {
+             (extendedConfigFileName, extendedConfigFilePath) =>
+                 this.watchFactory.watchFile(
+                     extendedConfigFileName,
+-                    () => {
++                    (_fileName, eventKind) => {
++                        tnbNoteFileEvent(extendedConfigFileName, eventKind);
+                         // Update extended config cache
+                         cleanExtendedConfigCache(this.extendedConfigCache, extendedConfigFilePath, fileName => this.toPath(fileName));
+                         // Update projects
+@@ -4072,6 +4097,8 @@ export class ProjectService {
  
          // Reload script infos
          this.sendSourceFileChange(/*inPath*/ undefined);
@@ -1611,7 +1666,7 @@ index aa578c7ed0..e572490ba8 100644
          // Cancel all project updates since we will be updating them now
          this.pendingProjectUpdates.forEach((_project, projectName) => {
              this.throttledOperations.cancel(projectName);
-@@ -4331,6 +4355,10 @@ export class ProjectService {
+@@ -4331,6 +4358,10 @@ export class ProjectService {
          const project = this.findExternalProjectContainingOpenScriptInfo(info);
          let retainProjects: ConfigureProjectToLoadKind | undefined;
          let sentConfigDiag: Set<ConfiguredProject> | undefined;
@@ -1622,7 +1677,7 @@ index aa578c7ed0..e572490ba8 100644
          if (!project && this.serverMode === LanguageServiceMode.Semantic) { // Checking semantic mode is an optimization
              const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
                  info,
-@@ -4495,6 +4523,8 @@ export class ProjectService {
+@@ -4495,6 +4526,8 @@ export class ProjectService {
      ) {
          // If info is root of the file
          if (config.fileNames.some(rootName => this.toPath(rootName) === info.path)) return true;

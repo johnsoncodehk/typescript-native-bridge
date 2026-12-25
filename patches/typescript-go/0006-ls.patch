@@ -83,7 +83,7 @@ index a3377f2d9c..fef011e14c 100644
  
  	if symbol.Name() == ast.InternalSymbolNameDefault || symbol.Name() == ast.InternalSymbolNameExportEquals {
 diff --git a/tsc/internal/ls/autoimport/registry.go b/tsc/internal/ls/autoimport/registry.go
-index ec92e50b18..22f10a6386 100644
+index ec92e50b18..8d963aec77 100644
 --- a/tsc/internal/ls/autoimport/registry.go
 +++ b/tsc/internal/ls/autoimport/registry.go
 @@ -26,6 +26,7 @@ import (
@@ -210,7 +210,7 @@ index ec92e50b18..22f10a6386 100644
  	}
  }
  
-@@ -340,6 +347,14 @@ type Registry struct {
+@@ -340,6 +347,17 @@ type Registry struct {
  
  	// specifierCache maps from importing file to target file to specifier.
  	specifierCache map[tspath.PathKey]*collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier]
@@ -222,10 +222,13 @@ index ec92e50b18..22f10a6386 100644
 +	// it again.
 +	// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
 +	requestedProjects map[ProjectID]struct{}
++
++	reads                   *reads // reads_bridge.go
++	projectReferenceOutputs map[tspath.PathKey]tspath.RootedFilePath
  }
  
  func NewRegistry(caseSensitivity tspath.CaseSensitivity, preferences lsutil.UserPreferences) *Registry {
-@@ -359,6 +374,14 @@ func (r *Registry) IsPreparedForImportingFile(fileName tspath.RootedFilePath, pr
+@@ -359,6 +377,14 @@ func (r *Registry) IsPreparedForImportingFile(fileName tspath.RootedFilePath, pr
  		return false
  	}
  	path := r.caseSensitivity.PathKey(tspath.RootedPath(fileName))
@@ -240,7 +243,7 @@ index ec92e50b18..22f10a6386 100644
  	if projectBucket.state.possiblyNeedsRebuildForFile(path, preferences) {
  		return false
  	}
-@@ -397,7 +420,8 @@ func (r *Registry) Clone(ctx context.Context, change RegistryChange, host Regist
+@@ -397,7 +423,8 @@ func (r *Registry) Clone(ctx context.Context, change RegistryChange, host Regist
  	builder := newRegistryBuilder(r, host, currentDirectory)
  	if change.UserPreferences != nil {
  		builder.userPreferences = *change.UserPreferences
@@ -250,7 +253,7 @@ index ec92e50b18..22f10a6386 100644
  			builder.specifierCache.Clear()
  		}
  	}
-@@ -490,11 +514,13 @@ type RegistryChange struct {
+@@ -490,11 +517,15 @@ type RegistryChange struct {
  	Changed           collections.Set[lsproto.DocumentUri]
  	Created           collections.Set[lsproto.DocumentUri]
  	Deleted           collections.Set[lsproto.DocumentUri]
@@ -265,32 +268,74 @@ index ec92e50b18..22f10a6386 100644
 +	// nil means the file's default project.
 +	// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
 +	RequestedProject ProjectID
++	// Outdated is what the host has found out of date by itself (Registry.OutdatedBy).
++	Outdated Outdated
  }
  
  type RegistryCloneHost interface {
-@@ -518,8 +544,13 @@ type registryBuilder struct {
+@@ -504,6 +535,10 @@ type RegistryCloneHost interface {
+ 	GetPackageJson(fileName tspath.RootedFilePath) *packagejson.InfoCacheEntry
+ 	GetSourceFile(fileName tspath.RootedFilePath, path tspath.PathKey) *ast.SourceFile
+ 	Dispose()
++	// For is the same host, that tells what the package is made from apart (Asked).
++	For(packageName string) RegistryCloneHost
++	// Asked calls visit for each path that the host was asked for, and for whom.
++	Asked(visit func(reader string, name tspath.RootedPath, asked Asked))
+ }
+ 
+ type registryBuilder struct {
+@@ -518,8 +553,20 @@ type registryBuilder struct {
  	specifierCache  *dirty.MapBuilder[tspath.PathKey, *collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier], *collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier]]
  	resolverOptions module.ResolverOptions
  
-+	// resolutionHost has what the projects that programs reference write, built or not.
++	// resolutionHost is what newResolutionHost returns.
 +	resolutionHost module.ResolutionHost
 +
  	uniquePackageCount int
  	entrypoints        *dirty.MapBuilder[tspath.PathKey, []*module.ResolvedEntrypoint, []*module.ResolvedEntrypoint]
 +
 +	requestedProjects map[ProjectID]struct{}
++
++	// for nextReads and forPackage (reads_bridge.go)
++	began                   time.Time
++	programs                []*compiler.Program
++	rebuilt                 collections.Set[tspath.PathKey]
++	localPackages           map[tspath.RootedDirectoryPath]string
++	projectReferenceOutputs map[tspath.PathKey]tspath.RootedFilePath
  }
  
  func newRegistryBuilder(registry *Registry, host RegistryCloneHost, currentDirectory tspath.RootedDirectoryPath) *registryBuilder {
-@@ -548,6 +579,7 @@ func (b *registryBuilder) Build() *Registry {
+@@ -535,11 +582,15 @@ func newRegistryBuilder(registry *Registry, host RegistryCloneHost, currentDirec
+ 		specifierCache:     dirty.NewMapBuilder(registry.specifierCache, core.Identity, core.Identity),
+ 		uniquePackageCount: registry.uniquePackageCount,
+ 		entrypoints:        dirty.NewMapBuilder(registry.entrypoints, core.Identity, core.Identity),
++
++		// The clock of a file system ticks later than this one.
++		began:                   time.Now().Add(-50 * time.Millisecond),
++		projectReferenceOutputs: registry.projectReferenceOutputs,
+ 	}
+ }
+ 
+ func (b *registryBuilder) Build() *Registry {
+-	return &Registry{
++	registry := &Registry{
+ 		caseSensitivity:    b.base.caseSensitivity,
+ 		userPreferences:    b.userPreferences,
+ 		directories:        core.FirstResult(b.directories.Finalize()),
+@@ -548,7 +599,12 @@ func (b *registryBuilder) Build() *Registry {
  		specifierCache:     core.FirstResult(b.specifierCache.Build()),
  		uniquePackageCount: b.uniquePackageCount,
  		entrypoints:        b.entrypoints.Build(),
 +		requestedProjects:  b.requestedProjects,
++
++		projectReferenceOutputs: b.projectReferenceOutputs,
  	}
++	registry.reads = b.nextReads(registry.directories, registry.nodeModules)
++	return registry
  }
  
-@@ -586,11 +618,20 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
+ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChange, logger *logging.LogTree) {
+@@ -586,11 +642,20 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
  		}
  	}
  
@@ -312,7 +357,17 @@ index ec92e50b18..22f10a6386 100644
  		if !b.specifierCache.Has(change.RequestedFile) {
  			b.specifierCache.Set(change.RequestedFile, &collections.SyncMap[tspath.PathKey, tspath.ModuleSpecifier]{})
  		}
-@@ -712,32 +753,30 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
+@@ -660,7 +725,8 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
+ 	var addedNodeModulesDirs, removedNodeModulesDirs []tspath.PathKey
+ 	packageJsonChanged := func(dirName tspath.RootedDirectoryPath) bool {
+ 		uri := lsconv.FileNameToDocumentURI(dirName.ResolveFile("package.json"))
+-		return change.Changed.Has(uri) || change.Deleted.Has(uri) || change.Created.Has(uri)
++		return change.Changed.Has(uri) || change.Deleted.Has(uri) || change.Created.Has(uri) ||
++			change.Outdated.Directories.Has(b.base.caseSensitivity.PathKey(dirName.AsPath()))
+ 	}
+ 	core.DiffMapsFunc(
+ 		b.base.directories,
+@@ -712,93 +778,47 @@ func (b *registryBuilder) updateBucketAndDirectoryExistence(change RegistryChang
  
  func (b *registryBuilder) markBucketsDirty(change RegistryChange, logger *logging.LogTree) {
  	// Mark new program structures
@@ -325,41 +380,65 @@ index ec92e50b18..22f10a6386 100644
 +			bucket.Change(func(bucket *RegistryBucket) { bucket.state.newProgramStructure = true })
  		}
  	}
-+	// Ledger(tsgo-autoimport-follows-program) — README behavior table row.
-+	b.projects.Range(func(entry *dirty.MapEntry[ProjectID, *RegistryBucket]) bool {
-+		if program := b.host.GetProgramForProject(entry.Key()); program != nil && program != entry.Value().state.program {
-+			entry.Change(func(bucket *RegistryBucket) { bucket.markFilesOfProgram(program) })
-+		}
-+		return true
-+	})
- 
- 	// Mark files dirty, bailing out if all buckets already have multiple files dirty
- 	cleanNodeModulesBuckets := make(map[tspath.PathKey]struct{})
+-
+-	// Mark files dirty, bailing out if all buckets already have multiple files dirty
+-	cleanNodeModulesBuckets := make(map[tspath.PathKey]struct{})
 -	cleanProjectBuckets := make(map[ProjectID]struct{})
- 	b.nodeModules.Range(func(entry *dirty.MapEntry[tspath.PathKey, *RegistryBucket]) bool {
- 		if !entry.Value().state.multipleFilesDirty {
- 			cleanNodeModulesBuckets[entry.Key()] = struct{}{}
- 		}
- 		return true
- 	})
--	b.projects.Range(func(entry *dirty.MapEntry[ProjectID, *RegistryBucket]) bool {
+-	b.nodeModules.Range(func(entry *dirty.MapEntry[tspath.PathKey, *RegistryBucket]) bool {
 -		if !entry.Value().state.multipleFilesDirty {
--			cleanProjectBuckets[entry.Key()] = struct{}{}
+-			cleanNodeModulesBuckets[entry.Key()] = struct{}{}
 -		}
 -		return true
 -	})
- 
- 	markFilesDirty := func(uris map[lsproto.DocumentUri]struct{}) {
--		if len(cleanNodeModulesBuckets) == 0 && len(cleanProjectBuckets) == 0 {
-+		if len(cleanNodeModulesBuckets) == 0 {
- 			return
++	// Ledger(tsgo-autoimport-follows-program) — README behavior table row.
+ 	b.projects.Range(func(entry *dirty.MapEntry[ProjectID, *RegistryBucket]) bool {
+-		if !entry.Value().state.multipleFilesDirty {
+-			cleanProjectBuckets[entry.Key()] = struct{}{}
++		if program := b.host.GetProgramForProject(entry.Key()); program != nil && program != entry.Value().state.program {
++			entry.Change(func(bucket *RegistryBucket) { bucket.markFilesOfProgram(program) })
  		}
- 		for uri := range uris {
-@@ -771,20 +810,6 @@ func (b *registryBuilder) markBucketsDirty(change RegistryChange, logger *loggin
- 					}
- 				}
- 			}
--
+ 		return true
+ 	})
+ 
+-	markFilesDirty := func(uris map[lsproto.DocumentUri]struct{}) {
+-		if len(cleanNodeModulesBuckets) == 0 && len(cleanProjectBuckets) == 0 {
+-			return
+-		}
+-		for uri := range uris {
+-			path := b.base.caseSensitivity.PathKey(tspath.RootedPath(uri.FileName()))
+-			if len(cleanNodeModulesBuckets) > 0 {
+-				// For node_modules, mark the bucket dirty if anything changes in the directory.
+-				// The path could be either a symlink path (containing /node_modules/) or a realpath
+-				// (for symlinked project references). Both are recorded in Paths for granular updates.
+-				if dirPath, _, ok := path.SplitAtCanonicalComponent("node_modules"); ok {
+-					if _, ok := cleanNodeModulesBuckets[dirPath]; ok {
+-						entry := core.FirstResult(b.nodeModules.Get(dirPath))
+-						// Look up the package name for granular updates
+-						packageName := entry.Value().Paths[path]
+-						entry.Change(func(bucket *RegistryBucket) { bucket.markNodeModulesDirty(packageName) })
+-						if entry.Value().state.multipleFilesDirty {
+-							delete(cleanNodeModulesBuckets, dirPath)
+-						}
+-					}
+-				} else {
+-					// Check if this path (possibly a realpath of a workspace package) is in any bucket's Paths.
+-					// This handles local workspace packages where the realpath doesn't contain /node_modules/.
+-					for bucketDirPath := range cleanNodeModulesBuckets {
+-						entry := core.FirstResult(b.nodeModules.Get(bucketDirPath))
+-						if packageName, ok := entry.Value().Paths[path]; ok {
+-							// Use the package name for granular updates
+-							entry.Change(func(bucket *RegistryBucket) { bucket.markNodeModulesDirty(packageName) })
+-							if entry.Value().state.multipleFilesDirty {
+-								delete(cleanNodeModulesBuckets, bucketDirPath)
+-							}
+-						}
+-					}
+-				}
+-			}
++	// Ledger(tsgo-autoimport-follows-reads) — README behavior table row.
++	b.markOutdated(change)
++}
+ 
 -			// For projects, mark the bucket dirty if the bucket contains the file directly.
 -			// Any other significant change, like a created failed lookup location, is
 -			// handled by newProgramStructure.
@@ -373,30 +452,27 @@ index ec92e50b18..22f10a6386 100644
 -					}
 -				}
 -			}
- 		}
- 	}
- 
-@@ -793,12 +818,30 @@ func (b *registryBuilder) markBucketsDirty(change RegistryChange, logger *loggin
- 	markFilesDirty(change.Changed.Keys())
- }
- 
+-		}
 +// requestedProject is the project whose bucket RequestedFile's imports are
 +// prepared in: the caller's, or the file's default project.
 +func (b *registryBuilder) addRequestedProject(projectID ProjectID) {
 +	if b.requestedProjects == nil {
 +		b.requestedProjects = make(map[ProjectID]struct{})
-+	}
+ 	}
 +	b.requestedProjects[projectID] = struct{}{}
 +}
-+
+ 
+-	markFilesDirty(change.Created.Keys())
+-	markFilesDirty(change.Deleted.Keys())
+-	markFilesDirty(change.Changed.Keys())
 +func (b *registryBuilder) requestedProject(change RegistryChange) ProjectID {
 +	if change.RequestedProject != nil {
 +		return change.RequestedProject
 +	}
 +	projectID, _ := b.host.GetDefaultProject(change.RequestedFile)
 +	return projectID
-+}
-+
+ }
+ 
  func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChange, logger *logging.LogTree) {
  	type nodeModulesBucketTask struct {
 -		entry           *dirty.MapEntry[tspath.PathKey, *RegistryBucket]
@@ -411,7 +487,7 @@ index ec92e50b18..22f10a6386 100644
  
  		// For granular updates.
  		isUpdate       bool
-@@ -811,7 +854,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -811,7 +831,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  		discovered            []*discoveredPackage
  	}
  
@@ -420,24 +496,23 @@ index ec92e50b18..22f10a6386 100644
  	if projectID == nil {
  		return
  	}
-@@ -826,6 +869,8 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
- 	// We need all projects because a node_modules directory can be used by multiple projects.
- 	allResolvedPackageNames := make(map[ProjectID]*collections.Set[string])
- 	projectReferenceOutputs := make(map[tspath.PathKey]tspath.RootedFilePath)
-+	// Ledger(tsgo-autoimport-unbuilt-reference) — README behavior table row.
-+	b.resolutionHost = &resolutionHost{fs: b.host.FS(), currentDirectory: b.currentDirectory}
- 	// Compute which packages have implicit deep imports (subpath imports in packages
- 	// without exports). These packages need recursive directory search to discover
- 	// all auto-importable files, even when the preference is disabled.
-@@ -835,6 +880,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -835,12 +855,15 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  		if program != nil {
  			allResolvedPackageNames[entry.Key()] = getResolvedPackageNames(ctx, program)
  			addProjectReferenceOutputMappings(program, projectReferenceOutputs)
-+			b.resolutionHost = program.ResolutionHost(b.resolutionHost)
++			b.programs = append(b.programs, program)
  			for name := range program.DeepImportPackageNames().Keys() {
  				allDeepImportPackages.Add(name)
  			}
-@@ -856,7 +902,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+ 		}
+ 		return true
+ 	})
++	b.resolutionHost = b.newResolutionHost()
++	b.markOtherOutputs(projectReferenceOutputs)
+ 
+ 	fileExcludePatterns := b.userPreferences.ParsedAutoImportFileExcludePatterns(b.host.FS().CaseSensitivity())
+ 
+@@ -856,7 +879,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  	change.RequestedFile.ForEachAncestorDirectory(func(dirPath tspath.PathKey) (any, bool) {
  		if nodeModulesBucket, ok := b.nodeModules.Get(dirPath); ok {
  			dirName := core.FirstResult(b.directories.Get(dirPath)).Value().name
@@ -446,9 +521,11 @@ index ec92e50b18..22f10a6386 100644
  			bucketState := nodeModulesBucket.Value().state
  			// !!! Optimization: handle different dependency set via granular updates
  			needsFullRebuild := bucketState.multipleFilesDirty ||
-@@ -868,20 +914,22 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -867,21 +890,24 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+ 			canDoGranularUpdate := !needsFullRebuild && dirtyPackages.Len() > 0
  
  			if needsFullRebuild {
++				b.rebuilt.Add(dirPath)
  				nodeModulesTasks = append(nodeModulesTasks, &nodeModulesBucketTask{
 -					entry:           nodeModulesBucket,
 -					dependencyNames: dependencies,
@@ -480,7 +557,21 @@ index ec92e50b18..22f10a6386 100644
  				})
  			}
  		}
-@@ -1024,7 +1072,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -936,11 +962,12 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+ 					if enableDirSearch && targetRecursivePackages != nil {
+ 						targetRecursivePackages.Add(pkg.packageName)
+ 					}
++					own := b.forPackage(pkg)
+ 					wg.Go(func() {
+ 						if ctx.Err() != nil {
+ 							return
+ 						}
+-						result := b.extractPackage(ctx, pkg.packageJson, pkg.packageName, projectReferenceOutputs, fileExcludePatterns, enableDirSearch)
++						result := own.extractPackage(ctx, pkg.packageJson, pkg.packageName, projectReferenceOutputs, fileExcludePatterns, enableDirSearch)
+ 						if result != nil {
+ 							extractionMu.Lock()
+ 							extractionCache[pkg.realpath] = result
+@@ -1024,7 +1051,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  				)
  			} else {
  				b.buildNodeModulesBucket(
@@ -489,7 +580,7 @@ index ec92e50b18..22f10a6386 100644
  					targetRecursivePackages, nodeModulesLogger.Fork(task.dirName.AsString()),
  				)
  			}
-@@ -1037,11 +1085,11 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -1037,11 +1064,11 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  		resolvedPackageNames := allResolvedPackageNames[projectID]
  		shouldRebuild := project.Value().state.hasDirtyFileBesides(change.RequestedFile) ||
  			!project.Value().state.buildPreferences.Equal(bucketBuildPreferencesFromUserPreferences(b.userPreferences))
@@ -504,7 +595,7 @@ index ec92e50b18..22f10a6386 100644
  			}
  		}
  		if shouldRebuild {
-@@ -1105,7 +1153,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -1105,7 +1132,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  		}
  		if len(rootFiles) > 0 {
  			resolverOptions := b.resolverOptions
@@ -513,7 +604,7 @@ index ec92e50b18..22f10a6386 100644
  			resolverOptions.CompilerOptions = core.EmptyCompilerOptions
  			moduleResolver := module.NewResolver(resolverOptions)
  			aliasResolver := newAliasResolver(
-@@ -1117,6 +1165,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -1117,6 +1144,7 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  					// no-op
  				},
  			)
@@ -521,7 +612,7 @@ index ec92e50b18..22f10a6386 100644
  			ch, _ := checker.NewChecker(aliasResolver, nil)
  			br.possibleFailedAmbientModuleLookupSources.Range(func(path tspath.PathKey, source *failedAmbientModuleLookupSource) bool {
  				sourceFile := aliasResolver.getSourceFileByFileName(source.fileName, path)
-@@ -1140,21 +1189,6 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
+@@ -1140,21 +1168,6 @@ func (b *registryBuilder) updateIndexes(ctx context.Context, change RegistryChan
  	}
  }
  
@@ -543,7 +634,7 @@ index ec92e50b18..22f10a6386 100644
  func isIgnoredFile(program *compiler.Program, file *ast.SourceFile) bool {
  	return program.IsSourceFileDefaultLibrary(file.PathKey()) || program.IsGlobalTypingsFile(file.FileName())
  }
-@@ -1266,9 +1300,14 @@ func (b *registryBuilder) buildProjectBucket(
+@@ -1266,9 +1279,14 @@ func (b *registryBuilder) buildProjectBucket(
  	var wg sync.WaitGroup
  	var skippedFileCount int
  	var combinedStats extractorStats
@@ -559,7 +650,7 @@ index ec92e50b18..22f10a6386 100644
  			continue
  		}
  		if fileExcludePatterns != nil && fileExcludePatterns.MatchFileName(file.FileName()) {
-@@ -1281,6 +1320,7 @@ func (b *registryBuilder) buildProjectBucket(
+@@ -1281,6 +1299,7 @@ func (b *registryBuilder) buildProjectBucket(
  			(file.FileName().ContainsLowercaseDirectorySequence("/node_modules/") || hasSymlinkToNodeModules(file.PathKey(), projectRootPath, symlinkCache)) {
  			continue
  		}
@@ -567,7 +658,7 @@ index ec92e50b18..22f10a6386 100644
  		wg.Go(func() {
  			if ctx.Err() == nil {
  				checker, done := getChecker()
-@@ -1310,6 +1350,8 @@ func (b *registryBuilder) buildProjectBucket(
+@@ -1310,6 +1329,8 @@ func (b *registryBuilder) buildProjectBucket(
  	}
  
  	result.bucket.Paths = paths
@@ -576,7 +667,7 @@ index ec92e50b18..22f10a6386 100644
  	result.bucket.Index = idx
  	result.bucket.ResolvedPackageNames = resolvedPackageNames
  	result.bucket.state.buildPreferences = bucketBuildPreferencesFromUserPreferences(b.userPreferences)
-@@ -1324,34 +1366,41 @@ func (b *registryBuilder) buildProjectBucket(
+@@ -1324,34 +1345,41 @@ func (b *registryBuilder) buildProjectBucket(
  	}
  }
  
@@ -623,7 +714,7 @@ index ec92e50b18..22f10a6386 100644
  }
  
  // discoveredPackage represents a package found during the discovery phase.
-@@ -1458,7 +1507,7 @@ func (b *registryBuilder) extractPackage(
+@@ -1458,7 +1486,7 @@ func (b *registryBuilder) extractPackage(
  		return nil
  	}
  	toRealpath, toSymlink := getPackageRealpathFuncs(b.host.FS(), packageJson.PackageDirectory.AsDirectoryPath())
@@ -632,7 +723,7 @@ index ec92e50b18..22f10a6386 100644
  	packageEntrypoints := resolver.GetEntrypointsFromPackageJsonInfo(packageJson, packageName, enableDirectorySearch)
  	if packageEntrypoints == nil {
  		return nil
-@@ -1529,6 +1578,7 @@ func (b *registryBuilder) extractPackage(
+@@ -1529,6 +1557,7 @@ func (b *registryBuilder) extractPackage(
  			}
  		}
  	})
@@ -640,7 +731,7 @@ index ec92e50b18..22f10a6386 100644
  
  	ch, _ := checker.NewChecker(aliasResolver, nil)
  	extractor := b.newExportExtractor(packageName, ch, resolver, toRealpath)
-@@ -1630,6 +1680,7 @@ func (b *registryBuilder) buildNodeModulesBucket(
+@@ -1630,6 +1659,7 @@ func (b *registryBuilder) buildNodeModulesBucket(
  	ctx context.Context,
  	result *bucketBuildResult,
  	dependencies *collections.Set[string],
@@ -648,7 +739,7 @@ index ec92e50b18..22f10a6386 100644
  	dirPath tspath.PathKey,
  	discovered []*discoveredPackage,
  	directoryPackageNames *collections.Set[string],
-@@ -1664,11 +1715,12 @@ func (b *registryBuilder) buildNodeModulesBucket(
+@@ -1664,11 +1694,12 @@ func (b *registryBuilder) buildNodeModulesBucket(
  	}
  
  	result.bucket = &RegistryBucket{
@@ -666,7 +757,16 @@ index ec92e50b18..22f10a6386 100644
  		state: BucketState{
  			buildPreferences:        bucketBuildPreferencesFromUserPreferences(b.userPreferences),
  			recursiveSearchPackages: recursiveSearchPackages.Clone(),
-@@ -1809,11 +1861,12 @@ func (b *registryBuilder) updateNodeModulesBucket(
+@@ -1742,7 +1773,7 @@ func (b *registryBuilder) updateNodeModulesBucket(
+ 	// Clone PackageFiles, removing dirty packages
+ 	newPackageFiles := maps.Clone(existingBucket.PackageFiles)
+ 	for pkgName := range dirtyPackages.Keys() {
+-		delete(newPackageFiles, pkgName)
++		newPackageFiles[pkgName] = nil // it is still in the directory
+ 	}
+ 	// Add newly extracted package files
+ 	maps.Copy(newPackageFiles, extraction.packageFiles)
+@@ -1809,11 +1840,12 @@ func (b *registryBuilder) updateNodeModulesBucket(
  	}
  
  	result.bucket = &RegistryBucket{

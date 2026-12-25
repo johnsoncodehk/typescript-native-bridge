@@ -599,6 +599,37 @@ index a47efe2d15..05e710c652 100644
  	}
  	return pathWithoutExtension.AppendSuffix(path.DeclarationEmitExtension())
  }
+diff --git a/tsc/internal/project/autoimport.go b/tsc/internal/project/autoimport.go
+index 3a9f12b4b5..984d2279cf 100644
+--- a/tsc/internal/project/autoimport.go
++++ b/tsc/internal/project/autoimport.go
+@@ -65,6 +65,9 @@ type autoImportRegistryCloneHost struct {
+ 
+ 	filesMu sync.Mutex
+ 	files   []ParseCacheKey
++
++	// packages are the hosts that For returned (autoimport_bridge.go).
++	packages map[string]*autoImportRegistryCloneHost
+ }
+ 
+ var _ autoimport.RegistryCloneHost = (*autoImportRegistryCloneHost)(nil)
+@@ -77,7 +80,7 @@ func newAutoImportRegistryCloneHost(
+ 	return &autoImportRegistryCloneHost{
+ 		projectCollection: projectCollection,
+ 		parseCache:        parseCache,
+-		fs:                newSourceFS(false, &autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder}),
++		fs:                newRegistryFS(&autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder}),
+ 	}
+ }
+ 
+@@ -167,4 +170,7 @@ func (a *autoImportRegistryCloneHost) Dispose() {
+ 	for _, key := range a.files {
+ 		a.parseCache.Deref(key)
+ 	}
++	for _, own := range a.packages {
++		own.Dispose()
++	}
+ }
 diff --git a/tsc/internal/project/checkerpool.go b/tsc/internal/project/checkerpool.go
 index 3033f1c8bd..e36825034b 100644
 --- a/tsc/internal/project/checkerpool.go
@@ -1039,7 +1070,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..23c711691e 100644
+index e51e9c79c8..c406fb2e50 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -23,6 +23,7 @@ import (
@@ -1073,7 +1104,7 @@ index e51e9c79c8..23c711691e 100644
  	CompilerOptions              *core.CompilerOptions
  	ProjectReferences            []*core.ProjectReference
  	ConfigFileParsingDiagnostics []*ast.Diagnostic
-@@ -354,6 +362,11 @@ type APISnapshotRequest struct {
+@@ -354,6 +362,13 @@ type APISnapshotRequest struct {
  	EnsureAllPrograms   bool
  	EnsureFiles         map[tspath.PathKey]tspath.RootedFilePath
  	FileSystem          vfs.FS
@@ -1082,10 +1113,12 @@ index e51e9c79c8..23c711691e 100644
 +	ExtraFileExtensions []tsoptions.FileExtensionInfo
 +	// AutoImportFiles: see ResourceRequest.AutoImportFiles. Fork-added.
 +	AutoImportFiles map[tspath.PathKey]tspath.RootedFilePath
++	// AutoImportsOutdated: see ResourceRequest.AutoImportsOutdated. Fork-added.
++	AutoImportsOutdated autoimport.Outdated
  	// ReplaceFileSystem indicates a total filesystem replacement. Layers use
  	// per-path file changes instead of invalidating all inherited state.
  	ReplaceFileSystem bool
-@@ -397,6 +410,20 @@ type ResourceRequest struct {
+@@ -397,6 +412,25 @@ type ResourceRequest struct {
  	ProjectTree *ProjectTreeRequest
  	// AutoImports is the document URI for which auto imports should be prepared.
  	AutoImports lsproto.DocumentUri
@@ -1103,10 +1136,15 @@ index e51e9c79c8..23c711691e 100644
 +	// without a session has no open files to tell it.
 +	// Ledger(tsgo-autoimport-requested-project).
 +	AutoImportFiles map[tspath.PathKey]tspath.RootedFilePath
++	// AutoImportsOutdated is what changed on disk of what the auto-imports were
++	// made from (Snapshot.OutdatedAutoImports). They are made anew with the disk as it
++	// is then, not with the answers that the snapshot has: no change came with those.
++	// Ledger(tsgo-autoimport-follows-reads).
++	AutoImportsOutdated autoimport.Outdated
  }
  
  type SnapshotChange struct {
-@@ -520,6 +547,11 @@ func (s *Snapshot) Clone(
+@@ -520,6 +554,11 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
@@ -1118,7 +1156,7 @@ index e51e9c79c8..23c711691e 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,18 +579,23 @@ func (s *Snapshot) Clone(
+@@ -547,18 +586,23 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1142,7 +1180,7 @@ index e51e9c79c8..23c711691e 100644
  	if change.compilerOptionsForInferredProjects != nil && projectCollectionBuilder.inferredProject.Value() != nil {
  		projectCollectionBuilder.updateInferredProject(
  			projectCollectionBuilder.inferredProject.Value().CommandLine.FileNames(),
-@@ -606,18 +643,29 @@ func (s *Snapshot) Clone(
+@@ -606,18 +650,29 @@ func (s *Snapshot) Clone(
  		projectCollectionBuilder.DidRequestProjectTrees(change.ProjectTree, logger.Fork("DidRequestProjectTrees"))
  	}
  
@@ -1175,7 +1213,7 @@ index e51e9c79c8..23c711691e 100644
  		change.fileChanges.Opened != "" ||
  		change.fileChanges.Reopened != "" ||
  		change.fileChanges.Closed.Len() > 0 ||
-@@ -625,7 +673,7 @@ func (s *Snapshot) Clone(
+@@ -625,7 +680,7 @@ func (s *Snapshot) Clone(
  	if shouldCleanFileCache {
  		// The set of seen files can change only if a program was constructed (not cloned) during this snapshot.
  		// When cleanFileCache is explicitly set, always attempt cleaning.
@@ -1184,7 +1222,7 @@ index e51e9c79c8..23c711691e 100644
  			cleanFilesStart := time.Now()
  			removedFiles := 0
  			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
-@@ -634,6 +682,9 @@ func (s *Snapshot) Clone(
+@@ -634,6 +689,9 @@ func (s *Snapshot) Clone(
  						return true
  					}
  				}
@@ -1194,7 +1232,7 @@ index e51e9c79c8..23c711691e 100644
  				entry.Delete()
  				removedFiles++
  				return true
-@@ -658,26 +709,36 @@ func (s *Snapshot) Clone(
+@@ -658,26 +716,37 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1229,10 +1267,11 @@ index e51e9c79c8..23c711691e 100644
  		RebuiltPrograms:   projectsWithNewProgramStructure,
 -		UserPreferences:   change.newConfig,
 +		UserPreferences:   autoImportsPreferences,
++		Outdated:          change.ResourceRequest.AutoImportsOutdated,
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +763,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +771,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms
@@ -1241,7 +1280,7 @@ index e51e9c79c8..23c711691e 100644
  	for _, project := range newSnapshot.ProjectCollection.Projects() {
  		if project.Program != nil {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..b3d8df7721 100644
+index 6553749c90..a342b5be93 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -15,7 +15,6 @@ import (
@@ -1390,7 +1429,7 @@ index 6553749c90..b3d8df7721 100644
  	if tracking {
  		fs.seenFiles = &collections.SyncMap[tspath.PathKey, tspath.RootedFilePath]{}
  		fs.missingDirectories = &collections.SyncSet[tspath.PathKey]{}
-+		fs.lookups = &lookupRecord{since: time.Now()}
++		fs.lookups = &lookupRecord{}
  	}
  	return fs
  }
@@ -1404,7 +1443,14 @@ index 6553749c90..b3d8df7721 100644
  	}
  }
  
-@@ -903,14 +913,18 @@ func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
+@@ -897,20 +907,23 @@ func (fs *sourceFS) SeenFileOrMissingParentDirectory(path tspath.PathKey) bool {
+ }
+ 
+ func (fs *sourceFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
+-	fs.Track(fileName)
+-	return fs.source.GetFile(fileName)
++	return fs.GetFileByPath(fileName, fs.caseSensitivity.PathKey(fileName.AsPath()))
+ }
  
  func (fs *sourceFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
  	fs.track(fileName, path)
@@ -1425,7 +1471,7 @@ index 6553749c90..b3d8df7721 100644
  	}
  	return exists
  }
-@@ -919,12 +933,14 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
+@@ -919,12 +932,14 @@ func (fs *sourceFS) DirectoryExists(path tspath.RootedDirectoryPath) bool {
  func (fs *sourceFS) FileExists(path tspath.RootedFilePath) bool {
  	pathKey := fs.caseSensitivity.PathKey(path.AsPath())
  	fs.track(path, pathKey)
@@ -1443,7 +1489,7 @@ index 6553749c90..b3d8df7721 100644
  
  // ReadFile implements vfs.FS.
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..c4e610021b 100644
+index 7ca6e02444..c46711d994 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -29,6 +29,10 @@ type SnapshotHost struct {
@@ -1457,11 +1503,12 @@ index 7ca6e02444..c4e610021b 100644
  }
  
  type SourceFileLease struct {
-@@ -127,6 +131,7 @@ func (s *SnapshotHost) CloneSnapshot(
+@@ -127,6 +131,8 @@ func (s *SnapshotHost) CloneSnapshot(
  			change.ResourceRequest = baseSnapshot.resourceRequestForDocument(apiRequest.PrepareAutoImports)
  			change.AutoImports = apiRequest.PrepareAutoImports
  		}
 +		change.AutoImportFiles = apiRequest.AutoImportFiles
++		change.AutoImportsOutdated = apiRequest.AutoImportsOutdated
  	}
  	snapshot := s.update(ctx, baseSnapshot, change)
  	return snapshot, snapshot.apiError

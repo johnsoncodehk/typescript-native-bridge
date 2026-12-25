@@ -139,20 +139,26 @@ type GetLookupLocationsParams struct {
 // (project.LookupLocations). Both lists are absent when the key is the caller's
 // Known one.
 type LookupLocationsResponse struct {
-	Key string `json:"key"`
-	// Since is in milliseconds of the epoch.
-	Since   int64                   `json:"since"`
-	Read    []string                `json:"read,omitempty"`
-	Folders []*project.LookupFolder `json:"folders,omitempty"`
+	Key      string                  `json:"key"`
+	Folders  []*project.LookupFolder `json:"folders,omitempty"`
+	Packages []string                `json:"packages,omitempty"`
 }
 
 // GetChangedLookupsParams are parameters for the getChangedLookups method.
 type GetChangedLookupsParams struct {
-	Snapshot SnapshotID           `json:"snapshot"`
-	Project  project.Handle       `json:"project"`
-	Folders  []DocumentIdentifier `json:"folders"`
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	// Events are what the watchers have told since the last call. Absent, everything is looked
+	// up again, for a client that has new watchers.
+	Events []LookupEvents `json:"events,omitempty"`
 	// Files are files of the program that nobody has watched since it read them.
 	Files []DocumentIdentifier `json:"files,omitempty"`
+}
+
+// LookupEvents are the names that came, went or were written in a directory.
+type LookupEvents struct {
+	Directory string   `json:"directory"`
+	Names     []string `json:"names"`
 }
 
 // ChangedLookupsResponse is the getChangedLookups payload

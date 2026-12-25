@@ -149,8 +149,6 @@ func (s *SnapshotFS) uncached() LayeredFileSystem {
 // build that runs once does not, so it writes down no more than what is lost
 // otherwise. The snapshot keeps the answers that the build got (settle).
 type lookupRecord struct {
-	// since is when the first lookup may have begun.
-	since time.Time
 	// listed are the names that a lookup found in a directory (a type root of
 	// `"types": ["*"]`). The directory is among the seen files, so that a change
 	// of it dirties the project.

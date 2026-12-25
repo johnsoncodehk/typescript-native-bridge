@@ -130,15 +130,19 @@ function watchOf(p) {
 	}, ts.createSemanticDiagnosticsBuilderProgram, () => {}, () => {});
 	host.afterProgramCreate = builder => programs.push(builder.getProgram());
 	const watch = ts.createWatchProgram(host);
-	const signal = (name, kind) => {
-		fire(`${p.dir}/${name}`, kind);
+	const pause = () => {
 		while (timers.some(Boolean)) {
 			const due = timers;
 			timers = [];
 			for (const callback of due) callback?.();
 		}
+	};
+	const signal = (name, kind) => {
+		fire(`${p.dir}/${name}`, kind);
+		pause();
 		watch.getProgram();
 	};
+	pause();
 	return {
 		program: () => watch.getProgram().getProgram(),
 		close: () => watch.close(),

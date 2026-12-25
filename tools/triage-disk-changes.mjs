@@ -6,6 +6,10 @@
  * a referenced project (another branch in git). And "Reload Projects" reads
  * every file of every project again, also one that changed without an event.
  *
+ * It need not be a file of the project: auto-imports are offered from packages
+ * that nothing imports, and the config of a referenced project says which files
+ * that one has. Only TypeScript 7 knows what it has read of those.
+ *
  * A tab keeps its unsaved text whatever happens around it: also when its file
  * is in no project for a while.
  *
@@ -55,7 +59,28 @@ const link = at => {
 };
 const firstLine = text => (at, server) => server.send('change', { file: at('a/src/main.ts'), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: `${text}\n` });
 
-/** `unsaved`: the texts of open tabs; `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers; `deep`: the projects are deep on the disk, since close to its root stock watches less. */
+/** a asks for the names that begin with `uniq`, from packages that it has in its package.json and does not import. */
+const lone = (version, name, at = '') => ({ [`${at}node_modules/lone/package.json`]: JSON.stringify({ name: 'lone', version, types: 'i.d.ts' }), [`${at}node_modules/lone/i.d.ts`]: `export declare const ${name}: 1;\n` });
+const offering = (more = {}) => ({ ...files, 'a/package.json': JSON.stringify({ dependencies: { dep: '1', lone: '1', later: '1', tools: '1' } }), 'a/src/main.ts': `${main('dep')}uniq\n`, ...more });
+const write = files => at => {
+	for (const [name, text] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+		fs.writeFileSync(at(name), text);
+	}
+};
+const remove = name => at => fs.rmSync(at(name), { recursive: true });
+/** A package of the workspace, by a link. */
+const tools = { 'tools/package.json': JSON.stringify({ name: 'tools', version: '1.0.0', types: 'src/i.ts' }), 'tools/tsconfig.json': config({ noEmit: true }), 'tools/src/i.ts': 'export * from "./util";\n', 'tools/src/util.ts': 'export const uniqUtil = 1;\n' };
+const linkTools = at => {
+	fs.mkdirSync(at('node_modules'), { recursive: true });
+	fs.symlinkSync(at('tools'), at('node_modules/tools'), 'junction');
+};
+/** b imports a file of a, whose config is another one: TS6307 for a file that no config names. */
+const referenced = (options, more) => at => fs.writeFileSync(at('a/tsconfig.json'), config({ composite: true, outDir: 'out', ...options }, more));
+/** b imports what a builds, which is not there: the config of a says that `out/x.js` is of `src/x.ts`. */
+const built = { ...references, 'a/tsconfig.json': config({ composite: true, outDir: 'out', rootDir: 'src' }), 'b/src/main.ts': main('../../a/out/x') };
+
+/** `unsaved`: the texts of open tabs; `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers; `deep`: the projects are deep on the disk, since close to its root stock watches less; `offers`: the auto-imports in a, before and after each step, where stock misses some. */
 const cases = {
 	'only the types change': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')) },
 	'the types and the version change': {
@@ -134,6 +159,118 @@ const cases = {
 		change: [{ include: ['src/main.ts'] }, {}].map(include => at => fs.writeFileSync(at('a/tsconfig.json'), config({ noEmit: true }, include))),
 		heard: true,
 	},
+	'auto-imports: a package that nothing imports is updated, goes and comes back': {
+		files: offering(lone('1.0.0', 'uniqOld')),
+		change: [write(lone('2.0.0', 'uniqNew')), remove('node_modules/lone'), write(lone('1.0.0', 'uniqOld'))],
+		offers: [['uniqOld<lone'], ['uniqNew<lone'], [], ['uniqOld<lone']],
+		heard: true,
+		editorOnly: true,
+	},
+	'auto-imports: the package.json lists a package, which is installed then, and updated': {
+		files: offering({ 'a/package.json': JSON.stringify({ dependencies: { dep: '1' } }) }),
+		change: [write({ 'a/package.json': JSON.stringify({ dependencies: { dep: '1', lone: '1' } }) }), write(lone('1.0.0', 'uniqOld')), write(lone('2.0.0', 'uniqNew'))],
+		offers: [[], [], ['uniqOld<lone'], ['uniqNew<lone']],
+		editorOnly: true,
+	},
+	'auto-imports: the package.json of a package that nothing imports tells of another file': {
+		files: offering({ ...lone('1.0.0', 'uniqOld'), 'node_modules/lone/j.d.ts': 'export declare const uniqNew: 1;\n' }),
+		change: write({ 'node_modules/lone/package.json': JSON.stringify({ name: 'lone', version: '1.0.0', types: 'j.d.ts' }) }),
+		offers: [['uniqOld<lone'], ['uniqNew<lone']],
+		heard: true,
+	},
+	'auto-imports: a file comes to a package that has all of a folder for exports, and goes': {
+		files: offering({ 'node_modules/lone/package.json': JSON.stringify({ name: 'lone', version: '1.0.0', exports: { './*': './lib/*.d.ts' } }), 'node_modules/lone/lib/one.d.ts': 'export declare const uniqOne: 1;\n' }),
+		change: [write({ 'node_modules/lone/lib/two.d.ts': 'export declare const uniqTwo: 1;\n' }), remove('node_modules/lone/lib/one.d.ts')],
+		offers: [['uniqOne<lone/one'], ['uniqOne<lone/one', 'uniqTwo<lone/two'], ['uniqTwo<lone/two']],
+		heard: true,
+	},
+	'auto-imports: another package of the workspace, which nothing imports, is edited': {
+		files: offering(tools),
+		prepare: linkTools,
+		change: write({ 'tools/src/util.ts': 'export const uniqTool = 1;\n' }),
+		offers: [['uniqUtil<tools'], ['uniqTool<tools']],
+		heard: true,
+		deep: true,
+	},
+	'auto-imports: another package of the workspace is edited in the editor and saved': {
+		files: offering(tools),
+		prepare: linkTools,
+		change: [
+			(at, server) => server.send('open', { file: at('tools/src/util.ts') }),
+			(at, server) => {
+				server.send('change', { file: at('tools/src/util.ts'), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: 'export const uniqTool = 1;\n' });
+				fs.writeFileSync(at('tools/src/util.ts'), 'export const uniqTool = 1;\n');
+			},
+			(at, server) => server.send('close', { file: at('tools/src/util.ts') }),
+		],
+		offers: [['uniqUtil<tools'], ['uniqUtil<tools'], ['uniqTool<tools'], ['uniqTool<tools']],
+		heard: true,
+		deep: true,
+	},
+	'auto-imports: a file outside of the config that the project imports is changed': {
+		files: offering({ 'a/src/main.ts': `${main('../../shared/x')}uniq\n`, 'shared/x.ts': 'export const v = 1;\nexport const uniqOld = 1;\n' }),
+		change: write({ 'shared/x.ts': 'export const v = "";\nexport const uniqNew = 1;\n' }),
+		offers: [['uniqOld</shared/x'], ['uniqNew</shared/x']],
+		heard: true,
+	},
+	'auto-imports: the project gets a node_modules of its own, and a package in it is updated': {
+		files: offering(),
+		change: [write(lone('1.0.0', 'uniqOld', 'a/')), write(lone('2.0.0', 'uniqNew', 'a/'))],
+		offers: [[], ['uniqOld<lone'], ['uniqNew<lone']],
+		editorOnly: true,
+	},
+	'auto-imports: the config of a referenced project comes, builds to another folder, and goes': {
+		files: offering({ ...tools, 'tools/package.json': JSON.stringify({ name: 'tools', version: '1.0.0', types: 'out/i.d.ts' }), 'tools/tsconfig.json': undefined, 'a/tsconfig.json': config({ composite: true, outDir: 'out' }, { references: [{ path: '../tools' }] }) }),
+		prepare: linkTools,
+		change: [write({ 'tools/tsconfig.json': config({ composite: true, rootDir: 'src', outDir: 'out' }) }), write({ 'tools/tsconfig.json': config({ composite: true, rootDir: 'src', outDir: 'other' }) }), write({ 'tools/tsconfig.json': config({ composite: true, rootDir: 'src', outDir: 'out' }) }), remove('tools/tsconfig.json')],
+		offers: [[], ['uniqUtil<tools'], [], ['uniqUtil<tools'], []],
+		heard: true,
+		deep: true,
+	},
+	'auto-imports: an open file with another text than on disk leaves the program, and is edited': {
+		files: offering({ ...tools, 'a/src/main.ts': `${main('tools')}uniq\n`, 'tools/src/util.ts': 'export const v = 1, uniqUtil = 1;\n' }),
+		prepare: linkTools,
+		unsaved: { 'tools/src/util.ts': 'export const v = 1, uniqTool = 1;\n' },
+		change: [
+			(at, server) => server.send('change', { file: at('a/src/main.ts'), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: 'import { v } from "dep";\n' }),
+			(at, server) => server.send('change', { file: at('tools/src/util.ts'), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: 'export const uniqMore = 1;\n' }),
+		],
+		offers: [['uniqTool<tools'], ['uniqTool<tools'], ['uniqMore<tools']],
+		heard: true,
+		deep: true,
+	},
+	'config of a referenced project: other files, options and configs, and none': {
+		files: { ...references, 'base.json': '{}', 'loose.json': JSON.stringify({ include: ['a/src/main.ts'] }) },
+		change: [
+			referenced({}, { include: ['src/main.ts'] }),
+			referenced({}, {}),
+			referenced({}, { exclude: ['src/x.ts'] }),
+			referenced({}, { include: undefined, extends: '../base.json', files: ['src/x.ts', 'src/main.ts'] }),
+			referenced({}, { include: undefined, extends: '../loose.json' }),
+			write({ 'loose.json': JSON.stringify({ include: ['a/src'] }) }),
+			remove('a/tsconfig.json'),
+			referenced({}, {}),
+		],
+		heard: true,
+	},
+	'config of a referenced project: what it builds goes to another folder and back, and the config goes and comes': {
+		files: built,
+		change: [referenced({ rootDir: 'src', outDir: 'other' }), referenced({ rootDir: 'src' }), remove('a/tsconfig.json'), referenced({ rootDir: 'src' })],
+		heard: true,
+	},
+	'a folder outside of the project is deleted and comes back': {
+		files: { ...files, 'a/src/main.ts': main('../../shared/x'), 'shared/x.ts': 'export const v = 1;\n' },
+		change: [remove('shared'), write({ 'shared/x.ts': 'export const v = "";\n' })],
+		heard: true,
+		errors: { 1: '2307@1' },
+	},
+	'the folder that a linked package was built to is cleaned and built again': {
+		files: { ...files, 'a/src/main.ts': main('linked'), 'shared/package.json': JSON.stringify({ name: 'linked', version: '1.0.0', types: 'dist/i.d.ts' }), 'shared/dist/i.d.ts': 'export * from "./deep/v";\n', 'shared/dist/deep/v.d.ts': v('number') },
+		prepare: at => fs.symlinkSync(at('shared'), at('node_modules/linked'), 'junction'),
+		change: [remove('shared/dist'), write({ 'shared/dist/i.d.ts': 'export * from "./deep/v";\n', 'shared/dist/deep/v.d.ts': v('string') })],
+		editorOnly: true,
+		errors: { 1: '2307@1' },
+	},
 	'reload: a package that changed without an event': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')), silent: true, reload: true },
 	'reload: a file outside of the projects that changed without an event': {
 		files: { ...files, 'a/src/main.ts': main('../../shared/x'), 'b/src/main.ts': main('../../shared/x'), 'shared/x.ts': 'export const v = 1;\n' },
@@ -210,30 +347,38 @@ function start(tsserverPath, cwd, editor) {
 	};
 }
 
-async function run(tsserverPath, editor, { files: own = files, prepare, unsaved = {}, change, silent, reload, open, heard, deep, edit = {} }) {
+const asked = ['a/src/main.ts', 'b/src/main.ts'];
+async function run(tsserverPath, editor, { files: own = files, prepare, unsaved = {}, change, silent, reload, open, heard, deep, offers, edit = {} }) {
 	const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'disk-changes-'));
 	const at = file => path.join(root, deep ? 'some/folders/deep' : '', file);
 	let server;
 	try {
 		for (const [name, text] of Object.entries(own)) {
+			if (text === undefined) continue;
 			fs.mkdirSync(path.dirname(at(name)), { recursive: true });
 			fs.writeFileSync(at(name), text);
 		}
 		prepare?.(at);
 		server = start(tsserverPath, root, editor);
-		const asked = ['a/src/main.ts', 'b/src/main.ts'].map(at);
-		for (const file of [...asked, ...open ? [at(open)] : []]) server.send('open', { file });
+		const files = asked.map(at);
+		if (offers) server.send('configure', { preferences: { includeCompletionsForModuleExports: true, includePackageJsonAutoImports: 'on' } });
+		for (const file of [...files, ...open ? [at(open)] : []]) server.send('open', { file });
 		for (const [name, text] of Object.entries(unsaved)) {
 			server.send('open', { file: at(name) });
 			server.send('change', { file: at(name), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: text });
 		}
 		const ask = async () => {
-			const answers = [];
-			for (const file of asked) {
+			const answers = [], offered = [];
+			// First, so that nothing but the completion itself has to take in what was told just before.
+			if (offers) {
+				const { body, message } = await server.request('completionInfo', { file: files[0], line: 3, offset: 5 });
+				offered.push(body?.entries.filter(e => e.source && e.name.startsWith('uniq')).map(e => `${e.name}<${e.source.replace(root, '').replace('../..', '')}`).sort().join(' ') ?? message);
+			}
+			for (const file of files) {
 				const { success, body, message } = await server.request('semanticDiagnosticsSync', { file });
 				answers.push(success ? body.map(d => `${d.code}@${d.start.line}`).join(' ') : message.split('\n').slice(0, 2).join(' '));
 			}
-			return answers;
+			return [...answers, ...offered];
 		};
 		const seen = [await ask()];
 		for (const step of [change].flat()) {
@@ -246,7 +391,7 @@ async function run(tsserverPath, editor, { files: own = files, prepare, unsaved 
 			seen.push(await ask());
 		}
 		for (const [name, text] of Object.entries(edit)) server.send('change', { file: at(name), line: 1, offset: 1, endLine: 3, endOffset: 1, insertString: text });
-		server.send('change', { file: asked[0], line: 3, offset: 1, endLine: 3, endOffset: 1, insertString: 'export {};\n' });
+		server.send('change', { file: files[0], line: 3, offset: 1, endLine: 3, endOffset: 1, insertString: 'export {};\n' });
 		seen.push(await ask());
 		return seen;
 	}
@@ -277,6 +422,8 @@ for (const [name, session] of Object.entries(cases)) {
 		const label = `${name}, ${editor ? 'the editor watches' : 'tsserver watches'}`;
 		const [expected, actual] = await Promise.all([stock, tnb].map(tsserver => run(tsserver, editor, session)));
 		// The change has to show in stock, or the case checks nothing.
+		for (const [step, codes] of Object.entries(session.errors ?? {})) expected[step][0] = codes;
+		if (session.offers) expected.forEach((answers, i) => answers[asked.length] = (session.offers[i] ?? session.offers.at(-1)).join(' '));
 		const shows = new Set(expected.map(String)).size > 1 === (!session.stays && (editor || !!session.heard || !!session.edit));
 		if (shows && JSON.stringify(expected) === JSON.stringify(actual)) console.log(`ok   ${label}`);
 		else {
