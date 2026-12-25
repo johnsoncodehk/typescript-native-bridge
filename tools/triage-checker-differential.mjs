@@ -1554,7 +1554,6 @@ const COVERAGE = new Map([
 	['getReturnTypeOfSignature', 'battery'], // canonSig
 	['getParametersOfSignature', 'battery'], // canonSig
 	['getTypeParametersOfSignature', 'battery'], // canonSig
-	['getSymbolsDeclarations', 'battery'], // canonSym declarations
 	// symbol-battery = getSymbolAtLocation + its symbol chain per node
 	['getSymbolAtLocation', 'symbol-battery'],
 	['getTypeOfSymbolAtLocation', 'symbol-battery'],
@@ -1691,7 +1690,6 @@ const COVERAGE = new Map([
 	['getAccessibleSymbolChain', 'exempt: completions path'],
 	['getCandidateSignaturesForStringLiteralCompletions', 'exempt: completions path'],
 	['tryGetThisTypeAt', 'exempt: services helper'],
-	['getAmbientModuleIndex', 'exempt: services helper'],
 	['getCompletionsAtPosition', 'exempt: IDE completions path'],
 	['signatureHelp', 'exempt: IDE path'],
 	['getRenameInfo', 'exempt: IDE path'],
@@ -1739,7 +1737,7 @@ const COVERAGE = new Map([
 	['getLookupLocations', 'exempt: watch path — triage-external-edits (watchreuse, tsslookup), triage-disk-changes'],
 	['getChangedLookups', 'exempt: watch path — triage-external-edits (tsslookup), triage-disk-changes'],
 	['getModulesExportingSymbol', 'exempt: imports written by refactorings — triage-import-fixes'],
-	['getAmbientModules', 'exempt: asked once per program, for the names inside `import ""` — triage-import-fixes'],
+	['getAmbientModules', 'exempt: asked once per program — triage-ambient-modules'],
 	['getMemberInModuleExports', 'exempt: auto-import path'],
 	['getSymbolsInScopeDedup', 'exempt: completions path — triage-lazy-accessor-retry, IDE sims'],
 	['getSymbolsInScope', 'exempt: getSymbolsInScopeDedup\'s resend when a fresh client registry lacks a known id'],

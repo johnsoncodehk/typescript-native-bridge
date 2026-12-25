@@ -27,18 +27,6 @@ type ExtraFileExtensionWire struct {
 	ScriptKind int    `json:"scriptKind"`
 }
 
-// LightSymbolResponse is a symbol wire shape without declarations (cheap to
-// serialize). It carries the same owner a SymbolResponse would: the client
-// interns a symbol in its owner's table (a file-owned symbol in its source
-// file's), so a symbol first seen light and later in full is one object.
-type LightSymbolResponse struct {
-	Reference  SymbolReference         `json:"reference"`
-	Name       string                  `json:"name"`
-	Flags      uint32                  `json:"flags"`
-	CheckFlags uint32                  `json:"checkFlags"`
-	Parent     *CompactSymbolReference `json:"parent,omitempty"`
-}
-
 // GetBuilderFileGraphParams are parameters for the getBuilderFileGraph method,
 // which returns builder-state metadata (content-hash version, referenced-file
 // edges, global-scope effect, implied format) for every file in the program.
@@ -176,12 +164,6 @@ type ChangedLookupsResponse struct {
 type GetSymbolsInScopeResponse struct {
 	Known   []SymbolID        `json:"known,omitempty"`
 	Symbols []*SymbolResponse `json:"symbols,omitempty"`
-}
-
-// GetSymbolsDeclarationsParams batch-upgrades light prefetch symbols to full
-// declaration payloads in one RPC (snapshot registry only; no checker).
-type GetSymbolsDeclarationsParams struct {
-	Symbols []SymbolReference `json:"symbols"`
 }
 
 // CompletionEntryDataResponse mirrors the stock CompletionEntryData payload:
@@ -687,8 +669,6 @@ const (
 	MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias Method = "getLocalTypeParametersOfClassOrInterfaceOrTypeAlias"
 	MethodGetContextualTypeForObjectLiteralElement            Method = "getContextualTypeForObjectLiteralElement"
 	MethodGetGlobalExportsOfSymbol                            Method = "getGlobalExportsOfSymbol"
-	MethodGetSymbolDeclarations                               Method = "getSymbolDeclarations"
-	MethodGetSymbolsDeclarations                              Method = "getSymbolsDeclarations"
 	MethodGetNonOptionalType                                  Method = "getNonOptionalType"
 	MethodGetUnionType                                        Method = "getUnionType"
 	MethodGetPromisedTypeOfPromise                            Method = "getPromisedTypeOfPromise"
@@ -766,7 +746,6 @@ const (
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
 	MethodEmitToHost                                          Method = "emitToHost"
-	MethodGetAmbientModuleIndex                               Method = "getAmbientModuleIndex"
 	MethodGetModeForUsageLocationAtPosition                   Method = "getModeForUsageLocationAtPosition"
 	MethodGetSymbolsInScopeDedup                              Method = "getSymbolsInScopeDedup"
 )
@@ -799,8 +778,6 @@ func init() {
 		MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias: unmarshallerFor[CheckerSymbolParams],
 		MethodGetContextualTypeForObjectLiteralElement:            unmarshallerFor[GetContextualTypeForObjectLiteralElementParams],
 		MethodGetGlobalExportsOfSymbol:                            unmarshallerFor[GetSymbolPropertyParams],
-		MethodGetSymbolDeclarations:                               unmarshallerFor[GetSymbolPropertyParams],
-		MethodGetSymbolsDeclarations:                              unmarshallerFor[GetSymbolsDeclarationsParams],
 		MethodGetNonOptionalType:                                  unmarshallerFor[GetNonOptionalTypeParams],
 		MethodGetUnionType:                                        unmarshallerFor[GetUnionTypeParams],
 		MethodGetPromisedTypeOfPromise:                            unmarshallerFor[CheckerTypeParams],
@@ -878,7 +855,6 @@ func init() {
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],
 		MethodEmitToHost:                                          unmarshallerFor[EmitToHostParams],
-		MethodGetAmbientModuleIndex:                               unmarshallerFor[GetAmbientModulesParams],
 		MethodGetModeForUsageLocationAtPosition:                   unmarshallerFor[GetModeForUsageLocationAtPositionParams],
 		MethodGetSymbolsInScopeDedup:                              unmarshallerFor[GetSymbolsInScopeParams],
 	} {
