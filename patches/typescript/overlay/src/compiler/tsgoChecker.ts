@@ -953,7 +953,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
         lookups: ctx.kind === "service" && !ctx.lsHost.projectService,
         seen,
-    }, { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, texts) }) : GoProgram.create(_api, request, { texts, seen }, prefetchDiagnostics);
+    }, { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, texts) }) : GoProgram.create(_api, request, { texts, seen }, prefetchDiagnostics, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
     for (let listed = base?.names.nameSet;;) {
         const { names, nameSet } = go.names;
         // The next program has the files of a new extension, and gets their texts at once.

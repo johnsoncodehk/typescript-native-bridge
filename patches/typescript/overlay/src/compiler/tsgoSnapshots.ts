@@ -294,14 +294,18 @@ export class GoProgram {
         this.open(snapshot);
     }
 
-    static create(api: TsgoSync.API, request: GoProgramRequest, { texts, seen }: FileChanges, prefetchDiagnostics?: boolean): GoProgram {
-        const snapshot = api.createSnapshot({
-            createPrograms: [request.program],
-            extraFileExtensions: request.extraFileExtensions,
-            fileSystem: texts?.size ? layerOf(texts) : undefined,
-            prefetchDiagnostics,
-        });
-        return new GoProgram(api, request, new ProgramTexts(texts ?? new Map()), seen, snapshot, snapshot.getProjects()[0].id);
+    /**
+     * `last`: the program of another project that nobody needs any more. The new one takes its place in the snapshot, so
+     * TypeScript 7 keeps the configs and the files that both have.
+     */
+    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), seen }: FileChanges, prefetchDiagnostics?: boolean, last?: GoProgram): GoProgram {
+        const { program, extraFileExtensions = [] } = request;
+        const released = last?.snapshot ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
+        const input = { extraFileExtensions, fileSystem: texts.size || released.length ? layerOf(texts, /*editsOfTexts*/ undefined, released) : undefined, prefetchDiagnostics };
+        const snapshot = last?.snapshot
+            ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], compareDisk: true })
+            : api.createSnapshot({ ...input, createPrograms: [program] });
+        return new GoProgram(api, request, new ProgramTexts(texts), seen, snapshot, snapshot.getProjects()[0].id);
     }
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
