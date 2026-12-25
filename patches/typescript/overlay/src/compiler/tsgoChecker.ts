@@ -32,7 +32,7 @@ import { createProgramFiles, tnbHostBound, tnbSoftBound, type TnbProgramFiles } 
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { askHostForText, readDiskText, readsDisk } from "./tsgoHostReads.js";
-import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, HostText, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
+import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -513,6 +513,19 @@ let _checkerQueryDepth = 0;
 export function tnbNoteExternalFileChange(fileName: string): void {
     noteFileSignal("changed", resolveHostFileName(fileName));
 }
+/**
+ * A file or directory that a config includes, or that a build looked for, came or went. One that came is `created` as well as
+ * `changed`: Go lists a config's files again for the first only, and makes a project anew that looked for this very path for the
+ * second only.
+ */
+export function tnbNoteFileCameOrWent(fileOrDirectory: string): void {
+    tnbNoteExternalFileChange(fileOrDirectory);
+    if (nodeFs().existsSync(fileOrDirectory)) noteFileSignal("created", resolveHostFileName(fileOrDirectory));
+}
+/** "Reload projects": every program compares all that it has read with the disk, for a file that changed without an event. */
+export function tnbNoteEveryFileMayHaveChanged(): void {
+    noteEveryFileSignal();
+}
 
 function diskStamp(st: import("fs").Stats): string {
     return `${st.mtimeMs}:${st.size}:${st.ino}`;
@@ -529,7 +542,9 @@ export interface TnbLookupWatchHost {
     watchDirectoryOfFailedLookupLocation(directory: string, cb: ts.DirectoryWatcherCallback, flags: ts.WatchDirectoryFlags): ts.FileWatcher;
     watchAffectingFileLocation(fileName: string, cb: ts.FileWatcherCallback): ts.FileWatcher;
     /** Whether the host has a watcher of its own for a program file that is on disk. */
-    watchesProgramFile(fileName: string, path: Path): boolean;
+    watchesProgramFile(path: Path): boolean;
+    /** Whether the text of a program file is the client's now, not the one on disk. */
+    isOpen?(path: Path): boolean;
     /** An event went to Go: the host's program is out of date. */
     onLookupChange(fileOrDirectory: string, fileOrDirectoryPath: Path): void;
 }
@@ -550,7 +565,9 @@ export interface TnbLookupWatch {
  * files the build looked at, and the program files watchesProgramFile leaves
  * (tsserver: a file outside of the config's own, `../shared/x.ts` of a
  * monorepo). A directory watcher does not do for them: it tells of files that
- * come and go, not of a rewritten one.
+ * come and go, not of a rewritten one. Except for that of a `node_modules`,
+ * which tells of every change: the program files of packages share one, on the
+ * outermost `node_modules`, as in stock (watchClosedScriptInfoInNodeModules).
  *
  * Lookups that failed — a looked-up path not on disk, a directory the build
  * found missing — get directory watchers, and so does a directory whose names
@@ -564,10 +581,10 @@ export interface TnbLookupWatch {
  * included as in stock: a package written into a node_modules the wildcard
  * watch covers lands before that watch has a watcher in the new directory. A
  * symlinked file's other name gets no watcher of its own, but an event on it
- * reaches Go like any lookup. An event goes to Go only for a path that dirties
- * the project there (markFilesChanged: a looked-up path is `changed`, one
- * under a missing directory `created`), so other files written in a watched
- * directory cost nothing.
+ * reaches Go like any lookup. An event goes to Go for every path that dirties
+ * the project there (markFilesChanged: a file that the build read or looked up
+ * is `changed`, one under a missing directory `created`; a directory stands for
+ * those in it), so other files written in a watched directory cost nothing.
  *
  * @internal
  */
@@ -576,15 +593,24 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     const rootPath = host.toPath(rootDir);
     const rootPathComponents = ts.getPathComponents(rootPath);
     const isRootWatchable = ts.canWatchDirectoryOrFile(rootPathComponents);
+    type WatchedDirectories = Map<string, { dir: string; nonRecursive: boolean | undefined; }>;
     const watchers = new Map<string, ts.FileWatcher>();
+    let lookupDirectories: WatchedDirectories = new Map();
+    let packageDirectories: WatchedDirectories = new Map();
+    /** The `node_modules` that a lookup failed in, and that stock's rule does not watch for it: two folders below the root of the disk. */
+    let unwatchedLookups = new Set<string>();
     const fileWatchers = new Map<Path, ts.FileWatcher>();
     let programNames: TnbProgramNames | undefined;
+    /** Program files that the host does not watch, those of packages apart. */
     let programFiles = new Map<Path, string>();
+    let packageFiles = new Map<Path, string>();
     let packageJsons = new Map<Path, string>();
     let files = new Set<Path>();
     let missingDirectories = new Map<Path, string>();
     let listedDirectories = new Map<Path, string>();
     let folders = new Map<Path, string>();
+    /** Every directory that the build looked in or that has one of the files above, and those above it; made when an event asks for it. */
+    let directories: Set<Path> | undefined;
     let watched: TnbProgramContext | undefined;
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
@@ -599,8 +625,19 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (ts.getDirectoryPath(p) === p) return false;
         }
     };
+    const isKnownDirectory = (path: Path): boolean => {
+        if (!directories) {
+            directories = new Set();
+            const add = (directory: Path) => {
+                for (; !directories!.has(directory); directory = ts.getDirectoryPath(directory)) directories!.add(directory);
+            };
+            folders.forEach((_, folder) => add(folder));
+            for (const known of [programFiles, packageFiles]) known.forEach((_, file) => add(ts.getDirectoryPath(file)));
+        }
+        return directories.has(path);
+    };
     /** Has Go look up again what the program looked up in the directories, and read `files` of the program, and tells the host of what is otherwise now. */
-    const lookAgain = (directories: readonly string[], files: readonly string[] = []): boolean => {
+    const lookAgain = (directories: readonly string[], files: readonly string[]): boolean => {
         if (!directories.length && !files.length || !watched) return false;
         const { changed, created } = watched.go.project.program.getChangedLookups(directories.map(toTsgoFileName), files);
         for (const name of changed.map(wireFileNameToHost)) {
@@ -613,28 +650,51 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         }
         return changed.length + created.length > 0;
     };
+    /**
+     * The same below a directory. A new one can bring a missing one with it: `node_modules` that of `node_modules/@types`. And an
+     * event for a watched directory itself says that names in it may have come or gone with no event of their own: a folder that
+     * was moved, or a watcher that was made while the directory was not there and takes a moment to find it.
+     */
+    const lookAgainIn = (path: Path): boolean => {
+        if (!isKnownDirectory(path)) return false;
+        const prefix = path + ts.directorySeparator, below = (known: ReadonlyMap<Path, string>) => [...known].filter(([known]) => known === path || known.startsWith(prefix));
+        return lookAgain(below(folders).map(([, name]) => name), [programFiles, packageFiles].flatMap(below).filter(([file]) => !host.isOpen?.(file)).map(([, name]) => name));
+    };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
         const listed = listedDirectories.get(ts.getDirectoryPath(path));
         if (listed) noteFileSignal("created", resolveHostFileName(listed));
-        if (files.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
-        else if (isUnderMissingDirectory(path)) noteFileSignal("created", resolveHostFileName(fileOrDirectory));
-        else {
-            // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`. And an event
-            // for a watched directory itself says that names in it may have come or gone with no event of their own: its
-            // watcher was made while the directory was not there, and takes a moment to find it.
-            const within = [...folders].filter(([folder]) => folder === path || folder.startsWith(path + ts.directorySeparator)).map(([, name]) => name);
-            if (!lookAgain(within) && !listed) return;
+        if (packageFiles.has(path)) {
+            if (host.isOpen?.(path)) return;
+            tnbNoteExternalFileChange(fileOrDirectory);
         }
+        else if (files.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
+        else if (!lookAgainIn(path) && !listed) return;
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
         readKey = undefined;
         host.onLookupChange(fileOrDirectory, path);
     };
     const onFileEvent = (fileName: string) => {
+        const path = host.toPath(fileName);
+        if (programFiles.has(path) && host.isOpen?.(path)) return;
         tnbNoteExternalFileChange(fileName);
         readKey = undefined;
-        host.onLookupChange(fileName, host.toPath(fileName));
+        host.onLookupChange(fileName, path);
+    };
+    const moveDirectoryWatchers = () => {
+        watchers.forEach((watcher, key) => {
+            // Without its last package a `node_modules` is still where they come back to. Stock keeps the
+            // ScriptInfo of a deleted file, and its watcher.
+            if (lookupDirectories.has(key) || packageDirectories.has(key) || unwatchedLookups.has(key)) return;
+            watcher.close();
+            watchers.delete(key);
+        });
+        for (const wanted of [lookupDirectories, packageDirectories]) {
+            wanted.forEach(({ dir, nonRecursive }, key) => {
+                if (!watchers.has(key)) watchers.set(key, host.watchDirectoryOfFailedLookupLocation(dir, onEvent, nonRecursive ? ts.WatchDirectoryFlags.None : ts.WatchDirectoryFlags.Recursive));
+            });
+        }
     };
     const moveFileWatchers = () => {
         fileWatchers.forEach((watcher, path) => {
@@ -656,19 +716,34 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             readProject = project;
             // Nobody tells of what was written after Go had read a file and before a watcher was there.
             let unwatched: readonly string[] = [];
-            if (programNames !== names) {
+            const hasOtherFiles = programNames !== names;
+            if (hasOtherFiles) {
                 unwatched = names.names.filter(name => !programNames?.nameSet.has(name) && !isBundledLibPath(name));
                 programNames = names;
                 programFiles = new Map();
+                packageFiles = new Map();
+                packageDirectories = new Map();
+                directories = undefined;
                 for (const name of names.names) {
                     const path = host.toPath(name);
-                    if (!isBundledLibPath(name) && !host.watchesProgramFile(name, path)) programFiles.set(path, name);
+                    if (isBundledLibPath(name) || host.watchesProgramFile(path)) continue;
+                    const end = name.indexOf("/node_modules/");
+                    if (end === -1) {
+                        programFiles.set(path, name);
+                        continue;
+                    }
+                    packageFiles.set(path, name);
+                    const dir = name.slice(0, end) + "/node_modules";
+                    packageDirectories.set(host.toPath(dir) + "/**", { dir, nonRecursive: undefined });
                 }
-                moveFileWatchers();
             }
             const locations = project.program.getLookupLocations(readKey);
             if (!locations) {
-                lookAgain([], unwatched);
+                if (hasOtherFiles) {
+                    moveFileWatchers();
+                    moveDirectoryWatchers();
+                    lookAgain([], unwatched);
+                }
                 return;
             }
             readKey = locations.key;
@@ -676,14 +751,20 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             missingDirectories = new Map();
             listedDirectories = new Map();
             folders = new Map();
+            directories = undefined;
             packageJsons = new Map();
-            const wanted = new Map<string, { dir: string; nonRecursive: boolean | undefined; }>();
+            lookupDirectories = new Map();
+            unwatchedLookups = new Set();
             const symlinked = new Map<Path, boolean>();
             // Go answers the names the build looked up (not its folded paths):
             // stock's rule names the watched directory from the name.
             const watchFailedLookup = (name: string, path: Path) => {
                 const toWatch = ts.getDirectoryToWatchFailedLookupLocation(name, path, rootDir, rootPath, rootPathComponents, isRootWatchable, host.getCurrentDirectory, host.preferNonRecursiveWatch);
-                if (!toWatch) return;
+                if (!toWatch) {
+                    const end = `${path}/`.indexOf("/node_modules/");
+                    if (end !== -1) unwatchedLookups.add(path.slice(0, end) + "/node_modules/**");
+                    return;
+                }
                 let { dir, dirPath } = toWatch;
                 const { nonRecursive, packageDir, packageDirPath } = toWatch;
                 if (packageDir && packageDirPath && host.realpath) {
@@ -697,7 +778,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                         dirPath = packageDirPath;
                     }
                 }
-                wanted.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
+                lookupDirectories.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
             };
             for (const folder of locations.folders) {
                 const directory = wireFileNameToHost(folder.directory);
@@ -705,7 +786,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 if (folder.listed) {
                     const path = host.toPath(directory);
                     listedDirectories.set(path, directory);
-                    wanted.set(path, { dir: directory, nonRecursive: true });
+                    lookupDirectories.set(path, { dir: directory, nonRecursive: true });
                 }
                 for (const n of folder.foundFiles ?? []) {
                     const name = ts.combinePaths(directory, n), path = host.toPath(name);
@@ -724,14 +805,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 }
             }
             moveFileWatchers();
-            watchers.forEach((watcher, key) => {
-                if (wanted.has(key)) return;
-                watcher.close();
-                watchers.delete(key);
-            });
-            wanted.forEach(({ dir, nonRecursive }, key) => {
-                if (!watchers.has(key)) watchers.set(key, host.watchDirectoryOfFailedLookupLocation(dir, onEvent, nonRecursive ? ts.WatchDirectoryFlags.None : ts.WatchDirectoryFlags.Recursive));
-            });
+            moveDirectoryWatchers();
             // The same for what came or went after Go had looked: an installer makes the directory of a package first, and
             // the update that this causes may find it empty.
             lookAgain([...folders.values()], unwatched);
@@ -814,13 +888,13 @@ interface HostTexts {
     readonly onDisk: readonly string[];
 }
 /** Asks the host for the texts of files. `held` are the ones that TypeScript 7 has of it. */
-function textsOfHost(askHost: AskHost | undefined, files: Iterable<string>, held: ReadonlyMap<string, HostText>, changed: ReadonlySet<string>, isListed: boolean): HostTexts {
+function textsOfHost(askHost: AskHost | undefined, files: Iterable<string>, held: ReadonlyMap<string, HostText>, isChanged: (fileName: string) => boolean, isListed: boolean): HostTexts {
     const texts = new Map<string, HostText>(), edits = new Map<string, TextEdit>();
     if (!askHost) return { texts, edits, released: [...held.keys()], onDisk: [] };
     const released: string[] = [], onDisk: string[] = [];
     for (const f of files) {
         if (isBundledLibPath(f)) continue;
-        const before = held.get(f), answer = askHost(f, !!before, changed.has(f), isListed);
+        const before = held.get(f), answer = askHost(f, !!before, isChanged(f), isListed);
         if (answer === "unchanged") continue;
         const edit = before && answer?.editSince(before);
         if (edit ? !edit.length && !edit.newText : answer && answer.text === before?.text && answer.scriptKind === before.scriptKind) continue;
@@ -835,13 +909,13 @@ function textsOfHost(askHost: AskHost | undefined, files: Iterable<string>, held
  * What the host has now for `files`, and for those of the program before that TypeScript 7 has its text of. A text of a file
  * that left the program goes: if the file comes back, the host is asked anew.
  */
-function askForTexts({ rootFiles }: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, files: Set<string>, changed: ReadonlySet<string>): Pick<ProgramInput, "files" | "own"> {
+function askForTexts({ rootFiles }: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, files: Set<string>, isChanged: (fileName: string) => boolean): Pick<ProgramInput, "files" | "own"> {
     const held = base?.texts.held ?? new Map<string, HostText>(), gone: string[] = [];
     for (const f of held.keys()) {
         if (rootFiles.has(f) || isNameOf(base!.names, f)) files.add(f);
         else gone.push(f);
     }
-    const own = textsOfHost(askHost, files, held, changed, /*isListed*/ false);
+    const own = textsOfHost(askHost, files, held, isChanged, /*isListed*/ false);
     return { files, own: askHost ? { ...own, released: [...own.released, ...gone] } : own };
 }
 interface ProgramInput {
@@ -850,8 +924,8 @@ interface ProgramInput {
     readonly files: Set<string>;
     /** What the host has for them. */
     readonly own: HostTexts;
-    /** The signals that the program before has not taken in. `any`: nobody gives signals. */
-    readonly changes: ReturnType<typeof fileSignalsSince> & { readonly any?: boolean; };
+    /** The signals that the program before has not taken in. */
+    readonly changes: NewFileSignals;
     readonly prefetchDiagnostics?: boolean;
 }
 /**
@@ -877,7 +951,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         const found = [...nameSet === listed ? [] : names.filter(f => !files.has(f) && !listed?.has(f)), ...learned];
         for (const f of learned) files.add(f);
         listed = nameSet;
-        const late = textsOfHost(askHost, found, go.texts.held, new Set(), /*isListed*/ true);
+        const late = textsOfHost(askHost, found, go.texts.held, ts.returnFalse, /*isListed*/ true);
         if (learned.length) request = requestOf(ctx);
         else if (!late.texts.size && !late.released.length) return go;
         // The new snapshot takes the place of one that checks the program already (prefetchDiagnostics).
@@ -1909,6 +1983,19 @@ function resolveHostAliasedSymbol(symbol: any): any {
         current = target;
     }
     return current ?? symbol;
+}
+/**
+ * Whether getTypeOfSymbolAtLocation is sure to answer at `place` what it answers anywhere else. Go's
+ * GetTypeOfSymbolAtLocation looks at three things: an identifier that names the symbol (narrowing), the right side of an
+ * access that is written to, and the name of a set accessor.
+ */
+function placeIsIrrelevant(symbol: any, place: any): boolean {
+    const parent = place.parent;
+    if (!parent || parent.name === place || parent.argumentExpression === place || ts.isPrivateIdentifier(place)) return false;
+    if (!ts.isIdentifier(place)) return true;
+    // An identifier stands for a symbol of its own name, or for one that is exported as `default`.
+    const name = isTsgoBridgeSymbol(symbol) ? symbol.name : ts.symbolName(symbol);
+    return name !== ts.InternalSymbolName.Default && name !== ts.idText(place);
 }
 /** True when SF was host-parsed + binder-run (overlay brand or Soft-P′ soft-bind). */
 function isHostParsedSourceFile(sf: any): boolean {
@@ -2965,14 +3052,14 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
         ...(includeSymbol ? { includeSymbol } : {}),
         ...(preferences.includeCompletionsWithSnippetText ? { snippetText: true } : {}),
         ...(preferences.useLabelDetailsInCompletionEntries ? { labelDetails: true } : {}),
+        ...(preferences.includePackageJsonAutoImports === "off" ? { programModulesOnly: true } : {}),
         preferences: toTsgoUserPreferences(preferences, formatOptions),
     });
     if (r == null) return undefined;
     // An isPackageJsonImport entry sends stock's details path to the host's
-    // package.json auto-import provider. A host without one (preference
-    // includePackageJsonAutoImports "off", the provider's dependency cap, a
-    // plain language-service host) offers no such candidate in stock, and its
-    // details would read the absent provider.
+    // package.json auto-import provider. A host without one (the provider's
+    // dependency cap, a plain language-service host) offers no such candidate
+    // in stock, and its details would read the absent provider.
     const entries: any[] = r.entries ?? [];
     const withoutProvider = entries.some(e => e.isPackageJsonImport) && !host.getPackageJsonAutoImportProvider?.();
     return {
@@ -3229,8 +3316,9 @@ export function createTsgoProgram(
     const loadStart = profileEnabled ? Date.now() : 0;
     const go = programCtx.go = makeGoProgram(programCtx, askHost, base, {
         request: requestOf(programCtx),
-        ...askForTexts(programCtx, askHost, base, new Set([...rootFiles, ...base?.names.names ?? []]), changes.changed),
-        changes: { ...changes, any: kind === "direct" || kind === "build" },
+        ...askForTexts(programCtx, askHost, base, new Set([...rootFiles, ...base?.names.names ?? []]), changes.isChanged),
+        // Nobody gives signals to these two.
+        changes: { ...changes, any: changes.any || kind === "direct" || kind === "build" },
         // Build mode: tsgo checks the program in the background as soon as it is made. That overlaps with the JS builder's
         // work between this call and getDiagnosticsBatch, which then joins the running pass (Go-side singleflight). Never for
         // interactive hosts: a full check per keystroke would be pure waste. Nor for a trace: it shows what the command does,
@@ -3739,8 +3827,8 @@ export function createTsgoProgram(
                 if (isNameOf(names, hostFileName)) candidates.add(hostFileName);
             };
             lsHost.projectService.openFiles.forEach((_root: string, path: string) => add(lsHost.projectService.getScriptInfoForPath(path).fileName));
-            changes.changed.forEach(add);
-            const input = askForTexts(programCtx, askHost, go, candidates, changes.changed), { own } = input;
+            (changes.any ? names.names : changes.changed).forEach(add);
+            const input = askForTexts(programCtx, askHost, go, candidates, changes.isChanged), { own } = input;
             if (!own.texts.size && !own.released.length && !own.onDisk.length && changes.last === go.seen) return;
             const next = makeGoProgram(programCtx, askHost, go, { request: go.request, ...input, changes });
             if (next === go) return;
@@ -4667,6 +4755,16 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         mergedSymbolCache: new Map<any, any>(),
         nodeTypeCache: new Map<any, any>(),
         typeOfSymbolCache: new Map<any, any>(),
+        // What a linter asks again for every overload, parameter and rule.
+        /** Type of a symbol where the place does not matter (placeIsIrrelevant), by symbol. */
+        typeElsewhereCache: new Map<any, any>(),
+        /** Expected types of the arguments of the last call that was asked about. */
+        lastArguments: undefined as { call: any; types: Map<number, any>; } | undefined,
+        resolvedSignatureCache: new WeakMap<any, any>(),
+        baseConstraintCache: new Map<any, any>(),
+        typePredicateCache: new Map<any, any>(),
+        aliasedSymbolCache: new Map<any, any>(),
+        immediateAliasCache: new Map<any, any>(),
         propertiesCache: new Map<any, any>(),
         // Per-type name→property map, built lazily from the memoized
         // getPropertiesOfType result. Collapses N getPropertyOfType(name)
@@ -5210,10 +5308,16 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
             // crash on `type.symbol` (cluster E: typeDefinition at `return`).
             // errorType() converges undefined onto a real
             // Type, incl. the cold-prefix case before checker intrinsics are wired.
+            const elsewhere = symbol && location && placeIsIrrelevant(symbol, location);
+            if (elsewhere && gen.typeElsewhereCache.has(symbol)) return gen.typeElsewhereCache.get(symbol);
             const tsgoNode = tsgoNodeOf(location);
             if (tsgoNode) {
                 const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
-                if (t) return fixupType(t);
+                if (t) {
+                    fixupType(t);
+                    if (elsewhere) gen.typeElsewhereCache.set(symbol, t);
+                    return t;
+                }
             }
             // Auto-import completion entries may query export symbols at virtual-doc
             // locations where the host AST node has no tsgo mirror yet — fall back
@@ -5246,9 +5350,10 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         },
         getResolvedSignature(node: any): any {
             ensureProject();
-            const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
-            if (!tsgoNode) return undefined;
-            return project.checker.getResolvedSignature(tsgoNode);
+            return node && memoGet(gen.resolvedSignatureCache, node, () => {
+                const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
+                return tsgoNode && project.checker.getResolvedSignature(tsgoNode);
+            });
         },
         // Signature help uses CheckMode.IsForSignatureHelp + cache clear — not
         // the ordinary getResolvedSignature RPC. Stock fills candidatesOutArray
@@ -5679,7 +5784,10 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         getReturnTypeOfSignature(signature: any): any {
             ensureProject();
             if (!signature) return undefined;
-            return fixupType(objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false));
+            // The client's own memo: the id once it is known, false before.
+            const t = objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", signature.returnType);
+            signature.returnType = t.id;
+            return fixupType(t);
         },
         getBaseConstraintOfType(type: any): any {
             ensureProject();
@@ -5688,9 +5796,11 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
             // substitutions, indexed accesses derived from them) through
             // checker.getBaseConstraintOfType — route every type through the
             // Go RPC, not just type parameters (issue #23).
-            const t = project.checker.getBaseConstraintOfType(type);
-            if (t) fixupType(t);
-            return t;
+            return memoGet(gen.baseConstraintCache, type, () => fixupType(project.checker.getBaseConstraintOfType(type)));
+        },
+        getTypePredicateOfSignature(signature: any): any {
+            ensureProject();
+            return memoGet(gen.typePredicateCache, signature, () => project.checker.getTypePredicateOfSignature(signature));
         },
         getOptionalType(): any {
             ensureProject();
@@ -6473,14 +6583,14 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
             if (!(symbol.flags & SF.Alias)) {
                 return symbol;
             }
-            return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
+            return memoGet(gen.aliasedSymbolCache, symbol, () => rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol));
         },
         getImmediateAliasedSymbol(symbol: any): any {
             ensureProject();
             if (!symbol) return symbol;
             const SF = sync.SymbolFlags;
             if (!(symbol.flags & SF.Alias)) return symbol;
-            const target = rpc().getImmediateAliasedSymbol(symbol) ?? symbol.target;
+            const target = memoGet(gen.immediateAliasCache, symbol, () => rpc().getImmediateAliasedSymbol(symbol) ?? symbol.target);
             // Stock never echoes the input alias back: an unresolvable alias
             // yields undefined (issue #18 shape). Returning `symbol` here
             // makes alias-chain walks non-terminating (issue #27).
@@ -6613,11 +6723,11 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         getContextualTypeForArgumentAtIndex(callTarget: any, argIndex: number): any {
             if (!callTarget) return undefined;
             ensureProject();
-            const tsgoNode = tsgoNodeOf(callTarget, ts.isCallLikeExpression);
-            if (!tsgoNode) return undefined;
-            const t = project.checker.getContextualTypeForArgumentAtIndex(tsgoNode, argIndex);
-            if (t) fixupType(t);
-            return t;
+            if (gen.lastArguments?.call !== callTarget) gen.lastArguments = { call: callTarget, types: new Map() };
+            return memoGet(gen.lastArguments!.types, argIndex, () => {
+                const tsgoNode = tsgoNodeOf(callTarget, ts.isCallLikeExpression);
+                return tsgoNode && fixupType(project.checker.getContextualTypeForArgumentAtIndex(tsgoNode, argIndex));
+            });
         },
         // JSX attribute value contextual type. Go has no contextFlags; LS omits flags.
         // "Extract constant" asks this about the selected expression.
@@ -6900,6 +7010,7 @@ const _tnbCheckerCoverage = {
     getSuggestedSymbolForNonexistentModule: "adapter",
     getSuggestedSymbolForNonexistentClassMember: "adapter",
     getBaseConstraintOfType: "adapter",
+    getTypePredicateOfSignature: "adapter",
     getDefaultFromTypeParameter: "adapter",
     getAnyType: "tsgo",
     getStringType: "tsgo",
@@ -6956,7 +7067,6 @@ const _tnbCheckerCoverage = {
     getJsxNamespace: "adapter",
     getJsxFragmentFactory: "adapter",
     getAccessibleSymbolChain: "adapter",
-    getTypePredicateOfSignature: "tsgo",
     resolveExternalModuleName: "adapter",
     resolveExternalModuleSymbol: "adapter",
     tryGetThisTypeAt: "adapter",

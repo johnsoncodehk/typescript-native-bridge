@@ -470,6 +470,8 @@ interface FileSignals {
      * that found no `node_modules` never looked for the files that `npm install` writes there.
      */
     readonly created: Map<string, number>;
+    /** The last time that every file may have changed: "Reload projects". */
+    everyFile: number;
 }
 
 /** What the copies of the bundle in this process share (tsgoProcessState.ts), beside the bridge itself. */
@@ -488,7 +490,7 @@ export interface SessionRecord {
 
 export function sessionRecord(): SessionRecord {
     return tnbBridgeProcessState().session ??= {
-        signals: { last: 0, changed: new Map(), created: new Map() },
+        signals: { last: 0, changed: new Map(), created: new Map(), everyFile: 0 },
         directPrograms: new Map(),
         symbolTableEpoch: 0,
     };
@@ -499,8 +501,22 @@ export function noteFileSignal(kind: "changed" | "created", fileName: string): v
     signals[kind].set(fileName, ++signals.last);
 }
 
-export function fileSignalsSince(seen: number): { changed: ReadonlySet<string>; created: readonly string[]; last: number; } {
-    const { last, changed, created } = sessionRecord().signals;
+export function noteEveryFileSignal(): void {
+    const { signals } = sessionRecord();
+    signals.everyFile = ++signals.last;
+}
+
+/** What was said since the signal with this number. */
+export interface NewFileSignals {
+    readonly changed: readonly string[];
+    readonly created: readonly string[];
+    /** Any file may have changed. */
+    readonly any: boolean;
+    readonly last: number;
+    isChanged(fileName: string): boolean;
+}
+export function fileSignalsSince(seen: number): NewFileSignals {
+    const { last, changed, created, everyFile } = sessionRecord().signals, any = everyFile > seen;
     const newer = (signals: ReadonlyMap<string, number>) => last === seen ? [] : [...signals].filter(([, number]) => number > seen).map(([fileName]) => fileName);
-    return { changed: new Set(newer(changed)), created: newer(created), last };
+    return { changed: newer(changed), created: newer(created), any, last, isChanged: fileName => any || (changed.get(fileName) ?? 0) > seen };
 }
