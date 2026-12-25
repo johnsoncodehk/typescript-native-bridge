@@ -1,0 +1,92 @@
+#!/usr/bin/env node
+/**
+ * An install tells the editor of every file of every package, and few of them
+ * are files of the program. What one of them costs must not depend on how many
+ * paths the program looked for: TNB walked all of them for each event, and with
+ * 1,500 packages the answer after an update of all files took 18 s, 7 s in stock
+ * 6.0.3.
+ *
+ * The same events in two projects. The packages of the second one import others
+ * that are not installed, which are looked for in many directories. The text of
+ * the files stays the same, so there is nothing else to do.
+ *
+ * Usage: node tools/triage-package-events.mjs
+ * Exit: 0 = the events cost about the same in both, 1 = FAIL.
+ */
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const PACKAGES = 200, FILES = 30, MISSING = 8, LIMIT = 6;
+const tsserver = path.resolve(import.meta.dirname, '..', 'lib/tsserver.js');
+const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tnb-package-events-')).replace(/\\/g, '/');
+process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+
+/** The milliseconds from the events to the errors of a file, the best of three. `missing`: how many packages that are not installed each package imports. */
+async function run(missing) {
+	const project = `${root}/${missing}`, mainFile = `${project}/src/main.ts`, files = [];
+	const write = (fileName, text) => {
+		fs.mkdirSync(path.dirname(fileName), { recursive: true });
+		fs.writeFileSync(fileName, text);
+	};
+	let main = 'export const s: string = v0;\n';
+	for (let i = 0; i < PACKAGES; i++) {
+		const directory = `${project}/node_modules/p${i}`, imports = Array.from({ length: missing }, (_, n) => `import "missing-${i}-${n}";\n`).join('');
+		const all = { 'package.json': `{"name":"p${i}","version":"1.0.0","types":"index.d.ts"}`, 'index.d.ts': `${imports}export declare const v${i}: number;\n` };
+		for (let j = 0; j < FILES; j++) all[`lib/f${j}.js`] = `export const f${j} = 1;\n`;
+		for (const [name, text] of Object.entries(all)) {
+			write(`${directory}/${name}`, text);
+			files.push(`${directory}/${name}`);
+		}
+		main += `import { v${i} } from "p${i}";\nv${i};\n`;
+	}
+	write(mainFile, main);
+	write(`${project}/tsconfig.json`, JSON.stringify({ compilerOptions: { target: 'es2022', module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['src'] }));
+
+	const server = spawn(process.execPath, [tsserver, '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents', '--canUseWatchEvents'], { cwd: project, stdio: ['pipe', 'pipe', 'ignore'] });
+	const watchers = new Map(), waiting = new Map();
+	let rest = '', seq = 0;
+	server.stdout.setEncoding('utf8').on('data', data => {
+		const lines = (rest += data).split('\n');
+		rest = lines.pop();
+		for (const line of lines) {
+			if (!line.startsWith('{')) continue;
+			const message = JSON.parse(line);
+			if (message.type === 'response') waiting.get(message.request_seq)?.(message.body);
+			else if (message.event === 'createDirectoryWatcher') watchers.set(message.body.id, message.body);
+			else if (message.event === 'closeFileWatcher') watchers.delete(message.body.id);
+		}
+	});
+	const send = (command, args) => server.stdin.write(JSON.stringify({ seq: ++seq, type: 'request', command, arguments: args }) + '\n');
+	const errors = () => new Promise(resolve => {
+		send('semanticDiagnosticsSync', { file: mainFile });
+		waiting.set(seq, resolve);
+	});
+	try {
+		send('open', { file: mainFile, fileContent: main });
+		const before = JSON.stringify(await errors()), times = [];
+		for (let round = 0; round < 3; round++) {
+			const start = performance.now();
+			let told = 0;
+			for (const { id, path: directory, recursive, ignoreUpdate } of watchers.values()) {
+				if (!recursive || ignoreUpdate) continue;
+				const updated = files.filter(fileName => fileName.startsWith(directory.replace(/\/?$/, '/')));
+				told += updated.length;
+				if (updated.length) send('watchChange', { id, updated });
+			}
+			if (told < files.length) throw new Error(`tsserver hears of ${told} of ${files.length} files`);
+			if (JSON.stringify(await errors()) !== before) throw new Error('there are other errors after the events');
+			times.push(performance.now() - start);
+		}
+		return Math.min(...times);
+	} finally {
+		server.kill();
+	}
+}
+
+const none = await run(0), many = await run(MISSING);
+console.log(`${PACKAGES * (FILES + 2)} files updated, to the errors of a file: ${none.toFixed(0)} ms, and ${many.toFixed(0)} ms with ${PACKAGES * MISSING} missing packages`);
+const pass = many <= none * LIMIT;
+console.log(pass ? 'VERDICT: PASS' : `VERDICT: FAIL (more than ${LIMIT} times as long)`);
+process.exit(pass ? 0 : 1);

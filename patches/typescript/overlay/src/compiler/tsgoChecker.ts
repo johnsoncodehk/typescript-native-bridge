@@ -1493,8 +1493,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     /** Program files that the host does not watch, those of packages apart. */
     let programFiles = new Map<Path, string>();
     let packageFiles = new Map<Path, string>();
-    /** Every directory above a file of `files` and `packageFiles`; made when an event asks for it. */
-    let directories: Set<Path> | undefined;
+    /** The paths of `packageFiles`, `files` and `missingDirectories`, sorted: those below a directory are next to each other. Made when an event asks for it. */
+    let sortedPaths: Path[] | undefined;
     let packageJsons = new Map<Path, string>();
     let files = new Map<Path, string>();
     let missingDirectories = new Map<Path, string>();
@@ -1513,16 +1513,14 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (ts.getDirectoryPath(p) === p) return false;
         }
     };
-    const isKnownDirectory = (path: Path): boolean => {
-        if (!directories) {
-            directories = new Set();
-            for (const known of [files, packageFiles]) {
-                known.forEach((_, file) => {
-                    for (let dir = ts.getDirectoryPath(file); !directories!.has(dir); dir = ts.getDirectoryPath(dir)) directories!.add(dir);
-                });
-            }
-        }
-        return directories.has(path);
+    // An install tells of every file of every package: an event must not walk all paths.
+    const getPathsBelow = (directory: Path): readonly Path[] => {
+        sortedPaths ??= [...packageFiles.keys(), ...files.keys(), ...missingDirectories.keys()].sort();
+        const prefix = directory + ts.directorySeparator;
+        const found = ts.binarySearch(sortedPaths, prefix as Path, ts.identity, ts.compareStringsCaseSensitive), start = found < 0 ? ~found : found;
+        let end = start;
+        while (sortedPaths[end]?.startsWith(prefix)) end++;
+        return sortedPaths.slice(start, end);
     };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
@@ -1532,15 +1530,20 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         }
         else if (files.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
         else {
-            const isKnown = isKnownDirectory(path), prefix = path + ts.directorySeparator;
-            if (isKnown) {
-                files.forEach((name, file) => file.startsWith(prefix) && tnbNoteExternalFileChange(name));
-                packageFiles.forEach((name, file) => file.startsWith(prefix) && !host.isOpen?.(file) && tnbNoteExternalFileChange(name));
+            let isKnown = false;
+            for (const below of getPathsBelow(path)) {
+                const missing = missingDirectories.get(below);
+                if (missing === undefined) {
+                    isKnown = true;
+                    if (files.has(below) || !host.isOpen?.(below)) tnbNoteExternalFileChange((files.get(below) ?? packageFiles.get(below))!);
+                }
+                // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
+                else if (nodeFs().existsSync(missing)) {
+                    isKnown = true;
+                    _pendingCreatedPaths.add(resolveHostFileName(missing));
+                }
             }
-            // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
-            const created = ts.arrayFrom(missingDirectories).filter(([missing, name]) => missing.startsWith(prefix) && nodeFs().existsSync(name));
-            if (!isKnown && !created.length) return;
-            for (const [, name] of created) _pendingCreatedPaths.add(resolveHostFileName(name));
+            if (!isKnown) return;
         }
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
@@ -1592,7 +1595,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 programFiles = new Map();
                 packageFiles = new Map();
                 packageDirectories = new Map();
-                directories = undefined;
+                sortedPaths = undefined;
                 for (const name of sourceFileNames) {
                     const path = host.toPath(name);
                     if (isBundledLibPath(name) || host.watchesProgramFile(path)) continue;
@@ -1620,7 +1623,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             const names: string[] = [...locations.files, ...locations.missingDirectories].map((n: string) => wireFileNameToHost(n));
             const paths = names.map(n => host.toPath(n));
             files = new Map(names.slice(0, locations.files.length).map((name, i) => [paths[i], name]));
-            directories = undefined;
+            sortedPaths = undefined;
             missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
             lookupDirectories = new Map();
