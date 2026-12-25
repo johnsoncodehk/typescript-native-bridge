@@ -62,18 +62,56 @@ func (p *Program) SeedSemanticDiagnostics(diagnosticsPerFile map[*ast.SourceFile
 // gets every output. It records in the build state what Emit records: what of
 // the file is not pending anymore, the signature of its declarations and the
 // errors of its emit.
+//
+// Without a file it emits the program, for a builder that does not keep track of
+// what is pending: each file has every output, also one that is not pending.
 func (p *Program) EmitForHost(ctx context.Context, file *ast.SourceFile, options compiler.EmitOptions, force bool) *compiler.EmitResult {
 	p.panicIfNoProgram("EmitForHost")
 	collectAllAffectedFiles(ctx, p)
 	if ctx.Err() != nil {
 		return nil
 	}
+	if file != nil {
+		result, record := p.emitFileForHost(ctx, file, options, false, force)
+		if ctx.Err() != nil {
+			return nil
+		}
+		record()
+		return result
+	}
 
+	if !options.ForceEmit {
+		// With an error and noEmitOnError nothing is emitted, and all stays pending.
+		if result := compiler.HandleNoEmitOptions(ctx, p, nil, nil); result != nil || ctx.Err() != nil {
+			return result
+		}
+	}
+	files := p.program.GetSourceFiles()
+	results := make([]*compiler.EmitResult, len(files))
+	records := make([]func(), len(files))
+	wg := core.NewWorkGroup(core.WorkGroupConcurrency(p.program.SingleThreaded()))
+	for i, file := range files {
+		wg.Queue(func() {
+			results[i], records[i] = p.emitFileForHost(ctx, file, options, true, force)
+		})
+	}
+	wg.RunAndWait()
+	if ctx.Err() != nil {
+		return nil
+	}
+	for _, record := range records {
+		record()
+	}
+	return compiler.CombineEmitResults(results)
+}
+
+// emitFileForHost also gives what is to be recorded in the build state, which is not safe to do for two files at once.
+func (p *Program) emitFileForHost(ctx context.Context, file *ast.SourceFile, options compiler.EmitOptions, everyOutput bool, force bool) (*compiler.EmitResult, func()) {
 	path := file.PathKey()
 	emitKind := GetFileEmitKind(p.snapshot.options)
 	pending, _ := p.snapshot.affectedFilesPendingEmit.Load(path)
 	// The errors of an emit are not kept for the host: it is told by the emit.
-	if _, hasErrors := p.snapshot.emitDiagnosticsPerFile.Load(path); !force && !hasErrors {
+	if _, hasErrors := p.snapshot.emitDiagnosticsPerFile.Load(path); !everyOutput && !force && !hasErrors {
 		emitKind = pending
 	}
 	switch options.EmitOnly {
@@ -90,9 +128,10 @@ func (p *Program) EmitForHost(ctx context.Context, file *ast.SourceFile, options
 	case dts:
 		options.EmitOnly = compiler.EmitOnlyDts
 	default:
-		return &compiler.EmitResult{}
+		return &compiler.EmitResult{}, func() {}
 	}
 
+	options.TargetSourceFiles = []*ast.SourceFile{file}
 	handler := &emitFilesHandler{ctx: ctx, program: p}
 	recorded := handler.getEmitOptions(options)
 	if force {
@@ -107,30 +146,28 @@ func (p *Program) EmitForHost(ctx context.Context, file *ast.SourceFile, options
 		}
 	}
 	result := p.program.Emit(ctx, recorded)
-	if ctx.Err() != nil {
-		return nil
-	}
 
-	if signature, ok := handler.signatures.Load(path); ok {
-		info, _ := p.snapshot.fileInfos.Load(path)
-		info.signature = signature
+	return result, func() {
+		if signature, ok := handler.signatures.Load(path); ok {
+			info, _ := p.snapshot.fileInfos.Load(path)
+			info.signature = signature
+		}
+		if signature, ok := handler.emitSignatures.Load(path); ok {
+			p.snapshot.emitSignatures.Store(path, signature)
+		}
+		if declarationFile, ok := handler.latestChangedDtsFiles.Load(path); ok {
+			p.snapshot.latestChangedDtsFile = declarationFile
+			p.snapshot.hasChangedDtsFile = true
+		}
+		if pending := getPendingEmitKind(pending, emitKind); pending == FileEmitKindNone {
+			p.snapshot.affectedFilesPendingEmit.Delete(path)
+		} else {
+			p.snapshot.affectedFilesPendingEmit.Store(path, pending)
+		}
+		if result != nil && len(result.Diagnostics) != 0 {
+			p.snapshot.emitDiagnosticsPerFile.Store(path, &DiagnosticsOrBuildInfoDiagnosticsWithFileName{diagnostics: result.Diagnostics})
+		}
 	}
-	if signature, ok := handler.emitSignatures.Load(path); ok {
-		p.snapshot.emitSignatures.Store(path, signature)
-	}
-	if declarationFile, ok := handler.latestChangedDtsFiles.Load(path); ok {
-		p.snapshot.latestChangedDtsFile = declarationFile
-		p.snapshot.hasChangedDtsFile = true
-	}
-	if pending = getPendingEmitKind(pending, emitKind); pending == FileEmitKindNone {
-		p.snapshot.affectedFilesPendingEmit.Delete(path)
-	} else {
-		p.snapshot.affectedFilesPendingEmit.Store(path, pending)
-	}
-	if result != nil && len(result.Diagnostics) != 0 {
-		p.snapshot.emitDiagnosticsPerFile.Store(path, &DiagnosticsOrBuildInfoDiagnosticsWithFileName{diagnostics: result.Diagnostics})
-	}
-	return result
 }
 
 // MarkNotWritten takes back what EmitForHost recorded about a file the host
