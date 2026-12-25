@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/project"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
@@ -49,6 +50,13 @@ func (r *RequestFileSystem) withEdits(base vfs.FS, currentDirectory tspath.Roote
 		result.Files[fileName] = text
 	}
 	return &result, nil
+}
+
+// newRequestFile keeps the copy of the text that the snapshots will read: a
+// client that keeps the programs of its edits has each text once.
+func newRequestFile(fileName tspath.RootedFilePath, content string) *requestFile {
+	text := project.SharedText(content)
+	return &requestFile{fileName: fileName, content: text.Value(), text: text}
 }
 
 // setScriptKinds gives the files of the request their kinds. A kind belongs to

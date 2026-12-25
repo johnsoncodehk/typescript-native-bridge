@@ -282,11 +282,11 @@ func (f *cachedFile) load(source FileHandle) {
 	f.needsReload = false
 }
 
-// sharedText returns the process's one copy of a text. Snapshots that derive
+// SharedText returns the process's one copy of a text. Snapshots that derive
 // from each other share their cached files; those that do not, one chain per
 // program of the client, read the same libraries and dependencies each for
 // themselves, and the syntax tree they share keeps only the first copy.
-func sharedText(content string) unique.Handle[string] {
+func SharedText(content string) unique.Handle[string] {
 	return unique.Make(content)
 }
 

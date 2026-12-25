@@ -1680,7 +1680,7 @@ func (s *Session) lookAgain(ctx context.Context, snapshot *project.Snapshot, req
 
 // fileTable is what is left of a snapshot that the client has closed: the files
 // that it read, with the answers to its lookups. The texts are the ones that all
-// snapshots share (project.sharedText).
+// snapshots share (project.SharedText).
 type fileTable struct {
 	files *project.SnapshotFS
 	// fileSystem is the client's layer, which an update of a snapshot made of

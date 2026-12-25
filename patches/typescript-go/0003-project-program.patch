@@ -761,7 +761,7 @@ index d9c002ac57..1a49056c5a 100644
  		c.updateRootFilesWatch(fileName, entry)
  		logger.Log("Finished loading config file")
 diff --git a/tsc/internal/project/overlayfs.go b/tsc/internal/project/overlayfs.go
-index e11d058fc5..ba7697b35b 100644
+index e11d058fc5..ea0f5a0631 100644
 --- a/tsc/internal/project/overlayfs.go
 +++ b/tsc/internal/project/overlayfs.go
 @@ -7,6 +7,7 @@ import (
@@ -779,14 +779,14 @@ index e11d058fc5..ba7697b35b 100644
 +	// kind is the one the source file system gave with the text. Fork-added:
 +	// a request layer may give a kind the name does not tell.
 +	kind core.ScriptKind
-+	// text keeps content's one copy in the process alive (sharedText). Fork-added.
++	// text keeps content's one copy in the process alive (SharedText). Fork-added.
 +	text         unique.Handle[string]
  	needsReload  bool
  	realpathPath tspath.PathKey
  }
  
  func newCachedFile(fileName tspath.RootedFilePath, content string) *cachedFile {
-+	text := sharedText(content)
++	text := SharedText(content)
  	return &cachedFile{
  		fileName: fileName,
 -		content:  content,

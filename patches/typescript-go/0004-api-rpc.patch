@@ -339,10 +339,10 @@ index 03c21d2b6a..9711582ea8 100644
  	// Delete events expand through the snapshot's cached directory tree and create
  	// events that refresh wildcard roots and previously missing module resolutions.
 diff --git a/tsc/internal/api/requestfilesystem/pathtree.go b/tsc/internal/api/requestfilesystem/pathtree.go
-index 8b5cf492b4..5d1adbb78c 100644
+index 8b5cf492b4..f218183cb1 100644
 --- a/tsc/internal/api/requestfilesystem/pathtree.go
 +++ b/tsc/internal/api/requestfilesystem/pathtree.go
-@@ -2,10 +2,13 @@ package requestfilesystem
+@@ -2,10 +2,14 @@ package requestfilesystem
  
  import (
  	"io/fs"
@@ -351,21 +351,24 @@ index 8b5cf492b4..5d1adbb78c 100644
  	"slices"
 +	"strings"
  	"time"
++	"unique"
  
 +	"github.com/microsoft/TypeScript/tsc/internal/core"
  	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
-@@ -25,6 +28,8 @@ type requestEntry interface {
+@@ -25,6 +29,10 @@ type requestEntry interface {
  type requestFile struct {
  	fileName tspath.RootedFilePath
  	content  string
 +	// kind is the client's; Unknown leaves it to the name. Fork-added.
 +	kind core.ScriptKind
++	// text keeps content's one copy in the process alive (project.SharedText). Fork-added.
++	text unique.Handle[string]
  }
  
  type requestSymlink struct {
-@@ -85,22 +90,27 @@ func (node *requestPathNode) replacesSubtree() bool {
+@@ -85,22 +93,27 @@ func (node *requestPathNode) replacesSubtree() bool {
  	return false
  }
  
@@ -404,7 +407,7 @@ index 8b5cf492b4..5d1adbb78c 100644
  		if node.children == nil {
  			node.children = make(map[tspath.PathKey]*requestPathNode)
  		}
-@@ -116,7 +126,7 @@ func (node *requestPathNode) ensure(path tspath.PathKey) *requestPathNode {
+@@ -116,7 +129,7 @@ func (node *requestPathNode) ensure(path tspath.PathKey) *requestPathNode {
  
  func (node *requestPathNode) lookup(path tspath.PathKey) (*requestPathNode, requestFallback) {
  	fallback := requestFallbackInherit
@@ -413,7 +416,7 @@ index 8b5cf492b4..5d1adbb78c 100644
  		if node == nil {
  			break
  		}
-@@ -235,7 +245,7 @@ func composeRequestPaths(base *requestPathNode, overlay *requestPathNode, fallba
+@@ -235,7 +248,7 @@ func composeRequestPaths(base *requestPathNode, overlay *requestPathNode, fallba
  }
  
  func (node *requestPathNode) firstSymlink(path tspath.PathKey) (tspath.PathKey, *requestSymlink) {
@@ -422,7 +425,7 @@ index 8b5cf492b4..5d1adbb78c 100644
  		if node == nil {
  			break
  		}
-@@ -250,7 +260,7 @@ func (node *requestPathNode) firstSymlink(path tspath.PathKey) (tspath.PathKey,
+@@ -250,7 +263,7 @@ func (node *requestPathNode) firstSymlink(path tspath.PathKey) (tspath.PathKey,
  }
  
  func (node *requestPathNode) containsFileAncestor(path tspath.PathKey) bool {
@@ -432,7 +435,7 @@ index 8b5cf492b4..5d1adbb78c 100644
  			return false
  		}
 diff --git a/tsc/internal/api/requestfilesystem/requestfilesystem.go b/tsc/internal/api/requestfilesystem/requestfilesystem.go
-index 6990c96e5f..939bd6c425 100644
+index 6990c96e5f..7e56f1cafa 100644
 --- a/tsc/internal/api/requestfilesystem/requestfilesystem.go
 +++ b/tsc/internal/api/requestfilesystem/requestfilesystem.go
 @@ -6,6 +6,7 @@ import (
@@ -477,8 +480,12 @@ index 6990c96e5f..939bd6c425 100644
  	baseFileSystem := base
  	if params.Kind == KindFull {
  		if requestBase := getRequestFileSystem(base); requestBase != nil {
-@@ -195,6 +209,9 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
- 		node.entry = &requestFile{fileName: absoluteFileName, content: content}
+@@ -192,9 +206,12 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
+ 		if existing, ok := node.entry.(*requestFile); ok {
+ 			return nil, fmt.Errorf("duplicate request filesystem file path %q and %q", existing.fileName, absoluteFileName)
+ 		}
+-		node.entry = &requestFile{fileName: absoluteFileName, content: content}
++		node.entry = newRequestFile(absoluteFileName, content)
  		result.registerDirectory(absoluteFileName.Directory())
  	}
 +	if err := result.setScriptKinds(params.ScriptKinds); err != nil {
