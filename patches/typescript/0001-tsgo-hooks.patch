@@ -1794,7 +1794,7 @@ index 8635d543cd..1bbe75ad38 100644
      }
  
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
-index 6034c9dfc3..3526d99708 100644
+index 6034c9dfc3..19c2388dab 100644
 --- a/src/services/codefixes/importFixes.ts
 +++ b/src/services/codefixes/importFixes.ts
 @@ -35,6 +35,7 @@ import {
@@ -1829,7 +1829,7 @@ index 6034c9dfc3..3526d99708 100644
      TypeChecker,
      TypeOnlyAliasDeclaration,
      UserPreferences,
-@@ -962,6 +966,20 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
+@@ -962,6 +966,21 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
      const mergedModuleSymbol = program.getTypeChecker().getMergedSymbol(moduleSymbol);
      const moduleSourceFile = isFileExcluded && mergedModuleSymbol.declarations && getDeclarationOfKind(mergedModuleSymbol, SyntaxKind.SourceFile);
      const moduleSymbolExcluded = moduleSourceFile && isFileExcluded(moduleSourceFile as SourceFile);
@@ -1837,20 +1837,21 @@ index 6034c9dfc3..3526d99708 100644
 +        // TypeScript 7 finds the modules that export one symbol; an export map would list every export of the program for it.
 +        const checker = program.getTypeChecker();
 +        const infos = mapDefined((checker as any).getModulesExportingSymbol(symbol, symbolName), ({ moduleSymbol: module, moduleFileName, symbol: exported, exportKind }: SymbolExportInfo) => {
-+            const files = moduleFileName ? [program.getSourceFile(moduleFileName)!] : mapDefined(module.declarations, getSourceFileOfNode);
-+            if (isFileExcluded && every(files, isFileExcluded)) return undefined;
++            // Only the name of the file: once the host has read a declaration file, its symbols are others for the rest of the request.
++            const files = () => moduleFileName ? [{ fileName: moduleFileName, path: toPath(moduleFileName, program.getCurrentDirectory(), hostGetCanonicalFileName(host)) } as SourceFile] : mapDefined(module.declarations, getSourceFileOfNode);
++            if (isFileExcluded && every(files(), isFileExcluded)) return undefined;
 +            const named = exportKind === ExportKind.Default && getLocalSymbolForExportDefault(exported) || exported;
 +            if (exportKind !== ExportKind.Named && forEachNameOfDefaultExport(named, checker, /*scriptTarget*/ undefined, name => name) !== symbolName) return undefined;
 +            return { symbol: exported, moduleSymbol: module, moduleFileName, exportKind, targetFlags: symbol.flags, isFromPackageJson: false };
 +        });
 +        // An export map has one entry for all files and one for each ambient module. `moduleSymbol` can be the namespace of an `export =`.
-+        const own = find(infos, i => !!moduleSymbolExcluded || i.moduleSymbol === moduleSymbol || i.symbol.parent === moduleSymbol);
++        const own = find(infos, i => !!moduleSymbolExcluded || i.moduleSymbol === mergedModuleSymbol || !!i.symbol.parent && checker.getMergedSymbol(i.symbol.parent) === mergedModuleSymbol);
 +        return own && infos.filter(i => own.moduleFileName ? !!i.moduleFileName : i.moduleSymbol === own.moduleSymbol);
 +    }
      return getExportInfoMap(importingFile, host, program, preferences, cancellationToken)
          .search(importingFile.path, preferCapitalized, name => name === symbolName, info => {
              const checker = getChecker(info[0].isFromPackageJson);
-@@ -1257,13 +1275,14 @@ function getNewImportFixes(
+@@ -1257,13 +1276,14 @@ function getNewImportFixes(
  ): { computedWithoutCacheCount: number; fixes: readonly (FixAddNewImport | FixAddJsdocTypeImport)[]; } {
      const isJs = hasJSFileExtension(sourceFile.fileName);
      const compilerOptions = program.getCompilerOptions();
@@ -1868,7 +1869,7 @@ index 6034c9dfc3..3526d99708 100644
  
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
-@@ -1371,7 +1390,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
+@@ -1371,7 +1391,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
          return fix && [{ fix, symbolName, errorIdentifierText: symbolToken.text }];
      }
      else {
@@ -1877,7 +1878,7 @@ index 6034c9dfc3..3526d99708 100644
      }
  
      const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
-@@ -1387,11 +1406,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
+@@ -1387,11 +1407,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
  }
  
  function getFixInfosWithoutDiagnostic(context: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] | undefined {

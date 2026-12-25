@@ -10,6 +10,14 @@
  * import: they add the import and use the name. They used to write
  * `import("./m1").T1`.
  *
+ * `extracts.ts` extracts code whose parameter needs a type out of a package. It
+ * failed when a file of the package adds to the package's own module, as vitest
+ * does, and for the namespace of an `export =`; and it wrote a second import of
+ * a package that the file imports already. `ref.ts` has every other feature that
+ * writes an import, for a type that comes through packages as `Ref` does in Vue:
+ * the inner package has it, one that adds to itself exports it, and the project
+ * adds to the outer one and to a file of its own.
+ *
  * Usage: STOCK_TSSERVER_PATH=... node tools/triage-refactor-edits.mjs
  * Exit: 0 = PASS, 1 = FAIL.
  */
@@ -22,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 
 const FILES = {
 	'tsconfig.json': '{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","target":"es2022","lib":["es2015"],"types":[],"noUnusedLocals":true,"paths":{"@far/*":["./aliased/*"]}},"include":["*.ts"]}',
-	'package.json': '{"name":"me","dependencies":{"pkg":"1.0.0"},"imports":{"#hidden":"./internal/hidden.ts"}}',
+	'package.json': '{"name":"me","dependencies":{"pkg":"1.0.0","adds":"1.0.0","whole":"1.0.0","again":"1.0.0","vue":"1.0.0"},"imports":{"#hidden":"./internal/hidden.ts"}}',
 	'm1.ts': `export function make1(a: number) { return a; }
 export interface T1 { a: number }
 export default class Def { d = 1; }
@@ -65,6 +73,24 @@ export interface Taken { t: 1 }
 	'node_modules/pkg/package.json': '{"name":"pkg","version":"1.0.0","types":"index.d.ts"}',
 	'node_modules/pkg/index.d.ts': 'export { InPackage } from "./inner";\n',
 	'node_modules/pkg/inner.d.ts': 'export interface InPackage { k: 1 }\n',
+	'node_modules/adds/package.json': '{"name":"adds","version":"1.0.0","types":"index.d.ts"}',
+	'node_modules/adds/index.d.ts': 'import { Extra } from "./more";\nexport interface Mock { extra: Extra }\nexport declare function fn(): Mock;\nexport interface Unnamed { u: 1 }\nexport declare const given: { unnamed: Unnamed };\n',
+	'node_modules/adds/more.d.ts': 'export interface Extra { e: 1 }\ndeclare module "adds" { interface Unnamed { more: 1 } }\n',
+	'node_modules/whole/package.json': '{"name":"whole","version":"1.0.0","types":"index.d.ts"}',
+	'node_modules/whole/index.d.ts': 'declare namespace whole { interface Piece { p: 1 } function piece(): Piece; }\nexport = whole;\n',
+	'node_modules/again/package.json': '{"name":"again","version":"1.0.0","types":"index.d.ts"}',
+	'node_modules/again/index.d.ts': 'import { InPackage } from "pkg";\nexport { InPackage } from "pkg";\nexport declare function again(): InPackage;\n',
+	'node_modules/vue/package.json': '{"name":"vue","version":"1.0.0","types":"index.d.ts"}',
+	'node_modules/vue/index.d.ts': "export * from '@vue/runtime-core';\n",
+	'node_modules/@vue/runtime-core/package.json': '{"name":"@vue/runtime-core","version":"1.0.0","types":"index.d.ts"}',
+	'node_modules/@vue/runtime-core/index.d.ts': "export { Ref, ref } from '@vue/reactivity';\nexport interface ComponentCustomProperties {}\ndeclare module '@vue/runtime-core' { export interface GlobalComponents {} }\n",
+	'node_modules/@vue/reactivity/package.json': '{"name":"@vue/reactivity","version":"1.0.0","types":"index.d.ts"}',
+	'node_modules/@vue/reactivity/index.d.ts': 'export interface Ref<T = any, S = T> { get value(): T; set value(_: S) }\nexport declare function ref<T>(value: T): Ref<T>;\n',
+	'shims.ts': "export {};\ndeclare module 'vue' { interface ComponentCustomProperties { $x: 1 } }\ndeclare module './local' { interface Opt { more: 1 } }\n",
+	'local.ts': 'export interface Local { l: number }\nexport interface Opt { a: 1 }\nexport function makeLocal(): Local { return { l: 1 }; }\n',
+	'use.ts': 'export function useThing(...args: unknown[]) {}\n',
+	'props.ts': "import type { Ref } from 'vue';\nimport type { Local } from './local';\nexport interface Props { one: Ref<number>; run(x: Ref<string>): Local }\n",
+	'globals.d.ts': 'declare const given: typeof import("adds").given;\n',
 	'aliased/one.ts': 'export interface ByAlias { a: 1 }\n',
 	'internal/hidden.ts': 'export interface Hidden { h: 1 }\n',
 	'contract.ts': `import type Def from './m1';
@@ -106,6 +132,40 @@ function few() {}
 few(all.one, all.kind);
 export const literal: Contract = {};
 `,
+	'extracts.ts': `import { fn } from 'adds';
+import { piece } from 'whole';
+import { again } from 'again';
+export let sink: any;
+export function extracts() {
+	const mock = fn(), part = piece(), other = again(), unnamed = given.unnamed;
+	sink = mock;
+	sink = part;
+	sink = other;
+	sink = unnamed;
+}
+`,
+	'ref.ts': `import { ref } from 'vue';
+import type { Props } from './props';
+import { makeLocal } from './local';
+export function extracted() {
+	const a = ref(1), l = makeLocal();
+	a.value = l.l;
+}
+export class Impl implements Props {}
+export class Adds { m() { this.call(ref(''), makeLocal()); } }
+export const annotated = ref(1);
+function inferred() { return ref(makeLocal()); }
+export const named: Ref<number> = ref(1), local: Local = makeLocal();
+useThing(annotated, makeLocal());
+function unannotated(p) { p.value; }
+unannotated(ref(1));
+`,
+	'extracts-new.ts': `export let sink: any;
+export function extracts() {
+	const { unnamed } = given;
+	sink = unnamed;
+}
+`,
 };
 
 if (process.argv[2] === '--child') child(process.argv[3], process.argv[4]);
@@ -114,16 +174,17 @@ else main();
 function child(tsPath, dir) {
 	const ts = createRequire(import.meta.url)(tsPath);
 	const config = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} });
-	const service = ts.createLanguageService({
+	const createService = (options = {}) => ts.createLanguageService({
 		...ts.sys,
 		useCaseSensitiveFileNames: () => true,
 		getCurrentDirectory: () => dir,
-		getCompilationSettings: () => config.options,
+		getCompilationSettings: () => ({ ...config.options, ...options }),
 		getScriptFileNames: () => config.fileNames,
 		getScriptVersion: () => '1',
 		getScriptSnapshot: f => ts.sys.fileExists(f) ? ts.ScriptSnapshot.fromString(ts.sys.readFile(f)) : undefined,
 		getDefaultLibFileName: ts.getDefaultLibFilePath,
 	});
+	const service = createService();
 	const format = ts.getDefaultFormatCodeSettings('\n');
 	const preferences = { includeCompletionsForModuleExports: true, allowTextChangesInNewFiles: true };
 	const result = {};
@@ -135,7 +196,7 @@ function child(tsPath, dir) {
 	};
 	const show = changes => changes.map(c => `${path.basename(c.fileName)}: ${c.textChanges.map(t => `${t.span.start}+${t.span.length} ${JSON.stringify(t.newText)}`).join(', ')}`).join('\n        ');
 
-	for (const name of ['main.ts', 'written.ts']) {
+	for (const name of ['main.ts', 'written.ts', 'extracts.ts', 'extracts-new.ts']) {
 		const file = path.join(dir, name), text = FILES[name];
 		const places = [];
 		const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true);
@@ -169,6 +230,23 @@ function child(tsPath, dir) {
 				.map(f => `${f.fixName} "${f.description}" ${show(f.changes)}`).join('\n        '));
 		}
 	}
+	// Each is the first question to a new service: the files that an earlier answer has read hide the failure.
+	const ref = path.join(dir, 'ref.ts'), at = text => ({ pos: FILES['ref.ts'].indexOf(text), end: FILES['ref.ts'].indexOf(text) + text.length });
+	const firstRefactor = (text, refactor, action) => record(`first ${refactor} at \`${text}\``, () => show(createService().getEditsForRefactor(ref, format, at(text), refactor, action, preferences).edits));
+	const firstFix = (text, code, options) => record(`first fix of TS${code} at \`${text}\``, () => createService(options).getCodeFixesAtPosition(ref, at(text).pos, at(text).end, [code], format, preferences)
+		.map(f => `${f.fixName} "${f.description}" ${show(f.changes)}`).join('\n        '));
+	firstRefactor('a.value = l.l;', 'Extract Symbol', 'function_scope_1');
+	firstRefactor('inferred', 'Infer function return type', 'Infer function return type');
+	firstRefactor('export const named: Ref<number> = ref(1), local: Local = makeLocal();', 'Move to a new file', 'Move to a new file');
+	firstFix('useThing', 2304);
+	firstFix('Ref<number>', 2304);
+	firstFix('Impl', 2420);
+	firstFix('call', 2339);
+	firstFix('p) {', 7006);
+	firstFix('annotated', 9010, { isolatedDeclarations: true, declaration: true });
+	const extracts = path.join(dir, 'extracts.ts'), mock = FILES['extracts.ts'].indexOf('sink = mock;');
+	record('extracts.ts without imports from `adds`', () => show(service.getEditsForRefactor(extracts, format, { pos: mock, end: mock + 12 }, 'Extract Symbol', 'function_scope_1',
+		{ ...preferences, autoImportFileExcludePatterns: ['/**/node_modules/adds'] }).edits));
 	fs.writeFileSync(1, JSON.stringify(result));
 	process.exit(0);
 }
