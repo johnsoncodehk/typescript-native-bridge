@@ -216,9 +216,8 @@ class ProgramFiles implements TnbProgramFiles {
         return new ProgramFileOwner(program.texts, this.host, this.options, parsedFor, this.ref);
     }
 
-    /** getSourceFile also answers for a library by the host's path, which the program need not have. */
     fileOf(hostFileName: string): any {
-        return this.table.files.get(canonicalSourceFilePath(hostFileName)) ?? this.take(hostFileName, openPrograms().map(({ table }) => table));
+        return this.table.files.get(canonicalSourceFilePath(hostFileName)) ?? ts.Debug.fail(`The program does not have the file ${hostFileName}`);
     }
 
     filesOf(names: readonly string[]): any[] {

@@ -3962,14 +3962,17 @@ export function createTsgoProgram(
         getRootFileNames: () => rootNames,
         getCompilerOptions: () => options,
         getSourceFileNames,
-        /** For tsserver: the names by path. The same map as long as the program has the same files. */
-        __tnbFilesByPath: (): ReadonlyMap<string, string> => ownNames().canonicalToHost,
+        /** For tsserver: the names by path, also of the other copies of a package's file. The same map as long as the program has the same files. */
+        __tnbFilesByPath: (): ReadonlyMap<string, string> =>
+            programInfo().filesByPath ??= getDuplicatePackageFiles().size
+                ? new Map([...ownNames().canonicalToHost, ...ts.arrayFrom(getDuplicatePackageFiles(), ([path, { fileName }]): [string, string] => [path, fileName])])
+                : ownNames().canonicalToHost,
         getSourceFile: (fileName: string) => {
             // Mirror stock Program.getSourceFile: undefined for non-members so
             // hosts (Volar component-meta) can detect the miss and re-root the
-            // file. Lib files keep the permissive path (host lib paths differ
-            // from tsgo's bundled libs).
-            if (!isHostLibFile(toHostFileName(fileName)) && !programContainsFile(fileName)) {
+            // file. Also for a library: tsserver asks every project which has the
+            // file, and one without it cannot answer (triage-program-file-infos).
+            if (!programContainsFile(fileName)) {
                 const source = sourceOfReferencedOutput(fileName);
                 return source ? getOrCreateSourceFile(source) : getDuplicatePackageFile(fileName);
             }
@@ -3984,9 +3987,8 @@ export function createTsgoProgram(
             // containsFile over-reported and the session's per-project
             // references worker routed findReferences into non-member
             // projects whose (gated) getSourceFile then threw "Could not find
-            // source file". Lib files keep the permissive path, mirroring
-            // getSourceFile above.
-            if (!isHostLibFile(toHostFileName(pathStr)) && !programContainsFile(pathStr)) {
+            // source file".
+            if (!programContainsFile(pathStr)) {
                 const source = sourceOfReferencedOutput(pathStr);
                 return source ? thinProgram.getSourceFileByPath(references.toPath(source)) : getDuplicatePackageFile(pathStr);
             }
