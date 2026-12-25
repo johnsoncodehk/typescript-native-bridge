@@ -9,7 +9,9 @@
  * `getSourceFile` gives, and `ts.getJSDocTags` finds the comment above it. TNB
  * gave a stand-in for declarations in a library or a package: the three
  * `declare var` of `lib.dom.d.ts` below had no tags, and no parameter was in the
- * list of its function. The symbol on the node is the one that led to it.
+ * list of its function. The symbol on the node is the one that led to it, and the
+ * node of an exported declaration has the local one too: a tool that writes a JSON
+ * schema asks it whether a type is exported.
  *
  * Files are read for a declaration that somebody reads, not for a symbol: a
  * completion names every global, and reads no library.
@@ -39,8 +41,11 @@ write('node_modules/dep/package.json', '{ "name": "dep", "version": "1.0.0", "ty
 write('node_modules/dep/index.d.ts', `/** Doc. @deprecated use g */
 export declare function f(value: number, other?: string): void;
 export interface Shape { /** @readonly */ area(): number; [key: string]: unknown }
+export default class Main {}
+export declare namespace inner { function deep(): void }
 `);
-write('a.ts', `import { f, Shape } from "dep";
+write('a.ts', `import Main, { f, inner, Shape } from "dep";
+new Main; inner.deep();
 name; event; let e: External;
 [1].map(x => x); document.title; "x"[0]; Object.keys({}); f(1);
 class C implements Shape { [key: string]: unknown; area() { return 1 } }
@@ -87,6 +92,7 @@ function declarations(ts, program) {
 		let top = node;
 		while (top.parent) top = top.parent;
 		if (program.getSourceFile(file.fileName) !== file) foreign.add(path.basename(file.fileName));
+		const local = node.localSymbol;
 		let child = false;
 		if (node.parent) ts.forEachChild(node.parent, n => { child ||= n === node; });
 		rows.add([
@@ -94,6 +100,7 @@ function declarations(ts, program) {
 			`root ${top === file}`, `a child of its parent ${child}`,
 			`parameter ${node.parent?.parameters?.indexOf(node)}`, `library ${program.isSourceFileDefaultLibrary(file)}`,
 			`tags ${ts.getJSDocTags(node).map(t => t.tagName.text)}`,
+			`local ${local && `${local.escapedName} ${local.flags}, exported as ${local.exportSymbol.escapedName}, that of the node ${local.exportSymbol === node.symbol}`}`,
 		].join(' | '));
 	};
 	for (const name of ['a.ts', 'b.js']) {
@@ -105,8 +112,13 @@ function declarations(ts, program) {
 					symbols[`${node.text} in ${ts.SyntaxKind[node.parent.kind]}`] ??= d.symbol === symbol;
 					assert(checker.getMergedSymbol(d.symbol) === symbol || !program.isSourceFileDefaultLibrary(d.getSourceFile()) || ts.isPropertyAccessExpression(node.parent), `${node.text}: the symbol of its declaration`);
 				}
+				if (symbol?.flags & ts.SymbolFlags.Alias) for (const d of checker.getAliasedSymbol(symbol).declarations ?? []) say(`${node.text} imported`, d);
 				if (symbol?.valueDeclaration) assert(symbol.declarations.includes(symbol.valueDeclaration), `${node.text}: the value declaration is one of the declarations`);
 				if (['name', 'event', 'External'].includes(node.text) && name === 'a.ts') tagged[node.text] = symbol.declarations.map(d => ts.getJSDocTags(d).length);
+			}
+			if (ts.isImportDeclaration(node)) {
+				const { valueDeclaration: file, declarations } = checker.getSymbolAtLocation(node.moduleSpecifier);
+				rows.add(`module ${node.moduleSpecifier.text} | the file of the program ${file === program.getSourceFile(file.fileName) && file === declarations[0]} | ${path.basename(file.originalFileName)}`);
 			}
 			if (ts.isCallExpression(node)) {
 				const signature = checker.getResolvedSignature(node);
@@ -139,7 +151,8 @@ const programs = Object.fromEntries(Object.entries(sides).map(([side, ts]) => [s
 let count = 0;
 for (const i of [0, 1, 0]) {
 	const [stock, tnb] = Object.entries(sides).map(([side, ts]) => declarations(ts, programs[side][i]));
-	assert(stock.rows.length > 60 && stock.rows.every(row => row.includes('root true')), 'the fixture says something');
+	assert(stock.rows.length > 60 && stock.rows.every(row => row.includes(row.startsWith('module ') ? 'the file of the program true | index.d.ts' : 'root true')), 'the fixture says something');
+	assert(stock.rows.some(row => row.startsWith('Main imported | ClassDeclaration') && row.includes('local Main 1048576, exported as default, that of the node true')), 'the fixture says something');
 	assert(stock.rows.some(row => row.includes('JSDocPropertyTag')) && stock.rows.some(row => row.includes('JSDocSignature')) && stock.rows.some(row => /parameter [1-9]/.test(row)));
 	assert.deepStrictEqual(stock.tagged, { name: [1], event: [1], External: [1, 1] }, 'stock finds @deprecated on them');
 	assert.deepStrictEqual(tnb.tagged, stock.tagged);

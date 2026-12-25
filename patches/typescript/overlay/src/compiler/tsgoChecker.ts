@@ -2875,6 +2875,7 @@ function installRemoteNodeTraversalHooks(s: any): void {
     if (!RemoteNode?.prototype || typeof RemoteNode.prototype.forEachChild !== "function") return;
     // Stock's binder puts the symbol of a declaration on its node; Go's binder has it.
     definePublicSymbol(RemoteNode.prototype, "symbol", function () { return s.getSymbol(this); });
+    definePublicSymbol(RemoteNode.prototype, "localSymbol", function () { return s.getLocalSymbol(this); });
     // Stock nodes are plain objects: jsDoc is a writable field that stock
     // code lazy-initializes with `node.jsDoc ??= []` (services/jsDoc, e.g.
     // tsdown's d.ts emit). The vendored RemoteNode getter recomputes per read
