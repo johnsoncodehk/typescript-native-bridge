@@ -2622,7 +2622,7 @@ function remapKind(tsgoKind: number): number {
  * also what maps a host node to its tsgo node (nodeWithSpan), so
  * without this an open file's heritage type found the wrong node.
  */
-function patchHeritageTypeShape(sampleNode: any): void {
+function patchHeritageTypeShape(prototype: any): void {
     const { TypeReference, QualifiedName, HeritageClause } = loadTsgoEnum("SyntaxKind");
     const isHeritageType = (node: any): boolean => node._rawKind === TypeReference && node.parent?._rawKind === HeritageClause;
     const isHeritageQualifiedName = (node: any): boolean => {
@@ -2631,9 +2631,8 @@ function patchHeritageTypeShape(sampleNode: any): void {
         while (parent?._rawKind === QualifiedName) parent = parent.parent;
         return !!parent && isHeritageType(parent);
     };
-    const proto: any = Object.getPrototypeOf(sampleNode);
     const patchGetter = (name: string, get: (node: any, value: any) => any) => {
-        let owner = proto;
+        let owner = prototype;
         while (!Object.getOwnPropertyDescriptor(owner, name)) owner = Object.getPrototypeOf(owner);
         const original = Object.getOwnPropertyDescriptor(owner, name)!.get!;
         Object.defineProperty(owner, name, {
@@ -2650,14 +2649,14 @@ function patchHeritageTypeShape(sampleNode: any): void {
     patchGetter("name", (node, name) => name ?? (isHeritageQualifiedName(node) ? node.right : undefined));
 }
 
-function patchRemoteNodeKinds(sampleNode: any): void {
+/** `prototype`: the one of the client's files, which are nodes too. */
+function patchRemoteNodeKinds(prototype: any): void {
     // Process-global flag: the RemoteNode prototypes are shared across bundles
     // (same require cache), so a second bundle re-wrapping the kind getters
     // would remap SyntaxKind values twice.
     const proc = tnbBridgeProcessState();
     if (proc.kindRemapApplied) return;
     proc.kindRemapApplied = true;
-    if (!sampleNode) return;
 
     // Patch the kind getter to remap tsgo→fork kind values for external
     // consumers (lazy-estree, ts.forEachChild, ts.isXxx). tsgo internal
@@ -2674,7 +2673,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     // on whichever proto owns each getter (they live on different prototypes:
     // `kind` on RemoteNodeBase, `operator`/`keywordToken` on RemoteNode).
     const patchKindGetter = (name: string) => {
-        let proto: any = Object.getPrototypeOf(sampleNode);
+        let proto: any = prototype;
         while (proto && proto !== Object.prototype) {
             const desc = Object.getOwnPropertyDescriptor(proto, name);
             if (desc?.get) {
@@ -2692,7 +2691,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
         }
     };
     patchKindGetter("kind");
-    patchHeritageTypeShape(sampleNode);
+    patchHeritageTypeShape(prototype);
     patchKindGetter("operator");
     patchKindGetter("keywordToken");
     // `token` is a scalar SyntaxKind on HeritageClause (Extends/Implements) and
@@ -2718,7 +2717,7 @@ function patchRemoteNodeKinds(sampleNode: any): void {
     // the raw value.
     const { ModuleDeclaration } = loadTsgoEnum("SyntaxKind");
     const patchFlagsGetter = () => {
-        let proto: any = Object.getPrototypeOf(sampleNode);
+        let proto: any = prototype;
         while (proto && proto !== Object.prototype) {
             const desc = Object.getOwnPropertyDescriptor(proto, "flags");
             if (desc?.get) {
@@ -4729,9 +4728,6 @@ function installNodeHandleHooks(s: any): void {
     installRemoteNodeTraversalHooks(s);
     const proc = tnbBridgeProcessState();
     if (proc.nodeHandlePatched) return;
-    // Patch kind remapping using a sample RemoteSourceFile from the project.
-    // Done here (not at module load) because we need a tsgo instance to walk
-    // the prototype chain — the classes aren't exported by the sync API.
     const NodeHandle = s.NodeHandle;
     if (!NodeHandle?.prototype) return;
     const proto = NodeHandle.prototype;
@@ -4935,11 +4931,7 @@ function installClientHooks(project: TsgoSync.Project): void {
     patchSignatureFlagsRemap(_sync, project);
     patchRegistryWireShapes(project);
     installNodeHandleHooks(_sync);
-    if (!tnbBridgeProcessState().kindRemapApplied) {
-        const [fileName] = project.program.getSourceFileNames();
-        const sample = fileName && project.program.getSourceFile(fileName);
-        if (sample) patchRemoteNodeKinds(sample);
-    }
+    patchRemoteNodeKinds(requireClientModule("api", "node", "node.js").RemoteSourceFile.prototype);
 }
 
 function createTsgoChecker(programCtx: TnbProgramContext): any {
