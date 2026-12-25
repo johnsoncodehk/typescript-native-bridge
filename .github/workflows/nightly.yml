@@ -613,6 +613,19 @@ jobs:
           echo "OVERLAY-MODULE-EXIT=$LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Open files by each of their names (an editor's drive letter, links)
+        # tsserver driven as an editor does, on the one system where the editor
+        # and the disk write a path differently by default.
+        timeout-minutes: 3
+        run: |
+          Copy-Item -Recurse staging/lib, staging/vendor .
+          mkdir stock
+          npm pack typescript@6.0.3 --silent
+          tar -xzf typescript-6.0.3.tgz -C stock
+          $env:STOCK_TSSERVER_PATH = "$PWD/stock/package/lib/tsserver.js"
+          node tools/triage-names-of-open-files.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Electron-host load probe (issue #44 class)
         # VS Code runs tsserver as Code.exe (ELECTRON_RUN_AS_NODE); a
         # node.exe import only binds when the host image is literally named
@@ -620,7 +633,6 @@ jobs:
         # probe loads bridge.node under Electron-as-node and round-trips a
         # session — the exact #44 failure mode.
         run: |
-          Copy-Item -Recurse staging/lib lib
           npm i --no-save electron@42
           node tools/triage-electron-abi.mjs
 

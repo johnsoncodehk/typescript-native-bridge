@@ -266,6 +266,19 @@ const cases = {
 		},
 		heard: true,
 	},
+	// TypeScript 7 compares every file that it has with the disk when it is told of more than 1,000: a checkout, or a generator.
+	...Object.fromEntries(Object.entries({ 'the files beside it': 'a/src', 'those of a folder': 'a/src/many' }).map(([which, folder]) => {
+		const many = type => Object.fromEntries(Array.from({ length: 1100 }, (_, i) => [`${folder}/m${i}.d.ts`, `export declare const m${i}: ${type};\n`]));
+		return [`a tab that nobody has edited: its file and 1,100 more change, ${which}`, { files: { ...tab, ...many('1') }, open: 'a/src/x.ts', change: write({ ...newTab, ...many('""') }), stays: true }];
+	})),
+	'a tab that nobody has edited: its package is installed again': {
+		open: 'node_modules/dep/i.d.ts',
+		change: at => {
+			remove('node_modules')(at);
+			install({ 'node_modules/dep/package.json': pkg('2.0.0'), 'node_modules/dep/i.d.ts': v('string') })(at);
+		},
+		stays: true,
+	},
 	'reload: a tab that nobody has edited, and its file changed': { files: tab, open: 'a/src/x.ts', change: write(newTab), silent: true, stays: true, reload: true },
 	'auto-imports: a file outside of the config that the project imports is changed': {
 		files: offering({ 'a/src/main.ts': `${main('../../shared/x')}uniq\n`, 'shared/x.ts': 'export const v = 1;\nexport const uniqOld = 1;\n' }),
