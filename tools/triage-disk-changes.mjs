@@ -39,7 +39,7 @@ const references = {
 	'b/src/main.ts': main('../../a/src/x'),
 };
 
-/** `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers. */
+/** `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers; `deep`: the projects are deep on the disk, since close to its root stock watches less. */
 const cases = {
 	'only the types change': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')) },
 	'the types and the version change': {
@@ -57,6 +57,7 @@ const cases = {
 	'the only file of a package without types is deleted': {
 		files: { ...project('a'), ...project('b'), 'node_modules/dep/package.json': JSON.stringify({ name: 'dep', version: '1.0.0', main: 'i.js' }), 'node_modules/dep/i.js': 'exports.v = 1;\n' },
 		heard: true,
+		deep: true,
 		change: at => fs.rmSync(at('node_modules/dep/i.js')),
 	},
 	'the directory is written anew': {
@@ -172,9 +173,9 @@ function start(tsserverPath, cwd, editor) {
 	};
 }
 
-async function run(tsserverPath, editor, { files: own = files, change, silent, reload, open, heard, edit = {} }) {
+async function run(tsserverPath, editor, { files: own = files, change, silent, reload, open, heard, deep, edit = {} }) {
 	const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'disk-changes-'));
-	const at = file => path.join(root, file);
+	const at = file => path.join(root, deep ? 'some/folders/deep' : '', file);
 	let server;
 	try {
 		for (const [name, text] of Object.entries(own)) {
