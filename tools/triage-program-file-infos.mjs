@@ -8,11 +8,14 @@
  * with a place in it failed with "Debug Failure", and one such file was enough
  * for `navto` to answer nothing at all.
  *
- * And a file that has left the program belongs to the project no more.
+ * And a file that has left the program belongs to the project no more. So does a
+ * library that the program does not have: tsserver asks every project that says
+ * it has the file, and one failed at every request after that. The projects that
+ * share a package are found by its ScriptInfo: the answer has the uses of both.
  *
- * A row is one request, at a time when only app/src/a.ts is open; the last ones
- * come after steps that change which files the program has. Every answer is
- * stock's.
+ * A row is one request, at a time when only app/src/a.ts is open, and a file of
+ * another project, without `scripthost`; the last ones come after steps that
+ * change which files the program has. Every answer is stock's.
  *
  * Usage: node tools/triage-program-file-infos.mjs
  *   STOCK_TSSERVER_PATH: tsserver.js of a stock 6.0.3 (default: npm pack)
@@ -24,11 +27,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { tnbHarnessEnv, withTsserver } from './tsserver-harness.mjs';
 
-const a = 'import { zebraOut, ZebraI } from "../../shared/s";\nimport { zebraDep } from "dep";\nexport const zebraA: number = zebraOut(zebraDep);\nexport class K implements ZebraI { m() { return zebraA; } }\n';
+const a = 'import { zebraOut, ZebraI } from "../../shared/s";\nimport { zebraDep } from "dep";\nexport const zebraA: number = zebraOut(zebraDep);\nexport class K implements ZebraI { m() { return zebraA; } }\nexport type ZebraX = ActiveXObject;\n';
+const other = 'export const zebraC: number = "";\nimport { zebraDep } from "dep";\nexport const zebraD = zebraDep;\n';
 const files = {
-	'app/tsconfig.json': '{"compilerOptions":{"strict":true,"types":[],"lib":["es5"],"module":"esnext","moduleResolution":"bundler"},"include":["src"]}',
-	'app/node_modules/dep/package.json': '{"name":"dep","types":"i.d.ts"}',
-	'app/node_modules/dep/i.d.ts': 'export declare const zebraDep: number;\n',
+	'app/tsconfig.json': '{"compilerOptions":{"strict":true,"types":[],"lib":["es5","scripthost"],"module":"esnext","moduleResolution":"bundler"},"include":["src"]}',
+	'other/tsconfig.json': '{"compilerOptions":{"strict":true,"types":[],"lib":["es5"],"module":"esnext","moduleResolution":"bundler"},"include":["src"]}',
+	'other/src/c.ts': other,
+	'node_modules/dep/package.json': '{"name":"dep","types":"i.d.ts"}',
+	'node_modules/dep/i.d.ts': 'export declare const zebraDep: number;\n',
 	'app/src/a.ts': a,
 	'app/src/b.ts': 'export const zebraB = 1;\n',
 	'shared/s.ts': 'export function zebraOut(n: number) { return zebraIn(n); }\nfunction zebraIn(n: number) { return n; }\nexport interface ZebraI { m(): number }\n',
@@ -44,7 +50,7 @@ async function run(tsserverPath) {
 	try {
 		for (const [file, text] of Object.entries(files)) write(file, text);
 		await withTsserver({ tsserverPath, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents', '--canUseWatchEvents'], env: tnbHarnessEnv() }, async ({ send }) => {
-			const main = at('app/src/a.ts'), shared = at('shared/s.ts');
+			const main = at('app/src/a.ts'), shared = at('shared/s.ts'), second = at('other/src/c.ts');
 			/** The names and the files in the answer: a display text can be written in two ways. */
 			const ask = async (label, command, args) => {
 				let answer;
@@ -59,8 +65,8 @@ async function run(tsserverPath) {
 			};
 			const errors = () => send('semanticDiagnosticsSync', { file: main });
 			const edit = text => send('updateOpen', { changedFiles: [{ fileName: main, textChanges: [{ newText: text, start: { line: 1, offset: 1 }, end: { line: 1, offset: 1 + a.split('\n')[0].length } }] }] });
-			await send('configure', { hostInfo: 'vscode', preferences: { excludeLibrarySymbolsInNavTo: true, allowRenameOfImportPath: true } });
-			await send('updateOpen', { openFiles: [{ file: main, fileContent: a, projectRootPath: root }] });
+			await send('configure', { hostInfo: 'vscode', preferences: { excludeLibrarySymbolsInNavTo: true, allowRenameOfImportPath: true, includeInlayParameterNameHints: 'all', interactiveInlayHints: true } });
+			await send('updateOpen', { openFiles: [{ file: second, fileContent: other, projectRootPath: root }, { file: main, fileContent: a, projectRootPath: root }] });
 			await errors();
 			const call = { file: main, line: 3, offset: 32 }, ofPackage = { file: main, line: 3, offset: 41 }, search = { searchValue: 'zebra', maxResultCount: 50 };
 			await ask('navto', 'navto', { file: main, ...search });
@@ -78,8 +84,15 @@ async function run(tsserverPath) {
 			await ask('references of the file outside', 'fileReferences', { file: shared });
 			await ask('edits for renaming it', 'getEditsForFileRename', { oldFilePath: shared, newFilePath: at('shared/t.ts') });
 			await ask('quick info in it', 'quickinfo', { file: shared, line: 1, offset: 17 });
-			await ask('quick info in the package', 'quickinfo', { file: at('app/node_modules/dep/i.d.ts'), line: 1, offset: 23 });
+			await ask('quick info in the package', 'quickinfo', { file: at('node_modules/dep/i.d.ts'), line: 1, offset: 23 });
 			await ask('errors of it', 'semanticDiagnosticsSync', { file: shared });
+			await ask('inlay hints that lead to it', 'provideInlayHints', { file: main, start: 0, length: a.length });
+
+			await ask('references of a library that the other project does not have', 'references', { file: main, line: 5, offset: 23 });
+			for (const letter of ['first', 'second']) {
+				await send('updateOpen', { changedFiles: [{ fileName: second, textChanges: [{ newText: '/', start: { line: 4, offset: 1 }, end: { line: 4, offset: 1 } }] }] });
+				await ask(`errors of the other project after the ${letter} letter`, 'semanticDiagnosticsSync', { file: second });
+			}
 
 			await edit('declare const zebraOut: any; type ZebraI = object;');
 			await errors();
@@ -89,6 +102,10 @@ async function run(tsserverPath) {
 			await ask('it is back', 'references', call);
 			await send('configure', { preferences: { excludeLibrarySymbolsInNavTo: false } });
 			await send('updateOpen', { openFiles: [{ file: shared, fileContent: files['shared/s.ts'], projectRootPath: root }] });
+			await send('updateOpen', { closedFiles: [second] });
+			await ask('references of a package, the other project is closed', 'references', ofPackage);
+			await send('updateOpen', { openFiles: [{ file: second, fileContent: other, projectRootPath: root }] });
+			await ask('references of a package, the other project is open again', 'references', ofPackage);
 			await ask('navto with the library, and a second file open', 'navto', { file: main, searchValue: 'ReadonlyArray', maxResultCount: 50 });
 			await ask('references with it open', 'references', call);
 		});

@@ -119,6 +119,8 @@ export interface TnbProgramInfo {
     classifiableNames?: Set<string>;
     /** Files of packages that are installed twice with the same version, by path. */
     duplicatePackageFiles?: Map<string, DuplicatePackageFile>;
+    /** The names of all files by path, those of the copies too. */
+    filesByPath?: ReadonlyMap<string, string>;
     /** By path. */
     builderMeta?: Map<string, TnbBuilderMeta>;
 }
@@ -366,8 +368,9 @@ export class GoProgram {
             return this;
         }
         const next = new GoProgram(this.api, request, new ProgramTexts(held), seen, snapshot, this.id);
-        next.earlierNames = this.presentNames;
-        const { changedFiles = [], addedFiles = [], deletedFiles = [] } = report ?? {}, present = [...changedFiles, ...addedFiles];
+        const { changedFiles = [], addedFiles = [], deletedFiles = [], keepsStructure } = report ?? {}, present = [...changedFiles, ...addedFiles];
+        if (keepsStructure) next.keepStructure(this);
+        else next.earlierNames = this.presentNames;
         next.texts.follow(this.texts, new Set<string>([...present, ...deletedFiles]), present, path => next.names.canonicalToHost.get(path) ?? path);
         return next;
     }
@@ -431,6 +434,15 @@ export class GoProgram {
         if (this.isShared || !this.snapshot) return this.close();
         this.texts.keepOnly(replaced, unread);
         this.leaveSnapshot();
+    }
+
+    /** The program has the same files in the same order as the one before, and the same are missing. */
+    private keepStructure({ presentNames, earlierNames, info }: GoProgram): void {
+        this.presentNames = this.texts.names = presentNames;
+        this.earlierNames = earlierNames;
+        this.info.missingFilePaths = info.missingFilePaths;
+        this.info.duplicatePackageFiles = info.duplicatePackageFiles;
+        this.info.filesByPath = info.filesByPath;
     }
 
     get names(): TnbProgramNames {

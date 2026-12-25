@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -266,6 +267,43 @@ func TestAnUpdateNamesAProgramWithAnotherResolution(t *testing.T) {
 	report := changed.Changes.ChangedProjects[client.project(changed).ID()]
 	assert.Assert(t, report != nil)
 	assert.Equal(t, len(report.ChangedFiles)+len(report.AddedFiles)+len(report.DeletedFiles), 0)
+	assert.Assert(t, !report.KeepsStructure)
+}
+
+// The client keeps the list of the files of a program, the ones that are missing and the other copies of packages'
+// files when it is told that the next program has the same. Before, it asked for them after every edit.
+func TestAnUpdateTellsThatTheStructureIsTheSame(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts":                        `import "x"; import "./sub/other.js"; import "./gone.js";`,
+		"/p/sub/other.ts":                    `import "x";`,
+		"/p/node_modules/x/index.d.ts":       `export {};`,
+		"/p/node_modules/x/package.json":     `{"name":"x","version":"1.0.0"}`,
+		"/p/sub/node_modules/x/index.d.ts":   `export {};`,
+		"/p/sub/node_modules/x/package.json": `{"name":"x","version":"1.0.0"}`,
+	})
+	response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/index.ts","/p/missing.ts"],"compilerOptions":{"noLib":true,"module":99,"moduleResolution":100}}]}`)
+	assert.NilError(t, err)
+	for _, step := range []struct {
+		text string
+		same bool
+	}{
+		{`import "x"; import "./sub/other.js"; import "./gone.js"; export const a = 1;`, true},
+		{`import "./sub/other.js"; import "x"; import "./gone.js"; export const a = 1;`, false},
+		{`import "./sub/other.js"; import "x"; import "./gone.js"; export const a = 2;`, true},
+		{`import "./sub/other.js";`, false},
+	} {
+		next, err := client.update(response, `{"fileSystem":{"kind":"layer","files":{"/p/index.ts":`+strconv.Quote(step.text)+`}}}`)
+		assert.NilError(t, err)
+		report := next.Changes.ChangedProjects[client.project(next).ID()]
+		assert.Equal(t, report.KeepsStructure, step.same, step.text)
+		if before, after := client.program(response), client.program(next); step.same {
+			assert.Assert(t, before.HasSameFileNames(after))
+			assert.DeepEqual(t, before.MissingFilePaths(), after.MissingFilePaths())
+			assert.DeepEqual(t, before.DuplicatePackageFiles(), after.DuplicatePackageFiles())
+		}
+		response = next
+	}
 }
 
 // Before, the client had the hashes of all files of a program only, and asked for

@@ -1627,7 +1627,7 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..ffad16dc43 100644
+index 8635d543cd..1bbe75ad38 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
 @@ -34,6 +34,7 @@ import {
@@ -1670,7 +1670,17 @@ index 8635d543cd..ffad16dc43 100644
      public delayReloadFromFileIntoText(): void {
          this.pendingReloadFromDisk = true;
      }
-@@ -437,11 +456,16 @@ export class ScriptInfo {
+@@ -220,7 +239,8 @@ export class TextStorage {
+             ? this.text.length // Could be wrong if this.pendingReloadFromDisk
+             : !!this.svc
+             ? this.svc.getSnapshot().getLength() // Could be wrong if this.pendingReloadFromDisk
+-            : this.getSnapshot().getLength(); // Should be strictly correct
++            // TypeScript 7 has read the files of a project, and nobody needs all their texts here as well.
++            : this.host.getFileSize?.(this.info.fileName) ?? this.getSnapshot().getLength();
+     }
+ 
+     public getSnapshot(): IScriptSnapshot {
+@@ -437,11 +457,16 @@ export class ScriptInfo {
      }
  
      public open(newText: string | undefined): void {
@@ -1687,7 +1697,7 @@ index 8635d543cd..ffad16dc43 100644
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
          }
-@@ -449,7 +473,7 @@ export class ScriptInfo {
+@@ -449,7 +474,7 @@ export class ScriptInfo {
  
      public close(fileExists = true): void {
          this.textStorage.isOpen = false;
@@ -1696,7 +1706,7 @@ index 8635d543cd..ffad16dc43 100644
              this.markContainingProjectsAsDirty();
          }
      }
-@@ -675,6 +699,9 @@ export class ScriptInfo {
+@@ -675,6 +700,9 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);

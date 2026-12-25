@@ -50,6 +50,12 @@ type lookupLocationsEntry struct {
 	locations             *LookupLocations
 }
 
+// SharesStructure reports whether the programs of both projects are of the same
+// build: a clone keeps the files, the resolutions, and the record of the lookups.
+func (p *Project) SharesStructure(other *Project) bool {
+	return p.host != nil && other.host != nil && p.host.sourceFS.lookups != nil && p.host.sourceFS.lookups == other.host.sourceFS.lookups
+}
+
 // LookupLocations returns the project's lookup locations; see the type. The
 // answer is kept with the lookups, as the host asks after every edit and an edit
 // almost always clones the program, which keeps them. The sets only grow, and
