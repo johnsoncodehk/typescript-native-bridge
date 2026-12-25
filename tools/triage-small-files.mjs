@@ -16,6 +16,12 @@
  *   mark of an export has no type in stock (`type Box = any` in the details of a
  *   completion), and TNB answers for the export (B-LOCALSYM in
  *   triage-lsnav-parity). So stock is asked about the export here.
+ * - A name after `@` that is not declared yet. The checker gives it the type of
+ *   the function that the place needs, and that function is in no file. "Add
+ *   import" ended the process, and again each time the editor started it, for the
+ *   cursor was still there.
+ * - Children of a component whose props are a type parameter. The property for
+ *   them is in no file either, and the properties of that type threw.
  *
  * Usage: STOCK_TSSERVER_PATH=... node tools/triage-small-files.mjs [text of the names of the files to run]
  * Exit: 0 = PASS, 1 = FAIL.
@@ -82,14 +88,45 @@ for (const [i, imported] of Object.entries(IMPORTS)) {
 }
 const FILES = Object.fromEntries(Object.entries(OTHERS).map(([name, text]) => [name, { name: 'Box', text: `${text}\n${USE}\n` }]));
 
+for (const [at, text] of Object.entries({
+	'nothing yet': 'class A {\n  @Foo\n',
+	'nothing, class closed': 'class A {\n  @Foo\n}\n',
+	'nothing, a call': 'class A {\n  @Foo()\n',
+	'nothing, in the file': '@Foo\n',
+	'a class': '@Foo class A {}\n@Foo() class B {}\n@Foo({ a: 1 }) export class C {}\n',
+	'a property': 'class A {\n  @Foo name = 1;\n  @Foo() b = 2;\n  @Foo static c = 3;\n  @Foo accessor d = 4;\n}\n',
+	'a method': 'class A {\n  @Foo m(a: number) {}\n  @Foo() n() {}\n  @Foo get g() { return 1; }\n  @Foo set s(v: number) {}\n}\n',
+	'a parameter': 'class A {\n  constructor(@Foo a: number, @Foo() b: string) {}\n  m(@Foo a: number) {}\n}\n',
+	'a class of an unknown base': 'class A extends B<\n> {\n  @Foo\n',
+	'a property, declared': 'function Foo(value: any, context: any) {}\nclass A {\n  @Foo name = 1;\n  @Foo m() {}\n}\n@Foo class B {}\n',
+	'a property, a function there': 'class A {\n  @((value, Foo) => { value; Foo; }) name = 1;\n  @(function (value, Foo) { value; Foo; }) m() {}\n}\n@(Foo => { Foo; }) class B {}\n',
+})) {
+	FILES[`decorator of ${at}`] = { name: 'Foo', text };
+	FILES[`old decorator of ${at}`] = { name: 'Foo', text, options: { experimentalDecorators: true } };
+}
+
+const JSX = `declare namespace JSX {
+	interface Element { e: 1 }
+	interface ElementChildrenAttribute { children: {} }
+	interface IntrinsicElements { div: { children?: any; id?: string } }
+}
+`;
+for (const [what, text] of Object.entries({
+	text: 'function Foo(props: { children: string }) { return <div>a</div>; }\n<Foo>text</Foo>;\n',
+	list: 'function Foo(props: { children: any[] }) { return <div>{1}{2}</div>; }\n<Foo>{1}{"b"}</Foo>;\n',
+	'text of an unknown component': '<Foo a={1}>text</Foo>;\n<Foo />;\n',
+	'text for any props': 'function Foo<T>(props: T) { return <div />; }\n<Foo>text</Foo>;\n',
+})) FILES[`children, ${what}`] = { name: 'Foo', text: JSX + text, options: { jsx: 1 } };
+
 if (process.argv[2] === '--child') child(process.argv[3], process.argv[4], process.argv.slice(5));
 else await main();
 
 function child(tsPath, dir, names) {
 	const ts = createRequire(import.meta.url)(tsPath);
 	const { SymbolFlags: S } = ts;
-	const options = { strict: true, module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.ES2022, lib: ['lib.es2015.d.ts'], types: [], noEmit: true, configFilePath: path.join(dir, 'tsconfig.json') };
-	const file = path.join(dir, 'a.ts');
+	const base = { strict: true, module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.ES2022, lib: ['lib.es2015.d.ts'], types: [], noEmit: true, configFilePath: path.join(dir, 'tsconfig.json') };
+	const file = path.join(dir, 'a.tsx');
+	let options = base;
 	const texts = new Map(Object.entries(MODULES).map(([f, text]) => [path.join(dir, f), text]));
 	let version = 0;
 	const service = ts.createLanguageService({
@@ -110,7 +147,8 @@ function child(tsPath, dir, names) {
 	});
 	const format = ts.getDefaultFormatCodeSettings('\n');
 	for (const name of names) {
-		const { name: asked, text } = FILES[name];
+		const { name: asked, text, options: own } = FILES[name];
+		options = { ...base, ...own };
 		texts.set(file, text);
 		version++;
 		const ask = (question, get) => {
@@ -122,6 +160,7 @@ function child(tsPath, dir, names) {
 		};
 		editor(asked, text, ask);
 		symbols(asked, ask);
+		types(ask);
 	}
 	process.exit(0);
 
@@ -138,6 +177,9 @@ function child(tsPath, dir, names) {
 		ask('errors', () => errors.map(d => `${d.code}@${d.start}+${d.length}`).sort());
 		for (const d of errors) {
 			ask(`fixes ${d.code}@${d.start}`, () => service.getCodeFixesAtPosition(file, d.start, d.start + d.length, [d.code], format, {}).map(f => [f.description, f.changes.map(c => c.textChanges)]));
+		}
+		for (const fixId of ['fixMissingMember', 'fixMissingFunctionDeclaration', 'fixSpelling', 'fixMissingImport', 'inferFromUsage', 'addMissingInvocationForDecorator', 'unusedIdentifier_delete']) {
+			ask(`fix all ${fixId}`, () => service.getCombinedCodeFix({ type: 'file', fileName: file }, fixId, format, {}).changes.map(c => c.textChanges));
 		}
 		for (const { index } of text.matchAll(new RegExp(`\\b${asked}\\b`, 'g'))) {
 			const at = question => `${question} at ${index}`;
@@ -199,6 +241,31 @@ function child(tsPath, dir, names) {
 			of('getDocumentationComment', s => ts.displayPartsToString(s.getDocumentationComment(c)));
 			for (const meaning of ['Type', 'Value']) of(`symbolToEntityName ${meaning}`, s => { const name = c.symbolToEntityName(typed(s), S[meaning], sf, 0); return name && ts.createPrinter().printNode(ts.EmitHint.Unspecified, name, sf); });
 		}
+	}
+
+	function types(ask) {
+		const program = service.getProgram();
+		const c = program.getTypeChecker();
+		const sf = program.getSourceFile(file);
+		const place = d => {
+			let top = d;
+			while (top?.parent) top = top.parent;
+			return top?.kind === ts.SyntaxKind.SourceFile && d.pos >= 0 ? `${ts.SyntaxKind[d.kind]}@${path.basename(top.fileName)}:${top === sf ? d.pos : ''}` : 'in no file';
+		};
+		const say = t => t && [
+			c.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation),
+			c.getPropertiesOfType(t).slice(0, 9).map(p => `${p.escapedName} ${place(p.valueDeclaration)}`).sort(),
+			...[ts.SignatureKind.Call, ts.SignatureKind.Construct].map(kind => c.getSignaturesOfType(t, kind).map(signature)),
+		];
+		const signature = s => s && [c.signatureToString(s, undefined, ts.TypeFormatFlags.NoTruncation), place(s.declaration), s.parameters.map(p => `${p.escapedName} ${place(p.valueDeclaration)}`)];
+		const visit = node => {
+			const at = question => `${question} of ${ts.SyntaxKind[node.kind]} at ${node.getStart(sf)}`;
+			if (ts.isExpression(node) || ts.isTypeNode(node) || ts.isDeclaration(node) && node.name) ask(at('type'), () => say(c.getTypeAtLocation(node)));
+			if (ts.isExpression(node)) ask(at('contextual type'), () => say(c.getContextualType(node)));
+			if (ts.isCallLikeExpression(node)) ask(at('resolved signature'), () => signature(c.getResolvedSignature(node)));
+			ts.forEachChild(node, visit);
+		};
+		visit(sf);
 	}
 }
 
