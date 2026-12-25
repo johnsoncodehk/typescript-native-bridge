@@ -12,6 +12,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/autoimport"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
@@ -175,6 +176,17 @@ func (h *SnapshotHost) StopAPITracing() error {
 	return err
 }
 
+// CloneSnapshotWithOutdatedAutoImports marks what changed on disk of what the
+// auto-imports of the snapshot were made from. The registry keeps what serves importingFiles.
+func (h *SnapshotHost) CloneSnapshotWithOutdatedAutoImports(ctx context.Context, baseSnapshot *Snapshot, outdated autoimport.Outdated, importingFiles map[tspath.PathKey]tspath.RootedFilePath) *Snapshot {
+	return baseSnapshot.Clone(ctx, SnapshotChange{
+		reason:             UpdateReasonRequestedLanguageServiceWithAutoImports,
+		fs:                 baseSnapshot.fs.uncached(),
+		fileSystemOverride: baseSnapshot.fileSystemOverride,
+		ResourceRequest:    ResourceRequest{AutoImportFiles: importingFiles, AutoImportsOutdated: outdated},
+	}, baseSnapshot.overlays(), nil, nil)
+}
+
 // CloneSnapshotWithAutoImportsForProject prepares uri's auto-imports for the
 // given project rather than the file's default project, and with the given
 // preferences rather than the snapshot's: an API request names its project and
@@ -188,7 +200,7 @@ func (h *SnapshotHost) StopAPITracing() error {
 func (h *SnapshotHost) CloneSnapshotWithAutoImportsForProject(ctx context.Context, baseSnapshot *Snapshot, uri lsproto.DocumentUri, project ID, preferences *lsutil.UserPreferences, importingFiles map[tspath.PathKey]tspath.RootedFilePath, logger logging.Logger) *Snapshot {
 	change := SnapshotChange{
 		reason:             UpdateReasonRequestedLanguageServiceWithAutoImports,
-		fs:                 baseSnapshot.fs.fs,
+		fs:                 baseSnapshot.fs.uncached(), // see AutoImportsOutdated
 		fileSystemOverride: baseSnapshot.fileSystemOverride,
 		ResourceRequest: ResourceRequest{
 			Projects:               []ID{project},

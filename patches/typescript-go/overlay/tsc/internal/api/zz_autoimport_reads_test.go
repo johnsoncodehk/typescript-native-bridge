@@ -1,0 +1,217 @@
+package api
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/vfstest"
+	"gotest.tools/v3/assert"
+)
+
+// What changes on disk of what the auto-imports were made from, and no program has
+// a part in. Before, the completion went on with what was there first.
+// Ledger(tsgo-autoimport-follows-reads).
+
+const autoImportsOf = `{"userPreferences":{"includeCompletionsForModuleExports":true},"createPrograms":[{"rootFiles":["`
+
+type autoImportClient struct {
+	*programInputClient
+	response *CreateSnapshotResponse
+	mainName tspath.RootedFilePath
+}
+
+func newAutoImportClient(t *testing.T, files map[string]any, mainName tspath.RootedFilePath, options string) *autoImportClient {
+	t.Helper()
+	files[mainName.AsString()] = `uniq`
+	client := newProgramInputClient(t, files)
+	response, err := client.create(autoImportsOf + mainName.AsString() + `"],"compilerOptions":{"noLib":true,"module":99,"moduleResolution":100}` + options + `}]}`)
+	assert.NilError(t, err)
+	return &autoImportClient{client, response, mainName}
+}
+
+func (c *autoImportClient) offers(want ...string) {
+	c.t.Helper()
+	names := []string{}
+	for _, entry := range c.completions(c.response, c.mainName, "uniq").Entries {
+		if entry.Source != "" {
+			names = append(names, entry.Name)
+		}
+	}
+	slices.Sort(names)
+	assert.DeepEqual(c.t, names, append([]string{}, want...))
+}
+
+// tell has the program made anew only if something of it changed, as a client does.
+func (c *autoImportClient) tell(directory string, names ...string) {
+	c.t.Helper()
+	if changed := c.programInputClient.tell(c.response, directory, names...); len(changed.Changed)+len(changed.Created) > 0 {
+		c.response = c.updateFrom(c.response, changed)
+	}
+}
+
+// locations is what a client asks for to have its watchers there.
+func (c *autoImportClient) locations() {
+	c.t.Helper()
+	_, err := c.session.handleGetLookupLocations(c.t.Context(), &GetLookupLocationsParams{Snapshot: c.response.Snapshot, Project: c.project(c.response).Handle()})
+	assert.NilError(c.t, err)
+}
+
+func (c *autoImportClient) outdated() []string {
+	outdated := c.data(c.response).autoImports.outdatedNow()
+	readers := []string{}
+	for reader := range outdated.Readers.Keys() {
+		readers = append(readers, reader)
+	}
+	return readers
+}
+
+func TestAutoImportsFollowAPackageThatNothingImports(t *testing.T) {
+	t.Parallel()
+	c := newAutoImportClient(t, map[string]any{
+		"/w/package.json":                         `{"dependencies":{"lone":"1","later":"1"}}`,
+		"/w/node_modules/lone/package.json":       `{"name":"lone","types":"index.d.ts"}`,
+		"/w/node_modules/lone/index.d.ts":         `export declare const uniqA: number;`,
+		"/w/node_modules/lone/next.d.ts":          `export declare const uniqNext: number;`,
+		"/w/node_modules/unlisted/package.json":   `{"name":"unlisted","types":"index.d.ts"}`,
+		"/w/node_modules/unlisted/index.d.ts":     `export declare const uniqUnlisted: number;`,
+		"/w/node_modules/.vite/deps/package.json": `{}`,
+	}, "/w/main.ts", "")
+	c.offers("uniqA")
+
+	// Files that the registry has not read cost nothing.
+	c.write(map[string]string{"/w/node_modules/.vite/deps/chunk.js": ``, "/w/node_modules/.package-lock.json": `{}`, "/w/node_modules/unlisted/other.d.ts": ``})
+	c.tell("/w/node_modules/.vite/deps", "chunk.js")
+	c.tell("/w/node_modules", ".vite", ".package-lock.json")
+	c.tell("/w/node_modules/unlisted", "other.d.ts")
+	c.tell("/w", "node_modules.txt")
+	assert.DeepEqual(t, c.outdated(), []string{})
+
+	// It is replaced, tells of other types, goes and comes back.
+	c.write(map[string]string{"/w/node_modules/lone/index.d.ts": `export declare const uniqB: number;`})
+	c.tell("/w/node_modules", "lone")
+	c.offers("uniqB")
+	c.write(map[string]string{"/w/node_modules/lone/package.json": `{"name":"lone","types":"next.d.ts"}`})
+	c.tell("/w/node_modules/lone", "package.json")
+	c.offers("uniqNext")
+	assert.NilError(t, c.fs.Remove("/w/node_modules/lone"))
+	c.tell("/w/node_modules", "lone")
+	c.offers()
+	c.write(map[string]string{"/w/node_modules/lone/package.json": `{"name":"lone","types":"index.d.ts"}`, "/w/node_modules/lone/index.d.ts": `export declare const uniqA: number;`})
+	c.tell("/w/node_modules/lone", "index.d.ts")
+	c.offers("uniqA")
+
+	// One that the package.json lists already, and one that it lists later.
+	c.write(map[string]string{"/w/node_modules/later/package.json": `{"name":"later","types":"index.d.ts"}`, "/w/node_modules/later/index.d.ts": `export declare const uniqLater: number;`})
+	c.tell("/w/node_modules", "later")
+	c.offers("uniqA", "uniqLater")
+	c.write(map[string]string{"/w/package.json": `{"dependencies":{"lone":"1","unlisted":"1"}}`})
+	c.tell("/w", "package.json")
+	c.offers("uniqA", "uniqUnlisted")
+
+	// Nobody has told of what was written before the client had its watchers.
+	c.locations()
+	c.write(map[string]string{"/w/node_modules/lone/package.json": `{"name":"lone","types":"last.d.ts"}`, "/w/node_modules/lone/last.d.ts": `export declare const uniqLast: number;`})
+	c.lookAgain(c.response)
+	c.offers("uniqLast", "uniqUnlisted")
+}
+
+func TestAutoImportsFollowALocalPackage(t *testing.T) {
+	t.Parallel()
+	c := newAutoImportClient(t, map[string]any{
+		"/w/packages/app/package.json":       `{"dependencies":{"@m/lib":"*","@m/all":"*","lone":"1"}}`,
+		"/w/node_modules/lone/package.json":  `{"name":"lone","types":"index.d.ts"}`,
+		"/w/node_modules/lone/index.d.ts":    `export declare const uniqLone: number;`,
+		"/w/node_modules/@m/lib":             vfstest.Symlink("/w/packages/lib"),
+		"/w/node_modules/@m/all":             vfstest.Symlink("/w/packages/all"),
+		"/w/packages/lib/package.json":       `{"name":"@m/lib","types":"src/index.ts"}`,
+		"/w/packages/lib/src/index.ts":       `export * from "./util"; export * from "./later";`,
+		"/w/packages/lib/src/util.ts":        `export const uniqA = 1;`,
+		"/w/packages/lib/src/index.test.txt": ``,
+		"/w/packages/all/package.json":       `{"name":"@m/all","types":"index.ts"}`,
+		"/w/packages/all/index.ts":           `export * from "@m/lib"; export const uniqAll = 1;`,
+	}, "/w/packages/app/main.ts", "")
+	c.offers("uniqA", "uniqA", "uniqAll", "uniqLone") // the one package has what the other has
+
+	c.tell("/w/packages/lib/src", "index.test.txt")
+	assert.DeepEqual(t, c.outdated(), []string{})
+	c.write(map[string]string{"/w/packages/lib/src/util.ts": `export const uniqB = 1;`})
+	c.tell("/w/packages/lib/src", "util.ts")
+	// The other packages stay as they are.
+	readers := c.outdated()
+	slices.Sort(readers)
+	assert.DeepEqual(t, readers, []string{"@m/all", "@m/lib"})
+	c.offers("uniqAll", "uniqB", "uniqB", "uniqLone")
+	c.write(map[string]string{"/w/packages/lib/src/later.ts": `export const uniqLater = 1;`})
+	c.tell("/w/packages/lib/src", "later.ts")
+	c.offers("uniqAll", "uniqB", "uniqB", "uniqLater", "uniqLater", "uniqLone")
+
+	// The same by the name of the link.
+	c.write(map[string]string{"/w/packages/lib/src/later.ts": `export const uniqLast = 1;`})
+	c.tell("/w/node_modules/@m/lib/src", "later.ts")
+	assert.Assert(t, !slices.Contains(c.outdated(), ""))
+	c.offers("uniqAll", "uniqB", "uniqB", "uniqLast", "uniqLast", "uniqLone")
+
+	// It has no entry point for a time.
+	c.write(map[string]string{"/w/packages/lib/package.json": `{"name":"@m/lib","types":"dist/index.d.ts"}`})
+	c.tell("/w/packages/lib", "package.json")
+	c.offers("uniqLone") // TypeScript 7 takes nothing from a file that also has an `export *` of what is not there
+	c.write(map[string]string{"/w/packages/lib/dist/index.d.ts": `export declare const uniqBuilt: number;`})
+	c.tell("/w/packages/lib", "dist")
+	c.offers("uniqAll", "uniqBuilt", "uniqBuilt", "uniqLone")
+}
+
+// A referenced project counts as built. What it writes is up to its config.
+func TestAutoImportsFollowTheConfigOfAReference(t *testing.T) {
+	t.Parallel()
+	config := func(outDir string) string {
+		return `{"compilerOptions":{"composite":true,"noLib":true,"rootDir":"src","outDir":"` + outDir + `"},"include":["src"]}`
+	}
+	c := newAutoImportClient(t, map[string]any{
+		"/w/packages/app/package.json":  `{"dependencies":{"@m/lib":"*"}}`,
+		"/w/node_modules/@m/lib":        vfstest.Symlink("/w/packages/lib"),
+		"/w/packages/lib/package.json":  `{"name":"@m/lib","types":"dist/index.d.ts"}`,
+		"/w/packages/lib/tsconfig.json": config("dist"),
+		"/w/packages/lib/src/index.ts":  `export const uniqLib = 1;`,
+	}, "/w/packages/app/main.ts", `,"options":{"projectReferences":[{"path":"/w/packages/lib/tsconfig.json"}]}`)
+	c.offers("uniqLib")
+	changed := func() {
+		c.response = c.updateFrom(c.response, &ChangedLookupsResponse{Changed: []string{"/w/packages/lib/tsconfig.json"}})
+	}
+	for range 2 {
+		c.write(map[string]string{"/w/packages/lib/tsconfig.json": config("other")})
+		changed()
+		c.offers()
+		c.write(map[string]string{"/w/packages/lib/tsconfig.json": config("dist")})
+		changed()
+		c.offers("uniqLib")
+		assert.NilError(t, c.fs.Remove("/w/packages/lib/tsconfig.json"))
+		changed()
+		c.offers()
+		c.write(map[string]string{"/w/packages/lib/tsconfig.json": config("dist")})
+		changed()
+		c.offers("uniqLib")
+	}
+}
+
+// What a registry reads is known when it is made, and the disk does not wait for it.
+func TestAutoImportsFollowWhatChangesWhileTheyArePrepared(t *testing.T) {
+	t.Parallel()
+	c := newAutoImportClient(t, map[string]any{
+		"/w/package.json":                   `{"dependencies":{"lone":"1"}}`,
+		"/w/node_modules/lone/package.json": `{"name":"lone","types":"index.d.ts"}`,
+		"/w/node_modules/lone/index.d.ts":   `export declare const uniqA: number;`,
+	}, "/w/main.ts", "")
+	sd := c.data(c.response)
+	preferences := sd.snapshot.UserPreferences()
+	importingFiles := map[tspath.PathKey]tspath.RootedFilePath{"/w/main.ts": "/w/main.ts"}
+	sd.autoImports.setPreparing(true)
+	prepared := c.session.snapshotHost.CloneSnapshotWithAutoImportsForProject(t.Context(), sd.snapshot, lsconv.FileNameToDocumentURI("/w/main.ts"), c.project(c.response).ID(), &preferences, importingFiles, nil)
+	c.write(map[string]string{"/w/node_modules/lone/index.d.ts": `export declare const uniqB: number;`})
+	c.tell("/w/node_modules/lone", "index.d.ts")
+	assert.DeepEqual(t, c.outdated(), []string{})
+	sd.autoImports.replace(prepared, importingFiles)
+	sd.autoImports.setPreparing(false)
+	c.offers("uniqB")
+}

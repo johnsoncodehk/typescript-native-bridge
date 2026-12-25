@@ -55,7 +55,8 @@ function run(ts, name, keeps) {
 	try {
 		const [first, ...steps] = cases[name];
 		write(first);
-		let state, made = 0, scheduled;
+		let state, made = 0;
+		const timers = new Set();
 		const createProgram = (rootNames, options, host, old, errors, references) => {
 			if (state?.options !== options || !ts.arrayIsEqualTo(state.rootNames, rootNames)) state = { options, rootNames, plugin: JSON.parse(fs.readFileSync(at('tsconfig.json'), 'utf8')).plugin, files: new WeakMap() };
 			const { plugin, files } = state;
@@ -95,8 +96,8 @@ function run(ts, name, keeps) {
 				watchers.directory.add(watcher);
 				return { close: () => watchers.directory.delete(watcher) };
 			},
-			setTimeout: call => scheduled = call,
-			clearTimeout: () => scheduled = undefined,
+			setTimeout: call => (timers.add(call), call),
+			clearTimeout: call => timers.delete(call),
 		};
 		const host = ts.createWatchCompilerHost(at('tsconfig.json'), { allowNonTsExtensions: true }, system, createProgram, () => {}, () => {}, undefined, [{ extension: '.x', isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }]);
 		host.afterProgramCreate = () => {};
@@ -116,10 +117,10 @@ function run(ts, name, keeps) {
 				if (kind !== ts.FileWatcherEventKind.Changed) for (const { directory, call, recursive } of [...watchers.directory]) if (recursive ? at(file).startsWith(directory + path.sep) : path.dirname(at(file)) === directory) call(at(file));
 			}
 			// An update can put another one off.
-			for (let i = 0; scheduled && i < 5; i++) {
-				const update = scheduled;
-				scheduled = undefined;
-				update();
+			for (let i = 0; timers.size && i < 5; i++) {
+				const due = [...timers];
+				timers.clear();
+				due.forEach(call => call());
 			}
 			look();
 		}

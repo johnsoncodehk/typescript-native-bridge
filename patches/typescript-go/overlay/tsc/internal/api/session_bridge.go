@@ -21,6 +21,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/execute/incremental"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/autoimport"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/nodebuilder"
@@ -1765,12 +1766,11 @@ func (s *Session) handleGetDuplicatePackageFiles(ctx context.Context, params *Ge
 	return program.DuplicatePackageFiles(), nil
 }
 
-// handleGetLookupLocations returns what the project's program build looked up
-// without the program holding it (Project.LookupLocations), so that a created
-// import target or an installed package reaches Go. The host asks after every
-// program update, and an edit usually leaves the locations as they were (a
-// cloned program keeps its build's): the key lets the answer skip resending
-// them.
+// handleGetLookupLocations returns where the client has to watch the disk for the
+// project (project.LookupLocations), so that a created import target or an installed
+// package reaches Go. The host asks after every program update, and an edit usually
+// leaves the locations as they were (a cloned program keeps its build's): the key
+// lets the answer skip resending them.
 func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLookupLocationsParams) (*LookupLocationsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -1780,15 +1780,17 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	if err != nil {
 		return nil, err
 	}
-	locations := proj.LookupLocations()
-	if locations.Key == params.Known {
-		return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli()}, nil
-	}
-	return &LookupLocationsResponse{Key: locations.Key, Since: locations.Since.UnixMilli(), Read: locations.Read, Folders: locations.Folders}, nil
+	prepared, _ := s.retainPrepared(sd)
+	defer prepared.Deref()
+	sd.autoImports.noteWatched(prepared)
+	locations := sd.snapshot.LookupLocations(proj, prepared, params.Known)
+	return &LookupLocationsResponse{Key: locations.Key, Folders: locations.Folders, Packages: locations.Packages}, nil
 }
 
-// handleGetChangedLookups returns the lookups in the folders that would end
-// otherwise now, and the files that have another text (Snapshot.ChangedLookups).
+// handleGetChangedLookups returns what of the project would end otherwise now, by
+// what the client's watchers told (Snapshot.ChangedLookups), and the files that have
+// another text. What changed for the auto-imports is kept until a request needs them:
+// the program is the same without it.
 func (s *Session) handleGetChangedLookups(ctx context.Context, params *GetChangedLookupsParams) (*ChangedLookupsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -1798,11 +1800,19 @@ func (s *Session) handleGetChangedLookups(ctx context.Context, params *GetChange
 	if err != nil {
 		return nil, err
 	}
-	cwd := s.GetCurrentDirectory()
-	folders := core.Map(params.Folders, func(folder DocumentIdentifier) tspath.RootedDirectoryPath {
-		return tspath.RootedDirectoryPath(folder.ToFileName(cwd))
-	})
-	changed, created := sd.snapshot.ChangedLookups(proj, folders, core.Map(params.Files, s.toFileName))
+	var events []project.LookupEvents
+	if params.Events != nil {
+		cwd := s.currentDirectory()
+		events = core.Map(params.Events, func(event LookupEvents) project.LookupEvents {
+			return project.LookupEvents{Directory: tspath.ToRootedDirectoryPath(event.Directory, cwd), Names: event.Names}
+		})
+	}
+	changed, created := sd.snapshot.ChangedLookups(proj, events, core.Map(params.Files, s.toFileName))
+	if events != nil {
+		sd.autoImports.noteEvents(sd.snapshot, events)
+	} else {
+		sd.autoImports.compareWatched(sd.snapshot)
+	}
 	return &ChangedLookupsResponse{Changed: changed, Created: created}, nil
 }
 
@@ -3049,13 +3059,91 @@ type preparedAutoImports struct {
 	// importingFiles are the files whose auto-imports were prepared here or in
 	// a snapshot this one was updated from, until closeFiles names them.
 	importingFiles map[tspath.PathKey]tspath.RootedFilePath
-	released       bool
+	// outdated is what changed on disk since of what the registry was made from.
+	outdated autoimport.Outdated
+	// isPreparing is set while a registry is made. What it reads is not known before
+	// the end, so the events of that time are kept.
+	isPreparing bool
+	meanwhile   []project.LookupEvents
+	// watched is the version of the places that the client has watchers at, and
+	// compared the last one that was compared with the disk since it has them.
+	watched, compared int64
+	released          bool
 }
 
-func (a *preparedAutoImports) setImportingFiles(files map[tspath.PathKey]tspath.RootedFilePath) {
+func (a *preparedAutoImports) latest(snapshot *project.Snapshot) *project.Snapshot {
+	if a.prepared != nil {
+		return a.prepared
+	}
+	return snapshot
+}
+
+// noteEvents is told of what changed on disk.
+func (a *preparedAutoImports) noteEvents(snapshot *project.Snapshot, events []project.LookupEvents) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.importingFiles = files
+	a.latest(snapshot).OutdatedAutoImports(events, &a.outdated)
+	if a.isPreparing {
+		a.meanwhile = append(a.meanwhile, events...)
+	}
+}
+
+// noteWatched is told that the client gets the places of the registry to watch.
+func (a *preparedAutoImports) noteWatched(prepared *project.Snapshot) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.watched = prepared.AutoImports.WatchedVersion()
+}
+
+// compareWatched is for a client that has watchers now: nobody has told of what
+// changed between the reading and that.
+func (a *preparedAutoImports) compareWatched(snapshot *project.Snapshot) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.compared != a.watched {
+		a.compared = a.watched
+		a.latest(snapshot).AutoImportsOutdatedNow(&a.outdated)
+	}
+}
+
+func (a *preparedAutoImports) compareAll(snapshot *project.Snapshot) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.latest(snapshot).AutoImportsOutdatedNow(&a.outdated)
+}
+
+// outdatedNow returns what has changed so far.
+func (a *preparedAutoImports) outdatedNow() autoimport.Outdated {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.outdated.Clone()
+}
+
+func (a *preparedAutoImports) takeOutdated() autoimport.Outdated {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	outdated := a.outdated
+	a.outdated = autoimport.Outdated{}
+	return outdated
+}
+
+func (a *preparedAutoImports) setPreparing(isPreparing bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !isPreparing && a.prepared != nil {
+		a.prepared.OutdatedAutoImports(a.meanwhile, &a.outdated)
+	}
+	a.isPreparing, a.meanwhile = isPreparing, nil
+}
+
+// goOn is called for an update of the snapshot that has base.
+func (a *preparedAutoImports) goOn(base *preparedAutoImports, importingFiles map[tspath.PathKey]tspath.RootedFilePath) {
+	base.mu.Lock()
+	watched, compared := base.watched, base.compared
+	base.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.importingFiles, a.watched, a.compared = importingFiles, watched, compared
 }
 
 // replace takes over one reference to prepared, or drops it when the snapshot
@@ -3096,6 +3184,31 @@ func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspat
 	return snapshot, sd.autoImports.importingFiles
 }
 
+// retainMarked is retainPrepared for a request for auto-imports: where something has
+// changed on disk since, the registry is marked, and the request finds it not prepared.
+// Ledger(tsgo-autoimport-follows-reads).
+func (s *Session) retainMarked(ctx context.Context, sd *snapshotData) *project.Snapshot {
+	if outdated := sd.autoImports.outdatedNow(); !outdated.IsEmpty() {
+		sd.autoImports.preparing.Lock()
+		defer sd.autoImports.preparing.Unlock()
+		s.markOutdatedAutoImports(ctx, sd)
+	}
+	snapshot, _ := s.retainPrepared(sd)
+	return snapshot
+}
+
+// markOutdatedAutoImports is called with autoImports.preparing held.
+func (s *Session) markOutdatedAutoImports(ctx context.Context, sd *snapshotData) {
+	outdated := sd.autoImports.takeOutdated()
+	if outdated.IsEmpty() {
+		return
+	}
+	base, importingFiles := s.retainPrepared(sd)
+	defer base.Deref()
+	marked := s.snapshotHost.CloneSnapshotWithOutdatedAutoImports(context.WithoutCancel(ctx), base, outdated, importingFiles)
+	sd.autoImports.replace(marked, importingFiles)
+}
+
 // prepareAutoImports derives from the snapshot (retainPrepared) one with the
 // file's auto-imports ready in the project, and keeps it for the next request. The
 // caller releases the result.
@@ -3103,6 +3216,7 @@ func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspat
 func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, fileName tspath.RootedFilePath, projectID project.ID, preferences *lsutil.UserPreferences) *project.Snapshot {
 	sd.autoImports.preparing.Lock()
 	defer sd.autoImports.preparing.Unlock()
+	s.markOutdatedAutoImports(ctx, sd)
 	base, importingFiles := s.retainPrepared(sd)
 	if registry := base.AutoImportRegistry(); registry != nil && registry.IsPreparedForImportingFile(fileName, projectID, *preferences) {
 		return base
@@ -3114,6 +3228,8 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, file
 	}
 	importingFiles[s.pathKey(fileName)] = fileName
 
+	sd.autoImports.setPreparing(true)
+	defer sd.autoImports.setPreparing(false)
 	prepared := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, base, lsconv.FileNameToDocumentURI(fileName), projectID, preferences, importingFiles, nil)
 	if ctx.Err() == nil {
 		s.snapshotHost.RetainSnapshot(prepared)

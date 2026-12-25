@@ -67,6 +67,8 @@ interface TnbProgramContext {
     files: TnbProgramFiles;
     /** The language service that made this program has another one now, or none. */
     isReplaced: boolean;
+    /** That of the host which watches this program, if one does. */
+    lookupWatch?: TnbLookupWatch;
     /** This project's thin program, for the checker's host-SF lookups. */
     thinProgram?: any;
     /** Set by the program's checker: called with the names a peek missed
@@ -80,6 +82,7 @@ interface TnbProgramContext {
     hostServesOpenFiles: boolean;
 }
 type ReferencedProject = import("../../../vendor/native-preview/dist/api/proto.generated.js").ReferencedProjectParams;
+type LookupEvents = import("../../../vendor/native-preview/dist/api/proto.generated.js").LookupEvents;
 const _programContextByProgram = new WeakMap<object, TnbProgramContext>();
 
 function registerProgramContext(program: object, ctx: TnbProgramContext): TnbProgramContext {
@@ -523,6 +526,10 @@ export function tnbNoteFileCameOrWent(fileOrDirectory: string): void {
     tnbNoteExternalFileChange(fileOrDirectory);
     if (nodeFs().existsSync(fileOrDirectory)) noteFileSignal("created", resolveHostFileName(fileOrDirectory));
 }
+/** What a watcher of one file tells. */
+export function tnbNoteFileEvent(fileName: string, eventKind: ts.FileWatcherEventKind): void {
+    (eventKind === ts.FileWatcherEventKind.Changed ? tnbNoteExternalFileChange : tnbNoteFileCameOrWent)(fileName);
+}
 /** "Reload projects": every program compares all that it has read with the disk, for a file that changed without an event. */
 export function tnbNoteEveryFileMayHaveChanged(): void {
     noteEveryFileSignal();
@@ -540,31 +547,44 @@ export interface TnbLookupWatchHost {
     watchAffectingFileLocation(fileName: string, cb: ts.FileWatcherCallback): ts.FileWatcher;
     /** Whether the host has a watcher of its own for a program file that is on disk. */
     watchesProgramFile(path: Path): boolean;
-    /** Whether the text of a program file is the client's now, not the one on disk. */
-    isOpen?(path: Path): boolean;
-    /** An event went to Go: the host's program is out of date. */
+    /** There is something for takeEvents: the host calls it in a pause, and before it uses the program. */
+    scheduleInvalidateResolutionsOfFailedLookupLocations(): void;
+    /** The program was made with something else than what the disk has there now. */
     onLookupChange(fileOrDirectory: string, fileOrDirectoryPath: Path): void;
+    /** The program is out of date, and who uses it has not asked. */
+    onInvalidatedResolution(): void;
 }
 
 /** A host's lookup watch (createTnbLookupWatch). @internal */
 export interface TnbLookupWatch {
     /** Re-read what the program was built from and move the watchers to it. */
     update(program: ts.Program): void;
+    hasEvents(): boolean;
+    /** Has Go judge what the watchers have told. True if the program is out of date by it. */
+    takeEvents(): boolean;
+    /** Makes a request that uses the auto-imports: Go may read other places for it, or have read them since the last update. */
+    withAutoImports<T>(request: () => T): T;
     close(): void;
 }
 
 /**
- * Watchers on what Go's build of a program read or looked for, where the host
- * has none: Go reads these paths itself, so the host has no file or resolution
- * to watch them for.
+ * Watchers on what Go read or looked for, where the host has none: Go reads
+ * these paths itself, so the host has no file or resolution to watch them for.
+ * It names them (getLookupLocations): what the build of the program looked up,
+ * and what the auto-imports were made from. The configs have the host's own
+ * watchers, which tell Go too (tnbNoteFileEvent).
  *
- * Files that are on disk get a file watcher, as in stock: the package.json
- * files the build looked at, and the program files watchesProgramFile leaves
- * (tsserver: a file outside of the config's own, `../shared/x.ts` of a
- * monorepo). A directory watcher does not do for them: it tells of files that
- * come and go, not of a rewritten one. Except for that of a `node_modules`,
- * which tells of every change: the program files of packages share one, on the
- * outermost `node_modules`, as in stock (watchClosedScriptInfoInNodeModules).
+ * The watchers only collect names. Go says what they mean, by what it has read
+ * (getChangedLookups), once for all of them: in a pause, and before the host
+ * uses the program. Most are of files that nobody has read.
+ *
+ * Files that are on disk get a file watcher, as in stock: a package.json,
+ * and the program files that watchesProgramFile leaves (tsserver: a
+ * file outside of the config's own, `../shared/x.ts` of a monorepo). A
+ * directory watcher does not do for them: it tells of files that come and go,
+ * not of a rewritten one. Except for that of a `node_modules`, which tells of
+ * every change: the files of packages share one, on the outermost
+ * `node_modules`, as in stock (watchClosedScriptInfoInNodeModules).
  *
  * Lookups that failed — a looked-up path not on disk, a directory the build
  * found missing — get directory watchers, and so does a directory whose names
@@ -576,12 +596,13 @@ export interface TnbLookupWatch {
  * (getDirectoryToWatchFailedLookupLocation; a symlinked package watched where
  * it is linked, as setDirectoryWatcher does), config wildcard directories
  * included as in stock: a package written into a node_modules the wildcard
- * watch covers lands before that watch has a watcher in the new directory. A
- * symlinked file's other name gets no watcher of its own, but an event on it
- * reaches Go like any lookup. An event goes to Go for every path that dirties
- * the project there (markFilesChanged: a file that the build read or looked up
- * is `changed`, one under a missing directory `created`; a directory stands for
- * those in it), so other files written in a watched directory cost nothing.
+ * watch covers lands before that watch has a watcher in the new directory.
+ *
+ * That rule has no directory for a lookup next to the root of the disk. What
+ * the program had and still looks for keeps the watcher that it had, like
+ * stock's ScriptInfo of a deleted file. These are at most the files that the
+ * program lost at names that it looks for now: once an import is gone or finds
+ * another file, the watcher goes.
  *
  * @internal
  */
@@ -597,96 +618,141 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     /** The `node_modules` that a lookup failed in, and that stock's rule does not watch for it: two folders below the root of the disk. */
     let unwatchedLookups = new Set<string>();
     const fileWatchers = new Map<Path, ts.FileWatcher>();
-    let programNames: TnbProgramNames | undefined;
     /** Program files that the host does not watch, those of packages apart. */
     let programFiles = new Map<Path, string>();
-    let packageFiles = new Map<Path, string>();
-    let packageJsons = new Map<Path, string>();
-    /** Files that the build looked for: those that it found, and those that were not there. */
-    let presentFiles = new Set<Path>();
-    let missingFiles = new Set<Path>();
-    let missingDirectories = new Map<Path, string>();
-    let listedDirectories = new Map<Path, string>();
-    /** Every directory that the build looked in. */
-    let folders = new Map<Path, string>();
-    /** The paths of `folders`, `programFiles` and `packageFiles`, sorted: those below a directory are next to each other. Made when an event asks for it. */
-    let sortedPaths: Path[] | undefined;
+    /** Files that the program had and still looks for. */
+    const lostFiles = new Map<Path, string>();
+    /** The files that Go read apart from the program: package.json files, and what the auto-imports were made from. */
+    let otherFiles = new Map<Path, string>();
+    let programNames: TnbProgramNames | undefined;
     let watched: TnbProgramContext | undefined;
-    // What the watchers were last computed from. Go's answer is a function of
-    // its project's snapshot, and a typing edit usually leaves it as it was
-    // (Go clones the program and keeps what the build looked up): Go answers
-    // the key of the locations, and an answer under the key the watchers were
-    // computed from carries nothing and leaves them as they are.
-    let readProject: TsgoSync.Project | undefined;
-    let readKey: string | undefined;
-    const isUnderMissingDirectory = (path: Path): boolean => {
-        for (let p = path; ; p = ts.getDirectoryPath(p)) {
-            if (missingDirectories.has(p)) return true;
-            if (ts.getDirectoryPath(p) === p) return false;
-        }
-    };
-    // An install tells of every file of every package: an event must not walk all paths.
-    const getPathsBelow = (directory: Path): readonly Path[] => {
-        sortedPaths ??= [...folders.keys(), ...programFiles.keys(), ...packageFiles.keys()].sort();
-        const prefix = directory + ts.directorySeparator;
-        const found = ts.binarySearch(sortedPaths, prefix as Path, ts.identity, ts.compareStringsCaseSensitive), start = found < 0 ? ~found : found;
-        let end = start;
-        while (sortedPaths[end]?.startsWith(prefix)) end++;
-        return sortedPaths.slice(start, end);
-    };
-    /** Has Go look up again what the program looked up in the directories, and read `files` of the program, and tells the host of what is otherwise now. */
-    const lookAgain = (directories: readonly string[], files: readonly string[]): boolean => {
-        if (!directories.length && !files.length || !watched) return false;
-        const { changed, created } = watched.go.project.program.getChangedLookups(directories.map(toTsgoFileName), files);
-        for (const name of changed.map(wireFileNameToHost)) {
-            tnbNoteExternalFileChange(name);
-            host.onLookupChange(name, host.toPath(name));
-        }
-        for (const name of created.map(wireFileNameToHost)) {
-            noteFileSignal("created", resolveHostFileName(name));
-            host.onLookupChange(name, host.toPath(name));
-        }
-        return changed.length + created.length > 0;
-    };
-    /**
-     * The same below a directory. A new one can bring a missing one with it: `node_modules` that of `node_modules/@types`. And an
-     * event for a watched directory itself says that names in it may have come or gone with no event of their own: a folder that
-     * was moved, or a watcher that was made while the directory was not there and takes a moment to find it.
-     */
-    const lookAgainIn = (path: Path): boolean => {
-        const below = [path, ...getPathsBelow(path)];
-        return lookAgain(
-            ts.mapDefined(below, path => folders.get(path)),
-            ts.mapDefined(below, path => host.isOpen?.(path) ? undefined : programFiles.get(path) ?? packageFiles.get(path)),
-        );
-    };
+    // What the watchers were last computed from. Go answers the key of the
+    // locations, which an edit usually leaves as it was, and an answer under
+    // the key the watchers were computed from carries nothing.
+    let locations: ReturnType<TsgoSync.Program["getLookupLocations"]>;
+    /** What the watchers have told: names by directory. */
+    let events = new Map<string, Set<string>>();
+    /** Nobody tells of what was written after Go had read or looked for something and before a watcher was there: files of the program, and whether there are other places. */
+    let unwatchedFiles: string[] = [];
+    let hasNewPlaces = false;
+    /** What the last build and the auto-imports looked for and did not find. Undefined until something asks. */
+    let missingPaths: Set<Path> | undefined;
+    /** See getLinkTarget. An event for the link takes it away. */
+    const linkTargets = new Map<string, string | undefined>();
+    /** The packages that something was read or looked for in, by where their links lead, and by the directories above that. Undefined until something asks. */
+    let links: { at: Map<Path, string[]>; below: Map<Path, string[]>; } | undefined;
+
+    const addEvent = (directory: string, name: string) => ts.getOrUpdate(events, directory, () => new Set()).add(name);
     const onEvent = (fileOrDirectory: string) => {
-        const path = host.toPath(fileOrDirectory);
-        const listed = listedDirectories.get(ts.getDirectoryPath(path));
-        if (listed) noteFileSignal("created", resolveHostFileName(listed));
-        if (packageFiles.has(path)) {
-            if (host.isOpen?.(path)) return;
-            tnbNoteExternalFileChange(fileOrDirectory);
+        addEvent(ts.getDirectoryPath(fileOrDirectory), ts.getBaseFileName(fileOrDirectory));
+        host.scheduleInvalidateResolutionsOfFailedLookupLocations();
+    };
+    const hasEvents = () => !!events.size || !!unwatchedFiles.length || hasNewPlaces;
+    const takeEvents = () => {
+        if (!watched || !hasEvents()) return false;
+        const told = events, files = unwatchedFiles, isEverywhere = hasNewPlaces, { program } = watched.go.project;
+        addNamesByLinks();
+        events = new Map();
+        unwatchedFiles = [];
+        hasNewPlaces = false;
+        // A directory stands for what is in it: an install tells of every file of every package.
+        const isTold = ts.memoizeOne((directory: string): boolean => {
+            const parent = ts.getDirectoryPath(directory);
+            return parent !== directory && (!!told.get(parent)?.has(ts.getBaseFileName(directory)) || isTold(parent));
+        });
+        linkTargets.forEach((_target, link) => {
+            if (!isTold(link)) return;
+            linkTargets.delete(link);
+            links = undefined;
+        });
+        const named: LookupEvents[] = [];
+        told.forEach((names, directory) => {
+            if (!isTold(directory)) named.push({ directory: toTsgoFileName(directory), names: [...names] });
+        });
+        const answers = [program.getChangedLookups(named, files)];
+        if (isEverywhere) answers.push(program.getChangedLookups(/*events*/ undefined));
+        let isOutOfDate = false;
+        for (const { changed, created } of answers) {
+            for (const [kind, names] of [["changed", changed], ["created", created]] as const) {
+                for (const name of names.map(wireFileNameToHost)) {
+                    noteFileSignal(kind, resolveHostFileName(name));
+                    host.onLookupChange(name, host.toPath(name));
+                    isOutOfDate = true;
+                }
+            }
         }
-        // It did not come: Go compares its text, and a `package.json` with the same one is no change.
-        else if (presentFiles.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
-        else if (missingFiles.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
-        else if (!lookAgainIn(path) && !listed) return;
-        // The path may be on disk now where it was not, or the other way round:
-        // the watchers follow, also when Go's answer stays the same.
-        readKey = undefined;
-        host.onLookupChange(fileOrDirectory, path);
+        return isOutOfDate;
     };
-    const onFileEvent = (fileName: string, path: Path) => {
-        if (programFiles.has(path) && host.isOpen?.(path)) return;
-        tnbNoteExternalFileChange(fileName);
-        readKey = undefined;
-        host.onLookupChange(fileName, path);
+
+    /** Go knows a file of a linked package by the name that it was looked for: below the link. A watcher tells of it by its own name. */
+    const addNamesByLinks = () => {
+        if (!events.size) return;
+        const { at, below } = getLinks();
+        if (!at.size) return;
+        for (const [directory, names] of [...events]) {
+            for (const name of getNamesByLinks(directory)) names.forEach(n => addEvent(name, n));
+            for (const n of names) below.get(host.toPath(ts.combinePaths(directory, n)))?.forEach(link => addEvent(ts.getDirectoryPath(link), ts.getBaseFileName(link)));
+        }
     };
+    const getNamesByLinks = (name: string): string[] => {
+        const names: string[] = [];
+        for (let above = name;; above = ts.getDirectoryPath(above)) {
+            getLinks().at.get(host.toPath(above))?.forEach(link => names.push(link + name.slice(above.length)));
+            if (ts.getDirectoryPath(above) === above) return names;
+        }
+    };
+    const getLinks = () => {
+        if (links) return links;
+        links = { at: new Map(), below: new Map() };
+        const packages = new Set<string>();
+        for (const { directory: wireDirectory, missingDirectories = [] } of locations?.folders ?? []) {
+            const directory = wireFileNameToHost(wireDirectory);
+            for (const name of [directory, ...missingDirectories.map(n => ts.combinePaths(directory, n))]) {
+                const link = ts.parseNodeModuleFromPath(name, /*isFolder*/ true);
+                if (link !== undefined) packages.add(link);
+            }
+        }
+        for (const link of packages) {
+            const target = getLinkTarget(link);
+            if (target === undefined) continue;
+            const path = host.toPath(target);
+            ts.getOrUpdate(links.at, path, () => []).push(link);
+            for (let above = path;; above = ts.getDirectoryPath(above)) {
+                ts.getOrUpdate(links.below, above, () => []).push(link);
+                if (ts.getDirectoryPath(above) === above) break;
+            }
+        }
+        return links;
+    };
+    /** Where the directory of a package leads if it is a link, also if nothing is there now. */
+    const getLinkTarget = (link: string): string | undefined => {
+        if (!linkTargets.has(link)) linkTargets.set(link, readLinkTarget(link));
+        return linkTargets.get(link);
+    };
+    const readLinkTarget = (link: string): string | undefined => {
+        if (!nodeFs().lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+        const target = ts.getNormalizedAbsolutePath(nodeFs().readlinkSync(link), ts.getDirectoryPath(link)), directory = ts.getDirectoryPath(target);
+        return ts.combinePaths(host.realpath?.(directory) ?? directory, ts.getBaseFileName(target));
+    };
+    /** Whether the last build or the auto-imports did not find something for want of this file, by any of its names. */
+    const isLookedFor = (fileName: string): boolean => {
+        if (!missingPaths) {
+            missingPaths = new Set();
+            for (const { directory, missingFiles = [], missingDirectories = [] } of locations?.folders ?? []) {
+                for (const n of [...missingFiles, ...missingDirectories]) missingPaths.add(host.toPath(ts.combinePaths(wireFileNameToHost(directory), n)));
+            }
+        }
+        return [fileName, ...getNamesByLinks(fileName)].some(name => {
+            for (let above = host.toPath(name);; above = ts.getDirectoryPath(above)) {
+                if (missingPaths!.has(above)) return true;
+                if (ts.getDirectoryPath(above) === above) return false;
+            }
+        });
+    };
+
     const moveDirectoryWatchers = () => {
         watchers.forEach((watcher, key) => {
-            // Without its last package a `node_modules` is still where they come back to. Stock keeps the
-            // ScriptInfo of a deleted file, and its watcher.
+            // Without its last package a `node_modules` is still where they come back to.
             if (lookupDirectories.has(key) || packageDirectories.has(key) || unwatchedLookups.has(key)) return;
             watcher.close();
             watchers.delete(key);
@@ -698,69 +764,46 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         }
     };
     const moveFileWatchers = () => {
+        lostFiles.forEach((fileName, path) => {
+            if (programNames!.nameSet.has(fileName) || !isLookedFor(fileName)) lostFiles.delete(path);
+        });
+        const all = [programFiles, otherFiles, lostFiles];
         fileWatchers.forEach((watcher, path) => {
-            if (programFiles.has(path) || packageJsons.has(path)) return;
+            if (all.some(files => files.has(path))) return;
             watcher.close();
             fileWatchers.delete(path);
         });
-        for (const wanted of [programFiles, packageJsons]) {
+        for (const wanted of all) {
             wanted.forEach((fileName, path) => {
-                if (!fileWatchers.has(path)) fileWatchers.set(path, host.watchAffectingFileLocation(fileName, () => onFileEvent(fileName, path)));
+                if (fileWatchers.has(path) || wanted === otherFiles && programNames!.nameSet.has(fileName) && host.watchesProgramFile(path)) return;
+                fileWatchers.set(path, host.watchAffectingFileLocation(fileName, () => onEvent(fileName)));
+                if (wanted === otherFiles) unwatchedFiles.push(fileName);
             });
         }
     };
-    return {
-        update(program) {
-            watched = getProgramContext(program)!;
-            const { project, names } = watched.go;
-            if (project === readProject) return;
-            readProject = project;
-            // Nobody tells of what was written after Go had read a file and before a watcher was there.
-            let unwatched: readonly string[] = [];
-            const hasOtherFiles = programNames !== names;
-            if (hasOtherFiles) {
-                unwatched = names.names.filter(name => !programNames?.nameSet.has(name) && !isBundledLibPath(name));
-                programNames = names;
-                programFiles = new Map();
-                packageFiles = new Map();
-                packageDirectories = new Map();
-                sortedPaths = undefined;
-                for (const name of names.names) {
-                    const path = host.toPath(name);
-                    if (isBundledLibPath(name) || host.watchesProgramFile(path)) continue;
-                    const end = name.indexOf("/node_modules/");
-                    if (end === -1) {
-                        programFiles.set(path, name);
-                        continue;
-                    }
-                    packageFiles.set(path, name);
-                    const dir = name.slice(0, end) + "/node_modules";
-                    packageDirectories.set(host.toPath(dir) + "/**", { dir, nonRecursive: undefined });
-                }
-            }
-            const locations = project.program.getLookupLocations(readKey);
-            if (!locations) {
-                if (hasOtherFiles) {
-                    moveFileWatchers();
-                    moveDirectoryWatchers();
-                    lookAgain([], unwatched);
-                }
-                return;
-            }
-            readKey = locations.key;
-            presentFiles = new Set();
-            missingFiles = new Set();
-            missingDirectories = new Map();
-            listedDirectories = new Map();
-            folders = new Map();
-            sortedPaths = undefined;
-            packageJsons = new Map();
+    const follow = () => {
+        if (!watched) return;
+        const { project, names } = watched.go;
+        const hasOtherFiles = programNames !== names;
+        if (hasOtherFiles) {
+            unwatchedFiles.push(...names.names.filter(name => !programNames?.nameSet.has(name) && !isBundledLibPath(name)));
+            programNames?.names.forEach(name => !names.nameSet.has(name) && lostFiles.set(host.toPath(name), name));
+            programNames = names;
+            programFiles = new Map();
+        }
+        const now = project.program.getLookupLocations(locations?.key);
+        if (now) {
+            locations = now;
+            hasNewPlaces = true;
+            missingPaths = links = undefined;
+            otherFiles = new Map();
             lookupDirectories = new Map();
             unwatchedLookups = new Set();
             const symlinked = new Map<Path, boolean>();
             // Go answers the names the build looked up (not its folded paths):
             // stock's rule names the watched directory from the name.
-            const watchFailedLookup = (name: string, path: Path) => {
+            const watchFailedLookup = (name: string) => {
+                const path = host.toPath(name);
                 const toWatch = ts.getDirectoryToWatchFailedLookupLocation(name, path, rootDir, rootPath, rootPathComponents, isRootWatchable, host.getCurrentDirectory, host.preferNonRecursiveWatch);
                 if (!toWatch) {
                     const end = `${path}/`.indexOf("/node_modules/");
@@ -782,43 +825,58 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 }
                 lookupDirectories.set(nonRecursive ? dirPath : dirPath + "/**", { dir, nonRecursive });
             };
-            for (const folder of locations.folders) {
-                const directory = wireFileNameToHost(folder.directory);
-                folders.set(host.toPath(directory), directory);
-                if (folder.listed) {
-                    const path = host.toPath(directory);
-                    listedDirectories.set(path, directory);
-                    lookupDirectories.set(path, { dir: directory, nonRecursive: true });
+            for (const { directory: wireDirectory, listed, readFiles = [], missingFiles = [], missingDirectories = [] } of now.folders) {
+                const directory = wireFileNameToHost(wireDirectory);
+                if (listed) lookupDirectories.set(host.toPath(directory), { dir: directory, nonRecursive: true });
+                for (const n of readFiles) {
+                    const name = ts.combinePaths(directory, n), link = ts.parseNodeModuleFromPath(name), target = link && getLinkTarget(link);
+                    otherFiles.set(host.toPath(name), name);
+                    // As in stock, where it is too. In a `node_modules` the watcher of the packages hears of it.
+                    if (target && !ts.pathContainsNodeModules(target)) otherFiles.set(host.toPath(target + name.slice(link.length)), target + name.slice(link.length));
                 }
-                for (const n of folder.foundFiles ?? []) {
-                    const name = ts.combinePaths(directory, n), path = host.toPath(name);
-                    presentFiles.add(path);
-                    if (n === "package.json") packageJsons.set(path, name);
-                }
-                for (const n of folder.missingFiles ?? []) {
-                    const name = ts.combinePaths(directory, n), path = host.toPath(name);
-                    missingFiles.add(path);
-                    watchFailedLookup(name, path);
-                }
-                for (const n of folder.missingDirectories ?? []) {
-                    const name = ts.combinePaths(directory, n), path = host.toPath(name);
-                    missingDirectories.set(path, name);
-                    watchFailedLookup(name, path);
-                }
+                for (const n of missingFiles) watchFailedLookup(ts.combinePaths(directory, n));
+                for (const n of missingDirectories) watchFailedLookup(ts.combinePaths(directory, n));
             }
-            moveFileWatchers();
-            moveDirectoryWatchers();
-            // The same for what came or went after Go had looked: an installer makes the directory of a package first, and
-            // the update that this causes may find it empty.
-            lookAgain([...folders.values()], unwatched);
+        }
+        else if (!hasOtherFiles) return;
+        packageDirectories = new Map();
+        const watchPackages = (dir: string) => packageDirectories.set(host.toPath(dir) + "/**", { dir, nonRecursive: undefined });
+        for (const name of names.names) {
+            const path = host.toPath(name);
+            if (isBundledLibPath(name) || host.watchesProgramFile(path)) continue;
+            const end = name.indexOf("/node_modules/");
+            if (end === -1) programFiles.set(path, name);
+            else watchPackages(name.slice(0, end) + "/node_modules");
+        }
+        for (const dir of locations?.packages ?? []) watchPackages(wireFileNameToHost(dir));
+        moveFileWatchers();
+        moveDirectoryWatchers();
+        if (hasEvents()) host.scheduleInvalidateResolutionsOfFailedLookupLocations();
+    };
+    const watch: TnbLookupWatch = {
+        update(program) {
+            watched = getProgramContext(program)!;
+            watched.lookupWatch = watch;
+            follow();
+        },
+        hasEvents,
+        takeEvents,
+        withAutoImports(request) {
+            follow();
+            if (takeEvents()) host.onInvalidatedResolution();
+            const result = request();
+            follow();
+            return result;
         },
         close() {
             watchers.forEach(watcher => watcher.close());
             watchers.clear();
             fileWatchers.forEach(watcher => watcher.close());
             fileWatchers.clear();
+            watched = undefined;
         },
     };
+    return watch;
 }
 
 /**
@@ -3134,18 +3192,27 @@ function toTsgoUserPreferences(preferences: any, formatOptions: any): TsgoSync.U
     } as TsgoSync.UserPreferences;
 }
 
+/** Go makes the auto-imports anew for a request that finds them out of date: what the host's watchers tell has to be there before. */
+function withAutoImports<T>(program: any, request: () => T): T {
+    const watch = getProgramContext(program)?.lookupWatch;
+    return watch ? watch.withAutoImports(request) : request();
+}
+
 /** @internal — Go-computed stock-shaped CompletionInfo (issue #12 batch 2). */
 export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJsonAutoImportProvider?(): unknown; }, fileName: string, position: number, preferences: any, triggerCharacter: string | undefined, includeSymbol: boolean | undefined, formatOptions: any): any {
-    const proj = syncedProjectForQuery(program);
-    const r = proj.request("getCompletionsAtPosition", {
-        file: toTsgoFileName(fileName),
-        position,
-        ...(triggerCharacter != null ? { triggerCharacter } : {}),
-        ...(includeSymbol ? { includeSymbol } : {}),
-        ...(preferences.includeCompletionsWithSnippetText ? { snippetText: true } : {}),
-        ...(preferences.useLabelDetailsInCompletionEntries ? { labelDetails: true } : {}),
-        ...(preferences.includePackageJsonAutoImports === "off" ? { programModulesOnly: true } : {}),
-        preferences: toTsgoUserPreferences(preferences, formatOptions),
+    const { proj, r } = withAutoImports(program, () => {
+        const proj = syncedProjectForQuery(program);
+        const r = proj.request("getCompletionsAtPosition", {
+            file: toTsgoFileName(fileName),
+            position,
+            ...(triggerCharacter != null ? { triggerCharacter } : {}),
+            ...(includeSymbol ? { includeSymbol } : {}),
+            ...(preferences.includeCompletionsWithSnippetText ? { snippetText: true } : {}),
+            ...(preferences.useLabelDetailsInCompletionEntries ? { labelDetails: true } : {}),
+            ...(preferences.includePackageJsonAutoImports === "off" ? { programModulesOnly: true } : {}),
+            preferences: toTsgoUserPreferences(preferences, formatOptions),
+        });
+        return { proj, r };
     });
     if (r == null) return undefined;
     // An isPackageJsonImport entry sends stock's details path to the host's
@@ -3188,7 +3255,7 @@ export function tsgoGetCompletionsAtPosition(program: any, host: { getPackageJso
 
 /** @internal — the imports that resolve the unresolved name at `position`, the preferred one first. */
 export function tsgoGetImportFixes(program: any, fileName: string, position: number, preferences: any, formatOptions: any): TsgoApiMethodInfo["getImportFixes"]["result"] {
-    return tsgoLsApiRequest(program, "getImportFixes", { file: fileName, position, preferences: toTsgoUserPreferences(preferences, formatOptions) });
+    return withAutoImports(program, () => tsgoLsApiRequest(program, "getImportFixes", { file: fileName, position, preferences: toTsgoUserPreferences(preferences, formatOptions) }));
 }
 
 function lsNavDocumentSpanToStock(s: any): any {
@@ -4408,9 +4475,11 @@ export function createTsgoProgram(
         getEmitSyntaxForUsageLocation: (file: any, usage: any) => goProgram().getEmitSyntaxForUsageLocation(toTsgoFileName(file.fileName), ts.getTokenPosOfNode(usage, file)),
         // ── ModuleSpecifierResolutionHost / project metadata ──
         useCaseSensitiveFileNames: () => host?.useCaseSensitiveFileNames?.() ?? false,
-        fileExists: (fileName: string) => !!(host?.fileExists?.(fileName) ?? host?.fileExists?.(toHostFileName(fileName))),
+        // Of the language service's host where there is one: `host` keeps its answers, and the program stays when files come that
+        // it did not look for (a package for the auto-imports).
+        fileExists: (fileName: string) => !!lsHost.fileExists?.(fileName),
         // Absent when the host cannot tell; readers check for it.
-        directoryExists: ts.maybeBind(host, host?.directoryExists),
+        directoryExists: ts.maybeBind(lsHost, lsHost.directoryExists),
         readFile: (path: string) => host?.readFile?.(path),
         // Stock binds host.realpath (leaving the property undefined when the
         // host lacks one); every consumer applies its own `?? path`, so the
