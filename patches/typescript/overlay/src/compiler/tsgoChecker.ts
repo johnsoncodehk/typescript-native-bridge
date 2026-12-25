@@ -26,6 +26,7 @@ import { noTransformers } from "./transformer.js";
 import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, ensureScriptKind } from "./utilities.js";
 import { getParseTreeNode, isFunctionLike, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
+import { resolveModuleName } from "./moduleNameResolver.js";
 import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
@@ -2529,6 +2530,11 @@ function checkerForBridgeObject(obj: any): any {
     return (proj as TnbFacadeProject | undefined)?.__tnbTypeChecker;
 }
 
+/** Stock's types and signatures name their checker. */
+function defineChecker(proto: object): void {
+    Object.defineProperty(proto, "checker", { configurable: true, get() { return checkerForBridgeObject(this); } });
+}
+
 // Raw nested wire handles (type.target = id 73, not the TypeObject) and
 // the tsgo-layout objectFlags are converted at the registry creation site
 // (patchRegistryWireShapes → convertTypeWireShape), so every TypeObject is
@@ -2562,6 +2568,7 @@ function patchTypeProto(sample: any, s: any): void {
     }
     proc.typeProtoPatched = true;
     installTypePredicates(proto, s);
+    defineChecker(proto);
     definePublicSymbol(proto, "symbol", function () { return this.objectRegistry.fetchSymbol(this, "getSymbolOfType", this.symbolReference); });
     definePublicSymbol(proto, "aliasSymbol", function () { return this.objectRegistry.fetchSymbol(this, "getAliasSymbolOfType", this.aliasSymbolReference); });
     defineProtoMethod(proto, "getSymbol", function () { return this.symbol; });
@@ -2663,6 +2670,7 @@ function patchSignatureProto(s: any): void {
     if (!SignatureCtor?.prototype) return;
     const proto = SignatureCtor.prototype;
     proc.signatureProtoPatched = true;
+    defineChecker(proto);
     definePublicSymbol(proto, "parameters", function () { return this.objectRegistry.fetchSymbols(this, "getParametersOfSignature", this.parameterReferences); });
     definePublicSymbol(proto, "thisParameter", function () { return this.objectRegistry.fetchSymbol(this, "getThisParameterOfSignature", this.thisParameterReference); });
     defineProtoMethod(proto, "getParameters", function () { return this.parameters; });
@@ -3291,8 +3299,9 @@ function convertTsgoMessageChain(d: any): any {
 function convertTsgoDiagnostic(d: any, getSourceFile: (fileName: string) => any): any {
     return {
         file: d.fileName ? getSourceFile(wireFileNameToHost(d.fileName)) : undefined,
-        start: d.pos,
-        length: (d.end ?? d.pos) - d.pos,
+        // An error of the program has no place, where Go says 0 or -1.
+        start: d.fileName ? d.pos : undefined,
+        length: d.fileName ? (d.end ?? d.pos) - d.pos : undefined,
         messageText: d.messageChain?.length ? convertTsgoMessageChain(d) : d.text,
         category: d.category,
         code: d.code,
@@ -5781,7 +5790,7 @@ export function createTsgoProgram(
                 file: toTsgoFileName(fileName),
                 position,
             });
-            if (symbols == null) return undefined;
+            if (!symbols?.length) return undefined;
             return symbols.map((s: any) => ({
                 definition: lsNavDefinitionToStock(s.definition),
                 references: s.references.map((e: any) => ({
@@ -6866,6 +6875,51 @@ export function createTsgoChecker(program: any): any {
         return undefined;
     }
 
+    /**
+     * Stock's node builder leaves on the first name of `import("./m").Name` the symbol it stands for, and the
+     * code fixes that write such a type add an import of that symbol instead. Go's nodes come without symbols,
+     * but the text says which one it is. It is looked up only when somebody asks.
+     */
+    function nameImports(node: any, enclosingDeclaration: any): any {
+        const file = ts.getSourceFileOfNode(enclosingDeclaration);
+        const visit = (n: any): void => {
+            if (ts.isLiteralImportTypeNode(n) && n.qualifier) {
+                const name: any = ts.getFirstIdentifier(n.qualifier);
+                Object.defineProperty(name, "symbol", { configurable: true, get: ts.memoize(() => importedSymbol(n, name.escapedText, file)) });
+            }
+            ts.forEachChild(n, visit);
+        };
+        if (node && file) visit(node);
+        return node;
+    }
+    function importedSymbol({ argument, attributes }: any, name: any, file: any): any {
+        const specifier = argument.literal.text;
+        const module = adapter.tryFindAmbientModule(specifier)
+            ?? adapter.getModuleSymbolForSourceFile(resolveImportFrom(file, specifier, attributes && ts.getResolutionModeOverride(attributes)));
+        return module && adapter.tryGetMemberInModuleExports(name, module);
+    }
+    /** The file that an import of `specifier` in `file` would be of. */
+    function resolveImportFrom(file: any, specifier: string, mode: any): { fileName: string; } | undefined {
+        const host = programCtx.lsHost;
+        // For an extension that TypeScript does not know, `./C.vue`, it looks for the declarations: `C.d.vue.ts`.
+        const declaredFile = (f: string) => /\.d\.\w+\.ts$/.test(f) && !host.fileExists(f) ? f.replace(/\.d(\.\w+)\.ts$/, "$1") : f;
+        const { resolvedModule } = resolveModuleName(
+            specifier,
+            file.fileName,
+            options,
+            {
+                fileExists: f => host.fileExists(declaredFile(f)),
+                readFile: f => host.readFile(f),
+                directoryExists: host.directoryExists && (f => host.directoryExists(f)),
+                realpath: host.realpath && (f => host.realpath(f)),
+            },
+            /*cache*/ undefined,
+            /*redirectedReference*/ undefined,
+            mode ?? programCtx.thinProgram.getDefaultResolutionModeForFile(file),
+        );
+        return resolvedModule && { fileName: declaredFile(resolvedModule.resolvedFileName) };
+    }
+
     // ── Host↔tsgo symbol RPC boundary ────────────────────────────────
     // Two kinds of symbols flow through the checker surface:
     //   1. tsgo bridge symbols (native-preview _sync.Symbol) — their .id is a
@@ -7486,7 +7540,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeToTypeNode(type, tsgoLocation, flags);
             if (!decoded) return undefined;
-            const typeNode = toFactoryNode(decoded);
+            const typeNode = nameImports(toFactoryNode(decoded), enclosingDeclaration);
             attachTypeReferenceSymbols(adapter, type, typeNode);
             // MultilineObjectLiterals gate of stock NodeBuilder.
             applyWriteTypeEmitFlagsForFormat(typeNode, flags);
@@ -7510,7 +7564,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeParameterToDeclaration(parameter, tsgoLocation, flags);
             if (!decoded) return undefined;
-            const node = toFactoryNode(decoded);
+            const node = nameImports(toFactoryNode(decoded), enclosingDeclaration);
             // The decoded AST has no binder symbols; stock's declaration name carries one.
             if (parameter.symbol) node.name.symbol = parameter.symbol;
             return applySingleLineEmitFlagsToDeclaration(node);
@@ -8202,7 +8256,7 @@ export function createTsgoChecker(program: any): any {
             if (!signature) return undefined;
             ensureProject();
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
-            return builtNode(project.checker.signatureToSignatureDeclaration(signature, kind, tsgoLocation, flags));
+            return nameImports(builtNode(project.checker.signatureToSignatureDeclaration(signature, kind, tsgoLocation, flags)), enclosingDeclaration);
         },
         symbolToNode(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
             if (!symbol) return undefined;
@@ -8224,12 +8278,12 @@ export function createTsgoChecker(program: any): any {
             if (!predicate) return undefined;
             ensureProject();
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
-            return builtNode(project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags));
+            return nameImports(builtNode(project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags)), enclosingDeclaration);
         },
         indexInfoToIndexSignatureDeclaration(info: any, enclosingDeclaration?: any, flags?: number): any {
             if (!info) return undefined;
             ensureProject();
-            return builtNode(project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoPlaceOf(enclosingDeclaration), flags));
+            return nameImports(builtNode(project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoPlaceOf(enclosingDeclaration), flags)), enclosingDeclaration);
         },
         // ── Misc batch 2+5+6 (Promise / B-combo / JSX / inlay) ──
         getPromiseType(): any {
