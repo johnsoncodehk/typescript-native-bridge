@@ -204,6 +204,8 @@ type GetChangedLookupsParams struct {
 	Snapshot SnapshotID           `json:"snapshot"`
 	Project  project.Handle       `json:"project"`
 	Folders  []DocumentIdentifier `json:"folders"`
+	// Files are files of the program that nobody has watched since it read them.
+	Files []DocumentIdentifier `json:"files,omitempty"`
 }
 
 // ChangedLookupsResponse is the getChangedLookups payload

@@ -81,16 +81,15 @@ func (s *Snapshot) Files() *SnapshotFS {
 }
 
 // AddDiskChanges adds to changes what the disk has now where the snapshot has read
-// something else: names, and the files that are not of a package. With all, nobody
-// has told of anything since the snapshot was made: the files of packages count
-// too, and the lookups of the programs that end otherwise now.
+// something else: of names, and with all, where nobody has told of anything since
+// the snapshot was made, of every file and of the lookups of the programs.
 func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
 	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), all, names, s.lookedUp, changes)
 	if !all {
 		return
 	}
 	for _, p := range s.ProjectCollection.Projects() {
-		changed, created := s.ChangedLookups(p, nil)
+		changed, created := s.ChangedLookups(p, nil, nil)
 		for _, name := range changed {
 			changes.Changed.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
 		}

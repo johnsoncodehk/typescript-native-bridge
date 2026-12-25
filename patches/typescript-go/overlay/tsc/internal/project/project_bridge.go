@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/zeebo/xxh3"
@@ -123,9 +125,16 @@ func (p *Project) LookupLocations() *LookupLocations {
 // ChangedLookups looks up again the names in the given directories (in all, if nil)
 // that the build of the program of the snapshot's project p looked up, and returns those
 // that end otherwise now: files as changed, directories that were missing, or
-// that have other names now where all names were the lookup, as created. It does
-// not compare the text of a file.
-func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPath) (changed, created []string) {
+// that have other names now where all names were the lookup, as created. files are
+// files of the program: the ones with another text now are among the changed.
+func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPath, files []tspath.RootedFilePath) (changed, created []string) {
+	var changes FileChangeSummary
+	s.fs.addDiskChanges(s.fs.uncached(), &s.host.diskTexts, bundled.LibPath(), false, files, s.lookedUp, &changes)
+	for _, set := range []collections.Set[lsproto.DocumentUri]{changes.Changed, changes.Deleted} {
+		for uri := range set.Keys() {
+			changed = append(changed, uri.FileName().AsString())
+		}
+	}
 	if p.host == nil || p.host.sourceFS.lookups == nil {
 		return nil, nil
 	}

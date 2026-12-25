@@ -1964,7 +1964,7 @@ func (s *Session) handleGetSourceFileStates(ctx context.Context, params *GetSour
 }
 
 // addDiskChanges adds to fileChanges what the disk has otherwise than snapshot, an
-// updated one, in the files that the client asks about and in its own ones.
+// updated one, in the files that the client asks about.
 func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, changes *CreateSnapshotParams, fileChanges *project.FileChangeSummary) {
 	if fileSystem == nil {
 		fileSystem = s.FS()
@@ -2082,7 +2082,7 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 }
 
 // handleGetChangedLookups returns the lookups in the folders that would end
-// otherwise now (Snapshot.ChangedLookups).
+// otherwise now, and the files that have another text (Snapshot.ChangedLookups).
 func (s *Session) handleGetChangedLookups(ctx context.Context, params *GetChangedLookupsParams) (*ChangedLookupsResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
@@ -2096,7 +2096,7 @@ func (s *Session) handleGetChangedLookups(ctx context.Context, params *GetChange
 	folders := core.Map(params.Folders, func(folder DocumentIdentifier) tspath.RootedDirectoryPath {
 		return tspath.RootedDirectoryPath(folder.ToFileName(cwd))
 	})
-	changed, created := sd.snapshot.ChangedLookups(proj, folders)
+	changed, created := sd.snapshot.ChangedLookups(proj, folders, core.Map(params.Files, s.toFileName))
 	return &ChangedLookupsResponse{Changed: changed, Created: created}, nil
 }
 

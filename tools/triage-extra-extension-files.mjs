@@ -20,10 +20,10 @@
  * programs with `.vue` root files are made first: tsgo reads every later config
  * of the process with the extensions of the ones before.
  *
- * What it costs is counted in requests to tsgo: nothing for a program without
- * such an import or with a host that has no resolution of its own. A program
- * that has one takes three snapshots, for the config, the extension and the
- * texts, and the next program of the config none.
+ * What it costs is counted in programs that tsgo makes: no more than one for a
+ * program without such an import or with a host that has no resolution of its
+ * own. A program that has one takes a second, with the extension and the text,
+ * and the next program of the config none.
  *
  * Usage: STOCK_TSSERVER_PATH=... node tools/triage-extra-extension-files.mjs
  * Exit: 0 = PASS, 1 = FAIL.
@@ -63,7 +63,7 @@ const libDir = process.argv[2];
 if (libDir) {
 	const ts = createRequire(import.meta.url)(path.join(libDir, 'typescript.js'));
 	const trace = process.env.TNB_TRACE_RPC_FILE;
-	const requests = () => (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '').split('\n').filter(line => line.includes(' ENTER '));
+	const requests = () => (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '').split('\n').filter(line => / ENTER | program\.update /.test(line));
 	const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tnb-extra-extension-files-')).replace(/\\/g, '/');
 	process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 	let count = 0;
@@ -117,7 +117,7 @@ if (libDir) {
 			const before = requests().length;
 			hosts(ts, dir, false, {}, plain).createProgram({}).getSourceFiles();
 			const sent = requests().slice(before);
-			return `${sent.filter(line => line.endsWith(' getCurrentLanguageServerSnapshot')).length} of ${sent.length}`;
+			return sent.filter(line => / ENTER .* createSnapshot$| program\.update .* new$/.test(line)).length;
 		});
 	};
 	const costs = {
@@ -226,17 +226,11 @@ for (const name of Object.keys(stock.answers)) {
 	failed++;
 	console.log(`FAIL ${name}\n  stock ${stock.answers[name]}\n  tnb   ${tnb.answers[name]}`);
 }
-const { 'a component': withComponent, ...without } = tnb.costs;
-const plain = without['no other extension'][0];
-const wrong = [
-	...Object.entries(without).filter(([, [first]]) => first !== plain || !plain.startsWith('1 of ')),
-	...Object.entries(tnb.costs).filter(([, [, second]]) => !second.startsWith('0 of ')),
-	...withComponent[0].startsWith('3 of ') ? [] : [['a component', withComponent]],
-];
-for (const [name, [first, second]] of wrong) {
+for (const [name, [first, second]] of Object.entries(tnb.costs)) {
+	if (first === (name === 'a component' ? 2 : 1) && second === 0) continue;
 	failed++;
-	console.log(`FAIL snapshots of all requests, ${name}: ${first}, then ${second}`);
+	console.log(`FAIL programs that tsgo makes, ${name}: ${first}, then ${second}`);
 }
-console.log(`${Object.keys(stock.answers).length} programs, ${failed} wrong; snapshots of all requests, two programs of a config: ${JSON.stringify(tnb.costs)}`);
+console.log(`${Object.keys(stock.answers).length} programs, ${failed} wrong; programs that tsgo makes for two programs of a config: ${JSON.stringify(tnb.costs)}`);
 console.log(failed ? 'VERDICT: FAIL' : 'VERDICT: PASS');
 process.exit(failed ? 1 : 0);

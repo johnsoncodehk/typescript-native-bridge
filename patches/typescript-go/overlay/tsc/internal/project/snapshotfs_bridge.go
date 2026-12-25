@@ -76,14 +76,11 @@ func (d *diskTexts) hashOf(fs vfs.FS, path tspath.PathKey, fileName tspath.Roote
 }
 
 // addDiskChanges adds to changes the files whose text on disk is not the one that
-// the snapshot has read. A write that nobody tells of, one of a command line tool
-// or of an editor outside of the session, would stay unseen otherwise, with
-// everything built on the text (volar #5847). Files of packages are left out: they
-// have watchers, or a client that names what may have changed (names), or one that
-// makes a new program and wants what is there now (all). An entry already marked
-// for reload is read on its next use anyway. Of a named file that the snapshot has
-// not read, lookedUp says whether a build looked for it, or for a directory above
-// it that was missing.
+// the snapshot has read: of names, which are files that may have changed, and with
+// all of every file, where nobody has watched. An entry already marked for reload is
+// read on its next use anyway. Of a named file that the snapshot has not read,
+// lookedUp says whether a build looked for it, or for a directory above it that was
+// missing.
 func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot tspath.RootedDirectoryPath, all bool, names []tspath.RootedFilePath, lookedUp func(tspath.PathKey) (file bool, directory bool), changes *FileChangeSummary) {
 	var mu sync.Mutex
 	add := func(set *collections.Set[lsproto.DocumentUri], fileName tspath.RootedFilePath) {
@@ -120,12 +117,14 @@ func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot t
 			}
 		})
 	}
-	files := make([]*cachedFile, 0, len(s.cacheFiles))
-	for path, cached := range s.cacheFiles {
-		if cached == nil || cached.needsReload || strings.HasPrefix(cached.FileName().AsString(), string(bundledLibRoot)) || !all && strings.Contains(string(path), "/node_modules/") {
-			continue
+	var files []*cachedFile
+	if all {
+		files = make([]*cachedFile, 0, len(s.cacheFiles))
+		for _, cached := range s.cacheFiles {
+			if cached != nil && !cached.needsReload && !strings.HasPrefix(cached.FileName().AsString(), string(bundledLibRoot)) {
+				files = append(files, cached)
+			}
 		}
-		files = append(files, cached)
 	}
 	for chunk := range slices.Chunk(files, diskCompareChunk) {
 		wg.Queue(func() {
@@ -140,9 +139,7 @@ func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot t
 const diskCompareChunk = 64
 
 // compareWithDisk adds to changes every cached disk file whose text is not that of
-// the disk, and those that are gone. addDiskChanges goes by time and leaves
-// node_modules to the client's watchers; here nobody has watched, and a package
-// manager gives its files any time. A project that is opened then reads what is
+// the disk, and those that are gone. A project that is opened then reads what is
 // there now, and one that has the same file already is told of the change.
 func (s *SnapshotFS) compareWithDisk(fs vfs.FS, bundledLibRoot tspath.RootedDirectoryPath, changes *FileChangeSummary) {
 	var changed, deleted collections.SyncSet[lsproto.DocumentUri]
