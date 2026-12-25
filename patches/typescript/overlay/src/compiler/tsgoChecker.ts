@@ -6839,6 +6839,51 @@ export function createTsgoChecker(program: any): any {
         return undefined;
     }
 
+    /**
+     * Stock's node builder leaves on the first name of `import("./m").Name` the symbol it stands for, and the
+     * code fixes that write such a type add an import of that symbol instead. Go's nodes come without symbols,
+     * but the text says which one it is. It is looked up only when somebody asks.
+     */
+    function nameImports(node: any, enclosingDeclaration: any): any {
+        const file = ts.getSourceFileOfNode(enclosingDeclaration);
+        const visit = (n: any): void => {
+            if (ts.isLiteralImportTypeNode(n) && n.qualifier) {
+                const name: any = ts.getFirstIdentifier(n.qualifier);
+                Object.defineProperty(name, "symbol", { configurable: true, get: ts.memoize(() => importedSymbol(n, name.escapedText, file)) });
+            }
+            ts.forEachChild(n, visit);
+        };
+        if (node && file) visit(node);
+        return node;
+    }
+    function importedSymbol({ argument, attributes }: any, name: any, file: any): any {
+        const specifier = argument.literal.text;
+        const module = adapter.tryFindAmbientModule(specifier)
+            ?? adapter.getModuleSymbolForSourceFile(resolveImportFrom(file, specifier, attributes && ts.getResolutionModeOverride(attributes)));
+        return module && adapter.tryGetMemberInModuleExports(name, module);
+    }
+    /** The file that an import of `specifier` in `file` would be of. */
+    function resolveImportFrom(file: any, specifier: string, mode: any): { fileName: string; } | undefined {
+        const host = programCtx.lsHost;
+        // For an extension that TypeScript does not know, `./C.vue`, it looks for the declarations: `C.d.vue.ts`.
+        const declaredFile = (f: string) => /\.d\.\w+\.ts$/.test(f) && !host.fileExists(f) ? f.replace(/\.d(\.\w+)\.ts$/, "$1") : f;
+        const { resolvedModule } = ts.resolveModuleName(
+            specifier,
+            file.fileName,
+            options,
+            {
+                fileExists: f => host.fileExists(declaredFile(f)),
+                readFile: f => host.readFile(f),
+                directoryExists: host.directoryExists && (f => host.directoryExists(f)),
+                realpath: host.realpath && (f => host.realpath(f)),
+            },
+            /*cache*/ undefined,
+            /*redirectedReference*/ undefined,
+            mode ?? programCtx.thinProgram.getDefaultResolutionModeForFile(file),
+        );
+        return resolvedModule && { fileName: declaredFile(resolvedModule.resolvedFileName) };
+    }
+
     // ── Host↔tsgo symbol RPC boundary ────────────────────────────────
     // Two kinds of symbols flow through the checker surface:
     //   1. tsgo bridge symbols (native-preview _sync.Symbol) — their .id is a
@@ -7459,7 +7504,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeToTypeNode(type, tsgoLocation, flags);
             if (!decoded) return undefined;
-            const typeNode = toFactoryNode(decoded);
+            const typeNode = nameImports(toFactoryNode(decoded), enclosingDeclaration);
             attachTypeReferenceSymbols(adapter, type, typeNode);
             // MultilineObjectLiterals gate of stock NodeBuilder.
             applyWriteTypeEmitFlagsForFormat(typeNode, flags);
@@ -7483,7 +7528,7 @@ export function createTsgoChecker(program: any): any {
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
             const decoded = project.checker.typeParameterToDeclaration(parameter, tsgoLocation, flags);
             if (!decoded) return undefined;
-            const node = toFactoryNode(decoded);
+            const node = nameImports(toFactoryNode(decoded), enclosingDeclaration);
             // The decoded AST has no binder symbols; stock's declaration name carries one.
             if (parameter.symbol) node.name.symbol = parameter.symbol;
             return applySingleLineEmitFlagsToDeclaration(node);
@@ -8175,7 +8220,7 @@ export function createTsgoChecker(program: any): any {
             if (!signature) return undefined;
             ensureProject();
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
-            return builtNode(project.checker.signatureToSignatureDeclaration(signature, kind, tsgoLocation, flags));
+            return nameImports(builtNode(project.checker.signatureToSignatureDeclaration(signature, kind, tsgoLocation, flags)), enclosingDeclaration);
         },
         symbolToNode(symbol: any, meaning: number, enclosingDeclaration?: any, flags?: number, internalFlags?: number): any {
             if (!symbol) return undefined;
@@ -8197,12 +8242,12 @@ export function createTsgoChecker(program: any): any {
             if (!predicate) return undefined;
             ensureProject();
             const tsgoLocation = tsgoPlaceOf(enclosingDeclaration);
-            return builtNode(project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags));
+            return nameImports(builtNode(project.checker.typePredicateToTypePredicateNode(predicate, tsgoLocation, flags)), enclosingDeclaration);
         },
         indexInfoToIndexSignatureDeclaration(info: any, enclosingDeclaration?: any, flags?: number): any {
             if (!info) return undefined;
             ensureProject();
-            return builtNode(project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoPlaceOf(enclosingDeclaration), flags));
+            return nameImports(builtNode(project.checker.indexInfoToIndexSignatureDeclaration(toClientIndexInfo(info), tsgoPlaceOf(enclosingDeclaration), flags)), enclosingDeclaration);
         },
         // ── Misc batch 2+5+6 (Promise / B-combo / JSX / inlay) ──
         getPromiseType(): any {
