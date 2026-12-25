@@ -675,8 +675,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         readKey = undefined;
         host.onLookupChange(fileOrDirectory, path);
     };
-    const onFileEvent = (fileName: string) => {
-        const path = host.toPath(fileName);
+    const onFileEvent = (fileName: string, path: Path) => {
         if (programFiles.has(path) && host.isOpen?.(path)) return;
         tnbNoteExternalFileChange(fileName);
         readKey = undefined;
@@ -704,7 +703,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         });
         for (const wanted of [programFiles, packageJsons]) {
             wanted.forEach((fileName, path) => {
-                if (!fileWatchers.has(path)) fileWatchers.set(path, host.watchAffectingFileLocation(fileName, onFileEvent));
+                if (!fileWatchers.has(path)) fileWatchers.set(path, host.watchAffectingFileLocation(fileName, () => onFileEvent(fileName, path)));
             });
         }
     };
@@ -942,8 +941,8 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         changed: any ? undefined : [...new Set([...changed, ...onDisk])].filter(f => !texts.has(f) && (!base.texts.held.has(f) || released.includes(f))),
         created,
         any,
-        // Stock reads each of them again for a new program, and a language service has no watchers.
-        packages: ctx.kind === "service" && !ctx.lsHost.projectService,
+        // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
+        lookups: ctx.kind === "service" && !ctx.lsHost.projectService,
         seen,
     }, { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, texts) }) : GoProgram.create(_api, request, { texts, seen }, prefetchDiagnostics);
     for (let listed = base?.names.nameSet;;) {

@@ -64,9 +64,10 @@ func TestCompareDiskFindsWhatNobodyToldOf(t *testing.T) {
 	assert.DeepEqual(t, client.semanticErrors(gone), []string{})
 }
 
-// A language service hears of its host's files only, and TypeScript reads each package.json
-// again for a new program: an edit of any file is what brings another `"type"`.
-func TestComparePackagesSeesAnotherModuleFormat(t *testing.T) {
+// A language service hears of its host's files only: what else a program was made of
+// is looked at for the next one. A changed file that the client has not told of stays
+// as it was, as the client holds its text.
+func TestCompareLookupsSeesAllButTheProgramsOwnFiles(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{
 		"/p/package.json": `{"name":"p"}`,
@@ -79,18 +80,25 @@ func TestComparePackagesSeesAnotherModuleFormat(t *testing.T) {
 		return client.statesOf(response, "/p/index.ts", "/p/sub/other.ts").Formats
 	}
 	assert.DeepEqual(t, formats(response), []int32{1, 1})
-	same, err := client.update(response, `{"comparePackages":true}`)
+	client.write(map[string]string{"/p/sub/other.ts": `export const v = 1;`})
+	same, err := client.update(response, `{"compareLookups":true}`)
 	assert.NilError(t, err)
 	assert.Equal(t, same.Snapshot, response.Snapshot)
 
 	client.write(map[string]string{"/p/package.json": `{"name":"p","type":"module"}`})
-	module, err := client.update(response, `{"comparePackages":true}`)
+	module, err := client.update(response, `{"compareLookups":true}`)
 	assert.NilError(t, err)
 	assert.DeepEqual(t, formats(module), []int32{99, 99})
 	client.write(map[string]string{"/p/sub/package.json": `{}`})
-	nested, err := client.update(module, `{"comparePackages":true}`)
+	nested, err := client.update(module, `{"compareLookups":true}`)
 	assert.NilError(t, err)
 	assert.DeepEqual(t, formats(nested), []int32{99, 1})
+
+	assert.DeepEqual(t, client.semanticErrors(nested), []string{})
+	client.write(map[string]string{"/p/sub/other.js": `export const v = 2;`, "/p/sub/other.d.ts": `export declare const v: boolean;`})
+	unmoved, err := client.update(nested, `{"compareLookups":true}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(unmoved), []string{})
 }
 
 // Nobody tells of a file while no program has it. Before, a program that got one

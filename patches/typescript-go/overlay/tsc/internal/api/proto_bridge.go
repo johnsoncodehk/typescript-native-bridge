@@ -85,10 +85,10 @@ type WarmAutoImportsParams struct {
 // onlyCompares reports whether the request asks for nothing but what the disk has
 // otherwise than base. A program that an earlier update left out of date is made.
 func (p CreateSnapshotParams) onlyCompares(base *project.Snapshot) bool {
-	if p.CompareFiles == nil && !p.CompareDisk && !p.ComparePackages || slices.ContainsFunc(base.ProjectCollection.Projects(), (*project.Project).IsDirty) {
+	if p.CompareFiles == nil && !p.CompareDisk && !p.CompareLookups || slices.ContainsFunc(base.ProjectCollection.Projects(), (*project.Project).IsDirty) {
 		return false
 	}
-	p.CompareFiles, p.CompareDisk, p.ComparePackages, p.EnsurePrograms, p.PrefetchDiagnostics = nil, false, false, nil, false
+	p.CompareFiles, p.CompareDisk, p.CompareLookups, p.EnsurePrograms, p.PrefetchDiagnostics = nil, false, false, nil, false
 	return reflect.DeepEqual(p, CreateSnapshotParams{})
 }
 

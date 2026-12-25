@@ -1634,7 +1634,7 @@ func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, 
 	if fileSystem == nil {
 		fileSystem = s.FS()
 	}
-	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.ComparePackages, core.Map(changes.CompareFiles, s.toFileName), fileChanges)
+	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.CompareLookups, core.Map(changes.CompareFiles, s.toFileName), fileChanges)
 }
 
 // fileTable is what is left of a snapshot that the client has closed: the files

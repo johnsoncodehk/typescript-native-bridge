@@ -31,8 +31,6 @@ type LookupLocations struct {
 	// Read are the files whose text the build took, by their full names.
 	Read    []string
 	Folders []*LookupFolder
-	// missingPackages are the package.json files that the build did not find.
-	missingPackages []tspath.RootedFilePath
 }
 
 // LookupFolder has the names that were looked up in a directory, spelled as
@@ -100,9 +98,6 @@ func (p *Project) LookupLocations() *LookupLocations {
 		folder := folderOf(path, fileName.AsPath())
 		if lookups.missingFiles.Has(path) {
 			folder.MissingFiles = append(folder.MissingFiles, fileName.BaseName())
-			if fileName.BaseName() == "package.json" {
-				locations.missingPackages = append(locations.missingPackages, fileName)
-			}
 			hash += xxh3.HashStringSeed(fileName.AsString(), 3)
 		} else {
 			folder.FoundFiles = append(folder.FoundFiles, fileName.BaseName())
@@ -131,7 +126,7 @@ func (p *Project) LookupLocations() *LookupLocations {
 // files of the program: the ones with another text now are among the changed.
 func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPath, files []tspath.RootedFilePath) (changed, created []string) {
 	var changes FileChangeSummary
-	s.fs.addDiskChanges(s.fs.uncached(), &s.host.diskTexts, bundled.LibPath(), false, files, s.lookedUp, &changes)
+	s.fs.addDiskChanges(s.fs.uncached(), &s.host.diskTexts, bundled.LibPath(), nil, files, s.lookedUp, &changes)
 	for _, set := range []collections.Set[lsproto.DocumentUri]{changes.Changed, changes.Deleted} {
 		for uri := range set.Keys() {
 			changed = append(changed, uri.FileName().AsString())

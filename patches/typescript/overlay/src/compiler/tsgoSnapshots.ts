@@ -77,8 +77,8 @@ export interface FileChanges {
     readonly created?: readonly string[];
     /** Nobody has watched: any file may have changed. */
     readonly any?: boolean;
-    /** The host tells of its source files only: a package.json may have changed. */
-    readonly packages?: boolean;
+    /** The host tells of the program's own files only: what else it was made of may have changed. */
+    readonly lookups?: boolean;
     /** The last signal that this takes in (FileSignals). */
     readonly seen: number;
 }
@@ -306,7 +306,7 @@ export class GoProgram {
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: { prefetchDiagnostics?: boolean; warmAutoImports?: TsgoSync.CreateSnapshotParams["warmAutoImports"]; }): GoProgram {
-        const { texts, edits, released = [], changed, created, any, packages, seen } = changes;
+        const { texts, edits, released = [], changed, created, any, lookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const snapshot = base.update({
@@ -316,7 +316,7 @@ export class GoProgram {
             fileSystem: texts?.size || released.length ? layerOf(texts ?? new Map(), edits, released) : undefined,
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
-            comparePackages: packages,
+            compareLookups: lookups,
             fileNotifications: created?.length ? { created: created as string[] } : undefined,
             ...options,
         });

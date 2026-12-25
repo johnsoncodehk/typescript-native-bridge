@@ -1022,7 +1022,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..d31275faa2 100644
+index e51e9c79c8..23c711691e 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -23,6 +23,7 @@ import (
@@ -1125,7 +1125,7 @@ index e51e9c79c8..d31275faa2 100644
  	if change.compilerOptionsForInferredProjects != nil && projectCollectionBuilder.inferredProject.Value() != nil {
  		projectCollectionBuilder.updateInferredProject(
  			projectCollectionBuilder.inferredProject.Value().CommandLine.FileNames(),
-@@ -606,18 +643,25 @@ func (s *Snapshot) Clone(
+@@ -606,18 +643,29 @@ func (s *Snapshot) Clone(
  		projectCollectionBuilder.DidRequestProjectTrees(change.ProjectTree, logger.Fork("DidRequestProjectTrees"))
  	}
  
@@ -1147,6 +1147,10 @@ index e51e9c79c8..d31275faa2 100644
 +	// Ledger(tsgo-forget-dropped-files): the client tells of the files that its programs have. One
 +	// that a program has lost is read again when it gets the file back.
 +	cleanFileCache := change.cleanFileCache || change.apiRequest != nil && len(projectsWithNewProgramStructure) > 0
++	var configTexts collections.Set[tspath.PathKey]
++	if change.apiRequest != nil {
++		configTexts = configFileRegistry.textsRead(s.CaseSensitivity())
++	}
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
 -	shouldCleanFileCache := change.cleanFileCache ||
@@ -1154,7 +1158,7 @@ index e51e9c79c8..d31275faa2 100644
  		change.fileChanges.Opened != "" ||
  		change.fileChanges.Reopened != "" ||
  		change.fileChanges.Closed.Len() > 0 ||
-@@ -625,7 +669,7 @@ func (s *Snapshot) Clone(
+@@ -625,7 +673,7 @@ func (s *Snapshot) Clone(
  	if shouldCleanFileCache {
  		// The set of seen files can change only if a program was constructed (not cloned) during this snapshot.
  		// When cleanFileCache is explicitly set, always attempt cleaning.
@@ -1163,18 +1167,17 @@ index e51e9c79c8..d31275faa2 100644
  			cleanFilesStart := time.Now()
  			removedFiles := 0
  			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
-@@ -634,6 +678,10 @@ func (s *Snapshot) Clone(
+@@ -634,6 +682,9 @@ func (s *Snapshot) Clone(
  						return true
  					}
  				}
-+				// Its text is what the registry has read: a client asks to compare the disk with it.
-+				if _, isConfig := configFileRegistry.configs[entry.Key()]; isConfig && change.apiRequest != nil {
++				if configTexts.Has(entry.Key()) {
 +					return true
 +				}
  				entry.Delete()
  				removedFiles++
  				return true
-@@ -658,26 +706,36 @@ func (s *Snapshot) Clone(
+@@ -658,26 +709,36 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1212,7 +1215,7 @@ index e51e9c79c8..d31275faa2 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +760,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +763,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms

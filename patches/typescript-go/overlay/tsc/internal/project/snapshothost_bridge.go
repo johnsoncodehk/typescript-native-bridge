@@ -5,10 +5,12 @@ package project
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
+	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
@@ -25,29 +27,18 @@ func (s *Snapshot) Files() *SnapshotFS {
 }
 
 // AddDiskChanges adds to changes what the disk has now where the snapshot has read
-// something else: of names; with packages, of every package.json that the programs
-// looked for; and with all, where nobody has told of anything since the snapshot
-// was made, of every file and of the lookups of the programs.
-func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, packages bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
-	if packages && !all {
-		for _, p := range s.ProjectCollection.Projects() {
-			locations := p.LookupLocations()
-			for _, name := range locations.Read {
-				names = append(names, tspath.RootedFilePath(name))
-			}
-			for _, name := range locations.missingPackages {
-				if fs.FileExists(name) {
-					changes.Created.Add(lsconv.FileNameToDocumentURI(name))
-					changes.IncludesWatchChangeOutsideNodeModules = true
-				}
-			}
-		}
-	}
-	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), all, names, s.lookedUp, changes)
-	if !all {
+// something else: of names; with lookups, where nobody has told of anything but
+// the programs' own files, of every other file that was read and of the lookups
+// of the programs; and with all, of the programs' own files too.
+func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
+	projects := s.ProjectCollection.Projects()
+	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), func(path tspath.PathKey) bool {
+		return all || lookups && !slices.ContainsFunc(projects, func(p *Project) bool { return p.containsFile(path) })
+	}, names, s.lookedUp, changes)
+	if !all && !lookups {
 		return
 	}
-	for _, p := range s.ProjectCollection.Projects() {
+	for _, p := range projects {
 		changed, created := s.ChangedLookups(p, nil, nil)
 		for _, name := range changed {
 			changes.Changed.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
@@ -59,6 +50,22 @@ func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, packages bool, names []ts
 			changes.IncludesWatchChangeOutsideNodeModules = true
 		}
 	}
+}
+
+// textsRead returns the files that the configs of the registry were parsed from: a
+// client asks to compare the disk with them. An extended config keeps its entry
+// when the one that extends it goes, so the entries alone do not tell.
+func (c *ConfigFileRegistry) textsRead(caseSensitivity tspath.CaseSensitivity) (files collections.Set[tspath.PathKey]) {
+	for path, entry := range c.configs {
+		if entry.commandLine == nil {
+			continue
+		}
+		files.Add(path)
+		for _, extended := range entry.commandLine.ExtendedSourceFiles() {
+			files.Add(caseSensitivity.PathKey(tspath.RootedPath(extended)))
+		}
+	}
+	return files
 }
 
 // lookedUp reports whether a program of the snapshot was built with the answer for
