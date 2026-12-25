@@ -4113,7 +4113,7 @@ export function createTsgoProgram(
             (changes.any ? names.names : changes.changed).forEach(add);
             const input = askForTexts(programCtx, askHost, go, candidates, changes.isChanged), { own } = input;
             if (!own.texts.size && !own.released.length && !own.onDisk.length && changes.last === go.seen) return;
-            const next = makeGoProgram(programCtx, askHost, go, { request: go.request, ...input, changes });
+            const next = makeGoProgram(programCtx, askHost, go, { request: go.request, ...input, filesOfReferences: go.filesOfReferences, changes });
             if (next === go) return;
             // Before the switch, as it can fail: the program would leave the one before behind, and be half of each.
             const { replaced, unread } = files.advance(next);

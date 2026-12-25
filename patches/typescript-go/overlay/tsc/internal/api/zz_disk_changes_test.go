@@ -406,7 +406,7 @@ func TestTheConfigsOfReferencesAreAsTheDiskHasThem(t *testing.T) {
 		"/lib/src/v.ts":   `export const v = 1;`,
 		"/lib/out/v.d.ts": `export declare const v: string;`,
 	})
-	const program = `"rootFiles":["/p/index.ts"],"options":{"projectReferences":[{"path":"/lib/tsconfig.json"}]},` + lookupOptions + `}}]}`
+	const program = `"rootFiles":["/p/index.ts"],"options":{"projectReferences":[{"path":"/lib/tsconfig.json"}]},` + lookupOptions + `,"disableSourceOfProjectReferenceRedirect":true}}]}`
 	response, err := client.create(`{"createPrograms":[{` + program)
 	assert.NilError(t, err)
 	has := func(file tspath.RootedFilePath) bool { return client.program(response).GetSourceFile(file) != nil }

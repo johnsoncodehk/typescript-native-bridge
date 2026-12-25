@@ -338,7 +338,7 @@ export class GoProgram {
         readonly texts: ProgramTexts,
         /** The one that TypeScript 7 was given. */
         private buildInfo: HostBuildInfo | undefined,
-        private filesOfReferences: FilesOfReferences,
+        public filesOfReferences: FilesOfReferences,
         /** The last signal that it has taken in (FileSignals). */
         public seen: number,
         snapshot: TsgoSync.Snapshot,
