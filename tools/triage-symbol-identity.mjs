@@ -89,11 +89,20 @@ export declare namespace NS { class Inner { constructor(z: number); } function h
 const OPTIONS = { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2022', lib: ['es2015', 'dom'], types: [], allowJs: true, checkJs: true, noEmit: true };
 const IN_EDITOR_ONLY = 'm.ts';
 const EDITED = 'aug.ts';
+// The names that `aug.ts` declares in the two modules that it augments. TypeScript 7.1.2 keeps one module specifier
+// for each file that declares an export (specifierCache in ls/autoimport/specifiers.go), so it offers each of these
+// names from either module, whichever it met first: `tsc --lsp --stdio` offers `Box` from `./lib1` in some files.
+const AUGMENTED = new Set(['Opt', 'Extra', 'Box']);
+const AUGMENTED_MODULES = ['./lib1', './m'];
 
 const ARROW = "stock's checker clones the symbol of an arrow function that a variable is given; TypeScript 7 hands out the binder's own";
 const EXPANDO = "`jf.prop = 2` declares `prop` with the assignment in TypeScript 7, with its left side in stock";
 const INHERITED = 'stock answers a copy of the inherited property for `this`, TypeScript 7 the property itself';
+const NOT_IN_JS = 'TypeScript 7.1.2 does not offer it either: a completion of `tsc --lsp --stdio` in the same files at the same place';
+// A completion is asked with and without auto-imports. What is known of the one is known of the other.
+const BESIDE = ' (beside auto-imports)';
 const KNOWN = new Map([
+	["js.js:199 auto-import fn of ./m", NOT_IN_JS],
 	["m.ts:566:Identifier'local' signature.declaration.symbol", ARROW],
 	["declarations of m.ts:566:Identifier'local' signature.declaration.symbol", ARROW],
 	["m.ts:757:Identifier'local' signature.declaration.symbol", ARROW],
@@ -207,10 +216,9 @@ function child(tsPath, dir) {
 				const at = m.index + m[0].length;
 				for (const includeCompletionsForModuleExports of [false, true]) {
 					const completions = service.getCompletionsAtPosition(file, at, { includeSymbol: true, includeCompletionsForModuleExports });
-					const way = `${f}:${at} completion${includeCompletionsForModuleExports ? ' beside auto-imports' : ''}`;
 					for (const { name, symbol, source } of completions?.entries ?? []) {
-						if (source) ways[`${way} ${name} of ${source}`] = 'offered';
-						else if (symbol?.declarations?.some(inProgram)) say(`${way} ${name}`, () => symbol);
+						if (source) ways[`${f}:${at} auto-import ${name} of ${AUGMENTED.has(name) && AUGMENTED_MODULES.includes(source) ? AUGMENTED_MODULES.join(' or ') : source}`] = 'offered';
+						else if (symbol?.declarations?.some(inProgram)) say(`${f}:${at} completion ${name}${includeCompletionsForModuleExports ? BESIDE : ''}`, () => symbol);
 					}
 				}
 			}
@@ -286,8 +294,9 @@ function main() {
 			const same = a === b || a?.startsWith('= ') && b?.startsWith('= ')
 				&& tnb[when][a.slice(2)] === b && stock[when][b.slice(2)] === a;
 			if (same) continue;
-			const reason = KNOWN.get(way);
-			if (reason) matched.add(way);
+			const known = way.replace(BESIDE, '');
+			const reason = KNOWN.get(known);
+			if (reason) matched.add(known);
 			else failures++;
 			console.log(`${reason ? 'KNOWN' : 'DIFF '} ${when}, ${way}${reason ? ` — ${reason}` : ''}\n  stock ${a}\n  tnb   ${b}`);
 		}
