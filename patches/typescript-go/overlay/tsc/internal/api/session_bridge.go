@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/api/encoder"
@@ -437,38 +438,6 @@ func (s *Session) handleGetGlobalExportsOfSymbol(ctx context.Context, params *Ge
 		}
 		return nil
 	})
-}
-
-// handleGetSymbolDeclarations resolves a symbol by id and returns its full
-// response (id/name/flags PLUS declarations + valueDeclaration). This is the
-// lazy-upgrade path for "light" symbols (ambient-module and scope
-// payloads), which omit declarations to keep the wire small. The symbol is
-// already registered in the snapshot registry (newLightSymbolResponse called
-// registerSymbol), so no checker/project acquisition is required.
-func (s *Session) handleGetSymbolDeclarations(_ context.Context, params *GetSymbolPropertyParams) (*SymbolResponse, error) {
-	symbol, sd, projectHandle, release, err := s.resolveSymbolReference(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if sd == nil {
-		return newFileSymbolResponse(symbol), nil
-	}
-	return sd.newSymbolResponse(symbol, projectHandle), nil
-}
-
-// handleGetSymbolsDeclarations batch-resolves declaration payloads for light
-// prefetch symbols. Same registry-only path as handleGetSymbolDeclarations.
-func (s *Session) handleGetSymbolsDeclarations(ctx context.Context, params *GetSymbolsDeclarationsParams) ([]*SymbolResponse, error) {
-	results := make([]*SymbolResponse, len(params.Symbols))
-	for i, ref := range params.Symbols {
-		response, err := s.handleGetSymbolDeclarations(ctx, &GetSymbolPropertyParams{Symbol: ref})
-		if err != nil {
-			return nil, err
-		}
-		results[i] = response
-	}
-	return results, nil
 }
 
 // handleGetNonOptionalType returns the type with the optional-type marker removed
@@ -1539,31 +1508,6 @@ func (sd *snapshotData) seedFromSemanticDiagMemo(incrementalProgram *incremental
 	}
 }
 
-// newLightSymbolResponse returns a symbol's reference, name and flags only (no
-// declarations). Ownership is classified exactly as newSymbolResponse does: a
-// snapshot-owned symbol is registered on the snapshot, a file-owned one is
-// resolved through its file.
-func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProject project.Handle) *LightSymbolResponse {
-	if symbol == nil {
-		return nil
-	}
-	var reference SymbolReference
-	if file := symbolOwnerFile(symbol); file != nil {
-		descriptor := newSourceFileDescriptor(file)
-		reference = SymbolReference{Id: SymbolHandle(symbol), Kind: SymbolOwnerKindFile, File: &descriptor}
-	} else {
-		id, project := sd.registerSymbol(symbol, canonicalProject)
-		reference = SymbolReference{Id: id, Kind: SymbolOwnerKindSnapshot, Snapshot: sd.handle, Project: project}
-	}
-	return &LightSymbolResponse{
-		Reference:  reference,
-		Name:       ast.EscapeSymbolName(symbol.Name()),
-		Flags:      uint32(symbol.Flags()),
-		CheckFlags: uint32(symbol.CheckFlags()),
-		Parent:     newSymbolReference(symbol.Parent()),
-	}
-}
-
 // handleGetBuilderFileGraph returns builder-state metadata for every program
 // file in one batch: content-hash version, referenced-file edges, global-scope
 // effect and implied module format. The JS-side BuilderProgram (tsslint layer-2
@@ -1800,11 +1744,12 @@ func (s *Session) handleGetLookupLocations(ctx context.Context, params *GetLooku
 	if err != nil {
 		return nil, err
 	}
-	prepared, _ := s.retainPrepared(sd)
+	isWarming := sd.autoImports.isWarming.Load() // before the registry is taken
+	prepared, _, _ := s.retainPrepared(sd)
 	defer prepared.Deref()
 	sd.autoImports.noteWatched(prepared)
 	locations := sd.snapshot.LookupLocations(proj, prepared, params.Known)
-	return &LookupLocationsResponse{Key: locations.Key, Folders: locations.Folders, Packages: locations.Packages}, nil
+	return &LookupLocationsResponse{Key: locations.Key, Folders: locations.Folders, Packages: locations.Packages, IsPreparing: isWarming}, nil
 }
 
 // handleGetChangedLookups returns what of the project would end otherwise now, by
@@ -1872,6 +1817,35 @@ func (s *Session) handleGetProgramResolutionInfo(ctx context.Context, params *Ge
 	return program.ResolutionsWire(), nil
 }
 
+// handleGetFileImports returns the module names that the files of the program
+// import, for a host that is told of them (compiler.Program.ImportsSince).
+func (s *Session) handleGetFileImports(ctx context.Context, params *GetFileImportsParams) ([]*compiler.FileImportsWire, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	proj, err := sd.getProject(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	if params.Since == nil {
+		return program.ImportsSince(nil, false), nil
+	}
+	before, err := s.getSnapshotData(*params.Since)
+	if err != nil {
+		return nil, err
+	}
+	earlier, err := before.getProject(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	return program.ImportsSince(earlier.GetProgram(), proj.SharesStructure(earlier)), nil
+}
+
 // handleGetUnresolvedImports returns the module names that no types were
 // found for, which the client's typings installer looks for. A module that is
 // declared in the program is none of them, as in stock.
@@ -1932,22 +1906,6 @@ func (s *Session) handleGetUsesUriStyleNodeCoreModules(ctx context.Context, para
 	default:
 		return nil, nil
 	}
-}
-
-// handleGetAmbientModules returns only ambient module names and light symbols.
-// It creates no type checker.
-func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAmbientModulesParams) (*AmbientModulesResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-
-	return computeAmbientModules(program, sd, params.Project)
 }
 
 func resolutionModeResponse(mode core.ResolutionMode) *ResolutionModeResponse {
@@ -2096,6 +2054,16 @@ func (s *Session) handleRequiresAddingImplicitUndefined(ctx context.Context, par
 		return false, nil
 	}
 	return setup.checker.RequiresAddingImplicitUndefined(node), nil
+}
+
+// resolveAliasHandle resolves the symbol of a request that only an alias has an answer to. For another symbol TypeScript 6
+// throws, and so does the client; the checker's assertion ends the process.
+func (setup checkerSetup) resolveAliasHandle(ref SymbolReference) (*ast.Symbol, error) {
+	symbol, err := setup.resolveSymbolHandle(ref)
+	if err == nil && symbol.Flags()&ast.SymbolFlagsAlias == 0 {
+		return nil, fmt.Errorf("%w: should only get an alias here, not %s", ErrClientError, symbol.Name())
+	}
+	return symbol, err
 }
 
 // handleGetTypeOnlyAliasDeclaration returns the type-only alias declaration for a symbol.
@@ -2792,6 +2760,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetProgramResolutionInfo):
 		return s.handleGetProgramResolutionInfo(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetFileImports):
+		return s.handleGetFileImports(ctx, parsed.(*GetFileImportsParams))
 	case string(MethodGetUnresolvedImports):
 		return s.handleGetUnresolvedImports(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetClassifiableNames):
@@ -2822,10 +2792,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetContextualTypeForObjectLiteralElement(ctx, parsed.(*GetContextualTypeForObjectLiteralElementParams))
 	case string(MethodGetGlobalExportsOfSymbol):
 		return s.handleGetGlobalExportsOfSymbol(ctx, parsed.(*GetSymbolPropertyParams))
-	case string(MethodGetSymbolDeclarations):
-		return s.handleGetSymbolDeclarations(ctx, parsed.(*GetSymbolPropertyParams))
-	case string(MethodGetSymbolsDeclarations):
-		return s.handleGetSymbolsDeclarations(ctx, parsed.(*GetSymbolsDeclarationsParams))
 	case string(MethodGetNonOptionalType):
 		return s.handleGetNonOptionalType(ctx, parsed.(*GetNonOptionalTypeParams))
 	case string(MethodGetUnionType):
@@ -2980,8 +2946,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetOptionalType)
 	case string(MethodEmitToHost):
 		return s.handleEmitToHost(ctx, parsed.(*EmitToHostParams))
-	case string(MethodGetAmbientModuleIndex):
-		return s.handleGetAmbientModuleIndex(ctx, parsed.(*GetAmbientModulesParams))
 	case string(MethodGetModeForUsageLocationAtPosition):
 		return s.handleGetModeForUsageLocationAtPosition(ctx, parsed.(*GetModeForUsageLocationAtPositionParams))
 	case string(MethodGetSymbolsInScopeDedup):
@@ -3080,12 +3044,16 @@ type preparedAutoImports struct {
 	// importingFiles are the files whose auto-imports were prepared here or in
 	// a snapshot this one was updated from, until closeFiles names them.
 	importingFiles map[tspath.PathKey]tspath.RootedFilePath
-	// outdated is what changed on disk since of what the registry was made from.
-	outdated autoimport.Outdated
+	// outdated is what changed on disk since of what the registry was made from, and
+	// marking what the registry is being marked with. Who takes the registry before
+	// that one is there needs both.
+	outdated, marking autoimport.Outdated
 	// isPreparing is set while a registry is made. What it reads is not known before
 	// the end, so the events of that time are kept.
 	isPreparing bool
 	meanwhile   []project.LookupEvents
+	// isWarming is set until warmAutoImports is done.
+	isWarming atomic.Bool
 	// watched is the version of the places that the client has watchers at, and
 	// compared the last one that was compared with the disk since it has them.
 	watched, compared int64
@@ -3137,23 +3105,26 @@ func (a *preparedAutoImports) compareAll(snapshot *project.Snapshot) {
 func (a *preparedAutoImports) outdatedNow() autoimport.Outdated {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.outdated.Clone()
+	return a.outdatedLocked()
 }
 
-func (a *preparedAutoImports) takeOutdated() autoimport.Outdated {
+func (a *preparedAutoImports) outdatedLocked() autoimport.Outdated {
+	outdated := a.outdated.Clone()
+	outdated.Add(&a.marking)
+	return outdated
+}
+
+// startMarking returns what to mark the registry with, until replace.
+func (a *preparedAutoImports) startMarking() autoimport.Outdated {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	outdated := a.outdated
-	a.outdated = autoimport.Outdated{}
-	return outdated
+	a.marking, a.outdated = a.outdated, autoimport.Outdated{}
+	return a.marking
 }
 
 func (a *preparedAutoImports) setPreparing(isPreparing bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !isPreparing && a.prepared != nil {
-		a.prepared.OutdatedAutoImports(a.meanwhile, &a.outdated)
-	}
 	a.isPreparing, a.meanwhile = isPreparing, nil
 }
 
@@ -3168,7 +3139,8 @@ func (a *preparedAutoImports) goOn(base *preparedAutoImports, importingFiles map
 }
 
 // replace takes over one reference to prepared, or drops it when the snapshot
-// was released meanwhile.
+// was released meanwhile. From then on the registry has what it was marked with, and
+// what it has read is known.
 func (a *preparedAutoImports) replace(prepared *project.Snapshot, importingFiles map[tspath.PathKey]tspath.RootedFilePath) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -3180,6 +3152,9 @@ func (a *preparedAutoImports) replace(prepared *project.Snapshot, importingFiles
 		a.prepared.Deref()
 	}
 	a.prepared, a.importingFiles = prepared, importingFiles
+	a.marking = autoimport.Outdated{}
+	prepared.OutdatedAutoImports(a.meanwhile, &a.outdated)
+	a.meanwhile = nil
 }
 
 func (a *preparedAutoImports) release() {
@@ -3193,8 +3168,9 @@ func (a *preparedAutoImports) release() {
 }
 
 // retainPrepared returns the snapshot to answer an auto-import request from and
-// to derive an update from, and its importing files. The caller releases it.
-func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspath.PathKey]tspath.RootedFilePath) {
+// to derive an update from, its importing files, and what has changed that its
+// registry is not marked with. The caller releases it.
+func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspath.PathKey]tspath.RootedFilePath, autoimport.Outdated) {
 	sd.autoImports.mu.Lock()
 	defer sd.autoImports.mu.Unlock()
 	snapshot := sd.autoImports.prepared
@@ -3202,7 +3178,7 @@ func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspat
 		snapshot = sd.snapshot
 	}
 	s.snapshotHost.RetainSnapshot(snapshot)
-	return snapshot, sd.autoImports.importingFiles
+	return snapshot, sd.autoImports.importingFiles, sd.autoImports.outdatedLocked()
 }
 
 // retainMarked is retainPrepared for a request for auto-imports: where something has
@@ -3214,17 +3190,17 @@ func (s *Session) retainMarked(ctx context.Context, sd *snapshotData) *project.S
 		defer sd.autoImports.preparing.Unlock()
 		s.markOutdatedAutoImports(ctx, sd)
 	}
-	snapshot, _ := s.retainPrepared(sd)
+	snapshot, _, _ := s.retainPrepared(sd)
 	return snapshot
 }
 
 // markOutdatedAutoImports is called with autoImports.preparing held.
 func (s *Session) markOutdatedAutoImports(ctx context.Context, sd *snapshotData) {
-	outdated := sd.autoImports.takeOutdated()
+	outdated := sd.autoImports.startMarking()
 	if outdated.IsEmpty() {
 		return
 	}
-	base, importingFiles := s.retainPrepared(sd)
+	base, importingFiles, _ := s.retainPrepared(sd)
 	defer base.Deref()
 	marked := s.snapshotHost.CloneSnapshotWithOutdatedAutoImports(context.WithoutCancel(ctx), base, outdated, importingFiles)
 	sd.autoImports.replace(marked, importingFiles)
@@ -3238,7 +3214,7 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, file
 	sd.autoImports.preparing.Lock()
 	defer sd.autoImports.preparing.Unlock()
 	s.markOutdatedAutoImports(ctx, sd)
-	base, importingFiles := s.retainPrepared(sd)
+	base, importingFiles, _ := s.retainPrepared(sd)
 	if registry := base.AutoImportRegistry(); registry != nil && registry.IsPreparedForImportingFile(fileName, projectID, *preferences) {
 		return base
 	}
@@ -3288,7 +3264,9 @@ func (s *Session) warmAutoImports(ctx context.Context, sd *snapshotData, params 
 		return
 	}
 	sd.prefetchCancels = append(sd.prefetchCancels, cancel)
+	sd.autoImports.isWarming.Store(true)
 	go func() {
+		defer sd.autoImports.isWarming.Store(false)
 		select {
 		case <-time.After(s.snapshotHost.DebounceDelay()):
 		case <-warmCtx.Done():

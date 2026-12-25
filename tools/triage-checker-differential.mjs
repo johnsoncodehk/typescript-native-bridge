@@ -1554,7 +1554,6 @@ const COVERAGE = new Map([
 	['getReturnTypeOfSignature', 'battery'], // canonSig
 	['getParametersOfSignature', 'battery'], // canonSig
 	['getTypeParametersOfSignature', 'battery'], // canonSig
-	['getSymbolsDeclarations', 'battery'], // canonSym declarations
 	// symbol-battery = getSymbolAtLocation + its symbol chain per node
 	['getSymbolAtLocation', 'symbol-battery'],
 	['getTypeOfSymbolAtLocation', 'symbol-battery'],
@@ -1691,7 +1690,6 @@ const COVERAGE = new Map([
 	['getAccessibleSymbolChain', 'exempt: completions path'],
 	['getCandidateSignaturesForStringLiteralCompletions', 'exempt: completions path'],
 	['tryGetThisTypeAt', 'exempt: services helper'],
-	['getAmbientModuleIndex', 'exempt: services helper'],
 	['getCompletionsAtPosition', 'exempt: IDE completions path'],
 	['signatureHelp', 'exempt: IDE path'],
 	['getRenameInfo', 'exempt: IDE path'],
@@ -1709,6 +1707,12 @@ const COVERAGE = new Map([
 	['getTypesOfSymbols', 'exempt: array form of getTypeOfSymbol — host-fast services path'],
 	['getApparentPropertiesOfType', 'exempt: the client\'s own Type.getApparentProperties fetch; the adapter answers Type.getApparentProperties through getAugmentedPropertiesOfType (battery)'],
 	['release', 'exempt: session lifecycle'],
+	['createSnapshot', 'exempt: how a program is made — every witness runs it'],
+	['updateSnapshot', 'exempt: how a program goes on — triage-program-reuse, triage-external-edits'],
+	['getSourceFileNames', 'exempt: program-info API — triage-program-info'],
+	['getSourceFileStates', 'exempt: the hash and the module format of a file — triage-program-info, triage-module-format'],
+	['getFileTexts', 'exempt: source-file transport — triage-file-objects'],
+	['getFileImports', 'exempt: the imports of new files, for a host that resolves by itself — triage-host-hears-imports'],
 	['disposeBuildOrchestrator', 'exempt: session lifecycle (tsc -b)'],
 	['releaseModuleResolver', 'exempt: session lifecycle'],
 	['getSourceFile', 'exempt: source-file transport, not a checker query — every witness that reads a file runs it'],
@@ -1720,7 +1724,6 @@ const COVERAGE = new Map([
 	['startTracing', 'exempt: `--generateTrace` — triage-generate-trace'],
 	['stopTracing', 'exempt: `--generateTrace` — triage-generate-trace'],
 	['getMissingFilePaths', 'exempt: program-info API — triage-program-info'],
-	['getSourceFileNames', 'exempt: program-info API — triage-file-objects'],
 	['getDuplicatePackageFiles', 'exempt: program-info API — triage-editor-requests'],
 	['getClassifiableNames', 'exempt: program-info API — triage-program-info'],
 	['getProgramResolutionInfo', 'exempt: program-info API (resolution caches) — triage-program-info'],
@@ -1739,7 +1742,7 @@ const COVERAGE = new Map([
 	['getLookupLocations', 'exempt: watch path — triage-external-edits (watchreuse, tsslookup), triage-disk-changes'],
 	['getChangedLookups', 'exempt: watch path — triage-external-edits (tsslookup), triage-disk-changes'],
 	['getModulesExportingSymbol', 'exempt: imports written by refactorings — triage-import-fixes'],
-	['getAmbientModules', 'exempt: asked once per program, for the names inside `import ""` — triage-import-fixes'],
+	['getAmbientModules', 'exempt: asked once per program — triage-ambient-modules'],
 	['getMemberInModuleExports', 'exempt: auto-import path'],
 	['getSymbolsInScopeDedup', 'exempt: completions path — triage-lazy-accessor-retry, IDE sims'],
 	['getSymbolsInScope', 'exempt: getSymbolsInScopeDedup\'s resend when a fresh client registry lacks a known id'],
@@ -1869,6 +1872,7 @@ function readCoverageSources() {
 	return {
 		goSources,
 		tsSrc: read('tsgoChecker.ts'),
+		snapshotsSrc: read('tsgoSnapshots.ts'),
 		transportSrc: read('tsgoTransport.ts'),
 		backedSrc: read('tsgoBackedSourceFile.ts'),
 		clientInfo: fs.readFileSync(path.join(clientDir, 'proto.generated.d.ts'), 'utf8'),
@@ -1900,7 +1904,7 @@ function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 	const jsonMethods = new Set();
 	for (const m of tsSrc.matchAll(/apiRequest\(\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
 	for (const m of tsSrc.matchAll(/tsgoLsApiRequest\([^,]+,\s*"([A-Za-z0-9]+)"/g)) jsonMethods.add(m[1]);
-	const clientMethods = clientReachableMethods({ ...src, adapterSrc: [tsSrc, transportSrc, src.backedSrc].join('\n') });
+	const clientMethods = clientReachableMethods({ ...src, adapterSrc: [tsSrc, src.snapshotsSrc, transportSrc, src.backedSrc].join('\n') });
 
 	const nested = parseNestedTypes();
 

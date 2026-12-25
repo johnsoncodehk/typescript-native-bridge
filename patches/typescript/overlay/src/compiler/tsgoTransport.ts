@@ -138,8 +138,8 @@ const ARENA_KIND_RECORD = 1;
 const ARENA_KIND_ERROR = 4;
 const ARENA_KIND_TOO_SMALL = 5;
 
-type ArenaMethodKind = "node" | "type" | "typeKind" | "typeStr" | "symbol" | "symbolNode" | "filePos" | "filePosHover" | "signature" | "signatureExpand" | "contextual" | "contextualArg" | "intrinsic" | "typeName" | "literalStr" | "literalBigInt" | "literalNum" | "symbolChain" | "twoHandles" | "thisAt" | "symbolArray" | "completions" | "filePosReason" | "filePosRename";
-type ArenaResultKind = "type" | "types" | "symbol" | "symbols" | "signature" | "signatures" | "string" | "bool" | "quickinfo" | "referencedSymbols" | "definitionAndBoundSpan" | "jsdocTags" | "expandedParams" | "ambientModules" | "completionInfo" | "signatureHelpItems" | "renameInfo" | "renameLocations";
+type ArenaMethodKind = "node" | "type" | "typeKind" | "typeStr" | "symbol" | "symbolNode" | "filePos" | "filePosHover" | "signature" | "signatureExpand" | "contextual" | "contextualArg" | "intrinsic" | "typeName" | "literalStr" | "literalBigInt" | "literalNum" | "symbolChain" | "twoHandles" | "thisAt" | "completions" | "filePosReason" | "filePosRename";
+type ArenaResultKind = "type" | "types" | "symbol" | "symbols" | "signature" | "signatures" | "string" | "bool" | "quickinfo" | "referencedSymbols" | "definitionAndBoundSpan" | "jsdocTags" | "expandedParams" | "completionInfo" | "signatureHelpItems" | "renameInfo" | "renameLocations";
 // Method → [request shape, result shape] (must mirror arena_dispatch.go and
 // the Go handlers' return types exactly).
 const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = new Map([
@@ -266,8 +266,6 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["getAccessibleSymbolChain", ["symbolChain", "symbols"]],
     ["getCandidateSignaturesForStringLiteralCompletions", ["twoHandles", "signatures"]],
     ["tryGetThisTypeAt", ["thisAt", "type"]],
-    ["getSymbolsDeclarations", ["symbolArray", "symbols"]],
-    ["getAmbientModuleIndex", ["intrinsic", "ambientModules"]],
     ["getCompletionsAtPosition", ["completions", "completionInfo"]],
     ["signatureHelp", ["filePosReason", "signatureHelpItems"]],
     ["getRenameInfo", ["filePosRename", "renameInfo"]],
@@ -422,21 +420,6 @@ class ArenaClient {
                 v.setUint32(32, params.includeGlobalThis ? 1 : 0, true);
                 putHandle(params.container, 36);
                 break;
-            case "symbolArray": {
-                // (ptr,count) of SymbolReference records; their descriptor
-                // strings go after the records.
-                const refs = params.symbols ?? [];
-                v.setUint32(20, refs.length, true);
-                if (refs.length) {
-                    const records = writeOff;
-                    v.setUint32(16, records, true);
-                    writeOff += 40 * refs.length;
-                    refs.forEach((ref: any, i: number) => putSymbolReference(ref, records + 40 * i));
-                } else {
-                    v.setUint32(16, 0, true);
-                }
-                break;
-            }
             case "filePosReason": {
                 putStr(fileName(params.file), 16);
                 v.setUint32(24, params.position >>> 0, true);
@@ -556,7 +539,6 @@ class ArenaClient {
         referencedSymbols: { read: o => this.readReferencedSymbol(o), stride: 56, singular: false },
         definitionAndBoundSpan: { read: o => this.readDefinitionAndBoundSpan(o), stride: 16, singular: true },
         jsdocTags: { read: o => this.readJsDocTag(o), stride: 8, singular: false },
-        ambientModules: { read: o => this.readAmbientModules(o), stride: 8, singular: true },
         completionInfo: { read: o => this.readCompletions(o), stride: 32, singular: true },
         signatureHelpItems: { read: o => this.readSignatureHelpItems(o), stride: 28, singular: true },
         renameInfo: { read: o => this.readRenameInfo(o), stride: 36, singular: true },
@@ -702,22 +684,6 @@ class ArenaClient {
             out[i] = inner;
         }
         return out;
-    }
-
-    // LightSymbolResponse (arena.go lightSymbolRecordSize = 56).
-    private readLightSymbol(off: number): any {
-        const v = this.view;
-        const id = Number(v.getBigUint64(off, true));
-        if (id === 0) return null;
-        const d: any = {
-            reference: this.readReference(off, off + 48, off + 40, off + 8, off + 32),
-            name: this.str(v.getUint32(off + 12, true)) ?? "",
-            flags: v.getUint32(off + 16, true),
-            checkFlags: v.getUint32(off + 20, true),
-        };
-        const parent = this.readCompactReference(off + 24, off + 36);
-        if (parent) d.parent = parent;
-        return d;
     }
 
     // SymbolReference from its slots: id u64, owner kind u32, snapshot u64,
@@ -950,23 +916,6 @@ class ArenaClient {
         return d;
     }
 
-    // Single outer record {modules ptr, modules count} of 64-byte module records
-    // (arena.go ambientModuleRecordSize: moduleName, pad, inline light symbol).
-    private readAmbientModules(off: number): any {
-        const v = this.view;
-        const count = v.getUint32(off + 4, true);
-        let p = v.getUint32(off, true);
-        const modules = new Array(count);
-        for (let i = 0; i < count; i++) {
-            modules[i] = {
-                moduleName: this.str(v.getUint32(p, true)) ?? "",
-                moduleSymbol: this.readLightSymbol(p + 8),
-            };
-            p += 64;
-        }
-        return { modules };
-    }
-
     private str(id: number): string | undefined {
         return id === 0 ? undefined : this.strTab[id];
     }
@@ -1097,7 +1046,7 @@ class ArenaClient {
     // SymbolResponse (arena.go symbolRecordSize = 96; layout there).
     private readSymbol(off: number): any {
         const v = this.view;
-        // Zero slot in a symbols run = null element (getSymbolsDeclarations holes).
+        // Zero slot in a symbols run = null element.
         if (v.getBigUint64(off, true) === 0n) return null;
         const data: any = {
             reference: this.readReference(off, off + 80, off + 72, off + 8, off + 68),

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unique"
+	"weak"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
@@ -21,8 +22,8 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-// diskTexts keeps for each file what the disk had when it was last compared with
-// a snapshot. All chains of snapshots share it: what one of them has learned of
+// diskTexts keeps for each file what the disk had when it was last read or compared
+// with a snapshot. All chains of snapshots share it: what one of them has learned of
 // the disk says nothing about which text another holds, so each compares the
 // hash with its own.
 type diskTexts struct {
@@ -34,20 +35,111 @@ type diskText struct {
 	// readAt is a time before the text was read.
 	readAt time.Time
 	hash   xxh3.Uint128
+	// text is there as long as a snapshot has it.
+	text weak.Pointer[heldText]
+}
+
+// heldText is the text of a cached file, which its clones share. It keeps the one copy
+// in the process alive.
+type heldText struct {
+	unique.Handle[string]
 }
 
 // isStill reports whether the disk has this text as long as it says info of the
-// file. The time alone does not tell: a package manager gives its files any time,
-// and a copy may keep the old one. Nor does it for a file that was written shortly
-// before it was read, since a later write can have the same time: the clock of a
-// file system ticks every few milliseconds, and some keep whole seconds or every
-// second one only.
+// file. The time that it was modified does not tell: a package manager gives its
+// files any time, a copy may keep the old one, and a file that replaces another can
+// get its number. The time of the last change of all that (changedAt) is the file
+// system's own. It moves too when a store links the file once more, so that another
+// one means only that the text has to be read. It does not tell for a file that was
+// written shortly before it was read, since a later write can have the same time:
+// the clock of a file system ticks every few milliseconds, and some keep whole
+// seconds or every second one only.
 func (t diskText) isStill(info vfs.FileInfo) bool {
-	modified, tick := t.info.ModTime(), 50*time.Millisecond
-	if modified.Nanosecond() == 0 {
+	changed, tick := changedAt(t.info), 50*time.Millisecond
+	if changed.Nanosecond() == 0 {
 		tick = 2 * time.Second
 	}
-	return info.Size() == t.info.Size() && info.ModTime().Equal(modified) && modified.Before(t.readAt.Add(-tick)) && os.SameFile(info, t.info)
+	return info.Size() == t.info.Size() && info.ModTime().Equal(t.info.ModTime()) && changedAt(info).Equal(changed) && changed.Before(t.readAt.Add(-tick)) && os.SameFile(info, t.info)
+}
+
+// diskFS is the disk for all chains of snapshots of a host. A chain starts with no
+// texts, and a project of tsserver, or a program made anew, is one: each file that it
+// reads is taken from another snapshot that still holds the text, where the disk says
+// that it still has that one (isStill).
+type diskFS struct {
+	vfs.FS
+	texts *diskTexts
+}
+
+var _ FileHandleSource = diskFS{}
+
+func (d diskFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
+	return d.GetFileByPath(fileName, d.CaseSensitivity().PathKey(fileName.AsPath()))
+}
+
+func (d diskFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
+	info, readAt := d.Stat(fileName.AsPath()), time.Now()
+	hasTime := info != nil && !info.ModTime().IsZero()
+	known, _ := d.texts.known.Load(path)
+	held := known.text.Value()
+	if held != nil && hasTime && known.isStill(info) {
+		return &cachedFile{fileName: fileName, content: held.Value(), hash: known.hash, kind: core.GetScriptKindFromFileName(fileName), text: held}
+	}
+	content, ok := d.ReadFile(fileName)
+	if !ok {
+		return nil
+	}
+	file := newCachedFile(fileName, content)
+	if held != nil && file.hash == known.hash {
+		file.text = held // touched, or linked once more
+	}
+	if hasTime {
+		d.texts.note(path, diskText{info: info, readAt: readAt, hash: file.hash, text: weak.Make(file.text)})
+	}
+	return file
+}
+
+// holds reports whether a snapshot holds a text of the file.
+func (d *diskTexts) holds(path tspath.PathKey) bool {
+	if d == nil {
+		return false
+	}
+	known, _ := d.known.Load(path)
+	return known.text.Value() != nil
+}
+
+// lookAtDisk reports whether a file is there whose text another snapshot holds. A
+// program that finds the file reads it next, and one look at the disk tells both.
+// The text is no file of the snapshot before somebody reads it: the next snapshot
+// goes on with those, and nobody tells it of a change of a file that was only
+// looked for.
+func (s *snapshotFSBuilder) lookAtDisk(fileName tspath.RootedFilePath, path tspath.PathKey) bool {
+	answers := s.fs.(*cachedLayeredFileSystem)
+	if exists, known := answers.KnownFileExists(fileName); known {
+		return exists
+	}
+	file := s.fs.GetFileByPath(fileName, path)
+	if file != nil {
+		s.looked.Store(path, file)
+	}
+	answers.NoteFileExists(fileName, file != nil)
+	return file != nil
+}
+
+// takeLooked returns the text that lookAtDisk has found, for the first reader.
+func (s *snapshotFSBuilder) takeLooked(path tspath.PathKey) FileHandle {
+	file, ok := s.looked.Load(path)
+	if !ok {
+		return nil
+	}
+	s.looked.Delete(path)
+	return file
+}
+
+func (d *diskTexts) note(path tspath.PathKey, text diskText) {
+	// Windows finds out which file it is on the first question, and by the name.
+	os.SameFile(text.info, text.info)
+	d.known.Store(path, text)
 }
 
 // hashOf returns the hash of the text that the disk has for a file now. isLayer
@@ -60,18 +152,19 @@ func (d *diskTexts) hashOf(fs vfs.FS, path tspath.PathKey, fileName tspath.Roote
 	if info.ModTime().IsZero() {
 		return hash, true, true
 	}
-	if text, ok := d.known.Load(path); ok && text.isStill(info) {
-		return text.hash, true, false
+	known, _ := d.known.Load(path)
+	if known.info != nil && known.isStill(info) {
+		return known.hash, true, false
 	}
 	text := diskText{info: info, readAt: time.Now()}
 	content, ok := fs.ReadFile(fileName)
 	if !ok {
 		return hash, false, false
 	}
-	// Windows finds out which file it is on the first question, and by the name.
-	os.SameFile(info, info)
-	text.hash = xxh3.HashString128(content)
-	d.known.Store(path, text)
+	if text.hash = xxh3.HashString128(content); text.hash == known.hash {
+		text.text = known.text
+	}
+	d.note(path, text)
 	return text.hash, true, false
 }
 
@@ -273,7 +366,7 @@ func (f *cachedFile) load(source FileHandle) {
 	f.content = source.Content()
 	f.hash = source.Hash()
 	f.kind = source.Kind()
-	f.text = unique.Handle[string]{}
+	f.text = nil
 	if file, ok := source.(*cachedFile); ok {
 		f.text = file.text
 	}

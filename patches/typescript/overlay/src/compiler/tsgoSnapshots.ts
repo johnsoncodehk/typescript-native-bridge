@@ -13,7 +13,7 @@ import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api
 import * as ts from "./_namespaces/ts.js";
 import { canonicalSourceFilePath, tnbGetTextVersion } from "./tsgoChecker.js";
 import type { TnbProgramFiles } from "./tsgoFiles.js";
-import { isTextOnDisk } from "./tsgoHostReads.js";
+import { type Given, givenOf, isTextOnDisk } from "./tsgoHostReads.js";
 import { wireFileNameToHost } from "./tsgoLibPaths.js";
 import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 import { rpcTraceEvent } from "./tsgoTransport.js";
@@ -28,7 +28,7 @@ interface ScriptText {
 /** A text that the host has for a file, where the disk has another one or none. */
 export class HostText {
     /** An editor's is a tree of lines, which one keystroke leaves as it is but for a branch. The text is made of it when somebody asks. */
-    constructor(private readonly given: string | ScriptText, readonly scriptKind: ts.ScriptKind, private readonly source: object = given as ScriptText) {}
+    constructor(private readonly given: string | ScriptText, readonly scriptKind: ts.ScriptKind, private readonly source: Given = givenOf(given as ScriptText)) {}
 
     private made: string | undefined;
     get text(): string {
@@ -125,8 +125,8 @@ export interface TnbProgramInfo {
         automaticTypeDirectiveResolutions: any;
     };
     classifiableNames?: Set<string>;
-    /** Files of packages that are installed twice with the same version, by path. */
-    duplicatePackageFiles?: Map<string, DuplicatePackageFile>;
+    copies?: ReadonlyMap<string, DuplicatePackageFile>;
+    fileNames?: readonly string[];
     /** The names of all files by path, those of the copies too. */
     filesByPath?: ReadonlyMap<string, string>;
     /** By path. */
@@ -306,8 +306,20 @@ export class ProgramTexts {
     }
 }
 
+/** Files with the names of the modules that they import. */
+export type FileImports = ReturnType<TsgoSync.Program["getFileImports"]>;
+
 /** What TypeScript 7 begins with when the program is there, before anybody asks. */
 type GoProgramOptions = Pick<TsgoSync.CreateSnapshotParams, "prefetchDiagnostics" | "warmAutoImports">;
+
+/**
+ * Whether the projects of one run of `tsc -b` have the file as the first of them has read it. Stock keeps it for the run, except for
+ * what it writes (changeCompilerHostLikeToUseCache), and no project writes a file that it has read (TS5055). It reads the other files
+ * again for each project.
+ */
+export function isKeptForRun(fileName: string): boolean {
+    return ts.isDeclarationFileName(fileName) || ts.fileExtensionIs(fileName, ts.Extension.Json);
+}
 
 /** One program of TypeScript 7, with these options and these texts. An edit makes another one (next). */
 export class GoProgram {
@@ -323,7 +335,7 @@ export class GoProgram {
     /** The files of the last of those. */
     files: WeakRef<TnbProgramFiles> | undefined;
     /** What the host has given for the files (HostRound). */
-    given: ReadonlyMap<string, unknown> = new Map();
+    given: ReadonlyMap<string, Given | string> = new Map();
 
     private constructor(
         private readonly api: TsgoSync.API,
@@ -340,18 +352,26 @@ export class GoProgram {
     }
 
     /**
-     * `last`: the program of another project that nobody needs any more. The new one takes its place in the snapshot, so
+     * Whether the first program of the project can take the place of this one, which nobody needs any more, in the snapshot:
      * TypeScript 7 keeps the configs and the files that both have. Not for one of the same project: that is another run of
      * `tsc -b` in the process, which goes by the build info that is there now, and TypeScript 7 would give it the same program with what
      * that has emitted.
      */
+    givesWayTo(configFilePath: string): boolean {
+        return !!this.snapshot && this.request.program.options!.configFile!.fileName !== configFilePath;
+    }
+
+    /** `last`: the program that gives way. */
     static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
         const { program, extraFileExtensions = [] } = request;
-        if (last?.request.program.options!.configFile!.fileName === program.options!.configFile!.fileName) last = undefined;
-        const released = last?.snapshot ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
-        const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, last?.snapshot && last.buildInfo), ...options };
-        const snapshot = last?.snapshot
-            ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], compareDisk: true })
+        const released = last ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
+        const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, last?.buildInfo), ...options };
+        const compared = (last: GoProgram): Pick<TsgoSync.CreateSnapshotParams, "compareDisk" | "compareFiles"> => {
+            const { any, changed } = fileSignalsSince(last.seen);
+            return any ? { compareDisk: true } : { compareFiles: [...last.fileNames.filter(f => !isKeptForRun(f)), ...changed] };
+        };
+        const snapshot = last
+            ? last.snapshot!.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], ...compared(last) })
             : api.createSnapshot({ ...input, createPrograms: [program] });
         return new GoProgram(api, request, new ProgramTexts(texts), buildInfo, seen, snapshot, snapshot.getProjects()[0].id);
     }
@@ -412,6 +432,11 @@ export class GoProgram {
         return !!this.snapshot;
     }
 
+    /** What each file imports; with an open program before, only of the files that it does not have as they are here (Program.ImportsSince). */
+    importsSince(before: GoProgram | undefined): FileImports {
+        return before === this ? [] : this.project.program.getFileImports(before?.presentProject!.program);
+    }
+
     /** TypeScript 7's project. A closed program is made again. */
     get project(): TsgoSync.Project {
         return this.present.project;
@@ -465,12 +490,24 @@ export class GoProgram {
         this.presentNames = this.texts.names = presentNames;
         this.earlierNames = earlierNames;
         this.info.missingFilePaths = info.missingFilePaths;
-        this.info.duplicatePackageFiles = info.duplicatePackageFiles;
+        this.info.copies = info.copies;
+        this.info.fileNames = info.fileNames;
         this.info.filesByPath = info.filesByPath;
     }
 
     get names(): TnbProgramNames {
         return this.presentNames ??= this.texts.names = this.readNames();
+    }
+    /** Files of packages that are installed twice with the same version, by path: the program has the first copy for each. */
+    get copies(): ReadonlyMap<string, DuplicatePackageFile> {
+        return this.info.copies ??= new Map(this.project.program.getDuplicatePackageFiles().map(({ fileName, target, index }): [string, DuplicatePackageFile] => {
+            const name = wireFileNameToHost(fileName);
+            return [canonicalSourceFilePath(name), { fileName: name, target: wireFileNameToHost(target), index }];
+        }));
+    }
+    /** The files that the program is made of: a copy with another text, or of another version, is no copy any more. */
+    get fileNames(): readonly string[] {
+        return this.info.fileNames ??= this.copies.size ? [...this.names.names, ...ts.arrayFrom(this.copies.values(), copy => copy.fileName)] : this.names.names;
     }
     private readNames(): TnbProgramNames {
         const names = this.project.program.getSourceFileNames().map(name => internNameString(wireFileNameToHost(name)));

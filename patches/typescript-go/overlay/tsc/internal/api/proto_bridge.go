@@ -27,18 +27,6 @@ type ExtraFileExtensionWire struct {
 	ScriptKind int    `json:"scriptKind"`
 }
 
-// LightSymbolResponse is a symbol wire shape without declarations (cheap to
-// serialize). It carries the same owner a SymbolResponse would: the client
-// interns a symbol in its owner's table (a file-owned symbol in its source
-// file's), so a symbol first seen light and later in full is one object.
-type LightSymbolResponse struct {
-	Reference  SymbolReference         `json:"reference"`
-	Name       string                  `json:"name"`
-	Flags      uint32                  `json:"flags"`
-	CheckFlags uint32                  `json:"checkFlags"`
-	Parent     *CompactSymbolReference `json:"parent,omitempty"`
-}
-
 // GetBuilderFileGraphParams are parameters for the getBuilderFileGraph method,
 // which returns builder-state metadata (content-hash version, referenced-file
 // edges, global-scope effect, implied format) for every file in the program.
@@ -74,6 +62,15 @@ type BuilderFileGraphEntry struct {
 type GetProgramInfoParams struct {
 	Snapshot SnapshotID     `json:"snapshot"`
 	Project  project.Handle `json:"project"`
+}
+
+// GetFileImportsParams are parameters for the getFileImports method. Since is
+// the snapshot of the program before, which has the same handle; without it,
+// the answer has every file.
+type GetFileImportsParams struct {
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	Since    *SnapshotID    `json:"since,omitempty"`
 }
 
 // WarmAutoImportsParams names a file that the user opens or edits. Its auto-imports
@@ -142,6 +139,9 @@ type LookupLocationsResponse struct {
 	Key      string                  `json:"key"`
 	Folders  []*project.LookupFolder `json:"folders,omitempty"`
 	Packages []string                `json:"packages,omitempty"`
+	// IsPreparing: the auto-imports are being made in the background, and there are
+	// other locations then.
+	IsPreparing bool `json:"isPreparing,omitempty"`
 }
 
 // GetChangedLookupsParams are parameters for the getChangedLookups method.
@@ -176,12 +176,6 @@ type ChangedLookupsResponse struct {
 type GetSymbolsInScopeResponse struct {
 	Known   []SymbolID        `json:"known,omitempty"`
 	Symbols []*SymbolResponse `json:"symbols,omitempty"`
-}
-
-// GetSymbolsDeclarationsParams batch-upgrades light prefetch symbols to full
-// declaration payloads in one RPC (snapshot registry only; no checker).
-type GetSymbolsDeclarationsParams struct {
-	Symbols []SymbolReference `json:"symbols"`
 }
 
 // CompletionEntryDataResponse mirrors the stock CompletionEntryData payload:
@@ -672,6 +666,7 @@ const (
 	MethodGetChangedLookups                                   Method = "getChangedLookups"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
+	MethodGetFileImports                                      Method = "getFileImports"
 	MethodGetUnresolvedImports                                Method = "getUnresolvedImports"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
@@ -687,8 +682,6 @@ const (
 	MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias Method = "getLocalTypeParametersOfClassOrInterfaceOrTypeAlias"
 	MethodGetContextualTypeForObjectLiteralElement            Method = "getContextualTypeForObjectLiteralElement"
 	MethodGetGlobalExportsOfSymbol                            Method = "getGlobalExportsOfSymbol"
-	MethodGetSymbolDeclarations                               Method = "getSymbolDeclarations"
-	MethodGetSymbolsDeclarations                              Method = "getSymbolsDeclarations"
 	MethodGetNonOptionalType                                  Method = "getNonOptionalType"
 	MethodGetUnionType                                        Method = "getUnionType"
 	MethodGetPromisedTypeOfPromise                            Method = "getPromisedTypeOfPromise"
@@ -766,7 +759,6 @@ const (
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
 	MethodEmitToHost                                          Method = "emitToHost"
-	MethodGetAmbientModuleIndex                               Method = "getAmbientModuleIndex"
 	MethodGetModeForUsageLocationAtPosition                   Method = "getModeForUsageLocationAtPosition"
 	MethodGetSymbolsInScopeDedup                              Method = "getSymbolsInScopeDedup"
 )
@@ -784,6 +776,7 @@ func init() {
 		MethodGetChangedLookups:                                   unmarshallerFor[GetChangedLookupsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
+		MethodGetFileImports:                                      unmarshallerFor[GetFileImportsParams],
 		MethodGetUnresolvedImports:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
@@ -799,8 +792,6 @@ func init() {
 		MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias: unmarshallerFor[CheckerSymbolParams],
 		MethodGetContextualTypeForObjectLiteralElement:            unmarshallerFor[GetContextualTypeForObjectLiteralElementParams],
 		MethodGetGlobalExportsOfSymbol:                            unmarshallerFor[GetSymbolPropertyParams],
-		MethodGetSymbolDeclarations:                               unmarshallerFor[GetSymbolPropertyParams],
-		MethodGetSymbolsDeclarations:                              unmarshallerFor[GetSymbolsDeclarationsParams],
 		MethodGetNonOptionalType:                                  unmarshallerFor[GetNonOptionalTypeParams],
 		MethodGetUnionType:                                        unmarshallerFor[GetUnionTypeParams],
 		MethodGetPromisedTypeOfPromise:                            unmarshallerFor[CheckerTypeParams],
@@ -878,7 +869,6 @@ func init() {
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],
 		MethodEmitToHost:                                          unmarshallerFor[EmitToHostParams],
-		MethodGetAmbientModuleIndex:                               unmarshallerFor[GetAmbientModulesParams],
 		MethodGetModeForUsageLocationAtPosition:                   unmarshallerFor[GetModeForUsageLocationAtPositionParams],
 		MethodGetSymbolsInScopeDedup:                              unmarshallerFor[GetSymbolsInScopeParams],
 	} {
