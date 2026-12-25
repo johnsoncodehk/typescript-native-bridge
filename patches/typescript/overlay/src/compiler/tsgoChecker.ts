@@ -2529,6 +2529,11 @@ function checkerForBridgeObject(obj: any): any {
     return (proj as TnbFacadeProject | undefined)?.__tnbTypeChecker;
 }
 
+/** Stock's types and signatures name their checker. */
+function defineChecker(proto: object): void {
+    Object.defineProperty(proto, "checker", { configurable: true, get() { return checkerForBridgeObject(this); } });
+}
+
 // Raw nested wire handles (type.target = id 73, not the TypeObject) and
 // the tsgo-layout objectFlags are converted at the registry creation site
 // (patchRegistryWireShapes → convertTypeWireShape), so every TypeObject is
@@ -2562,6 +2567,7 @@ function patchTypeProto(sample: any, s: any): void {
     }
     proc.typeProtoPatched = true;
     installTypePredicates(proto, s);
+    defineChecker(proto);
     definePublicSymbol(proto, "symbol", function () { return this.objectRegistry.fetchSymbol(this, "getSymbolOfType", this.symbolReference); });
     definePublicSymbol(proto, "aliasSymbol", function () { return this.objectRegistry.fetchSymbol(this, "getAliasSymbolOfType", this.aliasSymbolReference); });
     defineProtoMethod(proto, "getSymbol", function () { return this.symbol; });
@@ -2663,6 +2669,7 @@ function patchSignatureProto(s: any): void {
     if (!SignatureCtor?.prototype) return;
     const proto = SignatureCtor.prototype;
     proc.signatureProtoPatched = true;
+    defineChecker(proto);
     definePublicSymbol(proto, "parameters", function () { return this.objectRegistry.fetchSymbols(this, "getParametersOfSignature", this.parameterReferences); });
     definePublicSymbol(proto, "thisParameter", function () { return this.objectRegistry.fetchSymbol(this, "getThisParameterOfSignature", this.thisParameterReference); });
     defineProtoMethod(proto, "getParameters", function () { return this.parameters; });
@@ -3291,8 +3298,9 @@ function convertTsgoMessageChain(d: any): any {
 function convertTsgoDiagnostic(d: any, getSourceFile: (fileName: string) => any): any {
     return {
         file: d.fileName ? getSourceFile(wireFileNameToHost(d.fileName)) : undefined,
-        start: d.pos,
-        length: (d.end ?? d.pos) - d.pos,
+        // An error of the program has no place, where Go says 0 or -1.
+        start: d.fileName ? d.pos : undefined,
+        length: d.fileName ? (d.end ?? d.pos) - d.pos : undefined,
         messageText: d.messageChain?.length ? convertTsgoMessageChain(d) : d.text,
         category: d.category,
         code: d.code,
@@ -5781,7 +5789,7 @@ export function createTsgoProgram(
                 file: toTsgoFileName(fileName),
                 position,
             });
-            if (symbols == null) return undefined;
+            if (!symbols?.length) return undefined;
             return symbols.map((s: any) => ({
                 definition: lsNavDefinitionToStock(s.definition),
                 references: s.references.map((e: any) => ({
