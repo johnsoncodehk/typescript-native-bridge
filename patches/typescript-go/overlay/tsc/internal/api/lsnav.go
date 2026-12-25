@@ -426,7 +426,7 @@ func filterAutoImportItemsByPackageJsonVisibility(items []*ls.CompletionItem, fi
 	}
 	out := make([]*ls.CompletionItem, 0, len(items))
 	for _, item := range items {
-		if item.Data != nil && item.Data.Source != "" && item.Data.AutoImport != nil && !packageJsonAllowsImporting(allowed, item.AutoImportModule) {
+		if item.Data != nil && item.Data.Source != "" && item.Data.AutoImport != nil && !packageJsonAllowsImporting(allowed, &item.AutoImportModule) {
 			continue
 		}
 		out = append(out, item)
@@ -440,12 +440,11 @@ func filterAutoImportItemsByPackageJsonVisibility(items []*ls.CompletionItem, fi
 // outside node_modules is always importable (a project ambient module, a
 // `paths` alias), a package's file when its package is listed, and an ambient
 // module a package declares also when its own name is listed.
-func packageJsonAllowsImporting(allowed *collections.Set[string], m ls.AutoImportModule) bool {
-	pkg := declaringPackageName(m)
-	if pkg == "" {
-		return true
-	}
-	if allowed.Has(pkg) {
+func packageJsonAllowsImporting(allowed *collections.Set[string], m *ls.AutoImportModule) bool {
+	if m.DeclaredInAny(func(path tspath.PathKey) bool {
+		pkg := declaringPackageName(path)
+		return pkg == "" || allowed.Has(pkg)
+	}) {
 		return true
 	}
 	ambientPackage, _ := module.ParsePackageName(m.AmbientName)
@@ -453,11 +452,11 @@ func packageJsonAllowsImporting(allowed *collections.Set[string], m ls.AutoImpor
 }
 
 // declaringPackageName is the package (@types names canonicalized to the base
-// package) whose node_modules directory holds the candidate's declaring file;
+// package) whose node_modules directory holds a candidate's declaring file;
 // "" for a file outside node_modules. Read off the path; stock derives it
 // through the module specifier it would generate for the file.
-func declaringPackageName(m ls.AutoImportModule) string {
-	return module.GetPackageNameFromTypesPackageName(modulespecifiers.GetPackageNameFromDirectory(tspath.RootedPath(m.DeclaringPath)))
+func declaringPackageName(path tspath.PathKey) string {
+	return module.GetPackageNameFromTypesPackageName(modulespecifiers.GetPackageNameFromDirectory(tspath.RootedPath(path)))
 }
 
 func autoImportModuleSpecifier(item *ls.CompletionItem) string {
@@ -833,7 +832,7 @@ func triBool(b uint32) *bool {
 func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletionsAtPositionParams, program *compiler.Program, sourceFile *ast.SourceFile, result *ls.CompletionList) *CompletionInfoResponse {
 	fileName := params.File.ToFileName(program.BaseDirectory())
 	inProgram := func(item *ls.CompletionItem) bool {
-		return program.GetSourceFileByPath(item.AutoImportModule.DeclaringPath) != nil
+		return item.AutoImportModule.DeclaredInAny(func(path tspath.PathKey) bool { return program.GetSourceFileByPath(path) != nil })
 	}
 	offered := result.Items
 	if params.ProgramModulesOnly {
@@ -891,7 +890,7 @@ func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletion
 				// program; host-origin candidates must resolve through the host,
 				// not the smaller package-json provider.
 				if providerDeps != nil &&
-					providerDeps.Has(declaringPackageName(item.AutoImportModule)) &&
+					item.AutoImportModule.DeclaredInAny(func(path tspath.PathKey) bool { return providerDeps.Has(declaringPackageName(path)) }) &&
 					!inProgram(item) {
 					entry.IsPackageJsonImport = ptrTrue()
 				}
