@@ -61,6 +61,24 @@ func (p *Program) SetHasEmitDiagnostics(has bool) {
 	p.snapshot.hasEmitDiagnostics = has
 }
 
+// SetHasSemanticErrors records for the build info of a program that is not
+// incremental whether a file has errors of its types, and reports whether the
+// build info can be written without a check of the files: also if the caller does
+// not know (nil) when the program itself has errors, which are said first.
+func (p *Program) SetHasSemanticErrors(ctx context.Context, has *bool) bool {
+	p.panicIfNoProgram("SetHasSemanticErrors")
+	p.ensureHasErrorsForState(ctx, p.program)
+	if p.snapshot.hasErrors.IsTrue() {
+		return true
+	}
+	if has == nil {
+		p.snapshot.hasErrors = core.TSUnknown
+		return false
+	}
+	p.snapshot.hasSemanticErrors = *has
+	return true
+}
+
 // EmitForHost emits file for a host that asks file by file and writes the
 // outputs itself (the JS solution builder, whose own state starts empty in every
 // process). Like Emit it hands over what is pending of the file only, and no
