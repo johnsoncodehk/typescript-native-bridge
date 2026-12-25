@@ -26,6 +26,7 @@ import { noTransformers } from "./transformer.js";
 import { getObjectFlags, parseValidBigInt, pseudoBigIntToString, usingSingleLineStringWriter, canHaveJSDoc, isAnyImportOrReExport, getExternalModuleName, isAmbientModule, getTextOfIdentifierOrLiteral, hasSyntacticModifier, forEachDynamicImportOrRequireCall, ensureScriptKind } from "./utilities.js";
 import { getParseTreeNode, isFunctionLike, isExternalModuleNameRelative } from "./utilitiesPublic.js";
 import { isStringLiteral, isModuleDeclaration } from "./factory/nodeTests.js";
+import { resolveModuleName } from "./moduleNameResolver.js";
 import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
@@ -6867,7 +6868,7 @@ export function createTsgoChecker(program: any): any {
         const host = programCtx.lsHost;
         // For an extension that TypeScript does not know, `./C.vue`, it looks for the declarations: `C.d.vue.ts`.
         const declaredFile = (f: string) => /\.d\.\w+\.ts$/.test(f) && !host.fileExists(f) ? f.replace(/\.d(\.\w+)\.ts$/, "$1") : f;
-        const { resolvedModule } = ts.resolveModuleName(
+        const { resolvedModule } = resolveModuleName(
             specifier,
             file.fileName,
             options,
