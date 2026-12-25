@@ -44,7 +44,13 @@ func (s *Session) handleResolveCompletionItem(ctx context.Context, params *Resol
 	}
 	fileName := tspath.RootedFilePath(params.Data.FileName)
 	langSvc := ls.NewLanguageService(proj.ID(), program, &requestPrefsHost{Host: sd.snapshot, prefs: params.Preferences}, "")
-	item, err := langSvc.ResolveCompletionItem(ctx, &lsproto.CompletionItem{Label: params.Data.Name}, &params.Data, fileName)
+	sourceFile, position, err := fileAndPosition(program, DocumentIdentifier{FileName: params.Data.FileName}, uint32(params.Data.Position))
+	if err != nil {
+		return nil, err
+	}
+	data := params.Data
+	data.Position = int32(position)
+	item, err := langSvc.ResolveCompletionItem(ctx, &lsproto.CompletionItem{Label: data.Name}, &data, fileName)
 	if err != nil {
 		return nil, err
 	}
@@ -53,10 +59,9 @@ func (s *Session) handleResolveCompletionItem(ctx context.Context, params *Resol
 		response.Detail = *item.Detail
 	}
 	if item.AdditionalTextEdits != nil {
-		sourceFile := program.GetSourceFile(fileName)
 		response.TextChanges = make([]TextChangeResponse, len(*item.AdditionalTextEdits))
 		for i, edit := range *item.AdditionalTextEdits {
-			start, length := lspRangeToSpan(sourceFile, edit.Range)
+			start, length := sd.lspRangeToSpan(sourceFile, edit.Range)
 			response.TextChanges[i] = TextChangeResponse{Start: start, Length: length, NewText: edit.NewText}
 		}
 	}

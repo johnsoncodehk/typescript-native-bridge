@@ -411,7 +411,7 @@ index 9eacfa3e64..a709ab6ebe 100644
  
  // Stat implements vfs.FS.
 diff --git a/tsc/internal/execute/incremental/programtosnapshot.go b/tsc/internal/execute/incremental/programtosnapshot.go
-index a1f6884977..538f78f394 100644
+index a1f6884977..c525058fb5 100644
 --- a/tsc/internal/execute/incremental/programtosnapshot.go
 +++ b/tsc/internal/execute/incremental/programtosnapshot.go
 @@ -14,13 +14,22 @@ import (
@@ -439,6 +439,15 @@ index a1f6884977..538f78f394 100644
  		fileOrder: core.Map(program.GetSourceFiles(), func(file *ast.SourceFile) tspath.PathKey {
  			return file.PathKey()
  		}),
+@@ -357,7 +366,7 @@ func getReferencedFiles(program *compiler.Program, file *ast.SourceFile) *collec
+ 	// We need to use a set here since the code can contain the same import twice,
+ 	// but that will only be one dependency.
+ 	// To avoid invernal conversion, the key of the referencedFiles map must be of type Path
+-	checker, done := program.GetTypeCheckerForFileExclusive(context.TODO(), file)
++	checker, done := program.GetTypeCheckerForReferences(context.TODO(), file)
+ 	defer done()
+ 	for _, importName := range file.Imports() {
+ 		addReferencedFilesFromImportLiteral(file, &referencedFiles, checker, importName)
 diff --git a/tsc/internal/module/cache.go b/tsc/internal/module/cache.go
 index 69742c3204..a20696b01b 100644
 --- a/tsc/internal/module/cache.go

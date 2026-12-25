@@ -27,6 +27,8 @@ const GROUPS = [
 		'triage-project-reference-redirect',
 		'triage-f2qi-names',
 		'triage-xrefs-diag-variants',
+		'triage-wide-letters-services',
+		'triage-file-objects',
 	],
 	[
 		'triage-external-edits',
@@ -35,6 +37,7 @@ const GROUPS = [
 		'triage-diag-determinism',
 		'triage-checker-fullwalk',
 		'triage-build-second-project',
+		'triage-build-again-in-process',
 		'triage-spellnb-batch',
 		'triage-qi-delete-min',
 		'triage-f2r6-samevue',
