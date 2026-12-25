@@ -4427,6 +4427,11 @@ export function createTsgoProgram(
                 textSpan: { start: r.start, length: r.length },
             };
         },
+        getIncomingCallsTsgo: (fileName: string, position: number, end: number) =>
+            syncedProjectForQuery(thinProgram).request("incomingCalls", { file: toTsgoFileName(fileName), position, end }).map(({ from, fromSpans }: any) => {
+                const file = wireFileNameToHost(from.file);
+                return { from: { ...from, file, ...(from.name === from.file ? { name: file } : {}) }, fromSpans };
+            }),
         // builder.ts getBuildInfo root serialization hook (no per-file
         // SourceFile materialization / fileIncludeReasons bookkeeping needed).
         tnbIsRootFile: (path: any) => isRootFilePath(path),

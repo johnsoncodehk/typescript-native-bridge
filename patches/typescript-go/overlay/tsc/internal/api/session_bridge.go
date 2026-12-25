@@ -2912,6 +2912,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleImplementations(ctx, parsed.(*ImplementationsParams))
 	case string(MethodDefinitionAndBoundSpan):
 		return s.handleDefinitionAndBoundSpan(ctx, parsed.(*DefinitionAndBoundSpanParams))
+	case string(MethodIncomingCalls):
+		return s.handleIncomingCalls(ctx, parsed.(*IncomingCallsParams))
 	case string(MethodSignatureHelp):
 		return s.handleSignatureHelp(ctx, parsed.(*SignatureHelpParams))
 	case string(MethodGetRenameInfo):

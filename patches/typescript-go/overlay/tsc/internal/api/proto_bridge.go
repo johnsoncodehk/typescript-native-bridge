@@ -757,6 +757,7 @@ const (
 	MethodReferences                                          Method = "references"
 	MethodImplementations                                     Method = "implementations"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
+	MethodIncomingCalls                                       Method = "incomingCalls"
 	MethodSignatureHelp                                       Method = "signatureHelp"
 	MethodGetRenameInfo                                       Method = "getRenameInfo"
 	MethodGetEditsForRename                                   Method = "getEditsForRename"
@@ -868,6 +869,7 @@ func init() {
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodImplementations:                                     unmarshallerFor[ImplementationsParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
+		MethodIncomingCalls:                                       unmarshallerFor[IncomingCallsParams],
 		MethodSignatureHelp:                                       unmarshallerFor[SignatureHelpParams],
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
 		MethodGetEditsForRename:                                   unmarshallerFor[EditsForRenameParams],

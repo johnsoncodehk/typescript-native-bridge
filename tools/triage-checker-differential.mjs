@@ -1610,6 +1610,7 @@ const COVERAGE = new Map([
 	['references', 'exempt: IDE path'],
 	['implementations', 'exempt: IDE path — triage-implementations'],
 	['definitionAndBoundSpan', 'exempt: IDE path'],
+	['incomingCalls', 'exempt: IDE path — triage-incoming-calls'],
 	['getRootSymbols', 'exempt: services helper'],
 	['getExportsAndPropertiesOfModule', 'exempt: services helper (tsserver export maps)'],
 	['getExportsOfSymbol', 'exempt: services helper'],
