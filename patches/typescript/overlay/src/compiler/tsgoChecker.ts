@@ -30,7 +30,7 @@ import { getModeForResolutionAtIndex } from "./program.js";
 import { installTsgoBackedSourceFileLoader, createSkeletonSourceFile, getTsgoBackedSourceFile } from "./tsgoBackedSourceFile.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { type DiskStamp, tnbBridgeProcessState, type TnbActiveBuildProject, type TnbBridgeProcessState, type TnbServiceProgram } from "./tsgoProcessState.js";
-import { BridgeClient, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
+import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo, ProjectReference as TsgoProjectReference } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
@@ -3339,7 +3339,7 @@ function _maybePrintStats(): void {
         `\n`,
     );
 }
-if (process.env.TSGO_PROFILE === "1") {
+if (profileEnabled) {
     process.on("exit", _maybePrintStats);
 }
 
@@ -6422,7 +6422,7 @@ export function createTsgoChecker(program: any): any {
             return project;
         }
 
-        if (process.env.TSGO_PROFILE === "1") _tsgoLoadStart = Date.now();
+        if (profileEnabled) _tsgoLoadStart = Date.now();
         ensureBridgeSession();
         sync = _sync;
 
@@ -6496,7 +6496,7 @@ export function createTsgoChecker(program: any): any {
         // tsgo supplies the AST via the getSourceFile wrapper (dense nodes carry
         // parent pointers from the blob), so no real-TS parent wiring is needed.
         installTsgoBackedSourceFileLoader(() => project);
-        if (process.env.TSGO_PROFILE === "1") {
+        if (profileEnabled) {
             _stats.projectLoadMs += Date.now() - _tsgoLoadStart;
             _stats.projectsLoaded++;
         }
@@ -7139,14 +7139,14 @@ export function createTsgoChecker(program: any): any {
             // Stock (checker.ts:1714-1716): getParseTreeNode(nodeIn) then
             // getTypeOfNode, else errorType. Walk original before position map.
             return memoGet(gen.nodeTypeCache, node, () => {
-                const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
+                const t0 = profileEnabled ? Date.now() : 0;
                 const tsgoNode = tsgoNodeOf(node);
                 if (!tsgoNode) {
-                    if (process.env.TSGO_PROFILE === "1") { const d = Date.now() - t0; _stats.queryCount++; _stats.queryMs += d; _stats.getTypeCount++; _stats.getTypeMs += d; }
+                    if (profileEnabled) { const d = Date.now() - t0; _stats.queryCount++; _stats.queryMs += d; _stats.getTypeCount++; _stats.getTypeMs += d; }
                     return errorType();
                 }
                 const r = computeGetTypeAtLocation(tsgoNode);
-                if (process.env.TSGO_PROFILE === "1") { const d = Date.now() - t0; _stats.queryCount++; _stats.queryMs += d; _stats.getTypeCount++; _stats.getTypeMs += d; }
+                if (profileEnabled) { const d = Date.now() - t0; _stats.queryCount++; _stats.queryMs += d; _stats.getTypeCount++; _stats.getTypeMs += d; }
                 return r;
             });
         },
@@ -7154,14 +7154,14 @@ export function createTsgoChecker(program: any): any {
             ensureProject();
             const node = getParseTreeNode(nodeIn);
             return node && memoGet(gen.nodeSymbolCache, node, () => {
-                const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
+                const t0 = profileEnabled ? Date.now() : 0;
                 const tsgoNode = tsgoNodeOf(node);
                 const symbol = tsgoNode ? project.checker.getSymbolAtLocation(tsgoNode)
                     // The tokens that Go's tree has no node for and stock answers: the keyword of a function,
                     // a class, a constructor or an export assignment, the `=>` of a type. Go finds them by place.
                     : ts.isKeyword(node.kind) || node.kind === SyntaxKind.EqualsGreaterThanToken ? project.checker.getSymbolAtPosition(toTsgoFileName(ts.getSourceFileOfNode(node).fileName), node.end - 1)
                     : undefined;
-                if (process.env.TSGO_PROFILE === "1") { _stats.getSymCount++; _stats.getSymMs += Date.now() - t0; }
+                if (profileEnabled) { _stats.getSymCount++; _stats.getSymMs += Date.now() - t0; }
                 return symbol;
             });
         },
@@ -8712,24 +8712,31 @@ export function createTsgoChecker(program: any): any {
         }) as T;
     };
 
+    // The callable of each member, made when it is first read: a linter reads millions.
+    const calls = new Map<string | symbol, { of: unknown; call: (...args: any[]) => any; }>();
+    const callOf = (prop: string | symbol, of: unknown, make: () => (...args: any[]) => any) => {
+        let made = calls.get(prop);
+        if (!made || made.of !== of) calls.set(prop, made = { of, call: wrapCheckerCall(make()) });
+        return made.call;
+    };
+
     checkerProxyRef = new Proxy(adapter, {
         get(target: any, prop: string | symbol, receiver: any) {
             if (prop in target) {
                 const val = Reflect.get(target, prop, receiver);
-                if (typeof val === "function") return wrapCheckerCall(val.bind(target));
+                if (typeof val === "function") return callOf(prop, val, () => val.bind(target));
                 return val;
             }
             if (typeof prop !== "string") return undefined;
             ensureProject();
-            const forward = (project.checker as any)[prop];
-            if (typeof forward === "function") {
+            if (typeof (project.checker as any)[prop] === "function") {
                 // Direct forward — symbol-free by construction. Every tsgo
                 // checker method that accepts a Symbol argument is covered by
                 // an explicit adapter method above that routes through rpc();
                 // what reaches here are node/type/signature queries, which
                 // must not pay the facade's per-call argument scan (the
                 // checker hot path during whole-program lint).
-                return wrapCheckerCall(forward.bind(project.checker));
+                return callOf(prop, "forward", () => (...args) => (project.checker as any)[prop](...args));
             }
             // No member of stock's checker (the coverage table below): undefined
             // as on stock's object, so that `await checker` and feature
