@@ -609,27 +609,10 @@ index a47efe2d15..05e710c652 100644
  	return pathWithoutExtension.AppendSuffix(path.DeclarationEmitExtension())
  }
 diff --git a/tsc/internal/project/autoimport.go b/tsc/internal/project/autoimport.go
-index 3a9f12b4b5..96925a536e 100644
+index 3a9f12b4b5..984d2279cf 100644
 --- a/tsc/internal/project/autoimport.go
 +++ b/tsc/internal/project/autoimport.go
-@@ -16,6 +16,7 @@ import (
- type autoImportBuilderFS struct {
- 	snapshotFSBuilder *snapshotFSBuilder
- 	untrackedFiles    collections.SyncMap[tspath.PathKey, FileHandle]
-+	disk              *diskTexts
- }
- 
- var _ FileSource = (*autoImportBuilderFS)(nil)
-@@ -44,7 +45,7 @@ func (a *autoImportBuilderFS) GetFileByPath(fileName tspath.RootedFilePath, path
- 	if fh, ok := a.untrackedFiles.Load(path); ok {
- 		return fh
- 	}
--	fh := a.snapshotFSBuilder.fs.GetFileByPath(fileName, path)
-+	fh := a.disk.read(a.snapshotFSBuilder.fs, fileName, path)
- 	fh, _ = a.untrackedFiles.LoadOrStore(path, fh)
- 	return fh
- }
-@@ -65,6 +66,9 @@ type autoImportRegistryCloneHost struct {
+@@ -65,6 +65,9 @@ type autoImportRegistryCloneHost struct {
  
  	filesMu sync.Mutex
  	files   []ParseCacheKey
@@ -639,21 +622,16 @@ index 3a9f12b4b5..96925a536e 100644
  }
  
  var _ autoimport.RegistryCloneHost = (*autoImportRegistryCloneHost)(nil)
-@@ -73,11 +77,12 @@ func newAutoImportRegistryCloneHost(
- 	projectCollection *ProjectCollection,
- 	parseCache *ParseCache,
- 	snapshotFSBuilder *snapshotFSBuilder,
-+	disk *diskTexts,
- ) *autoImportRegistryCloneHost {
+@@ -77,7 +80,7 @@ func newAutoImportRegistryCloneHost(
  	return &autoImportRegistryCloneHost{
  		projectCollection: projectCollection,
  		parseCache:        parseCache,
 -		fs:                newSourceFS(false, &autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder}),
-+		fs:                newRegistryFS(&autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder, disk: disk}),
++		fs:                newRegistryFS(&autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder}),
  	}
  }
  
-@@ -167,4 +172,7 @@ func (a *autoImportRegistryCloneHost) Dispose() {
+@@ -167,4 +170,7 @@ func (a *autoImportRegistryCloneHost) Dispose() {
  	for _, key := range a.files {
  		a.parseCache.Deref(key)
  	}
@@ -823,18 +801,10 @@ index d9c002ac57..1a49056c5a 100644
  		c.updateRootFilesWatch(fileName, entry)
  		logger.Log("Finished loading config file")
 diff --git a/tsc/internal/project/overlayfs.go b/tsc/internal/project/overlayfs.go
-index e11d058fc5..ea0f5a0631 100644
+index e11d058fc5..852bd0ca3d 100644
 --- a/tsc/internal/project/overlayfs.go
 +++ b/tsc/internal/project/overlayfs.go
-@@ -7,6 +7,7 @@ import (
- 	"strings"
- 	"sync"
- 	"time"
-+	"unique"
- 
- 	"github.com/microsoft/TypeScript/tsc/internal/core"
- 	"github.com/microsoft/TypeScript/tsc/internal/debug"
-@@ -75,15 +76,23 @@ func (f *fileBase) ECMALineInfo() *sourcemap.ECMALineInfo {
+@@ -75,15 +75,23 @@ func (f *fileBase) ECMALineInfo() *sourcemap.ECMALineInfo {
  
  type cachedFile struct {
  	fileBase
@@ -842,13 +812,13 @@ index e11d058fc5..ea0f5a0631 100644
 +	// a request layer may give a kind the name does not tell.
 +	kind core.ScriptKind
 +	// text keeps content's one copy in the process alive (SharedText). Fork-added.
-+	text         unique.Handle[string]
++	text         *heldText
  	needsReload  bool
  	realpathPath tspath.PathKey
  }
  
  func newCachedFile(fileName tspath.RootedFilePath, content string) *cachedFile {
-+	text := SharedText(content)
++	text := &heldText{SharedText(content)}
  	return &cachedFile{
  		fileName: fileName,
 -		content:  content,
@@ -859,7 +829,7 @@ index e11d058fc5..ea0f5a0631 100644
  	}
  }
  
-@@ -106,7 +115,7 @@ func (f *cachedFile) IsOverlay() bool {
+@@ -106,7 +114,7 @@ func (f *cachedFile) IsOverlay() bool {
  }
  
  func (f *cachedFile) Kind() core.ScriptKind {
@@ -868,7 +838,7 @@ index e11d058fc5..ea0f5a0631 100644
  }
  
  func (f *cachedFile) Clone() *cachedFile {
-@@ -115,6 +124,8 @@ func (f *cachedFile) Clone() *cachedFile {
+@@ -115,6 +123,8 @@ func (f *cachedFile) Clone() *cachedFile {
  		fileName:     f.fileName,
  		content:      f.content,
  		hash:         f.hash,
@@ -1101,7 +1071,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..be3563f948 100644
+index e51e9c79c8..c406fb2e50 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -23,6 +23,7 @@ import (
@@ -1263,13 +1233,7 @@ index e51e9c79c8..be3563f948 100644
  				entry.Delete()
  				removedFiles++
  				return true
-@@ -653,31 +711,43 @@ func (s *Snapshot) Clone(
- 		projectCollection,
- 		store.parseCache,
- 		fs,
-+		&store.diskTexts,
- 	)
- 	openFiles := make(map[tspath.PathKey]tspath.RootedFilePath, len(overlays))
+@@ -658,26 +716,37 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1308,7 +1272,7 @@ index e51e9c79c8..be3563f948 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +772,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +771,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms
@@ -1525,20 +1489,8 @@ index 6553749c90..a342b5be93 100644
  }
  
  // ReadFile implements vfs.FS.
-diff --git a/tsc/internal/project/snapshotfs_test.go b/tsc/internal/project/snapshotfs_test.go
-index e6fd1c67d2..fb0141c329 100644
---- a/tsc/internal/project/snapshotfs_test.go
-+++ b/tsc/internal/project/snapshotfs_test.go
-@@ -899,6 +899,7 @@ func TestAutoImportBuilderFS(t *testing.T) {
- 		)
- 
- 		autoImportFS := &autoImportBuilderFS{
-+			disk:              &diskTexts{},
- 			snapshotFSBuilder: builder,
- 		}
- 
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..c46711d994 100644
+index 7ca6e02444..acb0b7daa3 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -29,6 +29,10 @@ type SnapshotHost struct {
@@ -1547,7 +1499,7 @@ index 7ca6e02444..c46711d994 100644
  	snapshotID atomic.Uint64
 +	// apiTracing records the programs created from now on (snapshothost_bridge.go).
 +	apiTracing apiTracing
-+	// diskTexts is what addDiskChanges knows of the disk (snapshotfs_bridge.go).
++	// diskTexts is what the snapshots know of the disk (snapshotfs_bridge.go).
 +	diskTexts diskTexts
  }
  
@@ -1561,6 +1513,15 @@ index 7ca6e02444..c46711d994 100644
  	}
  	snapshot := s.update(ctx, baseSnapshot, change)
  	return snapshot, snapshot.apiError
+@@ -152,7 +158,7 @@ func (s *SnapshotHost) CloneSnapshotWithAutoImports(ctx context.Context, baseSna
+ }
+ 
+ func (s *SnapshotHost) newRootSnapshot(id uint64, relativePatternSupport bool) *Snapshot {
+-	fileSystem := newOverlayFS(s.fs, nil, s.options.PositionEncoding)
++	fileSystem := newOverlayFS(diskFS{s.fs, &s.diskTexts}, nil, s.options.PositionEncoding)
+ 	return s.newSnapshot(
+ 		id,
+ 		&SnapshotFS{
 diff --git a/tsc/internal/tracing/tracing.go b/tsc/internal/tracing/tracing.go
 index 30123e2715..8f52489877 100644
 --- a/tsc/internal/tracing/tracing.go

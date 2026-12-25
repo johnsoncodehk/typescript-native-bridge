@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unique"
+	"weak"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
@@ -21,8 +22,8 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-// diskTexts keeps for each file what the disk had when it was last compared with
-// a snapshot. All chains of snapshots share it: what one of them has learned of
+// diskTexts keeps for each file what the disk had when it was last read or compared
+// with a snapshot. All chains of snapshots share it: what one of them has learned of
 // the disk says nothing about which text another holds, so each compares the
 // hash with its own.
 type diskTexts struct {
@@ -34,6 +35,14 @@ type diskText struct {
 	// readAt is a time before the text was read.
 	readAt time.Time
 	hash   xxh3.Uint128
+	// text is there as long as a snapshot has it.
+	text weak.Pointer[heldText]
+}
+
+// heldText is the text of a cached file, which its clones share. It keeps the one copy
+// in the process alive.
+type heldText struct {
+	unique.Handle[string]
 }
 
 // isStill reports whether the disk has this text as long as it says info of the
@@ -53,16 +62,39 @@ func (t diskText) isStill(info vfs.FileInfo) bool {
 	return info.Size() == t.info.Size() && info.ModTime().Equal(t.info.ModTime()) && changedAt(info).Equal(changed) && changed.Before(t.readAt.Add(-tick)) && os.SameFile(info, t.info)
 }
 
-// read reads a file for who holds its text, and writes down what the disk says of
-// it, so that hashOf does not read it again to find it as it was.
-func (d *diskTexts) read(fs LayeredFileSystem, fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
-	if cached, ok := fs.(*cachedLayeredFileSystem); ok {
-		fs = cached.layered // the state and the text of the same moment
+// diskFS is the disk for all chains of snapshots of a host. A chain starts with no
+// texts, and a project of tsserver, or a program made anew, is one: each file that it
+// reads is taken from another snapshot that still holds the text, where the disk says
+// that it still has that one (isStill).
+type diskFS struct {
+	vfs.FS
+	texts *diskTexts
+}
+
+var _ FileHandleSource = diskFS{}
+
+func (d diskFS) GetFile(fileName tspath.RootedFilePath) FileHandle {
+	return d.GetFileByPath(fileName, d.CaseSensitivity().PathKey(fileName.AsPath()))
+}
+
+func (d diskFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
+	info, readAt := d.Stat(fileName.AsPath()), time.Now()
+	hasTime := info != nil && !info.ModTime().IsZero()
+	known, _ := d.texts.known.Load(path)
+	held := known.text.Value()
+	if held != nil && hasTime && known.isStill(info) {
+		return &cachedFile{fileName: fileName, content: held.Value(), hash: known.hash, kind: core.GetScriptKindFromFileName(fileName), text: held}
 	}
-	info, readAt := fs.Stat(fileName.AsPath()), time.Now()
-	file := fs.GetFileByPath(fileName, path)
-	if file != nil && info != nil && !info.ModTime().IsZero() {
-		d.note(path, diskText{info: info, readAt: readAt, hash: file.Hash()})
+	content, ok := d.ReadFile(fileName)
+	if !ok {
+		return nil
+	}
+	file := newCachedFile(fileName, content)
+	if held != nil && file.hash == known.hash {
+		file.text = held // touched, or linked once more
+	}
+	if hasTime {
+		d.texts.note(path, diskText{info: info, readAt: readAt, hash: file.hash, text: weak.Make(file.text)})
 	}
 	return file
 }
@@ -83,15 +115,18 @@ func (d *diskTexts) hashOf(fs vfs.FS, path tspath.PathKey, fileName tspath.Roote
 	if info.ModTime().IsZero() {
 		return hash, true, true
 	}
-	if text, ok := d.known.Load(path); ok && text.isStill(info) {
-		return text.hash, true, false
+	known, _ := d.known.Load(path)
+	if known.info != nil && known.isStill(info) {
+		return known.hash, true, false
 	}
 	text := diskText{info: info, readAt: time.Now()}
 	content, ok := fs.ReadFile(fileName)
 	if !ok {
 		return hash, false, false
 	}
-	text.hash = xxh3.HashString128(content)
+	if text.hash = xxh3.HashString128(content); text.hash == known.hash {
+		text.text = known.text
+	}
 	d.note(path, text)
 	return text.hash, true, false
 }
@@ -294,7 +329,7 @@ func (f *cachedFile) load(source FileHandle) {
 	f.content = source.Content()
 	f.hash = source.Hash()
 	f.kind = source.Kind()
-	f.text = unique.Handle[string]{}
+	f.text = nil
 	if file, ok := source.(*cachedFile); ok {
 		f.text = file.text
 	}

@@ -5,12 +5,15 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/osvfs"
+	"github.com/zeebo/xxh3"
 	"gotest.tools/v3/assert"
 )
 
@@ -65,4 +68,63 @@ func TestDiskTextsWithTheTimeOfAPackage(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, hash(1), second)
 	assert.Equal(t, hash(0), second)
+}
+
+// Every project of an editor, and every program made anew, read all of its files from
+// the disk, also those that another one had just read.
+func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
+	t.Parallel()
+	name := filepath.Join(t.TempDir(), "shared.ts")
+	fileName := tspath.RootedFilePathFromAbsolute(name)
+	counting := &readCountingFS{FS: osvfs.FS()}
+	disk := diskFS{counting, &diskTexts{}}
+	write := func(text string) {
+		t.Helper()
+		assert.NilError(t, os.WriteFile(name, []byte(text), 0o644))
+		time.Sleep(100 * time.Millisecond) // the time of a change tells only after that
+	}
+	read := func(text string, reads int) *cachedFile {
+		t.Helper()
+		counting.reads = 0
+		file := disk.GetFile(fileName).(*cachedFile)
+		assert.Equal(t, file.Content(), text)
+		assert.Equal(t, file.Hash(), xxh3.HashString128(text))
+		assert.Equal(t, file.Kind(), core.ScriptKindTS)
+		assert.Equal(t, counting.reads, reads)
+		return file
+	}
+	const one, two = "export const shared = 1;\n", "export const shared = 2;\n"
+	write(one)
+	first := read(one, 1)
+	clone := read(one, 0).Clone()
+	runtime.KeepAlive(first)
+	runtime.GC()
+	read(one, 0)
+	write(two)
+	assert.Equal(t, clone.Content(), one)
+	runtime.KeepAlive(clone)
+
+	// Read by who compares, and by nobody who holds it.
+	hash, exists, _ := disk.texts.hashOf(counting, disk.CaseSensitivity().PathKey(fileName.AsPath()), fileName)
+	assert.Assert(t, exists && hash == xxh3.HashString128(two))
+	last := read(two, 1)
+	read(two, 0)
+
+	// A package manager links the file into another project: it is read once more, and
+	// that one need not stay for the others to have the text.
+	assert.NilError(t, os.Link(name, name+".linked"))
+	time.Sleep(100 * time.Millisecond)
+	read(two, 1)
+	runtime.GC()
+	read(two, 0)
+	runtime.KeepAlive(last)
+
+	// No snapshot holds the text: this does not keep it.
+	runtime.GC()
+	runtime.GC()
+	read(two, 1)
+
+	assert.NilError(t, os.Remove(name))
+	assert.Assert(t, disk.GetFile(fileName) == nil)
+	assert.Assert(t, disk.GetFile(tspath.RootedFilePathFromAbsolute(filepath.Dir(name))) == nil)
 }
