@@ -326,18 +326,24 @@ index 03c21d2b6a..9711582ea8 100644
  	// Delete events expand through the snapshot's cached directory tree and create
  	// events that refresh wildcard roots and previously missing module resolutions.
 diff --git a/tsc/internal/api/requestfilesystem/pathtree.go b/tsc/internal/api/requestfilesystem/pathtree.go
-index 8b5cf492b4..0da8471186 100644
+index 8b5cf492b4..5d1adbb78c 100644
 --- a/tsc/internal/api/requestfilesystem/pathtree.go
 +++ b/tsc/internal/api/requestfilesystem/pathtree.go
-@@ -6,6 +6,7 @@ import (
+@@ -2,10 +2,13 @@ package requestfilesystem
+ 
+ import (
+ 	"io/fs"
++	"iter"
+ 	"maps"
  	"slices"
++	"strings"
  	"time"
  
 +	"github.com/microsoft/TypeScript/tsc/internal/core"
  	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
-@@ -25,6 +26,8 @@ type requestEntry interface {
+@@ -25,6 +28,8 @@ type requestEntry interface {
  type requestFile struct {
  	fileName tspath.RootedFilePath
  	content  string
@@ -346,6 +352,72 @@ index 8b5cf492b4..0da8471186 100644
  }
  
  type requestSymlink struct {
+@@ -85,22 +90,27 @@ func (node *requestPathNode) replacesSubtree() bool {
+ 	return false
+ }
+ 
+-func requestPathAncestors(path tspath.PathKey) []tspath.PathKey {
+-	var paths []tspath.PathKey
+-	for {
+-		paths = append(paths, path)
+-		parent := path.Parent()
+-		if parent == path {
+-			break
++// requestPathAncestors yields the root of path, the directories from there down to
++// it, and path. Every lookup of a name walks them a few times: it makes no list.
++func requestPathAncestors(path tspath.PathKey) iter.Seq[tspath.PathKey] {
++	return func(yield func(tspath.PathKey) bool) {
++		root := tspath.GetRootLength(string(path))
++		for end, from := root, root; end < len(path); from = end + 1 {
++			if !yield(path[:end]) {
++				return
++			}
++			if next := strings.IndexByte(string(path[from:]), '/'); next >= 0 {
++				end = from + next
++			} else {
++				end = len(path)
++			}
+ 		}
+-		path = parent
++		yield(path)
+ 	}
+-	slices.Reverse(paths)
+-	return paths
+ }
+ 
+ func (node *requestPathNode) ensure(path tspath.PathKey) *requestPathNode {
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node.children == nil {
+ 			node.children = make(map[tspath.PathKey]*requestPathNode)
+ 		}
+@@ -116,7 +126,7 @@ func (node *requestPathNode) ensure(path tspath.PathKey) *requestPathNode {
+ 
+ func (node *requestPathNode) lookup(path tspath.PathKey) (*requestPathNode, requestFallback) {
+ 	fallback := requestFallbackInherit
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node == nil {
+ 			break
+ 		}
+@@ -235,7 +245,7 @@ func composeRequestPaths(base *requestPathNode, overlay *requestPathNode, fallba
+ }
+ 
+ func (node *requestPathNode) firstSymlink(path tspath.PathKey) (tspath.PathKey, *requestSymlink) {
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node == nil {
+ 			break
+ 		}
+@@ -250,7 +260,7 @@ func (node *requestPathNode) firstSymlink(path tspath.PathKey) (tspath.PathKey,
+ }
+ 
+ func (node *requestPathNode) containsFileAncestor(path tspath.PathKey) bool {
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node == nil {
+ 			return false
+ 		}
 diff --git a/tsc/internal/api/requestfilesystem/requestfilesystem.go b/tsc/internal/api/requestfilesystem/requestfilesystem.go
 index 6990c96e5f..939bd6c425 100644
 --- a/tsc/internal/api/requestfilesystem/requestfilesystem.go
