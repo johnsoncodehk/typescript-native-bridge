@@ -418,9 +418,9 @@ func TestTheConfigsOfReferencesAreAsTheDiskHasThem(t *testing.T) {
 		assert.NilError(t, err)
 	}
 	const index = `import { v } from "../lib/src/v"; export const text: string = v;`
-	write(map[string]string{"/lib/tsconfig.json": `{"extends":"./base.json","include":["src"]}`}, index+`export const other = 1;`)
+	write(map[string]string{"/lib/tsconfig.json": `{"extends":"./base.json","compilerOptions":{"composite":true,"noLib":true,"rootDir":"./src"},"include":["src"]}`}, index+`export const other = 1;`)
 	assert.DeepEqual(t, client.semanticErrors(response), []string{"Output file '/lib/src/v.d.ts' has not been built from source file '/lib/src/v.ts'."})
-	write(map[string]string{"/lib/base.json": `{"compilerOptions":{"composite":true,"noLib":true,"outDir":"./out","rootDir":"./src"}}`}, index+`export const other = 2;`)
+	write(map[string]string{"/lib/base.json": `{"compilerOptions":{"outDir":"./out"}}`}, index+`export const other = 2;`)
 	assert.Assert(t, has("/lib/out/v.d.ts") && !has("/lib/src/v.ts"))
 	write(map[string]string{"/lib/src/new.ts": `export const n = 1;`, "/lib/out/new.d.ts": `export declare const n: string;`}, index+`import { n } from "../lib/src/new"; export const other: string = n;`)
 	assert.Assert(t, has("/lib/out/new.d.ts") && !has("/lib/src/new.ts"))
