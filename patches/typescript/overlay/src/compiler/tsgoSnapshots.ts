@@ -108,6 +108,8 @@ export interface FileChanges {
     readonly any?: boolean;
     /** The host tells of the program's own files only: what else it was made of may have changed. */
     readonly lookups?: boolean;
+    /** And TypeScript 6 makes the program without the one before: it looks for everything again. */
+    readonly allLookups?: boolean;
     /** The last signal that this takes in (FileSignals). */
     readonly seen: number;
 }
@@ -410,7 +412,7 @@ export class GoProgram {
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: GoProgramOptions): GoProgram {
-        const { texts, edits, released, buildInfo, filesOfReferences, fileExists, changed, created, any, lookups, seen } = changes;
+        const { texts, edits, released, buildInfo, filesOfReferences, fileExists, changed, created, any, lookups, allLookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const news: Parameters<TsgoSync.Snapshot["update"]>[0] = {
@@ -420,6 +422,7 @@ export class GoProgram {
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
             compareLookups: lookups,
+            compareAllLookups: allLookups,
             fileNotifications: notificationsOf(created, this.filesOfReferences, filesOfReferences, fileExists),
         };
         // There is none when only the disk's text of an open file has changed.
