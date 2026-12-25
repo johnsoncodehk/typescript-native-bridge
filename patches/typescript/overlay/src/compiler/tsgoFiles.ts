@@ -55,11 +55,15 @@ declare class FinalizationRegistry<T> {
     unregister(token: object): void;
 }
 
-/** The programs whose place no other has taken and that are not closed, the newest first. */
-let _openPrograms: WeakRef<ProgramFiles>[] = [];
+/** The programs that somebody has and that are not closed, the newest first. */
+let _programs: WeakRef<ProgramFiles>[] = [];
+function livingPrograms(): ProgramFiles[] {
+    _programs = _programs.filter(ref => ref.deref()?.isClosed === false);
+    return _programs.map(ref => ref.deref()!);
+}
+/** Those whose place no other has taken. */
 function openPrograms(): ProgramFiles[] {
-    _openPrograms = _openPrograms.filter(ref => ref.deref());
-    return _openPrograms.map(ref => ref.deref()!);
+    return livingPrograms().filter(program => !program.isReplaced);
 }
 let _generations = 0;
 
@@ -161,7 +165,6 @@ interface FileTable {
 const _unreachablePrograms = new FinalizationRegistry<FileTable>(leaveFiles);
 /** Nobody asks for this program any more: a file asks another one that has it too. Returns the files that no other has. */
 function leaveFiles(table: FileTable): SharedLightStub[] {
-    _openPrograms = _openPrograms.filter(ref => ref.deref()?.table !== table);
     const others = openPrograms().map(program => program.table), left: SharedLightStub[] = [];
     for (const [path, file] of table.files) {
         const heir = others.find(other => other.files.get(path) === file);
@@ -181,6 +184,7 @@ class ProgramFiles implements TnbProgramFiles {
     /** Another number for every program, and after every edit that a program takes in. */
     generation = ++_generations;
     isClosed = false;
+    isReplaced = false;
     /** The client's object of each library file that was read, by path. */
     private readonly libraries = new Map<string, any>();
     private readonly given = new Set<SharedLightStub>();
@@ -197,7 +201,7 @@ class ProgramFiles implements TnbProgramFiles {
         };
         this.takeAll(openPrograms().sort((a, b) => +(b === previous) - +(a === previous)).map(({ table }) => table));
         (previous as ProgramFiles | undefined)?.leave();
-        _openPrograms.unshift(new WeakRef(this));
+        _programs.unshift(new WeakRef(this));
         _unreachablePrograms.register(this, this.table, this);
         giveUpTreesLater();
     }
@@ -253,6 +257,7 @@ class ProgramFiles implements TnbProgramFiles {
         this.view = undefined;
     }
     private leave(): SharedLightStub[] {
+        this.isReplaced = true;
         _unreachablePrograms.unregister(this);
         return leaveFiles(this.table);
     }
@@ -314,8 +319,8 @@ let _filesWithTrees: WeakRef<SharedLightStub>[] = [];
 let _givesUpTrees = false;
 /**
  * A walk over a whole program (navigate to, implementations) reads every file of it, and keeps hundreds of megabytes that
- * stock has anyway. 5 s later the files let go of their trees, except those that an open program was asked for by name
- * since its last edit: a search on every key reads the files once.
+ * stock has anyway. 5 s later the files let go of their trees, except those that a program which somebody has was asked for
+ * by name since its last edit: a search on every key reads the files once.
  */
 function giveUpTreesLater(): void {
     if (_givesUpTrees) return;
@@ -323,7 +328,7 @@ function giveUpTreesLater(): void {
     // Never holds a host process open.
     setTimeout(() => {
         _givesUpTrees = false;
-        const present = new Set(openPrograms().map(program => program.generation));
+        const present = new Set(livingPrograms().map(program => program.generation));
         _filesWithTrees = _filesWithTrees.filter(ref => {
             const file = ref.deref();
             if (!file?.[tnbParsed]) return false;

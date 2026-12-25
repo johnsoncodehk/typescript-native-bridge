@@ -40,8 +40,8 @@ typescript-eslint does not resolve such imports. There, `X` in `import X from '.
 ## Syntax trees
 
 To save memory, a source file gives up its syntax tree after 5 seconds, and parses its text again when somebody
-reads the tree. It keeps the tree as long as somebody holds a node of it, or when the present program was asked for
-the file by its name (`program.getSourceFile`). If your tool walks over `program.getSourceFiles()`, this matters:
+reads the tree. It keeps the tree as long as somebody holds a node of it, or a program that was asked for the file by
+its name (`program.getSourceFile`). If your tool walks over `program.getSourceFiles()`, this matters:
 
 - A property that you put on a node, and an entry of a `WeakMap` that has a node as its key, are gone when the file
   has given up its tree.
