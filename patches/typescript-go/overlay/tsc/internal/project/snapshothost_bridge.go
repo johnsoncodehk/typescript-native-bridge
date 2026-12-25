@@ -33,12 +33,12 @@ func (s *Snapshot) Files() *SnapshotFS {
 // of the programs. lookups is for a client that tells of the programs' own files
 // only, at each edit: it compares the other files that were read, and looks at
 // all if one of those changed, or if a program has another answer where TypeScript 6
-// looks again too.
+// looks again too. With allLookups it looks at all in any case.
 //
 // A program that reconfigured gives other files or options is made anew, and looks
 // everything up itself: a snapshot keeps the answers for its own programs only. What
 // it takes over from the snapshot is the texts and the configs of its references.
-func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tspath.RootedFilePath, reconfigured []*APIReconfigureProgramRequest, changes *FileChangeSummary) {
+func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, allLookups bool, names []tspath.RootedFilePath, reconfigured []*APIReconfigureProgramRequest, changes *FileChangeSummary) {
 	projects := s.ProjectCollection.Projects()
 	isOwn := func(path tspath.PathKey) bool {
 		return slices.ContainsFunc(projects, func(p *Project) bool { return p.containsFile(path) })
@@ -56,7 +56,7 @@ func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tsp
 			return paths
 		}
 		changed := paths(changes.Changed)
-		all = changes.Created.Len()+changes.Deleted.Len() > 0 || !core.Every(changed, isOwn) ||
+		all = allLookups || changes.Created.Len()+changes.Deleted.Len() > 0 || !core.Every(changed, isOwn) ||
 			slices.ContainsFunc(goOn, func(p *Project) bool { return p.looksUpOtherwise(changed, fs) })
 	}
 	if all {

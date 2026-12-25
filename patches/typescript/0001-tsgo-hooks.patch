@@ -947,10 +947,10 @@ index c8f1766030..207629ef6c 100644
              watchFile,
              watchDirectory,
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..90439a4aeb 100644
+index 04ca4db0fd..8fa3624ae7 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
-@@ -40,10 +40,12 @@ import {
+@@ -40,11 +40,14 @@ import {
      emitFilesAndReportErrors,
      EmitResult,
      emptyArray,
@@ -961,9 +961,11 @@ index 04ca4db0fd..90439a4aeb 100644
      FileWatcherCallback,
 +    FileWatcherEventKind,
      findIndex,
++    firstDefinedIterator,
      firstOrUndefinedIterator,
      flattenDiagnosticMessageText,
-@@ -68,19 +70,23 @@ import {
+     forEach,
+@@ -68,19 +71,23 @@ import {
      getNormalizedAbsolutePath,
      getParsedCommandLineOfConfigFile,
      getPendingEmitKindWithSeen,
@@ -988,7 +990,7 @@ index 04ca4db0fd..90439a4aeb 100644
      loadWithModeAwareCache,
      maybeBind,
      missingFileModifiedTime,
-@@ -93,6 +99,7 @@ import {
+@@ -93,6 +100,7 @@ import {
      parseConfigHostFromCompilerHostLike,
      ParsedCommandLine,
      Path,
@@ -996,10 +998,11 @@ index 04ca4db0fd..90439a4aeb 100644
      PollingInterval,
      Program,
      ProgramHost,
-@@ -112,6 +119,12 @@ import {
+@@ -112,6 +120,13 @@ import {
      Status,
      sys,
      System,
++    tnbGetMissedFiles,
 +    tnbGetTextVersion,
 +    tnbGetTsgoBuildInfoVersion,
 +    tnbNoteExternalFileChange,
@@ -1009,7 +1012,7 @@ index 04ca4db0fd..90439a4aeb 100644
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -342,7 +355,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
+@@ -342,7 +357,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
  }
  
  export function createSolutionBuilderWithWatch<T extends BuilderProgram>(host: SolutionBuilderWithWatchHost<T>, rootNames: readonly string[], defaultOptions: BuildOptions, baseWatchOptions?: WatchOptions): SolutionBuilder<T> {
@@ -1018,7 +1021,7 @@ index 04ca4db0fd..90439a4aeb 100644
  }
  
  type ConfigFileCacheEntry = ParsedCommandLine | Diagnostic;
-@@ -354,6 +367,8 @@ interface SolutionBuilderStateCache {
+@@ -354,11 +369,16 @@ interface SolutionBuilderStateCache {
      originalWriteFile: CompilerHost["writeFile"] | undefined;
      originalReadFileWithCache: CompilerHost["readFile"];
      originalGetSourceFile: CompilerHost["getSourceFile"];
@@ -1027,7 +1030,29 @@ index 04ca4db0fd..90439a4aeb 100644
  }
  
  interface FileWatcherWithModifiedTime {
-@@ -434,6 +449,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+     callbacks: FileWatcherCallback[];
+     watcher: FileWatcher;
++    watch(pollingInterval: PollingInterval): FileWatcher;
++    /** See pollMissedFile. */
++    isMissed?: boolean;
+     // modified time can be undefined if it was not queried
+     // Eg. if input file timestamp was not queried because tsbuildinfo was missing but watcher for that file is created
+     modifiedTime: Date | undefined;
+@@ -413,6 +433,13 @@ interface SolutionBuilderState<T extends BuilderProgram> extends WatchFactory<Wa
+     readonly watch: boolean;
+     readonly allWatchedWildcardDirectories: Map<ResolvedConfigFilePath, Map<string, WildcardDirectoryWatcher>>;
+     readonly allWatchedInputFiles: Map<ResolvedConfigFilePath, Map<string, FileWatcher>>;
++    /** The other inputs of each project that is watched (forEachOtherInput) with their versions; with NO_VERSION one that is gone and that the last build has missed. */
++    readonly otherInputs: Map<ResolvedConfigFilePath, Map<string, string | undefined>>;
++    /**
++     * Those of them that the watchers have told of since the project was built, by path. Their text says whether they are other files now, and
++     * not their time: a package manager gives the files that it unpacks a time long ago.
++     */
++    readonly changedInputs: Map<ResolvedConfigFilePath, Map<Path, string>>;
+     readonly allWatchedConfigFiles: Map<ResolvedConfigFilePath, FileWatcher>;
+     readonly allWatchedExtendedConfigFiles: Map<Path, SharedExtendedConfigFileWatcher<ResolvedConfigFilePath>>;
+     readonly allWatchedPackageJsonFiles: Map<ResolvedConfigFilePath, Map<Path, FileWatcher>>;
+@@ -434,6 +461,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
      const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
      const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
      setGetSourceFileAsHashVersioned(compilerHost);
@@ -1036,7 +1061,7 @@ index 04ca4db0fd..90439a4aeb 100644
      compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
      compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
      compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
-@@ -455,6 +472,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+@@ -455,6 +484,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
                  moduleResolutionCache,
                  createModuleResolutionLoader,
              );
@@ -1044,7 +1069,25 @@ index 04ca4db0fd..90439a4aeb 100644
          compilerHost.getModuleResolutionCache = () => moduleResolutionCache;
      }
      if (!compilerHost.resolveTypeReferenceDirectiveReferences && !compilerHost.resolveTypeReferenceDirectives) {
-@@ -738,6 +756,13 @@ function getBuildOrderFor<T extends BuilderProgram>(state: SolutionBuilderState<
+@@ -535,6 +565,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+         watch,
+         allWatchedWildcardDirectories: new Map(),
+         allWatchedInputFiles: new Map(),
++        otherInputs: new Map(),
++        changedInputs: new Map(),
+         allWatchedConfigFiles: new Map(),
+         allWatchedExtendedConfigFiles: new Map(),
+         allWatchedPackageJsonFiles: new Map(),
+@@ -673,6 +705,8 @@ function createStateBuildOrder<T extends BuilderProgram>(state: SolutionBuilderS
+     // Config file cache
+     mutateMapSkippingNewValues(state.configFileCache, currentProjects, noopOnDelete);
+     mutateMapSkippingNewValues(state.projectStatus, currentProjects, noopOnDelete);
++    mutateMapSkippingNewValues(state.otherInputs, currentProjects, noopOnDelete);
++    mutateMapSkippingNewValues(state.changedInputs, currentProjects, noopOnDelete);
+     mutateMapSkippingNewValues(state.builderPrograms, currentProjects, noopOnDelete);
+     mutateMapSkippingNewValues(state.diagnostics, currentProjects, noopOnDelete);
+     mutateMapSkippingNewValues(state.projectPendingBuild, currentProjects, noopOnDelete);
+@@ -738,6 +772,13 @@ function getBuildOrderFor<T extends BuilderProgram>(state: SolutionBuilderState<
      return onlyReferences ? buildOrder.slice(0, buildOrder.length - 1) : buildOrder;
  }
  
@@ -1058,7 +1101,7 @@ index 04ca4db0fd..90439a4aeb 100644
  function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
      if (state.cache) {
          disableCache(state);
-@@ -759,10 +784,11 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
+@@ -759,10 +800,11 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
      } = changeCompilerHostLikeToUseCache(
          host,
          fileName => toPath(state, fileName),
@@ -1071,7 +1114,7 @@ index 04ca4db0fd..90439a4aeb 100644
  
      state.cache = {
          originalReadFile,
-@@ -772,6 +798,7 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
+@@ -772,6 +814,7 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
          originalWriteFile,
          originalReadFileWithCache,
          originalGetSourceFile,
@@ -1079,7 +1122,7 @@ index 04ca4db0fd..90439a4aeb 100644
      };
  }
  
-@@ -786,6 +813,7 @@ function disableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>)
+@@ -786,6 +829,7 @@ function disableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>)
      host.createDirectory = cache.originalCreateDirectory;
      host.writeFile = cache.originalWriteFile;
      compilerHost.getSourceFile = cache.originalGetSourceFile;
@@ -1087,7 +1130,7 @@ index 04ca4db0fd..90439a4aeb 100644
      state.readFileWithCache = cache.originalReadFileWithCache;
      extendedConfigCache.clear();
      moduleResolutionCache?.clear();
-@@ -1046,11 +1074,14 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+@@ -1046,11 +1090,14 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
          state.typeReferenceDirectiveResolutionCache?.update(config.options);
  
          // Create program
@@ -1103,7 +1146,7 @@ index 04ca4db0fd..90439a4aeb 100644
              getConfigFileParsingDiagnostics(config),
              config.projectReferences,
          );
-@@ -1094,6 +1125,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+@@ -1094,6 +1141,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
              (name, text, writeByteOrderMark, onError, sourceFiles, data) => {
                  const path = toPath(state, name);
                  emittedOutputs.set(toPath(state, name), name);
@@ -1111,16 +1154,19 @@ index 04ca4db0fd..90439a4aeb 100644
                  if (data?.buildInfo) {
                      // Update buildInfo cache
                      now ||= getCurrentTime(state.host);
-@@ -1155,6 +1187,8 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+@@ -1154,7 +1202,11 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+             state.projectStatus.set(projectPath, { type: UpToDateStatusType.Unbuildable, reason: `it had errors` });
              buildResult |= BuildResultFlags.AnyErrors;
          }
++        const lastProgram = program.getProgram();
          afterProgramDone(state, program);
++        state.changedInputs.delete(projectPath);
 +        // The program can have other files than before
-+        if (!state.watchAllProjectsPending) watchInputFiles(state, project, projectPath, config);
++        if (!state.watchAllProjectsPending) watchInputFiles(state, project, projectPath, config, lastProgram);
          step = BuildStep.QueueReferencingProjects;
          return emitResult;
      }
-@@ -1372,8 +1406,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
+@@ -1372,8 +1424,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
      return !!(value as FileWatcherWithModifiedTime).watcher;
  }
  
@@ -1130,7 +1176,7 @@ index 04ca4db0fd..90439a4aeb 100644
      const existing = state.filesWatched.get(path);
      if (state.watch && !!existing) {
          if (!isFileWatcherWithModifiedTime(existing)) return existing;
-@@ -1382,11 +1415,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
+@@ -1382,11 +1433,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
      // In watch mode we store the modified times in the cache
      // This is either Date | FileWatcherWithModifiedTime because we query modified times first and
      // then after complete compilation of the project, watch the files so we dont want to loose these modified times.
@@ -1146,7 +1192,65 @@ index 04ca4db0fd..90439a4aeb 100644
      return result;
  }
  
-@@ -1537,17 +1573,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1397,20 +1451,26 @@ function watchFile<T extends BuilderProgram>(state: SolutionBuilderState<T>, fil
+         existing.callbacks.push(callback);
+     }
+     else {
+-        const watcher = state.watchFile(
+-            file,
+-            (fileName, eventKind, modifiedTime) => {
+-                const existing = Debug.checkDefined(state.filesWatched.get(path));
+-                Debug.assert(isFileWatcherWithModifiedTime(existing));
+-                existing.modifiedTime = modifiedTime;
+-                existing.callbacks.forEach(cb => cb(fileName, eventKind, modifiedTime));
+-            },
+-            pollingInterval,
+-            options,
+-            watchType,
+-            project,
+-        );
+-        state.filesWatched.set(path, { callbacks: [callback], watcher, modifiedTime: existing });
++        const watch = (pollingIntervalNow: PollingInterval) =>
++            state.watchFile(
++                file,
++                (fileName, eventKind, modifiedTime) => {
++                    const existing = Debug.checkDefined(state.filesWatched.get(path));
++                    Debug.assert(isFileWatcherWithModifiedTime(existing));
++                    existing.modifiedTime = modifiedTime;
++                    if (existing.isMissed && eventKind !== FileWatcherEventKind.Deleted) {
++                        existing.isMissed = false;
++                        existing.watcher.close();
++                        existing.watcher = watch(pollingInterval);
++                    }
++                    existing.callbacks.forEach(cb => cb(fileName, eventKind, modifiedTime));
++                },
++                pollingIntervalNow,
++                options,
++                watchType,
++                project,
++            );
++        state.filesWatched.set(path, { callbacks: [callback], watcher: watch(pollingInterval), modifiedTime: existing, watch });
+     }
+ 
+     return {
+@@ -1428,6 +1488,16 @@ function watchFile<T extends BuilderProgram>(state: SolutionBuilderState<T>, fil
+     };
+ }
+ 
++/** A file that is not there is polled, and one that a build has missed can be away for long. From when it is there it is watched as before. */
++function pollMissedFile<T extends BuilderProgram>(state: SolutionBuilderState<T>, fileName: string) {
++    const watched = state.filesWatched.get(toPath(state, fileName)) as FileWatcherWithModifiedTime;
++    // If it has come since the build looked for it, the watcher is about to tell.
++    if (watched.isMissed || state.host.fileExists(fileName)) return;
++    watched.isMissed = true;
++    watched.watcher.close();
++    watched.watcher = watched.watch(PollingInterval.High);
++}
++
+ function getOutputTimeStampMap<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolvedConfigFilePath: ResolvedConfigFilePath) {
+     // Output timestamps are stored only in watch mode
+     if (!state.watch) return undefined;
+@@ -1537,17 +1607,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -1178,7 +1282,7 @@ index 04ca4db0fd..90439a4aeb 100644
      ) {
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
-@@ -1639,7 +1685,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1639,7 +1719,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
                  const resolvedInputPath = buildInfoVersionMap.roots.get(inputPath);
                  version = buildInfoVersionMap.fileInfos.get(resolvedInputPath ?? inputPath);
                  const text = version ? state.readFileWithCache(resolvedInputPath ?? inputFile) : undefined;
@@ -1187,15 +1291,16 @@ index 04ca4db0fd..90439a4aeb 100644
                  if (version && version === currentVersion) pseudoInputUpToDate = true;
              }
  
-@@ -1777,6 +1823,26 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1777,6 +1857,34 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
      );
      if (dependentPackageFileStatus) return dependentPackageFileStatus;
  
++    const changedInputs = new Map(state.changedInputs.get(resolvedPath));
 +    const otherInputStatus = forEachOtherInput(state, buildInfo, buildInfoPath, (inputFile, inputPath, existed, version): UpToDateStatus | undefined => {
 +        if (seenRoots.has(inputPath)) return undefined;
-+        const inputTime = getModifiedTime(state, inputFile, inputPath);
++        const isTold = changedInputs.delete(inputPath), inputTime = getModifiedTime(state, inputFile, inputPath);
 +        if (inputTime === missingFileModifiedTime) return existed ? { type: UpToDateStatusType.ErrorReadingFile, fileName: inputFile } : undefined;
-+        if (existed && inputTime <= oldestOutputFileTime) return undefined;
++        if (existed && !isTold && inputTime <= oldestOutputFileTime) return undefined;
 +        if (version) {
 +            const text = state.readFileWithCache(inputFile);
 +            if (text !== undefined && tnbGetTextVersion(text) === version) {
@@ -1208,13 +1313,20 @@ index 04ca4db0fd..90439a4aeb 100644
 +            outOfDateOutputFileName: oldestOutputFileName,
 +            newerInputFileName: inputFile,
 +        };
-+    });
++    }) || firstDefinedIterator(changedInputs, ([inputPath, inputFile]): UpToDateStatus | undefined =>
++        // The last build has missed it
++        getModifiedTime(state, inputFile, inputPath) === missingFileModifiedTime ? undefined : {
++            type: UpToDateStatusType.OutOfDateWithSelf,
++            outOfDateOutputFileName: oldestOutputFileName,
++            newerInputFileName: inputFile,
++        });
 +    if (otherInputStatus) return otherInputStatus;
++    state.changedInputs.delete(resolvedPath);
 +
      // Up to date
      return {
          type: pseudoUpToDate ?
-@@ -1790,6 +1856,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1790,6 +1898,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
      };
  }
  
@@ -1257,7 +1369,7 @@ index 04ca4db0fd..90439a4aeb 100644
  function hasSameBuildInfo<T extends BuilderProgram>(state: SolutionBuilderState<T>, buildInfoCacheEntry: BuildInfoCacheEntry, resolvedRefPath: ResolvedConfigFilePath) {
      const refBuildInfo = state.buildInfoCache.get(resolvedRefPath)!;
      return refBuildInfo.path === buildInfoCacheEntry.path;
-@@ -2167,6 +2269,8 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+@@ -2167,6 +2311,8 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
                          })
                      ) return;
  
@@ -1266,23 +1378,39 @@ index 04ca4db0fd..90439a4aeb 100644
                      invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.RootNamesAndUpdate);
                  },
                  flags,
-@@ -2179,23 +2283,48 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+@@ -2177,25 +2323,67 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+     );
+ }
  
- function watchInputFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
+-function watchInputFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
++/** Of no text. */
++const NO_VERSION = "";
++
++/** `program`: the one of the build that has just ended, if this is after a build. */
++function watchInputFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine, program?: Program) {
      if (!state.watch) return;
 +    const inputs = new Set(parsed.fileNames);
-+    const otherInputs = new Set<string>();
-+    const packageJsons = new Set<string>();
++    const otherInputs = new Map<string, string | undefined>();
 +    const { path: buildInfoPath, buildInfo } = state.buildInfoCache.get(resolvedPath) || {};
 +    if (buildInfoPath && buildInfo) {
 +        const roots = new Set(parsed.fileNames.map(fileName => toPath(state, fileName)));
 +        forEachOtherInput(state, buildInfo, buildInfoPath, (fileName, path, _existed, version) => {
-+            if (roots.has(path)) return;
-+            otherInputs.add(fileName);
-+            if (version === undefined) packageJsons.add(fileName);
-+            inputs.add(fileName);
++            if (!roots.has(path)) otherInputs.set(fileName, version);
 +        });
 +    }
++    // The build info does not name the files that the build has missed. Most of those that it had before and not now are not: an import
++    // has gone, or a package has files with other names now. Only the program knows. Where there is none, the last build is still the
++    // one before: when the config has changed and the project is to be built. (While a project is up to date nobody comes here.)
++    const gone: string[] = [];
++    state.otherInputs.get(resolvedPath)?.forEach((version, fileName) => {
++        if (version !== undefined && !inputs.has(fileName) && !otherInputs.has(fileName)) gone.push(fileName);
++    });
++    const missed = gone.length && program ? tnbGetMissedFiles(program, gone) : gone;
++    missed.forEach(fileName => otherInputs.set(fileName, NO_VERSION));
++    otherInputs.forEach((_version, fileName) => inputs.add(fileName));
++    state.otherInputs.set(resolvedPath, otherInputs);
++    // A package.json that is not there is polled, and there can be thousands
++    const isPackageJson = (input: string) => otherInputs.has(input) && otherInputs.get(input) === undefined;
      mutateMap(
          getOrCreateValueMapFromConfigFileMap(state.allWatchedInputFiles, resolvedPath),
 -        new Set(parsed.fileNames),
@@ -1295,23 +1423,27 @@ index 04ca4db0fd..90439a4aeb 100644
 -                    () => invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update),
 -                    PollingInterval.Low,
 +                    otherInputs.has(input) ?
-+                        otherInputChanged :
++                        () => otherInputChanged(input) :
 +                        () => invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update),
-+                    // A package.json that is not there is polled, and there can be thousands
-+                    packageJsons.has(input) ? PollingInterval.High : PollingInterval.Low,
++                    isPackageJson(input) ? PollingInterval.High : PollingInterval.Low,
                      parsed?.watchOptions,
 -                    WatchType.SourceFile,
-+                    packageJsons.has(input) ? WatchType.PackageJson : WatchType.SourceFile,
++                    isPackageJson(input) ? WatchType.PackageJson : WatchType.SourceFile,
                      resolved,
                  ),
              onDeleteValue: closeFileWatcher,
          },
      );
++    missed.forEach(fileName => pollMissedFile(state, fileName));
 +
-+    function otherInputChanged(fileName: string, eventKind: FileWatcherEventKind) {
-+        // Another project of this build can have written the file. This project then is built after it, or is still to be built.
++    function otherInputChanged(fileName: string) {
 +        const isPending = state.projectPendingBuild.has(resolvedPath);
-+        if (!isPending && eventKind !== FileWatcherEventKind.Deleted && ts_getModifiedTime(state.host, fileName) <= state.buildInfoCache.get(resolvedPath)!.modifiedTime) return;
++        if (!isPending) {
++            // Another project of this build can have written the file, before this one was built.
++            const version = state.otherInputs.get(resolvedPath)!.get(fileName), text = version ? state.host.readFile(fileName) : undefined;
++            if (text !== undefined && tnbGetTextVersion(text) === version) return;
++        }
++        getOrCreateValueMapFromConfigFileMap(state.changedInputs, resolvedPath).set(toPath(state, fileName), fileName);
 +        tnbNoteExternalFileChange(fileName);
 +        if (isPending) invalidateProject(state, resolvedPath, ProgramUpdateLevel.Update);
 +        else invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.Update);

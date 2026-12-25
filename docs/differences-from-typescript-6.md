@@ -77,8 +77,9 @@ And it does not offer:
 <!-- Ledger: ts7-build-other-inputs -->
 - **`tsc -b` builds a project again in more cases:** also when a file changed that the project only imports, for
   example a declaration file of a package, or a source file outside of `include`. TypeScript 6 says that the
-  project is up to date, even when it has errors now. (With `incremental` or `composite`, a changed
-  `package.json` of a package does not count.)
+  project is up to date, even when it has errors now. This needs `incremental` or `composite`; without them only a
+  changed `package.json` of a package counts. `tsc -b --watch` does it at once, also when a package is deleted or
+  installed again.
 <!-- Ledger: ts7-deleted-output -->
 - **`tsc -b` after you delete an output folder.** If you delete `a/dist` but not `a/tsconfig.tsbuildinfo`,
   `tsc -b b` takes `a` for up to date and reports TS6305 in `b`. Running it again does not help: use
