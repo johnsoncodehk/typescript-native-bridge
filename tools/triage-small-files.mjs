@@ -22,6 +22,8 @@
  *   cursor was still there.
  * - Children of a component whose props are a type parameter. The property for
  *   them is in no file either, and the properties of that type threw.
+ * - A parameter that nobody reads before one that is read. "Delete all unused
+ *   declarations" took it out of a callback, which then got the wrong argument.
  *
  * Usage: STOCK_TSSERVER_PATH=... node tools/triage-small-files.mjs [text of the names of the files to run]
  * Exit: 0 = PASS, 1 = FAIL.
@@ -117,6 +119,11 @@ for (const [what, text] of Object.entries({
 	'text of an unknown component': '<Foo a={1}>text</Foo>;\n<Foo />;\n',
 	'text for any props': 'function Foo<T>(props: T) { return <div />; }\n<Foo>text</Foo>;\n',
 })) FILES[`children, ${what}`] = { name: 'Foo', text: JSX + text, options: { jsx: 1 } };
+
+FILES['parameters of callbacks'] = {
+	name: 'Foo',
+	text: 'const list = [1];\nlist.map((a, Foo) => Foo);\nlist.map(function (a, Foo) { return { Foo }; });\nlist.map((a, Foo) => 1);\nfunction read(a: number, Foo: number) { return Foo; }\nlist.map(read);\nfunction called(a: number, Foo: number) { return Foo; }\ncalled(1, 2);\n',
+};
 
 if (process.argv[2] === '--child') child(process.argv[3], process.argv[4], process.argv.slice(5));
 else await main();

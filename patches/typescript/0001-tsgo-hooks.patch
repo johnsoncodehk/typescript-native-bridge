@@ -1793,6 +1793,51 @@ index 8635d543cd..1bbe75ad38 100644
          this.markContainingProjectsAsDirty();
      }
  
+diff --git a/src/services/codefixes/fixUnusedIdentifier.ts b/src/services/codefixes/fixUnusedIdentifier.ts
+index 9d6c3be78c..847975b2e6 100644
+--- a/src/services/codefixes/fixUnusedIdentifier.ts
++++ b/src/services/codefixes/fixUnusedIdentifier.ts
+@@ -49,6 +49,7 @@ import {
+     isSuperKeyword,
+     isVariableDeclaration,
+     isVariableDeclarationList,
++    isWriteOnlyAccess,
+     length,
+     map,
+     Node,
+@@ -400,14 +401,14 @@ function mayDeleteParameter(checker: TypeChecker, sourceFile: SourceFile, parame
+             return true;
+         case SyntaxKind.FunctionDeclaration: {
+             if (parent.name && isCallbackLike(checker, sourceFile, parent.name)) {
+-                return isLastParameter(parent, parameter, isFixAll);
++                return isLastParameter(checker, sourceFile, parent, parameter, isFixAll);
+             }
+             return true;
+         }
+         case SyntaxKind.FunctionExpression:
+         case SyntaxKind.ArrowFunction:
+             // Can't remove a non-last parameter in a callback. Can remove a parameter in code-fix-all if future parameters are also unused.
+-            return isLastParameter(parent, parameter, isFixAll);
++            return isLastParameter(checker, sourceFile, parent, parameter, isFixAll);
+ 
+         case SyntaxKind.SetAccessor:
+             // Setter must have a parameter
+@@ -426,12 +427,13 @@ function isCallbackLike(checker: TypeChecker, sourceFile: SourceFile, name: Iden
+     return !!FindAllReferences.Core.eachSymbolReferenceInFile(name, checker, sourceFile, reference => isIdentifier(reference) && isCallExpression(reference.parent) && reference.parent.arguments.includes(reference));
+ }
+ 
+-function isLastParameter(func: FunctionLikeDeclaration, parameter: ParameterDeclaration, isFixAll: boolean): boolean {
++function isLastParameter(checker: TypeChecker, sourceFile: SourceFile, func: FunctionLikeDeclaration, parameter: ParameterDeclaration, isFixAll: boolean): boolean {
+     const parameters = func.parameters;
+     const index = parameters.indexOf(parameter);
+     Debug.assert(index !== -1, "The parameter should already be in the list");
+     return isFixAll ?
+-        parameters.slice(index + 1).every(p => isIdentifier(p.name) && !p.symbol.isReferenced) :
++        // tsgo: Go's checker keeps which symbols are read (`symbol.isReferenced`).
++        parameters.slice(index + 1).every(p => isIdentifier(p.name) && !FindAllReferences.Core.eachSymbolReferenceInFile(p.name, checker, sourceFile, token => !isWriteOnlyAccess(token), func)) :
+         index === parameters.length - 1;
+ }
+ 
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
 index 6034c9dfc3..3526d99708 100644
 --- a/src/services/codefixes/importFixes.ts
