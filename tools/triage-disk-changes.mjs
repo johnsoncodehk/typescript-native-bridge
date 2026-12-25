@@ -53,6 +53,17 @@ const cases = {
 			fs.writeFileSync(at('node_modules/dep/package.json'), pkg('2.0.0'));
 		},
 	},
+	'only `types` of package.json changes': {
+		files: { ...files, 'node_modules/dep/j.d.ts': v('string') },
+		heard: true,
+		change: at => fs.writeFileSync(at('node_modules/dep/package.json'), JSON.stringify({ name: 'dep', version: '1.0.0', types: 'j.d.ts' })),
+	},
+	// The file is on disk, and no file of the program: an import of a package without types resolves to it (TS7016).
+	'the only file of a package without types is deleted': {
+		files: { ...project('a'), ...project('b'), 'node_modules/dep/package.json': JSON.stringify({ name: 'dep', version: '1.0.0', main: 'i.js' }), 'node_modules/dep/i.js': 'exports.v = 1;\n' },
+		heard: true,
+		change: at => fs.rmSync(at('node_modules/dep/i.js')),
+	},
 	'the directory is written anew': {
 		heard: true,
 		change: at => {
