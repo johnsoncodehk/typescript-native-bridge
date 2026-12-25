@@ -1598,7 +1598,6 @@ const COVERAGE = new Map([
 	// relations.ts matrix (triage-checker-differential, not the full walk).
 	['getResolvedSignature', 'exempt: signature-from-node lookup — IDE sims/volar path'],
 	['getContextualType', 'exempt: contextual typing — sim-nav/volar path'],
-	['getContextualTypeForArgumentAtIndex', 'exempt: contextual typing — sim-nav/volar path'],
 	['getBaseTypeOfLiteralType', 'exempt: services helper — sim-nav/volar path'],
 	['getNonNullableType', 'exempt: services helper — sim-nav/volar path'],
 	['getBaseTypes', 'exempt: services helper — sim-nav/volar path'],
@@ -1906,6 +1905,15 @@ function coverageGate(src = readCoverageSources(), coverage = COVERAGE) {
 	const nested = parseNestedTypes();
 
 	const errors = [];
+	// A name that nobody sends makes nothing binary: the request goes as JSON, under the name that is sent. The client
+	// also writes the names of its own members as strings (cacheGeneratorMethod).
+	const sent = new Set();
+	for (const line of [src.clientApi, tsSrc, transportSrc.replace(arenaBlock, ''), src.backedSrc].join('\n').split('\n')) {
+		if (!line.includes('cacheGeneratorMethod(')) for (const m of line.matchAll(/"([A-Za-z0-9]+)"/g)) sent.add(m[1]);
+	}
+	for (const m of arenaMethods) {
+		if (!sent.has(m)) errors.push(`${m}: in ARENA_METHODS, but nothing sends a request of this name`);
+	}
 	const surface = new Set([...arenaMethods, ...jsonMethods, ...clientMethods, ...nested.map(([, method]) => method)]);
 	if (goMethods.size > 0) {
 		for (const m of surface) {
