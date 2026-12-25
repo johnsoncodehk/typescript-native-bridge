@@ -5,7 +5,7 @@
  *
  * TypeScript 7 does not know that a .tsx file depends on the runtime that is imported for it, and does
  * not check it again; TypeScript 6 does. We do as TypeScript 7. When the second run fails here because it
- * has the error, TypeScript 7 finds it now: the row in the README can go.
+ * has the error, TypeScript 7 finds it now: its text in docs/differences-from-typescript-6.md can go.
  *
  * Usage: node tools/triage-jsx-runtime-edit.mjs
  */

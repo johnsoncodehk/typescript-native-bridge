@@ -8,7 +8,7 @@
  * names and the module specifiers computed for a file outlive a request, and
  * both depend on preferences. The base case comes back in between.
  *
- * The two differences of KNOWN are TypeScript 7's (README table); each has to
+ * The two differences of KNOWN are TypeScript 7's (docs/differences-from-typescript-6.md); each has to
  * show.
  *
  * Usage: node tools/triage-completion-preferences.mjs [path/to/typescript.js]
@@ -86,7 +86,7 @@ const cases = [
 	['includeCompletionsWithSnippetText', { includeCompletionsWithSnippetText: true }, [attr, statement]],
 	['includeCompletionsWithInsertText: false', { includeCompletionsWithInsertText: false }, [auto, quotes, optional]],
 ];
-// Ledger(ts7-completion-insert-text) — README row: TypeScript 7 has no list
+// Ledger(ts7-completion-insert-text) — docs/differences-from-typescript-6.md: TypeScript 7 has no list
 // without insert texts.
 const KNOWN = new Set([
 	'includeCompletionsWithInsertText: false @ src/quotes.ts',
