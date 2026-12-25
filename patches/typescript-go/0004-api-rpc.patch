@@ -441,7 +441,7 @@ index 6990c96e5f..470a022c64 100644
  	}
  	return nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..c4f320145e 100644
+index 04c8946d53..3b62be4265 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -728,7 +728,7 @@ index 04c8946d53..c4f320145e 100644
  		apiRequest.ReplaceFileSystem = changes.FileSystem.ReplacesFileSystem()
  	}
 -	snapshot, err := s.snapshotHost.CloneSnapshot(ctx, baseSD.snapshot, fileChanges, apiRequest)
-+	if s.addDiskChanges(baseSD.snapshot, snapshotFileSystem, changes, &fileChanges); fileChanges.IsEmpty() && changes.onlyCompares() {
++	if s.addDiskChanges(baseSD.snapshot, snapshotFileSystem, changes, &fileChanges); fileChanges.IsEmpty() && changes.onlyCompares(baseSD.snapshot) {
 +		s.snapshotHost.RetainSnapshot(baseSD.snapshot)
 +		s.registerSnapshot(baseSD.snapshot, openState, snapshotFileSystem)
 +		return s.createSnapshotResponse(baseSD.snapshot, baseSD.snapshot, &changes.SnapshotRequestChangesParams), nil
