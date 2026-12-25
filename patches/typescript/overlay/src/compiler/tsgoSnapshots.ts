@@ -318,6 +318,12 @@ export type FileImports = ReturnType<TsgoSync.Program["getFileImports"]>;
 /** What TypeScript 7 begins with when the program is there, before anybody asks. */
 type GoProgramOptions = Pick<TsgoSync.CreateSnapshotParams, "prefetchDiagnostics" | "warmAutoImports">;
 
+/** The project that `tsc -b` built before this one. */
+export interface LastProject {
+    readonly program: GoProgram;
+    /** The solution builder has had its caches since (enableCache). A second `build()` has none, and each builder has its own. */
+    readonly isInSameRun: boolean;
+}
 /**
  * Whether the projects of one run of `tsc -b` have the file as the first of them has read it. Stock keeps it for the run, except for
  * what it writes (changeCompilerHostLikeToUseCache), and no project writes a file that it has read (TS5055). It reads the other files
@@ -368,17 +374,18 @@ export class GoProgram {
         return !!this.snapshot && this.request.program.options!.configFile!.fileName !== configFilePath;
     }
 
-    /** `last`: the program that gives way. */
-    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, filesOfReferences, fileExists, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
+    /** `last`: the project whose program gives way. */
+    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, filesOfReferences, fileExists, seen }: FileChanges, options?: GoProgramOptions, last?: LastProject): GoProgram {
         const { program, extraFileExtensions = [] } = request;
-        const released = last ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
-        const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, last?.buildInfo), ...options };
-        const compared = (last: GoProgram): Pick<TsgoSync.CreateSnapshotParams, "compareDisk" | "compareFiles"> => {
-            const { any, changed } = fileSignalsSince(last.seen);
-            return any ? { compareDisk: true } : { compareFiles: [...last.fileNames.filter(f => !isKeptForRun(f)), ...changed] };
+        const before = last?.program;
+        const released = before ? [...before.texts.held.keys()].filter(f => !texts.has(f)) : [];
+        const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, before?.buildInfo), ...options };
+        const compared = ({ program, isInSameRun }: LastProject): Pick<TsgoSync.CreateSnapshotParams, "compareDisk" | "compareFiles"> => {
+            const { any, changed } = fileSignalsSince(program.seen);
+            return any || !isInSameRun ? { compareDisk: true } : { compareFiles: [...program.fileNames.filter(f => !isKeptForRun(f)), ...changed] };
         };
-        const snapshot = last
-            ? last.snapshot!.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], ...compared(last), fileNotifications: notificationsOf(undefined, last.filesOfReferences, filesOfReferences, fileExists) })
+        const snapshot = before
+            ? before.snapshot!.update({ ...input, reconfigurePrograms: [{ id: before.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], ...compared(last!), fileNotifications: notificationsOf(undefined, before.filesOfReferences, filesOfReferences, fileExists) })
             : api.createSnapshot({ ...input, createPrograms: [program] });
         return new GoProgram(api, request, new ProgramTexts(texts), buildInfo, filesOfReferences, seen, snapshot, snapshot.getProjects()[0].id);
     }
@@ -632,7 +639,7 @@ export interface SessionRecord {
     /** By tsconfig: the program that createProgram made last without a language service or a watch. One that names no program before it is an update of that. */
     readonly directPrograms: Map<string, WeakRef<GoProgram>>;
     /** The project that `tsc -b` built last. It finishes a project before it goes on, so that one is closed when the next is there. */
-    build?: { readonly program: GoProgram; readonly files: TnbProgramFiles; };
+    build?: { readonly program: GoProgram; readonly files: TnbProgramFiles; readonly run: object | undefined; };
     /**
      * Counts the times that a program went on to another snapshot: a symbol's tables hold symbols of the host's trees, and an
      * edit replaces those. The memos are on the symbols, which the copies share.
@@ -666,9 +673,18 @@ export interface NewFileSignals {
     readonly any: boolean;
     readonly last: number;
     isChanged(fileName: string): boolean;
+    /** The file may have changed, or a folder that it is in, and TypeScript 7 compares every file of that with the disk. */
+    isCompared(fileName: string): boolean;
 }
 export function fileSignalsSince(seen: number): NewFileSignals {
     const { last, changed, created, everyFile } = sessionRecord().signals, any = everyFile > seen;
     const newer = (signals: ReadonlyMap<string, number>) => last === seen ? [] : [...signals].filter(([, number]) => number > seen).map(([fileName]) => fileName);
-    return { changed: newer(changed), created: newer(created), any, last, isChanged: fileName => any || (changed.get(fileName) ?? 0) > seen };
+    const isNamed = (name: string) => (changed.get(name) ?? 0) > seen, folders = new Map<string, boolean>();
+    const isInNamed = (name: string): boolean => {
+        const folder = ts.getDirectoryPath(name);
+        let is = folders.get(folder);
+        if (is === undefined) folders.set(folder, is = isNamed(folder) || folder !== name && isInNamed(folder));
+        return is;
+    };
+    return { changed: newer(changed), created: newer(created), any, last, isChanged: fileName => any || isNamed(fileName), isCompared: fileName => any || last > seen && (isNamed(fileName) || isInNamed(fileName)) };
 }

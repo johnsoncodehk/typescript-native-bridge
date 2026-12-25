@@ -33,7 +33,7 @@ import { createProgramFiles, LibraryFiles, tnbHostBound, tnbSoftBound, type TnbP
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { askHostForFile, type Given, givenOf, isTextStillOnDisk, isUnreadOnDisk, readDiskText, readsDisk } from "./tsgoHostReads.js";
-import { type FileImports, type FilesOfReferences, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, isKeptForRun, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
+import { type FileImports, type FilesOfReferences, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, isKeptForRun, type LastProject, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -930,8 +930,10 @@ interface HostRound {
     readonly base: GoProgram | undefined;
     /** What the host gives now, by file: a version, or what stands for the object. */
     readonly given: Map<string, Given | string>;
-    /** TypeScript 7 reads the file again: there was a signal for it since `base`, or `base` does not leave it to another project. */
+    /** There was a signal for the file since `base`. */
     isChanged(fileName: string): boolean;
+    /** TypeScript 7 reads the file again: there was a signal for it or for a folder that it is in, or `base` does not leave it to another project. */
+    isReadAgain(fileName: string): boolean;
     /** TypeScript 7 has found the files. */
     readonly isListed: boolean;
 }
@@ -939,11 +941,11 @@ interface HostRound {
  * Whether the host gives what it gave for `base`, and TypeScript 7 has that text or reads it: it has it from the host now
  * (`held`); or it has read the file for `base`, and reads it again only after a signal; or it is still the one on disk.
  */
-function isKept({ base, given: now, isChanged }: HostRound, fileName: string, held: boolean, answer: object | string): boolean {
+function isKept({ base, given: now, isReadAgain }: HostRound, fileName: string, held: boolean, answer: object | string): boolean {
     const given = typeof answer === "string" ? answer : givenOf(answer);
     now.set(fileName, given);
     return base?.given.get(fileName) === given
-        && (held || isFileOf(base, fileName) && !isChanged(fileName) || typeof given === "object" && isTextStillOnDisk(given, fileName));
+        && (held || isFileOf(base, fileName) && !isReadAgain(fileName) || typeof given === "object" && isTextStillOnDisk(given, fileName));
 }
 
 /**
@@ -1061,17 +1063,18 @@ function textsOfHost(askHost: AskHost | undefined, files: Iterable<string>, held
  * What the host has now for `files`, for those of the program before that TypeScript 7 has its text of, and for the open files.
  * Any other text of a file that left the program goes.
  */
-function askForTexts(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, files: Set<string>, isChanged: (fileName: string) => boolean, last?: GoProgram): Pick<ProgramInput, "files" | "own" | "round" | "last"> {
+function askForTexts(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, files: Set<string>, changes: NewFileSignals, last?: LastProject): Pick<ProgramInput, "files" | "own" | "round" | "last"> {
     const { rootFiles } = ctx, held = base?.texts.held ?? new Map<string, HostText>(), gone: string[] = [], open = new Set(openFilesOf(ctx));
     for (const f of held.keys()) {
         if (rootFiles.has(f) || isFileOf(base!, f)) files.add(f);
         else if (!open.has(f)) gone.push(f);
     }
-    const sinceLast = last && fileSignalsSince(last.seen);
+    const { isChanged, isCompared } = last ? fileSignalsSince(last.program.seen) : changes;
     const round: HostRound = {
-        base: base ?? last,
+        base: base ?? last?.program,
         given: new Map(),
-        isChanged: last ? f => !isKeptForRun(f) || last.texts.held.has(f) || sinceLast!.isChanged(f) : isChanged,
+        isChanged,
+        isReadAgain: f => !!last && (!last.isInSameRun || !isKeptForRun(f) || last.program.texts.held.has(f)) || isCompared(f),
         isListed: false,
     };
     const own = textsOfHost(askHost, new Set([...files, ...open]), held, round);
@@ -1096,7 +1099,7 @@ interface ProgramInput {
     readonly own: HostTexts;
     readonly round: HostRound;
     /** The program of the project before, in `tsc -b` (GoProgram.givesWayTo). */
-    readonly last: GoProgram | undefined;
+    readonly last: LastProject | undefined;
     readonly filesOfReferences: FilesOfReferences;
     /** The signals that the program before has not taken in. */
     readonly changes: NewFileSignals;
@@ -3606,8 +3609,9 @@ export function createTsgoProgram(
     const askHost = askerOf(programCtx, oldProgram), givenBefore = base?.given;
     const changes = fileSignalsSince(base ? base.seen : session.signals.last);
     const loadStart = profileEnabled ? Date.now() : 0;
-    const last = kind === "build" && !base && build?.program.givesWayTo(configFilePath) ? build.program : undefined;
-    const asked = askForTexts(programCtx, askHost, base, new Set([...rootFiles, ...askHost && base ? base.fileNames : []]), changes.isChanged, last);
+    const run = host.tnbRun;
+    const last = kind === "build" && !base && build?.program.givesWayTo(configFilePath) ? { program: build.program, isInSameRun: !!run && run === build.run } : undefined;
+    const asked = askForTexts(programCtx, askHost, base, new Set([...rootFiles, ...askHost && base ? base.fileNames : []]), changes, last);
     programCtx.unfoundFiles = unfoundFilesOf(programCtx, earlier, base, asked.own);
     const go = programCtx.go = makeGoProgram(programCtx, askHost, base, {
         request: requestOf(programCtx),
@@ -3642,7 +3646,7 @@ export function createTsgoProgram(
     if (go === base) go.isShared = true;
     else base?.close(go);
     go.files = new WeakRef(files);
-    if (kind === "build") session.build = { program: go, files };
+    if (kind === "build") session.build = { program: go, files, run };
     if (kind === "direct") session.directPrograms.set(configPath, new WeakRef(go));
 
     const checker = createTsgoChecker(programCtx);
@@ -4121,7 +4125,7 @@ export function createTsgoProgram(
             };
             lsHost.projectService.openFiles.forEach((_root: string, path: string) => add(lsHost.projectService.getScriptInfoForPath(path).fileName));
             (changes.any ? names.names : changes.changed).forEach(add);
-            const input = askForTexts(programCtx, askHost, go, candidates, changes.isChanged), { own } = input;
+            const input = askForTexts(programCtx, askHost, go, candidates, changes), { own } = input;
             if (!own.texts.size && !own.released.length && !own.onDisk.length && changes.last === go.seen) return;
             const next = makeGoProgram(programCtx, askHost, go, { request: go.request, ...input, filesOfReferences: go.filesOfReferences, changes });
             if (next === go) return;

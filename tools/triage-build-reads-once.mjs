@@ -14,6 +14,10 @@
  * Each case runs with TypeScript's own host, and with one that looks into each
  * file that it passes on, as vue-tsc does: TNB asks such a host for every file.
  *
+ * It keeps them for one `build()` only. A caller that has the projects built one
+ * at a time can write files in between, and the next project has to be checked
+ * with those: TNB took the files of the project before, and reported no errors.
+ *
  * Usage: STOCK_TSSERVER_PATH=<typescript@6 lib/tsserver.js> node tools/triage-build-reads-once.mjs
  * TNB_LIB=<typescript.js> asks another build. Exit: 0 = PASS, 1 = FAIL.
  */
@@ -175,7 +179,86 @@ function run(ts, { files, imports, during = {}, between, watch, own }, looksInto
 	return answers.join(' | ');
 }
 
+/** The projects `a`, `b` and `c`, which read the same files, built one at a time: the builder, what is called, and for which project. */
+const inTurn = {
+	'a build of each project': [[0, 'build', 'a'], [0, 'build', 'b'], [0, 'build', 'c']],
+	'a build of the references of a project, and of that project': [[0, 'buildReferences', 'b'], [0, 'build', 'b'], [0, 'build', 'c']],
+	'a build of one project, and the projects that are left': [[0, 'build', 'a'], [0, 'next'], [0, 'next']],
+	'two builders, one after the other': [[0, 'build', 'a'], [1, 'build', 'b'], [0, 'build', 'c'], [1, 'build', 'c']],
+	'two builders, one of which has begun': [[0, 'build', 'a'], [1, 'next'], [0, 'build', 'b']],
+};
+/** Written by somebody else after each step; null: deleted. */
+const writtenBetween = [
+	{ 'node_modules/pkg/index.d.ts': aString, 'shared/data.json': '{ "value": "" }\n' },
+	{ 'shared/data.json': '{ "value": 1 }\n', 'shared/global.d.ts': 'declare const ofAll: string;\n', 'a/out/a/index.d.ts': 'export declare const own: string;\n' },
+	{ 'shared/global.d.ts': 'declare const ofAll: number;\n', 'node_modules/pkg/index.d.ts': null, 'node_modules/pkg/package.json': '{ "name": "pkg", "version": "2.0.0", "types": "other.d.ts" }\n', 'node_modules/pkg/other.d.ts': aString },
+];
+function runInTurn(ts, steps, watch, looksIntoFiles) {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-build-in-turn-')));
+	const write = files => {
+		for (const [name, text] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(`${dir}/${name}`), { recursive: true });
+			if (text === null) fs.rmSync(`${dir}/${name}`);
+			else fs.writeFileSync(`${dir}/${name}`, text);
+		}
+	};
+	const reads = 'import { value } from "pkg";\nimport data from "../shared/data.json";\nexport const ofPackage: number = value;\nexport const ofJson: number = data.value;\nexport const ofGlobal: number = ofAll;\n';
+	const project = (name, references, text) => ({
+		[`${name}/index.ts`]: reads + text,
+		[`${name}/tsconfig.json`]: JSON.stringify({
+			compilerOptions: { composite: true, rootDir: '..', outDir: 'out', strict: true, types: [], lib: ['es5'], target: 'es2022', module: 'esnext', moduleResolution: 'bundler', resolveJsonModule: true },
+			files: ['index.ts', '../shared/data.json', '../shared/global.d.ts'],
+			references,
+		}),
+	});
+	const usesA = 'import { own } from "../a/index";\nexport const ofA: number = own;\n';
+	write({
+		'node_modules/pkg/package.json': '{ "name": "pkg", "version": "1.0.0", "types": "index.d.ts" }\n',
+		'node_modules/pkg/index.d.ts': aNumber,
+		'shared/data.json': '{ "value": 1 }\n',
+		'shared/global.d.ts': 'declare const ofAll: number;\n',
+		...project('a', [], 'export const own = 1 as number;\n'),
+		...project('b', [{ path: '../a' }], usesA),
+		...project('c', [{ path: '../a' }], usesA),
+	});
+	const errors = [];
+	const report = d => errors.push(`${d.file ? `${path.relative(dir, d.file.fileName)}:${ts.getLineAndCharacterOfPosition(d.file, d.start).line + 1}` : ''} ${d.code}`);
+	const createProgram = (rootNames, options, host, ...rest) => {
+		const { getSourceFile } = host;
+		return ts.createEmitAndSemanticDiagnosticsBuilderProgram(rootNames, options, { ...host, getSourceFile: (...asked) => getSourceFile(...asked)?.text === undefined ? undefined : getSourceFile(...asked) }, ...rest);
+	};
+	const none = () => ({ close() {} }), system = { ...ts.sys, watchFile: none, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined };
+	const builders = [0, 1].map(() => {
+		const host = (watch ? ts.createSolutionBuilderWithWatchHost : ts.createSolutionBuilderHost)(system, looksIntoFiles ? createProgram : undefined, report, () => {}, () => {});
+		return (watch ? ts.createSolutionBuilderWithWatch : ts.createSolutionBuilder)(host, ['b', 'c'].map(name => `${dir}/${name}`), {});
+	});
+	// An input with the time of the output is up to date.
+	const later = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+	const answers = steps.map(([builder, call, name], i) => {
+		if (i) {
+			later();
+			write(writtenBetween[i - 1]);
+			later();
+		}
+		if (call === 'next') builders[builder].getNextInvalidatedProject()?.done();
+		else builders[builder][call](`${dir}/${name}`);
+		return errors.splice(0).join(', ') || 'no errors';
+	});
+	fs.rmSync(dir, { recursive: true, force: true });
+	return answers.join(' | ');
+}
+
 let failed = 0;
+for (const [name, steps] of Object.entries(inTurn)) {
+	for (const watch of [false, true]) {
+		for (const looksIntoFiles of [false, true]) {
+			const want = runInTurn(stock, steps, watch, looksIntoFiles), got = runInTurn(tnb, steps, watch, looksIntoFiles);
+			if (want !== got) failed++;
+			const title = `${name}${watch ? ', with a watch' : ''}${looksIntoFiles ? ', a host that looks into files' : ''}`;
+			console.log(want === got ? `ok   ${title}: ${got}` : `FAIL ${title}: ${got}\n     expected: ${want}`);
+		}
+	}
+}
 for (const [name, files] of Object.entries(cases)) {
 	for (const looksIntoFiles of files.own ? [true] : [false, true]) {
 		const want = files.answer ?? run(stock, files, looksIntoFiles), got = run(tnb, files, looksIntoFiles), title = looksIntoFiles ? `${name}, a host that looks into files` : name;

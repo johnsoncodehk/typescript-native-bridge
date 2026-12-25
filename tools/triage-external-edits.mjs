@@ -1114,12 +1114,15 @@ const cfg = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'),
 const options = kind === 'noconfig' ? { ...cfg.options, configFilePath: undefined } : cfg.options;
 const target = kind === 'read' ? b : a;
 const bad = target === a ? "export const a: string = 'x';\\n" : "import { a } from './a';\\nexport const n: string = a;\\n";
+// A watch asks for the version of a file by its path, which has no capitals where the file system ignores case.
+const nameOf = (f) => ts.sys.useCaseSensitiveFileNames ? path.resolve(f) : path.resolve(f).toLowerCase();
+const isTarget = (f) => nameOf(f) === nameOf(target);
 let text;
 const build = () => {
 	const host = ts.createCompilerHost(options);
 	const { readFile, getSourceFile } = host;
-	host.readFile = (f) => path.resolve(f) === target && text !== undefined ? text : readFile(f);
-	host.getSourceFile = (f, lang, ...rest) => path.resolve(f) === target && text !== undefined ? ts.createSourceFile(f, text, lang) : getSourceFile(f, lang, ...rest);
+	host.readFile = (f) => isTarget(f) && text !== undefined ? text : readFile(f);
+	host.getSourceFile = (f, lang, ...rest) => isTarget(f) && text !== undefined ? ts.createSourceFile(f, text, lang) : getSourceFile(f, lang, ...rest);
 	if (kind === 'snapshot' || kind === 'imported') host.getScriptSnapshot = (f) => { const t = host.readFile(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); };
 	const p = ts.createProgram({ rootNames: cfg.fileNames, options, host });
 	const diags = kind === 'read' ? p.getSemanticDiagnostics(p.getSourceFile(b)) : ts.getPreEmitDiagnostics(p);
@@ -1128,10 +1131,10 @@ const build = () => {
 const none = () => ({ close() {} });
 let changed;
 const watching = () => {
-	const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { if (path.resolve(f) === target) changed = callback; return none(); } };
+	const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { if (isTarget(f)) changed = callback; return none(); } };
 	const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, system, ts.createAbstractBuilder, () => {}, () => {});
 	const { readFile } = host;
-	host.readFile = (f, ...rest) => path.resolve(f) === target && text !== undefined ? text : readFile(f, ...rest);
+	host.readFile = (f, ...rest) => isTarget(f) && text !== undefined ? text : readFile(f, ...rest);
 	host.afterProgramCreate = () => {};
 	const watch = ts.createWatchProgram(host);
 	return () => {
@@ -1143,19 +1146,20 @@ if (kind === 'returns' || kind === 'service') {
 	// The text of a file that nobody imports for a while, and what changed about it meanwhile.
 	const texts = new Map(), versions = new Map(), watchers = new Map();
 	const give = (file, content) => {
-		texts.set(file, content);
-		versions.set(file, (versions.get(file) ?? 0) + 1);
-		watchers.get(file)?.(file, ts.FileWatcherEventKind.Changed);
+		const name = nameOf(file);
+		texts.set(name, content);
+		versions.set(name, (versions.get(name) ?? 0) + 1);
+		watchers.get(name)?.(file, ts.FileWatcherEventKind.Changed);
 	};
 	fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, files: ['b.ts'] }));
-	const read = (file, ...rest) => texts.get(path.resolve(file)) ?? ts.sys.readFile(file, ...rest);
+	const read = (file, ...rest) => texts.get(nameOf(file)) ?? ts.sys.readFile(file, ...rest);
 	let program;
 	if (kind === 'service') {
-		const service = ts.createLanguageService({ ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames, readFile: read, getScriptFileNames: () => [b], getCompilationSettings: () => cfg.options, getScriptVersion: f => String(versions.get(f) ?? 0), getScriptSnapshot: f => { const t = read(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); }, getCurrentDirectory: () => dir, getDefaultLibFileName: ts.getDefaultLibFilePath });
+		const service = ts.createLanguageService({ ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames, readFile: read, getScriptFileNames: () => [b], getCompilationSettings: () => cfg.options, getScriptVersion: f => String(versions.get(nameOf(f)) ?? 0), getScriptSnapshot: f => { const t = read(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); }, getCurrentDirectory: () => dir, getDefaultLibFileName: ts.getDefaultLibFilePath });
 		program = () => service.getProgram();
 	}
 	else {
-		const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { watchers.set(path.resolve(f), callback); return none(); } };
+		const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { watchers.set(nameOf(f), callback); return none(); } };
 		const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, system, ts.createAbstractBuilder, () => {}, () => {});
 		host.readFile = read;
 		host.afterProgramCreate = () => {};

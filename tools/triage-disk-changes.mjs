@@ -221,6 +221,18 @@ const cases = {
 		heard: true,
 		deep: true,
 	},
+	// A second later tsserver's own watchers tell of `a/src`, and TypeScript 7 compares every file of a folder that it is told of with the disk.
+	'an open tab that nobody has edited: its file changes while a folder beside it goes': {
+		files: offering({ ...lone('1.0.0', 'uniqOld'), 'a/src/main.ts': `import { k } from "./sub/k"; ${main('./x')}uniq\n`, 'a/src/x.ts': 'export const v = 1;\n', 'a/src/sub/k.ts': 'export const k = 1;\n' }),
+		open: 'a/src/x.ts',
+		change: async at => {
+			remove('a/src/sub')(at);
+			write({ 'a/src/x.ts': 'export const v = "";\n' })(at);
+			await new Promise(resolve => setTimeout(resolve, 2500));
+		},
+		offers: [['uniqOld<lone']],
+		heard: true,
+	},
 	'auto-imports: a file outside of the config that the project imports is changed': {
 		files: offering({ 'a/src/main.ts': `${main('../../shared/x')}uniq\n`, 'shared/x.ts': 'export const v = 1;\nexport const uniqOld = 1;\n' }),
 		change: write({ 'shared/x.ts': 'export const v = "";\nexport const uniqNew = 1;\n' }),
@@ -405,7 +417,7 @@ async function run(tsserverPath, editor, { files: own = files, prepare, unsaved 
 		const seen = [await ask(early)];
 		for (const step of [change].flat()) {
 			const before = contents(root);
-			step(at, server);
+			await step(at, server);
 			if (editor && !silent) server.tell(before, contents(root));
 			// tsserver's own watchers need a moment.
 			if (!editor && !silent) for (let i = 0; i < (heard ? 60 : 8) && (await ask()).join() === seen.at(-1).join(); i++) await new Promise(resolve => setTimeout(resolve, 200));

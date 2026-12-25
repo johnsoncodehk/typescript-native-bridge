@@ -80,6 +80,9 @@ options, TypeScript 6 checks the program and uses all of them.
   file that you want in `paths`. A root file that is not on the disk is hidden as in TypeScript 6.
 - `fileExists` that shows a file which only your host has: an import of it is error TS2307. Add the file to the root
   files as well.
+  `fork-ts-checker-webpack-plugin` with `build: true` is such a host in its modes `readonly` and `write-tsbuildinfo`,
+  which do not write the output of your projects. It reports errors TS6305 and TS2307 when the output was never built:
+  run `tsc -b` once before.
 - `resolveTypeReferenceDirectives` and `resolveTypeReferenceDirectiveReferences`, and with them the option
   `resolveTypeReferenceDirective` of ts-loader: `/// <reference types="x" />` leads to the file that the usual
   resolution finds, and is error TS2688 when it finds none. Set `typeRoots` to the folder in which `x` is.

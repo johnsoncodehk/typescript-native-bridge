@@ -68,10 +68,11 @@ function visit(config) {
 async function type(edits) {
 	const main = path.join(root, 'p0/f0.ts'), nothing = () => ({ close() {} });
 	let text = body, changed, gone = 0, most = 0;
-	const system = { ...ts.sys, watchDirectory: nothing, setTimeout: undefined, clearTimeout: undefined, watchFile: (file, callback) => (path.resolve(file) === main && (changed = callback), nothing()) };
+	const nameOf = file => ts.sys.useCaseSensitiveFileNames ? path.resolve(file) : path.resolve(file).toLowerCase(), isMain = file => nameOf(file) === nameOf(main);
+	const system = { ...ts.sys, watchDirectory: nothing, setTimeout: undefined, clearTimeout: undefined, watchFile: (file, callback) => (isMain(file) && (changed = callback), nothing()) };
 	const host = ts.createWatchCompilerHost(path.join(root, 'p0/tsconfig.json'), { noEmit: true }, system, ts.createAbstractBuilder, () => {}, () => {});
 	const { readFile } = host;
-	host.readFile = (file, ...rest) => path.resolve(file) === main ? text : readFile(file, ...rest);
+	host.readFile = (file, ...rest) => isMain(file) ? text : readFile(file, ...rest);
 	host.afterProgramCreate = () => {};
 	const watch = ts.createWatchProgram(host), registry = new FinalizationRegistry(() => gone++);
 	const edit = i => {
