@@ -32,7 +32,7 @@ import { createSkeletonSourceFile } from "./tsgoBackedSourceFile.js";
 import { createProgramFiles, LibraryFiles, tnbHostBound, tnbSoftBound, type TnbProgramFiles } from "./tsgoFiles.js";
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
-import { askHostForFile, isTextStillOnDisk, isUnreadOnDisk, readDiskText, readsDisk } from "./tsgoHostReads.js";
+import { askHostForFile, type Given, givenOf, isTextStillOnDisk, isUnreadOnDisk, readDiskText, readsDisk } from "./tsgoHostReads.js";
 import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
@@ -892,8 +892,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
 interface HostRound {
     /** The program that the new one is an update of. */
     readonly base: GoProgram | undefined;
-    /** What the host gives now, by file. */
-    readonly given: Map<string, unknown>;
+    /** What the host gives now, by file: a version, or what stands for the object. */
+    readonly given: Map<string, Given | string>;
     /** There was a signal for the file since `base`. */
     isChanged(fileName: string): boolean;
     /** TypeScript 7 has found the files. */
@@ -903,7 +903,8 @@ interface HostRound {
  * Whether the host gives what it gave for `base`, and TypeScript 7 has that text or reads it: it has it from the host now
  * (`held`); or it has read the file for `base`, and reads it again only after a signal; or it is still the one on disk.
  */
-function isKept({ base, given: now, isChanged }: HostRound, fileName: string, held: boolean, given: object | string): boolean {
+function isKept({ base, given: now, isChanged }: HostRound, fileName: string, held: boolean, answer: object | string): boolean {
+    const given = typeof answer === "string" ? answer : givenOf(answer);
     now.set(fileName, given);
     return base?.given.get(fileName) === given
         && (held || isNameOf(base.names, fileName) && !isChanged(fileName) || typeof given === "object" && isTextStillOnDisk(given, fileName));
@@ -935,6 +936,7 @@ function askerOf(ctx: TnbProgramContext, oldProgram: Program | undefined): AskHo
     return (fileName, held, round) => {
         const file = isDeleted(fileName, held) ? undefined : askHostForFile(lsHost, fileName, languageVersion, shouldCreateNewSourceFile, round.isListed);
         if (!file) return undefined;
+        if (lsHost.onReleaseOldSourceFile) givenOf(file).file = file;
         if (isKept(round, fileName, held, file)) return "unchanged";
         return isUnreadOnDisk(file) ? undefined : textOfFile(lsHost, fileName, file);
     };
@@ -952,7 +954,7 @@ function textOfSnapshot(host: any, fileName: string): HostText | undefined {
 const _textsOfFiles = new WeakMap<object, HostText>();
 function textOfFile(host: any, fileName: string, file: ts.SourceFile): HostText | undefined {
     let text = _textsOfFiles.get(file);
-    if (!text && typeof file.text === "string") _textsOfFiles.set(file, text = new HostText(file.text, (file as any).scriptKind ?? getHostScriptKind(host, fileName), file));
+    if (!text && typeof file.text === "string") _textsOfFiles.set(file, text = new HostText(file.text, (file as any).scriptKind ?? getHostScriptKind(host, fileName), givenOf(file)));
     return text;
 }
 
@@ -3433,8 +3435,8 @@ function releaseReferences(oldProgram: Program | undefined, host: ts.CompilerHos
 /** Tells the host which of the files that it has given the new program does not have, as stock does: a watch keeps a file as long as that. */
 function releaseFiles(host: ts.CompilerHost, oldOptions: ts.CompilerOptions, before: GoProgram["given"] | undefined, { given, names }: GoProgram): void {
     if (!host.onReleaseOldSourceFile) return;
-    for (const [fileName, file] of new Map([...before ?? [], ...given]) as Map<string, ts.SourceFile>) {
-        if (isNameOf(names, fileName)) continue;
+    for (const [fileName, { file }] of new Map([...before ?? [], ...given]) as Map<string, Given>) {
+        if (!file || isNameOf(names, fileName)) continue;
         if (!file.resolvedPath) file.path = file.resolvedPath = canonicalSourceFilePath(fileName) as ts.Path;
         host.onReleaseOldSourceFile(file, oldOptions, /*hasSourceFileByPath*/ false, /*newSourceFileByResolvedPath*/ undefined);
     }
