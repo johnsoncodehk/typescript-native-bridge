@@ -14,20 +14,34 @@ type AutoImportModule struct {
 	// AmbientName names the ambient module when FileName is ""
 	// (CompletionEntryData.ambientModuleName).
 	AmbientName string
-	// DeclaringPath is the file stock's package.json filter and program
-	// coverage judge the candidate by: the module file, or the file that
-	// declares the ambient module.
-	DeclaringPath tspath.PathKey
 	// ExportName is the export's own name in the module, "default" or "export="
 	// where the entry shows a local one (CompletionEntryData.exportName).
 	ExportName string
+	// path is that of FileName.
+	path   tspath.PathKey
+	export *autoimport.Export
+}
+
+// DeclaredInAny reports whether matches holds for a file that declares the
+// module: the module file, or one of those that declare the ambient module. The
+// project and several packages can declare the same one.
+func (m *AutoImportModule) DeclaredInAny(matches func(tspath.PathKey) bool) bool {
+	if m.FileName != "" {
+		return matches(m.path)
+	}
+	for path := range m.export.Paths() {
+		if matches(path) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *LanguageService) autoImportModule(e *autoimport.Export) AutoImportModule {
 	if fileName := l.stockModuleFileName(e); fileName != "" {
-		return AutoImportModule{FileName: fileName, DeclaringPath: l.CaseSensitivity().PathKey(fileName.AsPath()), ExportName: e.ExportName}
+		return AutoImportModule{FileName: fileName, ExportName: e.ExportName, path: l.CaseSensitivity().PathKey(fileName.AsPath())}
 	}
-	return AutoImportModule{AmbientName: e.AmbientModuleName(), DeclaringPath: e.Path, ExportName: e.ExportName}
+	return AutoImportModule{AmbientName: e.AmbientModuleName(), ExportName: e.ExportName, export: e}
 }
 
 // stockModuleFileName is the module file stock's export map keys an
@@ -37,24 +51,31 @@ func (l *LanguageService) autoImportModule(e *autoimport.Export) AutoImportModul
 // merges them into the augmented module, so its entry names the file the
 // augmentation resolves to. Without that file the entry is not resolvable by
 // stock's completion-details path (issue #85).
+// When several files of the program augment the module, the one with the lowest
+// path answers, whichever the registry found first.
 func (l *LanguageService) stockModuleFileName(e *autoimport.Export) tspath.RootedFilePath {
 	name := e.AmbientModuleName()
 	if e.ModuleFileName != "" || name == "" {
 		return e.ModuleFileName
 	}
 	program := l.GetProgram()
-	file := program.GetSourceFileByPath(e.Path)
-	if file == nil {
-		return ""
-	}
-	for _, augmentation := range file.ModuleAugmentations {
-		if augmentation.Text() != name {
+	var fileName tspath.RootedFilePath
+	var augmentedIn tspath.PathKey
+	for path := range e.Paths() {
+		file := program.GetSourceFileByPath(path)
+		if file == nil || (fileName != "" && augmentedIn < path) {
 			continue
 		}
-		resolved := program.GetResolvedModule(file, name, program.GetModeForUsageLocation(file, augmentation))
-		if resolved.IsResolved() {
-			return resolved.ResolvedFileName
+		for _, augmentation := range file.ModuleAugmentations {
+			if augmentation.Text() != name {
+				continue
+			}
+			resolved := program.GetResolvedModule(file, name, program.GetModeForUsageLocation(file, augmentation))
+			if resolved.IsResolved() {
+				fileName, augmentedIn = resolved.ResolvedFileName, path
+				break
+			}
 		}
 	}
-	return ""
+	return fileName
 }

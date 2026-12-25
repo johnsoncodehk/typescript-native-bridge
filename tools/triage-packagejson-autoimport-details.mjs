@@ -24,6 +24,14 @@
  *             another file (`-used`) or not. The quick fix has to offer the same
  *             ones. With "off" stock offers what the program has, however the
  *             package got into node_modules.
+ *   project-and-package, two-packages, augmentations  -off, -auto, -on: several
+ *             files declare the module, and the program has one of them. That is
+ *             enough: the entry is there with every preference, without the flag.
+ *             An augmented module is named by its own file. With more than ten
+ *             dependencies there is no provider (`-many-dependencies`), and a
+ *             wrong flag loses the entry.
+ *   project-and-unlisted-package  the project declares the module and so does a
+ *             package that it imports but does not list.
  *   node10, no-exports  packages that say where their types are only in
  *             `exports`: with .d.mts and .d.ts apart (`dual`), and with a
  *             subpath alone (`subonly/one`). TypeScript 6 does not read
@@ -85,6 +93,40 @@ const everyKindOfPackage = {
 };
 const withProvider = [['in-installed', true], ['in-linked', false], ['installed', true], ['installed-used', false], ['linked', false], ['linked-used', false]];
 
+// Modules that several files declare by name: any of the files counts, not the
+// one that the registry happens to find last.
+const project = (dependencies, files) => ({
+	files: {
+		'package.json': JSON.stringify({ dependencies: Object.fromEntries(dependencies.map(name => [name, '*'])) }),
+		'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['*.ts'] }),
+		...files,
+		'main.ts': 'zebra;\n',
+	},
+	query: 'zebra',
+});
+const declares = name => `declare module "${name}" { export const zebra: number; }\n`;
+const inProjectAndPackage = { ...packageFiles('node_modules', 'shims', declares('virtual')), 'declared.d.ts': declares('virtual') };
+const others = Array.from({ length: 11 }, (_, i) => `other${i}`);
+// The order of two packages is not fixed, so one pair could pass by chance.
+const pairs = Array.from({ length: 8 }, (_, i) => i);
+const inTwoPackages = {
+	...project(pairs.flatMap(i => [`listed${i}`, `used${i}`]), {
+		...Object.assign({}, ...pairs.flatMap(i => ['listed', 'used'].map(name => packageFiles('node_modules', name + i, declares(`virtual${i}`))))),
+		'used.d.ts': pairs.map(i => `/// <reference types="used${i}" />\n`).join(''),
+	}),
+	expected: pairs.map(i => [`virtual${i}`, false]),
+};
+const augmentation = 'import "augmented";\ndeclare module "augmented" { export const zebra: number; }\n';
+const inAugmentations = {
+	...project(['augmented', 'plugin'], {
+		...packageFiles('node_modules', 'augmented', 'export declare const own: number;\n'),
+		...packageFiles('node_modules', 'plugin', augmentation),
+		'augments.ts': augmentation,
+	}),
+	expected: [['augmented', false]],
+	moduleFile: 'node_modules/augmented/index.d.ts',
+};
+
 const onlyInExports = compilerOptions => ({
 	'package.json': JSON.stringify({ dependencies: { dual: '*', subonly: '*' } }),
 	'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'esnext', types: [], ...compilerOptions }, include: ['*.ts'] }),
@@ -136,6 +178,23 @@ const phases = [
 	{ name: 'packages-off', ...everyKindOfPackage, preferences: { includePackageJsonAutoImports: 'off' }, expected: [['installed-used', false], ['linked-used', false]] },
 	{ name: 'packages-auto', ...everyKindOfPackage, preferences: { includePackageJsonAutoImports: 'auto' }, expected: withProvider },
 	{ name: 'packages-on', ...everyKindOfPackage, preferences: { includePackageJsonAutoImports: 'on' }, expected: withProvider },
+	...['off', 'auto', 'on'].flatMap(includePackageJsonAutoImports => [
+		{ name: `project-and-package-${includePackageJsonAutoImports}`, ...project(['shims'], inProjectAndPackage), preferences: { includePackageJsonAutoImports }, expected: [['virtual', false]] },
+		{ name: `two-packages-${includePackageJsonAutoImports}`, ...inTwoPackages, preferences: { includePackageJsonAutoImports } },
+		{ name: `augmentations-${includePackageJsonAutoImports}`, ...inAugmentations, preferences: { includePackageJsonAutoImports } },
+	]),
+	{
+		name: 'project-and-package-many-dependencies',
+		...project(['shims', ...others], { ...inProjectAndPackage, ...Object.assign({}, ...others.map(name => packageFiles('node_modules', name, 'export {};\n'))) }),
+		preferences: {},
+		expected: [['virtual', false]],
+	},
+	{
+		name: 'project-and-unlisted-package',
+		...project(['other'], { ...inProjectAndPackage, ...packageFiles('node_modules', 'other', 'export {};\n'), 'uses.ts': 'import "shims";\n' }),
+		preferences: {},
+		expected: [['virtual', false]],
+	},
 	// Ledger(ts7-autoimport-exports): stock offers `dual`, and nothing of `subonly`.
 	...Object.entries({
 		node10: { moduleResolution: 'node10', ignoreDeprecations: '6.0' },
@@ -171,7 +230,7 @@ const phases = [
 	},
 ];
 
-const runPhase = async ({ name, files, links = {}, preferences, query, expected, shown, fixes }) => {
+const runPhase = async ({ name, files, links = {}, preferences, query, expected, shown, fixes, moduleFile }) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), `tnb-packagejson-autoimport-${name}-`));
 	try {
 		for (const [file, text] of Object.entries(files)) {
@@ -211,6 +270,7 @@ const runPhase = async ({ name, files, links = {}, preferences, query, expected,
 				if (Boolean(item.isPackageJsonImport) !== expectedFlag || Boolean(item.data?.isPackageJsonImport) !== expectedFlag) {
 					throw new Error(`${name} ${source}: flags=[${Boolean(item.isPackageJsonImport)}, ${Boolean(item.data?.isPackageJsonImport)}], want [${expectedFlag}, ${expectedFlag}]`);
 				}
+				if (moduleFile && item.data?.fileName !== path.join(root, moduleFile)) throw new Error(`${name} ${source}: file ${item.data?.fileName}, want ${moduleFile}`);
 				if (expectedFlag && !item.data?.tnbCompletionData) throw new Error(`${name} ${source}: lost native completion resolve data`);
 
 				const details = await send('completionEntryDetails', {
