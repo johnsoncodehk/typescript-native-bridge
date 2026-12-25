@@ -52,6 +52,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/microsoft/TypeScript/tsc/internal/api"
@@ -218,6 +219,7 @@ func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
 			DefaultLibraryPath: bundled.LibPath(),
 			PositionEncoding:   lsproto.PositionEncodingKindUTF8,
 			CheckerPoolOptions: bridgeCheckerPoolOptions(),
+			DebounceDelay:      500 * time.Millisecond, // as TypeScript 7's language server
 		},
 	})
 

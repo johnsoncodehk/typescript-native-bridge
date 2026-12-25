@@ -95,14 +95,22 @@ type GetBuilderFileGraphParams struct {
 	Project  project.Handle `json:"project"`
 }
 
-// BuilderFileGraphEntry is the per-file response element of getBuilderFileGraph.
-// Refs are canonical tsgo paths; FileName preserves original casing.
+// BuilderFileGraphResponse is the response of getBuilderFileGraph. Paths are the
+// canonical tsgo paths that are referenced, each of them once: a program has many
+// more references than files, and the host keeps them as long as the program.
+type BuilderFileGraphResponse struct {
+	Paths []string                 `json:"paths" nonnil:"true"`
+	Files []*BuilderFileGraphEntry `json:"files" nonnil:"true"`
+}
+
+// BuilderFileGraphEntry is one file of getBuilderFileGraph. Refs are indexes of
+// Paths; FileName preserves original casing.
 type BuilderFileGraphEntry struct {
-	FileName           string   `json:"fileName"`
-	Version            string   `json:"version"`
-	AffectsGlobalScope bool     `json:"affectsGlobalScope,omitempty"`
-	ImpliedNodeFormat  int32    `json:"impliedNodeFormat,omitempty"`
-	Refs               []string `json:"refs,omitempty"`
+	FileName           string  `json:"fileName"`
+	Version            string  `json:"version"`
+	AffectsGlobalScope bool    `json:"affectsGlobalScope,omitempty"`
+	ImpliedNodeFormat  int32   `json:"impliedNodeFormat,omitempty"`
+	Refs               []int32 `json:"refs,omitempty"`
 }
 
 // GetProgramInfoParams are parameters for the program-info methods that need
