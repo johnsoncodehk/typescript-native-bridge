@@ -64,6 +64,7 @@ const MEASUREMENTS = [
 const OTHER_JOBS = [
 	'triage-electron-abi', // ci.yml's build job, nightly's test-bridge-win32
 	'triage-sim-nav-shard', // the sim-nav jobs
+	'triage-signals', // nightly's macos-smoke: only macOS hides a flag of the handlers
 ];
 
 // The matrix runs on Linux only. These run on a darwin-arm64 bridge too, because
@@ -78,6 +79,8 @@ const PLATFORM_SMOKE = [
 	'triage-looked-up-paths', // links and folders per file system
 	'triage-bridge-thread-race', // native module under worker_threads + teardown unload (dyld, not ld.so)
 	'triage-napi-fuzz', // payload marshalling on arm64
+	'triage-orphan-leak', // tsserver: signals, and the connection to the editor, per system
+	'triage-signals', // a signal handler that the Go runtime installs once more
 	'triage-case-sensitive-volume', // host vs executable case rule on a case-insensitive system; + case-sensitive APFS image under /Volumes (issue #84)
 ];
 

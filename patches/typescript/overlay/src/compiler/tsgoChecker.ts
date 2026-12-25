@@ -166,57 +166,10 @@ function bundleVersion(): string {
     return require(path.join(getTnbPackageRoot(), "package.json")).version;
 }
 
-/** True when this process is a tsserver entry (IDE / harness), not tsc/vue-tsc. */
-function isTsserverProcess(): boolean {
-    const script = process.argv[1] ?? "";
-    if (/(?:^|[/\\])_?tsserver\.(?:js|cjs|mjs)$/.test(script)) return true;
-    // VS Code / Volar fork with --useNodeIpc even if the script path is wrapped.
-    if (process.argv.includes("--useNodeIpc")) return true;
-    return false;
-}
-
-/**
- * Install JS SIGTERM/SIGINT/SIGHUP handlers so Node's C++ SignalExit/ResetStdio
- * never runs in signal context alongside the embedded Go runtime (see loadBridgeDeps).
- * Idempotent via proc.signalExitBypassInstalled.
- */
-function installSignalExitBypass(proc: TnbBridgeProcessState): void {
-    if (proc.signalExitBypassInstalled) return;
-    if (!(process.env.VITEST
-        || process.env.JEST_WORKER_ID
-        || isTsserverProcess())) {
-        return;
-    }
-    proc.signalExitBypassInstalled = true;
-    const disposeBridgeBestEffort = () => {
-        // Dispose the NAPI bridge session.
-        try {
-            _api?.close?.();
-        }
-        catch { /* best-effort */ }
-    };
-    const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
-    for (const sig of signals) {
-        if (process.listenerCount(sig) === 0) {
-            process.on(sig, () => {
-                disposeBridgeBestEffort();
-                // tsserver: exit 0 (handout). test runners: keep 128+n
-                // so harnesses that inspect signal exit codes still work.
-                if (process.env.VITEST || process.env.JEST_WORKER_ID) {
-                    const n = sig === "SIGHUP" ? 1 : sig === "SIGINT" ? 2 : 15;
-                    process.exit(128 + n);
-                }
-                process.exit(0);
-            });
-        }
-    }
-}
-
 function loadBridgeDeps(): void {
     const proc = tnbBridgeProcessState();
     if (proc.bridgeAddon) {
         hydrateBridgeModuleLocals(proc);
-        installSignalExitBypass(proc);
         return;
     }
     const path = require("path") as typeof import("path");
@@ -294,13 +247,6 @@ function loadBridgeDeps(): void {
     proc.bridgeAddon = _bridgeAddon;
     proc.sync = _sync;
     proc.bridgeFns = _bridgeFns;
-    // ── SignalExit bypass (tsserver + test runners) ──
-    // See installSignalExitBypass. Stock tsserver has no SIGTERM/SIGHUP
-    // listeners (nodeServer listen uses disconnect/stdin-close → process.exit);
-    // we only install when none exist so we never override foreign handlers.
-    // NOTE: never touch SIGURG from JS — that would replace the Go runtime's
-    // own handler. Harness parent-watch (TNB_PARENT_PID) is independent.
-    installSignalExitBypass(proc);
     rpcTraceEvent("BRIDGE_LOAD", `pid=${process.pid} lib=${resolvedBridge}`);
 }
 

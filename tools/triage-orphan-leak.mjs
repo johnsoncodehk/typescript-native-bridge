@@ -1,293 +1,143 @@
 #!/usr/bin/env node
 /**
- * IDE tsserver orphan-leak triage / acceptance.
+ * Witness: tsserver ends as TypeScript 6's does, and leaves nothing behind: on SIGTERM, SIGINT and SIGHUP (by the
+ * signal, so that the one that sent it sees that), and when the editor closes the connection, over Node's IPC and
+ * over stdin. Idle, and in the middle of a request; with its output in pipes, and in a terminal where there is one.
  *
- * Spawns TNB + stock tsserver in IDE-like form (no TNB_PARENT_PID / harness),
- * forces the tsgo bridge up via a configured-project quickinfo, then asserts:
- *   - SIGTERM → exit within 2s
- *   - IPC disconnect / stdin close → exit within 2s
- *   - no leftover tsserver / tsgo / native-preview children
- *   - process counts for Code Helper|tsserver do not grow across the run
+ * tools/triage-signals.mjs has the other processes with the bridge.
  *
- * Usage: node tools/triage-orphan-leak.mjs
- * Env:
- *   TNB_ORPHAN_TSSERVER  override TNB tsserver.js path
- *   STOCK_TSSERVER_PATH  override stock tsserver.js path (default /tmp/stock-ts-p3/...)
- *   TNB_ORPHAN_ONLY=tnb|stock  run one side only
+ * Usage: node tools/triage-orphan-leak.mjs [lib/tsserver.js] [rounds]
+ * STOCK_TSSERVER_PATH is TypeScript 6. Exit: 0 = PASS, 1 = FAIL.
  */
-import { spawn, fork, execSync } from 'node:child_process';
+import assert from 'node:assert';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveVolarRoot } from './volar-root.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const volarRoot = resolveVolarRoot();
-const tnbPath = process.env.TNB_ORPHAN_TSSERVER
-	?? path.join(volarRoot, 'node_modules/typescript/lib/tsserver.js');
-const stockPath = process.env.STOCK_TSSERVER_PATH
-	?? '/tmp/stock-ts-p3/package/lib/tsserver.js';
+const tnb = path.resolve(process.argv[2] ?? path.join(repoRoot, 'lib', 'tsserver.js'));
+const rounds = Number(process.argv[3] ?? 1);
+const stock = process.env.STOCK_TSSERVER_PATH;
+if (!stock) throw new Error('STOCK_TSSERVER_PATH is required (TypeScript 6)');
+const windows = process.platform === 'win32';
+/** A signal ends it at once. When the connection closes it finishes the request first. */
+const limitOf = how => how === 'closed' ? 30000 : 5000;
 
-const EXIT_MS = 2000;
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Runs a program in a terminal of its own, says its process id on stderr, and how it ended.
+const IN_A_TERMINAL = `
+import os, pty, sys, threading
+pid, fd = pty.fork()
+if pid == 0: os.execvp(sys.argv[1], sys.argv[1:])
+print("pid", pid, file=sys.stderr, flush=True)
+def pump():
+    while True:
+        data = os.read(0, 4096)
+        if not data: return
+        os.write(fd, data)
+threading.Thread(target=pump, daemon=True).start()
+# The end is an error on Linux, and no data on macOS.
+try:
+    while data := os.read(fd, 65536): os.write(1, data)
+except OSError: pass
+status = os.waitpid(pid, 0)[1]
+print("ended", os.WTERMSIG(status) if os.WIFSIGNALED(status) else -1, os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1, file=sys.stderr, flush=True)
+`;
+const hasTerminal = !windows && spawnSync('python3', ['-c', 'import pty']).status === 0;
 
-function pidAlive(pid) {
+const heavy = `type Build<N extends number, T extends 0[] = []> = T['length'] extends N ? T : Build<N, [...T, 0]>;
+${Array.from({ length: 120 }, (_, i) => `export type R${i} = Build<${700 + i}>['length'];\nexport const v${i}: R${i} = ${700 + i};`).join('\n')}
+`;
+
+async function run(tsserver, connection, state, how) {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-end-'))), tmp = path.join(dir, 'tmp');
+	fs.mkdirSync(tmp);
+	fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, types: [] }, include: ['*.ts'] }));
+	fs.writeFileSync(path.join(dir, 'main.ts'), heavy);
+	const file = path.join(dir, 'main.ts').replace(/\\/g, '/');
+	const args = [tsserver, '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents', ...connection === 'ipc' ? ['--useNodeIpc'] : []];
+	const [command, commandArgs] = connection === 'terminal' ? ['python3', ['-c', IN_A_TERMINAL, process.execPath, ...args]] : [process.execPath, args];
+	const child = spawn(command, commandArgs, {
+		cwd: dir,
+		env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp, NODE_DISABLE_COMPILE_CACHE: '1' },
+		stdio: ['pipe', 'pipe', 'pipe', ...connection === 'ipc' ? ['ipc'] : []],
+	});
+	let output = '', errors = '';
+	child.stdout.on('data', d => output += d);
+	child.stderr.on('data', d => errors += d);
+	child.on('message', m => output += JSON.stringify(m));
+	child.stdin.on('error', () => {});
+	const closed = new Promise(resolve => child.on(connection === 'terminal' ? 'close' : 'exit', (code, signal) => resolve([code, signal])));
+	const send = (seq, command, args) => {
+		const request = { seq, type: 'request', command, arguments: args };
+		if (connection === 'ipc') child.send(request);
+		else child.stdin.write(`${JSON.stringify(request)}\n`);
+	};
+	const until = async (what, ms = 60000) => {
+		for (const start = Date.now(); !what();) {
+			if (child.exitCode !== null || Date.now() - start > ms) throw new Error(`${tsserver} did not answer: ${errors.slice(0, 500)}`);
+			await new Promise(r => setTimeout(r, 5));
+		}
+	};
 	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return err?.code !== 'ESRCH';
+		send(1, 'open', { file });
+		send(2, 'quickinfo', { file, line: 1, offset: 6 });
+		await until(() => output.includes('"request_seq":2'));
+		if (state === 'busy') {
+			send(3, 'semanticDiagnosticsSync', { file });
+			await new Promise(r => setTimeout(r, 40));
+		}
+		const pid = connection === 'terminal' ? Number(/pid (\d+)/.exec(errors)[1]) : child.pid;
+		const children = windows ? [] : spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+		const start = Date.now();
+		if (how !== 'closed') process.kill(pid, how);
+		else if (connection === 'ipc') child.disconnect();
+		else child.stdin.end();
+		const ended = await Promise.race([closed, new Promise(r => setTimeout(r, limitOf(how)))]);
+		const ms = Date.now() - start;
+		if (!ended) {
+			const cpu = windows ? '' : execFileSync('ps', ['-o', 'pcpu=,stat=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+			process.kill(pid, 'SIGKILL');
+			return { how: `still there after ${limitOf(how)} ms (${cpu})`, ms };
+		}
+		const [, signal, code] = connection === 'terminal' ? /ended (-?\d+) (-?\d+)/.exec(errors).map(Number) : [0, os.constants.signals[ended[1]] ?? -1, ended[0] ?? -1];
+		const left = [
+			...fs.readdirSync(tmp).map(f => `tmp/${f}`),
+			...children.filter(p => { try { process.kill(Number(p), 0); return true; } catch { return false; } }).map(p => `process ${p}`),
+		];
+		return { how: signal > 0 ? `signal ${signal}` : `code ${code}`, left: left.join(), ms };
+	}
+	finally {
+		child.kill('SIGKILL');
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 	}
 }
 
-function countPs(pattern) {
-	try {
-		const out = execSync(`ps ax -o pid=,ppid=,command=`, { encoding: 'utf8' });
-		return out.split('\n').filter(line => new RegExp(pattern).test(line)).length;
-	} catch {
-		return 0;
-	}
-}
-
-function countGoChildren() {
-	try {
-		const out = execSync(`ps ax -o pid=,command=`, { encoding: 'utf8' });
-		return out.split('\n').filter(line => /tsgo|native-preview/.test(line) && !/rg |triage-orphan/.test(line)).length;
-	} catch {
-		return 0;
-	}
-}
-
-function parseStdoutFramed(onMsg) {
-	let buf = '';
-	return chunk => {
-		buf += chunk.toString();
-		for (;;) {
-			const m = buf.match(/^Content-Length:\s*(\d+)\r\n\r\n/);
-			if (!m) break;
-			const len = Number(m[1]);
-			const start = m[0].length;
-			if (buf.length < start + len) break;
-			const body = buf.slice(start, start + len);
-			buf = buf.slice(start + len);
+const failures = [];
+const outcomes = async (...args) => {
+	const all = [];
+	for (let i = 0; i < rounds; i++) all.push(await run(...args));
+	return { ended: [...new Set(all.map(({ how, left }) => left ? `${how}, left ${left}` : how))], ms: Math.max(...all.map(r => r.ms)) };
+};
+for (const connection of ['ipc', 'stdin', ...hasTerminal ? ['terminal'] : []]) {
+	for (const state of ['idle', 'busy']) {
+		// On Windows, process.kill always ends the process from outside. Python's terminal has no end of input.
+		for (const how of [...windows ? [] : ['SIGTERM', 'SIGINT', 'SIGHUP'], ...connection === 'terminal' ? [] : ['closed']]) {
+			const what = `${connection.padEnd(8)} ${state} ${how.padEnd(7)}`;
+			const expected = await outcomes(path.resolve(stock), connection, state, how), actual = await outcomes(tnb, connection, state, how);
 			try {
-				onMsg(JSON.parse(body));
-			} catch {
-				// ignore partial/garbage
+				assert.strictEqual(expected.ended.length, 1, `TypeScript 6 ends in several ways: ${expected.ended.join(' | ')}`);
+				assert(!expected.ended[0].startsWith('still there'), 'TypeScript 6 does not end');
+				assert.deepStrictEqual(actual.ended, expected.ended);
+				console.log(`ok   ${what} ${actual.ended}, ${actual.ms} ms (TypeScript 6 ${expected.ms} ms)`);
+			}
+			catch {
+				failures.push(what);
+				console.error(`FAIL ${what} ${actual.ended.join(' | ')}, ${actual.ms} ms (TypeScript 6 ${expected.ended.join(' | ')}, ${expected.ms} ms)`);
 			}
 		}
-	};
-}
-
-async function withServer({ label, tsserverPath, mode }, fn) {
-	const args = ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'];
-	const child = mode === 'ipc'
-		? fork(tsserverPath, ['--useNodeIpc', ...args], {
-			stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-			execArgv: [],
-		})
-		: spawn(process.execPath, [tsserverPath, ...args], {
-			stdio: ['pipe', 'pipe', 'pipe'],
-		});
-
-	let stderr = '';
-	child.stderr?.on('data', d => {
-		stderr += d;
-	});
-	const responses = new Map();
-	if (mode === 'ipc') {
-		child.on('message', msg => {
-			if (msg?.type === 'response') responses.set(msg.request_seq, msg);
-		});
-	} else {
-		child.stdout.on('data', parseStdoutFramed(msg => {
-			if (msg?.type === 'response') responses.set(msg.request_seq, msg);
-		}));
-	}
-
-	let seq = 0;
-	const send = (command, arguments_) => {
-		seq++;
-		const req = { seq, type: 'request', command, arguments: arguments_ };
-		if (mode === 'ipc') child.send(req);
-		else child.stdin.write(`${JSON.stringify(req)}\n`);
-		return seq;
-	};
-	const waitSeq = async (n, ms = 120_000) => {
-		const t0 = Date.now();
-		while (!responses.has(n)) {
-			if (!pidAlive(child.pid)) {
-				throw new Error(`${label} died early; stderr=${stderr.slice(0, 600)}`);
-			}
-			if (Date.now() - t0 > ms) {
-				throw new Error(`${label} timeout waiting seq=${n}; stderr=${stderr.slice(0, 600)}`);
-			}
-			await sleep(30);
-		}
-		return responses.get(n);
-	};
-
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-orphan-leak-'));
-	fs.writeFileSync(path.join(tmpDir, 'tsconfig.json'), JSON.stringify({
-		compilerOptions: { strict: true, target: 'ES2020', module: 'ESNext' },
-		include: ['*.ts'],
-	}));
-	const testFile = path.join(tmpDir, 'main.ts');
-	fs.writeFileSync(testFile, 'const x: number = 1;\nx;\n');
-
-	const forceKill = async () => {
-		if (pidAlive(child.pid)) {
-			try {
-				process.kill(child.pid, 'SIGKILL');
-			} catch {
-				// gone
-			}
-			await sleep(200);
-		}
-	};
-
-	try {
-		await waitSeq(send('configure', { preferences: {} }));
-		await waitSeq(send('updateOpen', {
-			changedFiles: [],
-			closedFiles: [],
-			openFiles: [{
-				file: testFile,
-				fileContent: fs.readFileSync(testFile, 'utf8'),
-				projectRootPath: tmpDir,
-			}],
-		}));
-		// Configured project → createTsgoProgram → koffi bridge load.
-		const qi = await waitSeq(send('quickinfo', { file: testFile, line: 1, offset: 7 }));
-		const banner = stderr.includes('TNB ACTIVE');
-		return await fn({
-			child,
-			label,
-			banner,
-			qi,
-			stderr,
-			send,
-			waitSeq,
-			forceKill,
-		});
-	} finally {
-		await forceKill();
-		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 }
-
-async function assertExitWithin({ child, label, how, ms = EXIT_MS }) {
-	const t0 = Date.now();
-	if (how === 'SIGTERM') {
-		process.kill(child.pid, 'SIGTERM');
-	} else if (how === 'disconnect') {
-		if (typeof child.disconnect === 'function' && child.channel) child.disconnect();
-		else if (child.stdin) child.stdin.end();
-		else throw new Error(`${label}: no disconnect/stdin to close`);
-	} else {
-		throw new Error(`unknown how=${how}`);
-	}
-	let exited = false;
-	while (Date.now() - t0 < ms) {
-		if (!pidAlive(child.pid)) {
-			exited = true;
-			break;
-		}
-		await sleep(40);
-	}
-	const elapsed = Date.now() - t0;
-	const alive = pidAlive(child.pid);
-	const pass = exited && !alive;
-	console.log(
-		`  ${label} ${how}: within_${ms}ms=${exited} elapsed_ms=${elapsed} alive=${alive} => ${pass ? 'PASS' : 'FAIL'}`,
-	);
-	if (alive) {
-		try {
-			console.log(execSync(`ps -p ${child.pid} -o pid=,ppid=,pcpu=,etime=,command=`, { encoding: 'utf8' }).trim());
-		} catch {
-			// ignore
-		}
-	}
-	return { pass, exited, elapsed, alive, pid: child.pid };
-}
-
-const only = process.env.TNB_ORPHAN_ONLY; // tnb | stock | undefined
-const results = [];
-
-function record(name, ok, detail) {
-	results.push({ name, ok, detail });
-	console.log(`${ok ? 'PASS' : 'FAIL'}: ${name}${detail ? ` (${detail})` : ''}`);
-}
-
-console.log(`triage-orphan-leak: repo=${repoRoot}`);
-console.log(`  TNB=${tnbPath}`);
-console.log(`  STOCK=${stockPath}`);
-
-const beforeHelper = countPs('Code Helper|tsserver');
-const beforeGo = countGoChildren();
-console.log(`  pre counts: CodeHelper|tsserver=${beforeHelper} tsgo|native-preview=${beforeGo}`);
-
-if (only !== 'stock') {
-	console.log('\n--- TNB SIGTERM (stdio) ---');
-	await withServer({ label: 'TNB', tsserverPath: tnbPath, mode: 'stdio' }, async ctx => {
-		if (!ctx.banner) {
-			record('TNB bridge init (banner)', false, 'TNB ACTIVE banner missing — bridge not loaded');
-		} else {
-			record('TNB bridge init (banner)', true);
-		}
-		record('TNB quickinfo', !!ctx.qi?.success, `success=${ctx.qi?.success}`);
-		const r = await assertExitWithin({ child: ctx.child, label: 'TNB', how: 'SIGTERM' });
-		record('TNB SIGTERM ≤2s', r.pass, `ms=${r.elapsed}`);
-	});
-
-	console.log('\n--- TNB IPC disconnect ---');
-	await withServer({ label: 'TNB', tsserverPath: tnbPath, mode: 'ipc' }, async ctx => {
-		const r = await assertExitWithin({ child: ctx.child, label: 'TNB', how: 'disconnect' });
-		record('TNB IPC disconnect ≤2s', r.pass, `ms=${r.elapsed}`);
-	});
-
-	console.log('\n--- TNB stdin close ---');
-	await withServer({ label: 'TNB', tsserverPath: tnbPath, mode: 'stdio' }, async ctx => {
-		const r = await assertExitWithin({ child: ctx.child, label: 'TNB', how: 'disconnect' });
-		record('TNB stdin close ≤2s', r.pass, `ms=${r.elapsed}`);
-	});
-}
-
-if (only !== 'tnb') {
-	if (!fs.existsSync(stockPath)) {
-		record('STOCK path exists', false, stockPath);
-	} else {
-		console.log('\n--- STOCK SIGTERM (stdio) ---');
-		await withServer({ label: 'STOCK', tsserverPath: stockPath, mode: 'stdio' }, async ctx => {
-			record('STOCK quickinfo', !!ctx.qi?.success, `success=${ctx.qi?.success}`);
-			const r = await assertExitWithin({ child: ctx.child, label: 'STOCK', how: 'SIGTERM' });
-			record('STOCK SIGTERM ≤2s', r.pass, `ms=${r.elapsed}`);
-		});
-
-		console.log('\n--- STOCK IPC disconnect ---');
-		await withServer({ label: 'STOCK', tsserverPath: stockPath, mode: 'ipc' }, async ctx => {
-			const r = await assertExitWithin({ child: ctx.child, label: 'STOCK', how: 'disconnect' });
-			record('STOCK IPC disconnect ≤2s', r.pass, `ms=${r.elapsed}`);
-		});
-	}
-}
-
-await sleep(500);
-const afterHelper = countPs('Code Helper|tsserver');
-const afterGo = countGoChildren();
-const orphanOk = afterHelper <= beforeHelper;
-const goOk = afterGo <= beforeGo;
-console.log(`\n--- residue ---`);
-console.log(`  CodeHelper|tsserver before=${beforeHelper} after=${afterHelper} => ${orphanOk ? 'PASS' : 'FAIL'}`);
-console.log(`  tsgo|native-preview before=${beforeGo} after=${afterGo} => ${goOk ? 'PASS' : 'FAIL'}`);
-record('orphan zero growth (Code Helper|tsserver)', orphanOk, `${beforeHelper}→${afterHelper}`);
-record('Go child zero growth (tsgo|native-preview)', goOk, `${beforeGo}→${afterGo}`);
-
-const failed = results.filter(r => !r.ok);
-console.log('\n=== SUMMARY ===');
-for (const r of results) {
-	console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  ${r.detail}` : ''}`);
-}
-console.log(failed.length === 0 ? `\nALL PASS (${results.length})` : `\n${failed.length} FAIL / ${results.length} total`);
-process.exit(failed.length === 0 ? 0 : 1);
+console.log(failures.length ? `\nFAIL (${failures.length})` : '\nPASS');
+process.exit(failures.length ? 1 : 0);

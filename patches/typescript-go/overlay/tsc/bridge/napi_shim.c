@@ -45,6 +45,10 @@
 #else
 #include <dlfcn.h>
 #endif
+#ifdef __APPLE__
+#include <pthread.h>
+#include <signal.h>
+#endif
 
 // A Go c-shared library can never be unloaded: the Go runtime keeps OS
 // threads and a process-wide vectored exception handler registered for the
@@ -67,6 +71,30 @@ static void pin_module_in_process(void) {
 	}
 #endif
 }
+
+#ifdef __APPLE__
+// On SIGINT and SIGTERM, Node restores the terminal and raises the signal again
+// (node::SignalExit): the handler has SA_RESETHAND, so the second one ends the
+// process. While dlopen loads this library, the Go runtime installs every
+// handler that it finds once more, with SA_ONSTACK (libpreinit -> initsig ->
+// setsigstack; the later initsig of its own thread returns at once). It copies
+// the flags that sigaction() reports, and macOS does not report SA_RESETHAND
+// (xnu, bsd/kern/kern_sig.c): Node's handler raised the signal for ever.
+// A handler of process.on() stays as it is: libuv gives each one SA_RESTART,
+// which macOS reports, and Node's own has none.
+// When a worker loads the library, a process.on() of the main thread between the
+// two sigaction() calls is lost, as it is between Go's own two.
+static void restore_one_shot_handlers(void) {
+	const int signals[] = { SIGINT, SIGTERM };
+	for (size_t i = 0; i < sizeof signals / sizeof *signals; i++) {
+		struct sigaction action;
+		if (sigaction(signals[i], NULL, &action) != 0) continue;
+		if (action.sa_handler == SIG_DFL || action.sa_handler == SIG_IGN || (action.sa_flags & SA_RESTART)) continue;
+		action.sa_flags |= SA_RESETHAND;
+		sigaction(signals[i], &action, NULL);
+	}
+}
+#endif
 
 // cgo-exported Go entry points (bridge.go).
 struct BridgeText { char* data; long long kind; };
@@ -505,6 +533,10 @@ static bool set_fn(napi_env env, napi_value exports, const char* name, napi_call
 
 NAPI_MODULE_INIT() {
 	pin_module_in_process();
+#ifdef __APPLE__
+	static pthread_once_t once = PTHREAD_ONCE_INIT; // the library is loaded once, this runs in every worker too
+	pthread_once(&once, restore_one_shot_handlers);
+#endif
 	struct ShimInstance* inst = (struct ShimInstance*)calloc(1, sizeof(struct ShimInstance));
 	if (!inst || napi_set_instance_data(env, inst, finalize_instance, NULL) != napi_ok) {
 		napi_throw_error(env, NULL, "tnb bridge: out of memory");
