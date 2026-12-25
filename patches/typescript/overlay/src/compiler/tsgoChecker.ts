@@ -3428,7 +3428,6 @@ export function createTsgoProgram(
         prefetchDiagnostics: kind === "build" && !options.generateTrace,
     });
     if (profileEnabled) { _stats.projectsLoaded++; _stats.projectLoadMs += Date.now() - loadStart; }
-    go.texts.knowsStates = !isBuiltOnce(options);
     programCtx.createdWith = go.names;
     programCtx.hostServesOpenFiles ||= go.texts.held.size > 0;
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterGoProgram ms=${Date.now()-_tp0}`);
