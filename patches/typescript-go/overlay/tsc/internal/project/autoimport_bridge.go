@@ -6,12 +6,13 @@ package project
 import (
 	"github.com/microsoft/TypeScript/tsc/internal/ls/autoimport"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/zeebo/xxh3"
 )
 
 // newRegistryFS returns the file system that a registry is made with. It writes
 // down what it is asked for, like that of a program build (lookupRecord), and each
 // answer as it comes: no snapshot keeps them, for it does not keep the files.
-func newRegistryFS(source FileSource) *sourceFS {
+func newRegistryFS(source *autoImportBuilderFS) *sourceFS {
 	fs := newSourceFS(true, source)
 	fs.lookups.built = true
 	return fs
@@ -21,7 +22,7 @@ func newRegistryFS(source FileSource) *sourceFS {
 func (a *autoImportRegistryCloneHost) For(packageName string) autoimport.RegistryCloneHost {
 	own := a.packages[packageName]
 	if own == nil {
-		own = &autoImportRegistryCloneHost{projectCollection: a.projectCollection, parseCache: a.parseCache, fs: newRegistryFS(a.fs.source)}
+		own = &autoImportRegistryCloneHost{projectCollection: a.projectCollection, parseCache: a.parseCache, fs: newRegistryFS(a.fs.source.(*autoImportBuilderFS))}
 		if a.packages == nil {
 			a.packages = make(map[string]*autoImportRegistryCloneHost)
 		}
@@ -31,28 +32,44 @@ func (a *autoImportRegistryCloneHost) For(packageName string) autoimport.Registr
 }
 
 // Asked implements autoimport.RegistryCloneHost.
-func (a *autoImportRegistryCloneHost) Asked(visit func(reader string, name tspath.RootedPath, asked autoimport.Asked)) {
-	a.fs.asked(func(name tspath.RootedPath, asked autoimport.Asked) { visit("", name, asked) })
+func (a *autoImportRegistryCloneHost) Asked(visit func(reader string, lookup autoimport.Lookup)) {
+	a.fs.asked(func(lookup autoimport.Lookup) { visit("", lookup) })
 	for packageName, own := range a.packages {
-		own.fs.asked(func(name tspath.RootedPath, asked autoimport.Asked) { visit(packageName, name, asked) })
+		own.fs.asked(func(lookup autoimport.Lookup) { visit(packageName, lookup) })
 	}
 }
 
-func (fs *sourceFS) asked(visit func(name tspath.RootedPath, asked autoimport.Asked)) {
+func (fs *sourceFS) asked(visit func(lookup autoimport.Lookup)) {
+	source := fs.source.(*autoImportBuilderFS)
 	fs.seenFiles.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
-		asked := autoimport.AskedFile
-		if _, ok := fs.lookups.listed.Load(path); ok {
-			asked = autoimport.AskedNames
+		lookup := autoimport.Lookup{Name: fileName.AsPath(), Asked: autoimport.AskedFile}
+		if entries, ok := fs.lookups.listed.Load(path); ok {
+			lookup.Asked, lookup.Answer = autoimport.AskedNames, autoimport.HashOfNames(entries)
 		} else if fs.lookups.missingFiles.Has(path) {
-			asked = autoimport.AskedMissingFile
+			lookup.Asked = autoimport.AskedMissingFile
+		} else {
+			lookup.Answer = source.hashOf(path)
 		}
-		visit(fileName.AsPath(), asked)
+		visit(lookup)
 		return true
 	})
 	fs.missingDirectories.Range(func(path tspath.PathKey) bool {
-		visit(tspath.RootedPath(fs.missingSpelling(path)), autoimport.AskedMissingDirectory)
+		visit(autoimport.Lookup{Name: tspath.RootedPath(fs.missingSpelling(path)), Asked: autoimport.AskedMissingDirectory})
 		return true
 	})
+}
+
+// hashOf returns the hash of the text that the file was read with, zero if nothing
+// has read it.
+func (a *autoImportBuilderFS) hashOf(path tspath.PathKey) (hash xxh3.Uint128) {
+	if cached, ok := a.snapshotFSBuilder.cacheFiles.Load(path); ok {
+		if file := cached.Value(); file != nil && !file.needsReload {
+			return file.Hash()
+		}
+	} else if file, ok := a.untrackedFiles.Load(path); ok && file != nil {
+		return file.Hash()
+	}
+	return hash
 }
 
 // OutdatedAutoImports adds to outdated what the auto-imports of the snapshot were
@@ -65,5 +82,8 @@ func (s *Snapshot) OutdatedAutoImports(events []LookupEvents, outdated *autoimpo
 
 // AutoImportsOutdatedNow is OutdatedAutoImports for what nobody has told of.
 func (s *Snapshot) AutoImportsOutdatedNow(outdated *autoimport.Outdated) {
-	s.AutoImports.OutdatedNow(s.fs.uncached(), outdated)
+	fs := s.fs.uncached()
+	s.AutoImports.OutdatedNow(fs, func(name tspath.RootedFilePath) (hash xxh3.Uint128, exists bool, isLayer bool) {
+		return s.host.diskTexts.hashOf(fs, s.fs.caseSensitivity.PathKey(name.AsPath()), name)
+	}, outdated)
 }

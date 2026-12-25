@@ -37,17 +37,40 @@ type diskText struct {
 }
 
 // isStill reports whether the disk has this text as long as it says info of the
-// file. The time alone does not tell: a package manager gives its files any time,
-// and a copy may keep the old one. Nor does it for a file that was written shortly
-// before it was read, since a later write can have the same time: the clock of a
-// file system ticks every few milliseconds, and some keep whole seconds or every
-// second one only.
+// file. The time that it was modified does not tell: a package manager gives its
+// files any time, a copy may keep the old one, and a file that replaces another can
+// get its number. The time of the last change of all that (changedAt) is the file
+// system's own. It moves too when a store links the file once more, so that another
+// one means only that the text has to be read. It does not tell for a file that was
+// written shortly before it was read, since a later write can have the same time:
+// the clock of a file system ticks every few milliseconds, and some keep whole
+// seconds or every second one only.
 func (t diskText) isStill(info vfs.FileInfo) bool {
-	modified, tick := t.info.ModTime(), 50*time.Millisecond
-	if modified.Nanosecond() == 0 {
+	changed, tick := changedAt(t.info), 50*time.Millisecond
+	if changed.Nanosecond() == 0 {
 		tick = 2 * time.Second
 	}
-	return info.Size() == t.info.Size() && info.ModTime().Equal(modified) && modified.Before(t.readAt.Add(-tick)) && os.SameFile(info, t.info)
+	return info.Size() == t.info.Size() && info.ModTime().Equal(t.info.ModTime()) && changedAt(info).Equal(changed) && changed.Before(t.readAt.Add(-tick)) && os.SameFile(info, t.info)
+}
+
+// read reads a file for who holds its text, and writes down what the disk says of
+// it, so that hashOf does not read it again to find it as it was.
+func (d *diskTexts) read(fs LayeredFileSystem, fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
+	if cached, ok := fs.(*cachedLayeredFileSystem); ok {
+		fs = cached.layered // the state and the text of the same moment
+	}
+	info, readAt := fs.Stat(fileName.AsPath()), time.Now()
+	file := fs.GetFileByPath(fileName, path)
+	if file != nil && info != nil && !info.ModTime().IsZero() {
+		d.note(path, diskText{info: info, readAt: readAt, hash: file.Hash()})
+	}
+	return file
+}
+
+func (d *diskTexts) note(path tspath.PathKey, text diskText) {
+	// Windows finds out which file it is on the first question, and by the name.
+	os.SameFile(text.info, text.info)
+	d.known.Store(path, text)
 }
 
 // hashOf returns the hash of the text that the disk has for a file now. isLayer
@@ -68,10 +91,8 @@ func (d *diskTexts) hashOf(fs vfs.FS, path tspath.PathKey, fileName tspath.Roote
 	if !ok {
 		return hash, false, false
 	}
-	// Windows finds out which file it is on the first question, and by the name.
-	os.SameFile(info, info)
 	text.hash = xxh3.HashString128(content)
-	d.known.Store(path, text)
+	d.note(path, text)
 	return text.hash, true, false
 }
 

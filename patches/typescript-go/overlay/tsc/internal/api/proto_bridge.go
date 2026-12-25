@@ -151,6 +151,9 @@ type LookupLocationsResponse struct {
 	Key      string                  `json:"key"`
 	Folders  []*project.LookupFolder `json:"folders,omitempty"`
 	Packages []string                `json:"packages,omitempty"`
+	// IsPreparing: the auto-imports are being made in the background, and there are
+	// other locations then.
+	IsPreparing bool `json:"isPreparing,omitempty"`
 }
 
 // GetChangedLookupsParams are parameters for the getChangedLookups method.

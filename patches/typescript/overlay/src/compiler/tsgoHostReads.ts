@@ -37,10 +37,13 @@ export function readDiskText(fileName: string): string | undefined {
 }
 /** What a host has just read, so that the disk is not read again to compare. */
 let _lastRead: { readonly fileName: string; readonly stamp: string; readonly text: string; } | undefined;
-/** Moves with every change of a file on disk; undefined where there is none. */
+/**
+ * Moves with every change of a file on disk, and when a store links it once more; undefined where there is none. An installer
+ * gives its files any `mtime`, and a file can get the number of the one that it replaces: nobody can set the `ctime`.
+ */
 function stampOf(fileName: string): string | undefined {
     const stat = (require("fs") as typeof import("fs")).statSync(fileName, { throwIfNoEntry: false });
-    return stat && `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+    return stat && `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`;
 }
 /**
  * Stands for what a host gave for a file: a file object, or a snapshot. A program knows by it whether the next answer is the

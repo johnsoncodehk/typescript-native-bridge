@@ -609,10 +609,27 @@ index a47efe2d15..05e710c652 100644
  	return pathWithoutExtension.AppendSuffix(path.DeclarationEmitExtension())
  }
 diff --git a/tsc/internal/project/autoimport.go b/tsc/internal/project/autoimport.go
-index 3a9f12b4b5..984d2279cf 100644
+index 3a9f12b4b5..96925a536e 100644
 --- a/tsc/internal/project/autoimport.go
 +++ b/tsc/internal/project/autoimport.go
-@@ -65,6 +65,9 @@ type autoImportRegistryCloneHost struct {
+@@ -16,6 +16,7 @@ import (
+ type autoImportBuilderFS struct {
+ 	snapshotFSBuilder *snapshotFSBuilder
+ 	untrackedFiles    collections.SyncMap[tspath.PathKey, FileHandle]
++	disk              *diskTexts
+ }
+ 
+ var _ FileSource = (*autoImportBuilderFS)(nil)
+@@ -44,7 +45,7 @@ func (a *autoImportBuilderFS) GetFileByPath(fileName tspath.RootedFilePath, path
+ 	if fh, ok := a.untrackedFiles.Load(path); ok {
+ 		return fh
+ 	}
+-	fh := a.snapshotFSBuilder.fs.GetFileByPath(fileName, path)
++	fh := a.disk.read(a.snapshotFSBuilder.fs, fileName, path)
+ 	fh, _ = a.untrackedFiles.LoadOrStore(path, fh)
+ 	return fh
+ }
+@@ -65,6 +66,9 @@ type autoImportRegistryCloneHost struct {
  
  	filesMu sync.Mutex
  	files   []ParseCacheKey
@@ -622,16 +639,21 @@ index 3a9f12b4b5..984d2279cf 100644
  }
  
  var _ autoimport.RegistryCloneHost = (*autoImportRegistryCloneHost)(nil)
-@@ -77,7 +80,7 @@ func newAutoImportRegistryCloneHost(
+@@ -73,11 +77,12 @@ func newAutoImportRegistryCloneHost(
+ 	projectCollection *ProjectCollection,
+ 	parseCache *ParseCache,
+ 	snapshotFSBuilder *snapshotFSBuilder,
++	disk *diskTexts,
+ ) *autoImportRegistryCloneHost {
  	return &autoImportRegistryCloneHost{
  		projectCollection: projectCollection,
  		parseCache:        parseCache,
 -		fs:                newSourceFS(false, &autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder}),
-+		fs:                newRegistryFS(&autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder}),
++		fs:                newRegistryFS(&autoImportBuilderFS{snapshotFSBuilder: snapshotFSBuilder, disk: disk}),
  	}
  }
  
-@@ -167,4 +170,7 @@ func (a *autoImportRegistryCloneHost) Dispose() {
+@@ -167,4 +172,7 @@ func (a *autoImportRegistryCloneHost) Dispose() {
  	for _, key := range a.files {
  		a.parseCache.Deref(key)
  	}
@@ -1079,7 +1101,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..c406fb2e50 100644
+index e51e9c79c8..be3563f948 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -23,6 +23,7 @@ import (
@@ -1241,7 +1263,13 @@ index e51e9c79c8..c406fb2e50 100644
  				entry.Delete()
  				removedFiles++
  				return true
-@@ -658,26 +716,37 @@ func (s *Snapshot) Clone(
+@@ -653,31 +711,43 @@ func (s *Snapshot) Clone(
+ 		projectCollection,
+ 		store.parseCache,
+ 		fs,
++		&store.diskTexts,
+ 	)
+ 	openFiles := make(map[tspath.PathKey]tspath.RootedFilePath, len(overlays))
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1280,7 +1308,7 @@ index e51e9c79c8..c406fb2e50 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +771,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +772,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms
@@ -1497,6 +1525,18 @@ index 6553749c90..a342b5be93 100644
  }
  
  // ReadFile implements vfs.FS.
+diff --git a/tsc/internal/project/snapshotfs_test.go b/tsc/internal/project/snapshotfs_test.go
+index e6fd1c67d2..fb0141c329 100644
+--- a/tsc/internal/project/snapshotfs_test.go
++++ b/tsc/internal/project/snapshotfs_test.go
+@@ -899,6 +899,7 @@ func TestAutoImportBuilderFS(t *testing.T) {
+ 		)
+ 
+ 		autoImportFS := &autoImportBuilderFS{
++			disk:              &diskTexts{},
+ 			snapshotFSBuilder: builder,
+ 		}
+ 
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
 index 7ca6e02444..c46711d994 100644
 --- a/tsc/internal/project/snapshothost.go

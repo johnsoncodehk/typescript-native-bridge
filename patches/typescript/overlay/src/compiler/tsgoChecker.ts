@@ -550,18 +550,21 @@ export interface TnbLookupWatchHost {
     watchAffectingFileLocation(fileName: string, cb: ts.FileWatcherCallback): ts.FileWatcher;
     /** Whether the host has a watcher of its own for a program file that is on disk. */
     watchesProgramFile(path: Path): boolean;
-    /** There is something for takeEvents: the host calls it in a pause, and before it uses the program. */
+    /** There may be something for takeEvents: the host calls it in a pause, and before it uses the program. */
     scheduleInvalidateResolutionsOfFailedLookupLocations(): void;
     /** The program was made with something else than what the disk has there now. */
     onLookupChange(fileOrDirectory: string, fileOrDirectoryPath: Path): void;
     /** The program is out of date, and who uses it has not asked. */
     onInvalidatedResolution(): void;
+    /** The watchers have told of something, whether the program has to do with it or not. */
+    onEvents?(): void;
 }
 
 /** A host's lookup watch (createTnbLookupWatch). @internal */
 export interface TnbLookupWatch {
     /** Re-read what the program was built from and move the watchers to it. */
     update(program: ts.Program): void;
+    /** Whether there may be something for takeEvents. */
     hasEvents(): boolean;
     /** Has Go judge what the watchers have told. True if the program is out of date by it. */
     takeEvents(): boolean;
@@ -632,7 +635,9 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     // What the watchers were last computed from. Go answers the key of the
     // locations, which an edit usually leaves as it was, and an answer under
     // the key the watchers were computed from carries nothing.
-    let locations: ReturnType<TsgoSync.Program["getLookupLocations"]>;
+    let locations: ReturnType<TsgoSync.Program["getLookupLocations"]>["locations"];
+    /** There may be other locations: the auto-imports were made for a request, or are being made in the background. */
+    let isBehind = false;
     /** What the watchers have told: names by directory. */
     let events = new Map<string, Set<string>>();
     /** Nobody tells of what was written after Go had read or looked for something and before a watcher was there: files of the program, and whether there are other places. */
@@ -652,7 +657,9 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     };
     const hasEvents = () => !!events.size || !!unwatchedFiles.length || hasNewPlaces;
     const takeEvents = () => {
+        if (isBehind) follow();
         if (!watched || !hasEvents()) return false;
+        host.onEvents?.();
         const told = events, files = unwatchedFiles, isEverywhere = hasNewPlaces, { program } = watched.go.project;
         addNamesByLinks();
         events = new Map();
@@ -794,7 +801,9 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             programNames = names;
             programFiles = new Map();
         }
-        const now = project.program.getLookupLocations(locations?.key);
+        const { locations: now, isPreparing } = project.program.getLookupLocations(locations?.key);
+        isBehind = isPreparing;
+        if (isBehind) host.scheduleInvalidateResolutionsOfFailedLookupLocations();
         if (now) {
             locations = now;
             hasNewPlaces = true;
@@ -862,13 +871,15 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             watched.lookupWatch = watch;
             follow();
         },
-        hasEvents,
+        hasEvents: () => isBehind || hasEvents(),
         takeEvents,
         withAutoImports(request) {
             follow();
             if (takeEvents()) host.onInvalidatedResolution();
             const result = request();
-            follow();
+            // Not before the answer: nobody tells of the time until then, so what is there is compared once the watchers are.
+            isBehind = true;
+            host.scheduleInvalidateResolutionsOfFailedLookupLocations();
             return result;
         },
         close() {
