@@ -605,12 +605,15 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let programFiles = new Map<Path, string>();
     let packageFiles = new Map<Path, string>();
     let packageJsons = new Map<Path, string>();
-    let files = new Set<Path>();
+    /** Files that the build looked for: those that it found, and those that were not there. */
+    let presentFiles = new Set<Path>();
+    let missingFiles = new Set<Path>();
     let missingDirectories = new Map<Path, string>();
     let listedDirectories = new Map<Path, string>();
+    /** Every directory that the build looked in. */
     let folders = new Map<Path, string>();
-    /** Every directory that the build looked in or that has one of the files above, and those above it; made when an event asks for it. */
-    let directories: Set<Path> | undefined;
+    /** The paths of `folders`, `programFiles` and `packageFiles`, sorted: those below a directory are next to each other. Made when an event asks for it. */
+    let sortedPaths: Path[] | undefined;
     let watched: TnbProgramContext | undefined;
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
@@ -625,16 +628,14 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (ts.getDirectoryPath(p) === p) return false;
         }
     };
-    const isKnownDirectory = (path: Path): boolean => {
-        if (!directories) {
-            directories = new Set();
-            const add = (directory: Path) => {
-                for (; !directories!.has(directory); directory = ts.getDirectoryPath(directory)) directories!.add(directory);
-            };
-            folders.forEach((_, folder) => add(folder));
-            for (const known of [programFiles, packageFiles]) known.forEach((_, file) => add(ts.getDirectoryPath(file)));
-        }
-        return directories.has(path);
+    // An install tells of every file of every package: an event must not walk all paths.
+    const getPathsBelow = (directory: Path): readonly Path[] => {
+        sortedPaths ??= [...folders.keys(), ...programFiles.keys(), ...packageFiles.keys()].sort();
+        const prefix = directory + ts.directorySeparator;
+        const found = ts.binarySearch(sortedPaths, prefix as Path, ts.identity, ts.compareStringsCaseSensitive), start = found < 0 ? ~found : found;
+        let end = start;
+        while (sortedPaths[end]?.startsWith(prefix)) end++;
+        return sortedPaths.slice(start, end);
     };
     /** Has Go look up again what the program looked up in the directories, and read `files` of the program, and tells the host of what is otherwise now. */
     const lookAgain = (directories: readonly string[], files: readonly string[]): boolean => {
@@ -656,9 +657,11 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
      * was moved, or a watcher that was made while the directory was not there and takes a moment to find it.
      */
     const lookAgainIn = (path: Path): boolean => {
-        if (!isKnownDirectory(path)) return false;
-        const prefix = path + ts.directorySeparator, below = (known: ReadonlyMap<Path, string>) => [...known].filter(([known]) => known === path || known.startsWith(prefix));
-        return lookAgain(below(folders).map(([, name]) => name), [programFiles, packageFiles].flatMap(below).filter(([file]) => !host.isOpen?.(file)).map(([, name]) => name));
+        const below = [path, ...getPathsBelow(path)];
+        return lookAgain(
+            ts.mapDefined(below, path => folders.get(path)),
+            ts.mapDefined(below, path => host.isOpen?.(path) ? undefined : programFiles.get(path) ?? packageFiles.get(path)),
+        );
     };
     const onEvent = (fileOrDirectory: string) => {
         const path = host.toPath(fileOrDirectory);
@@ -668,7 +671,9 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (host.isOpen?.(path)) return;
             tnbNoteExternalFileChange(fileOrDirectory);
         }
-        else if (files.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
+        // It did not come: Go compares its text, and a `package.json` with the same one is no change.
+        else if (presentFiles.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
+        else if (missingFiles.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
         else if (!lookAgainIn(path) && !listed) return;
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
@@ -722,7 +727,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 programFiles = new Map();
                 packageFiles = new Map();
                 packageDirectories = new Map();
-                directories = undefined;
+                sortedPaths = undefined;
                 for (const name of names.names) {
                     const path = host.toPath(name);
                     if (isBundledLibPath(name) || host.watchesProgramFile(path)) continue;
@@ -746,11 +751,12 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 return;
             }
             readKey = locations.key;
-            files = new Set();
+            presentFiles = new Set();
+            missingFiles = new Set();
             missingDirectories = new Map();
             listedDirectories = new Map();
             folders = new Map();
-            directories = undefined;
+            sortedPaths = undefined;
             packageJsons = new Map();
             lookupDirectories = new Map();
             unwatchedLookups = new Set();
@@ -789,12 +795,12 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 }
                 for (const n of folder.foundFiles ?? []) {
                     const name = ts.combinePaths(directory, n), path = host.toPath(name);
-                    files.add(path);
+                    presentFiles.add(path);
                     if (n === "package.json") packageJsons.set(path, name);
                 }
                 for (const n of folder.missingFiles ?? []) {
                     const name = ts.combinePaths(directory, n), path = host.toPath(name);
-                    files.add(path);
+                    missingFiles.add(path);
                     watchFailedLookup(name, path);
                 }
                 for (const n of folder.missingDirectories ?? []) {
