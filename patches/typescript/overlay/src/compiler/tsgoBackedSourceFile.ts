@@ -40,7 +40,7 @@ function installLazyLineHelpers(target: any, getText: () => string): void {
     }
 }
 
-/** Minimal SourceFile shell (text + line map only) — skips the real TS parse; tsgo supplies the AST. */
+/** @internal Minimal SourceFile shell (text + line map only) — skips the real TS parse; tsgo supplies the AST. */
 export function createSkeletonSourceFile(
     fileName: string,
     text: string,

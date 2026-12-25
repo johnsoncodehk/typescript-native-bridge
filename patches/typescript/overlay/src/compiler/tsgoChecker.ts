@@ -349,7 +349,7 @@ declare class WeakRef<T extends object> {
 }
 
 /**
- * A project of `tsc -b` that is not watched and keeps no files in its build info
+ * @internal A project of `tsc -b` that is not watched and keeps no files in its build info
  * (no `incremental` or `composite`): no later program is compared with this one,
  * so nothing reads which file references which.
  */
@@ -506,7 +506,7 @@ function ensureBridgeSession(): void {
 }
 
 let _tracedBuildProjects = 0;
-/** `tsc --generateTrace`: the types and the checks are in Go, so Go writes the trace, in TypeScript 7's form. */
+/** @internal `tsc --generateTrace`: the types and the checks are in Go, so Go writes the trace, in TypeScript 7's form. */
 export function startTsgoTracing(isBuildMode: boolean, traceDir: string, configFilePath: string | undefined): void {
     ensureBridgeSession();
     _api.startTracing(
@@ -515,6 +515,7 @@ export function startTsgoTracing(isBuildMode: boolean, traceDir: string, configF
         configFilePath,
     );
 }
+/** @internal */
 export function stopTsgoTracing(): void {
     _api.stopTracing();
 }
@@ -533,12 +534,12 @@ interface ExtraExtensions {
 }
 /** How many queries of a checker are running: no program goes on to an edit inside of one. */
 let _checkerQueryDepth = 0;
-/** A file may have another text than before: the event of a watcher, or a text of the host's own (typescript-estree fires one for the text that it lints). */
+/** @internal A file may have another text than before: the event of a watcher, or a text of the host's own (typescript-estree fires one for the text that it lints). */
 export function tnbNoteExternalFileChange(fileName: string): void {
     noteFileSignal("changed", resolveHostFileName(fileName));
 }
 /**
- * A file or directory that a config includes, or that a build looked for, came or went. One that came is `created` as well as
+ * @internal A file or directory that a config includes, or that a build looked for, came or went. One that came is `created` as well as
  * `changed`: Go lists a config's files again for the first only, and makes a project anew that looked for this very path for the
  * second only.
  */
@@ -546,11 +547,11 @@ export function tnbNoteFileCameOrWent(fileOrDirectory: string): void {
     tnbNoteExternalFileChange(fileOrDirectory);
     if (nodeFs().existsSync(fileOrDirectory)) noteFileSignal("created", resolveHostFileName(fileOrDirectory));
 }
-/** What a watcher of one file tells. */
+/** @internal What a watcher of one file tells. */
 export function tnbNoteFileEvent(fileName: string, eventKind: ts.FileWatcherEventKind): void {
     (eventKind === ts.FileWatcherEventKind.Changed ? tnbNoteExternalFileChange : tnbNoteFileCameOrWent)(fileName);
 }
-/** "Reload projects": every program compares all that it has read with the disk, for a file that changed without an event. */
+/** @internal "Reload projects": every program compares all that it has read with the disk, for a file that changed without an event. */
 export function tnbNoteEveryFileMayHaveChanged(): void {
     noteEveryFileSignal();
 }
@@ -1187,7 +1188,7 @@ export function tnbBuildInfoWasRead(options: ts.CompilerOptions, { version }: { 
     if (version === tnbGetTsgoBuildInfoVersion()) _optionsWithBuildInfo.add(options);
 }
 
-/** The version of a file with this text, in a program and in a build info. It is tsgo's hash, not one of `host.createHash`. */
+/** @internal The version of a file with this text, in a program and in a build info. It is tsgo's hash, not one of `host.createHash`. */
 export function tnbGetTextVersion(text: string): string {
     ensureBridgeSession();
     return _client!.apiRequest("getTextVersion", { text });
@@ -1323,6 +1324,7 @@ function resolveTsconfigPath(configFilePath: string, host?: { getCurrentDirector
     // Go's forward-slash project ids on Windows.
     return resolveHostFileName(configFilePath, host);
 }
+/** @internal */
 export function hostSourceFileOptions(languageVersion: number): ts.CreateSourceFileOptions {
     // Host-parsed AST is only built for Language Service paths (Volar virtual
     // files, component-meta docs, hover/quickinfo). ParseForTypeErrors strips
@@ -1436,7 +1438,7 @@ function attachHostSourceFileMetadata(sf: any, hostFileName: string): any {
 function hostHasScriptSnapshot(host: any, requestFileName: string, hostFileName: string): boolean {
     return !!(host?.getScriptSnapshot?.(requestFileName) ?? host?.getScriptSnapshot?.(hostFileName));
 }
-/** Bind host-parsed SourceFiles for LS (scope) — tsgo skips the TS binder. */
+/** @internal Bind host-parsed SourceFiles for LS (scope) — tsgo skips the TS binder. */
 export function ensureHostSourceFileBound(sf: any, options: any): void {
     if (!sf || sf[tnbHostBound]) return;
     // Soft-P′ materializes full host ASTs for closed/import-tracker files
@@ -2319,7 +2321,7 @@ function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string
     return symbol;
 }
 /**
- * Stock's getScriptKind (services/utilities.ts): the host says, else the file
+ * @internal Stock's getScriptKind (services/utilities.ts): the host says, else the file
  * name. A name the compiler does not know, an extra extension that the host may
  * report as Deferred, holds embedded TypeScript.
  */
@@ -2575,7 +2577,7 @@ if (profileEnabled) {
 // through canonicalSourceFilePath (which mirrors tsgo's toPath EXACTLY). See the
 // _tsgoUseCaseSensitive comment above for why the key rule must match tsgo.
 /**
- * Canonical program path key — mirrors tsgo client `toPath` from initialize()
+ * @internal Canonical program path key — mirrors tsgo client `toPath` from initialize()
  * EXACTLY: case-fold only when the host is case-insensitive, no normalization.
  * tsgo keys the client's SourceFileCache / fileInfos with this rule; adding normalize()
  * here would diverge from tsgo. Callers MUST pass a resolveHostFileName-
@@ -3250,6 +3252,7 @@ function syncedProjectForQuery(program: any): TsgoSync.Project {
 /** The bridge's language-service methods: scoped to a project's snapshot, asked about one file. */
 type LsFileMethod = { [K in TsgoSync.ProjectScopedMethod]: TsgoApiMethodInfo[K]["params"] extends { file: TsgoSync.DocumentIdentifier; } ? K : never }[TsgoSync.ProjectScopedMethod];
 
+/** @internal */
 export function tsgoLsApiRequest<K extends LsFileMethod>(program: any, method: K, params: Omit<TsgoApiMethodInfo[K]["params"], "snapshot" | "project"> & { file: string; }): TsgoApiMethodInfo[K]["result"] {
     const proj = syncedProjectForQuery(program);
     return proj.request(method, { ...params, file: toTsgoFileName(params.file) });
