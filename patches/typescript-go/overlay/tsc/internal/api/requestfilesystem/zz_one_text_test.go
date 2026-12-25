@@ -17,7 +17,9 @@ func TestTheLayerAndTheSnapshotHaveOneCopyOfAText(t *testing.T) {
 	t.Parallel()
 	base, err := NewForUpdate(&RequestFileSystem{Kind: KindLayer, Files: map[string]string{"/a.ts": "const a = 1;"}}, vfstest.FromMap(map[string]string{}, tspath.CaseSensitive), "/", &project.FileChangeSummary{})
 	assert.NilError(t, err)
-	edited, err := NewForUpdate(&RequestFileSystem{Kind: KindLayer, Edits: map[string]RequestFileEdit{"/a.ts": {Start: 10, Length: 1, NewText: "2"}}}, base, "/", &project.FileChangeSummary{})
+	params, err := (&RequestFileSystem{Kind: KindLayer, Edits: map[string]RequestFileEdit{"/a.ts": {Start: 10, Length: 1, NewText: "2"}}}).WithEdits(base, base, "/")
+	assert.NilError(t, err)
+	edited, err := NewForUpdate(params, base, "/", &project.FileChangeSummary{})
 	assert.NilError(t, err)
 	for _, layer := range []*requestFileSystem{getRequestFileSystem(base), getRequestFileSystem(edited)} {
 		text, ok := layer.ReadFile("/a.ts")

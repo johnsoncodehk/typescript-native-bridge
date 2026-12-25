@@ -181,6 +181,14 @@ func TestAnEditIsOfTheTextOfTheUpdatedSnapshot(t *testing.T) {
 	released := update(third, `"releasedPaths":["/p/a.ts"]`)
 	_, err = client.update(released, `{"fileSystem":{"kind":"layer","files":{},"edits":{"/p/a.ts":{"start":0,"length":0,"newText":"x"}}}}`)
 	assert.ErrorContains(t, err, "no text that it is of")
+
+	// A file is opened with the text that the snapshot has read, and nobody sends it: 2.3 MB
+	// for lib.dom.d.ts, to every project. The disk has another one since.
+	assert.NilError(t, client.fs.WriteFile("/p/a.ts", `written since`))
+	opened := update(released, `"edits":{"/p/a.ts":{"start":0,"length":0,"newText":""}}`)
+	assert.Equal(t, client.textOf(opened, "/p/a.ts"), `disk`)
+	typed := update(opened, `"edits":{"/p/a.ts":{"start":4,"length":0,"newText":"s"}}`)
+	assert.Equal(t, client.textOf(typed, "/p/a.ts"), `disks`)
 }
 
 // Before, the chains of the process shared one note of which time stamp of a

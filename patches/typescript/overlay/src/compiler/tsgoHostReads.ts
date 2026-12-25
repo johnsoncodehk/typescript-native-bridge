@@ -53,6 +53,8 @@ function stampOf(fileName: string): string | undefined {
 export interface Given {
     /** Its text is the one that the disk had with this stamp. */
     diskStamp?: string;
+    /** TypeScript 7's hash of its text, where a program was found to have read the same one. */
+    version?: string;
     /** The file object, for a host that is told when a program does not have it any more. Such a host keeps it until then. */
     file?: SourceFile;
 }

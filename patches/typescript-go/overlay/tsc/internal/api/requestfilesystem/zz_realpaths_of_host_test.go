@@ -22,7 +22,9 @@ func TestAFileWithATextHasTheRealPathOfTheHost(t *testing.T) {
 	}, tspath.CaseSensitive)
 	update := func(base vfs.FS, layer RequestFileSystem) vfs.FS {
 		layer.Kind = KindLayer
-		result, err := NewForUpdate(&layer, base, "/", &project.FileChangeSummary{})
+		params, err := layer.WithEdits(base, base, "/")
+		assert.NilError(t, err)
+		result, err := NewForUpdate(params, base, "/", &project.FileChangeSummary{})
 		assert.NilError(t, err)
 		return result
 	}

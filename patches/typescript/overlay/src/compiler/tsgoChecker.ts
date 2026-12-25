@@ -998,28 +998,50 @@ function openFilesOf({ kind, lsHost: { projectService } }: TnbProgramContext): F
 interface HostTexts {
     /** The ones that TypeScript 7 does not have, and that are not the disk's (HostText.isOfDisk). It reads every other file itself. */
     readonly texts: ReadonlyMap<Path, HostText>;
-    /** Those of them that are the text that TypeScript 7 has, with an edit. */
+    /** Those of them that are the text that TypeScript 7 has, with an edit; also the text that it has read from disk, as it is. */
     readonly edits: ReadonlyMap<Path, TextEdit>;
     /** The files that TypeScript 7 has a text of the host for, and that are the disk's now. */
     readonly released: FileNames;
     /** The other ones that the host does not say to be as they were. */
     readonly onDisk: FileNames;
 }
-/** Asks the host for the texts of files. `held` are the ones that TypeScript 7 has of it. */
-function textsOfHost(askHost: AskHost | undefined, files: FileNames, held: ReadonlyMap<Path, HostText>, round: HostRound): HostTexts {
-    const texts = new Map<Path, HostText>(), edits = new Map<Path, TextEdit>(), released = new Map<Path, string>(), onDisk = new Map<Path, string>();
+/** Of the text that TypeScript 7 has read from disk. */
+const asItIs: TextEdit = { start: 0, length: 0, newText: "" };
+/** Asks the host for the texts of files. `go`: the program that TypeScript 7 goes on from. */
+function textsOfHost(askHost: AskHost | undefined, files: FileNames, go: GoProgram | undefined, round: HostRound): HostTexts {
+    const held = heldOf(go), texts = new Map<Path, HostText>(), edits = new Map<Path, TextEdit>(), released = new Map<Path, string>(), onDisk = new Map<Path, string>();
     if (!askHost) held.forEach(({ fileName }, path) => released.set(path, fileName));
     else for (const [path, fileName] of files) {
         if (isBundledLibPath(fileName)) continue;
         const before = held.get(path), answer = askHost(path, fileName, !!before, round);
         if (answer === "unchanged") continue;
-        const edit = before && answer?.editSince(before);
-        if (edit ? !edit.length && !edit.newText : answer && answer.text === before?.text && answer.scriptKind === before.scriptKind) continue;
+        const edit = before ? answer?.editSince(before) : answer?.version !== undefined && answer.version === go?.versionFromDisk(path) ? asItIs : undefined;
+        if (before && (edit ? !edit.length && !edit.newText : answer?.text === before.text && answer.scriptKind === before.scriptKind)) continue;
         if (edit) edits.set(path, edit);
         if (answer && (edit || !answer.isOfDisk())) texts.set(path, answer);
         else (before ? released : onDisk).set(path, fileName);
     }
     return { texts, edits, released, onDisk };
+}
+/** The texts that TypeScript 7 has of the host. */
+const heldOf = (go: GoProgram | undefined): ReadonlyMap<Path, HostText> => go?.texts.held ?? new Map();
+
+/**
+ * @internal For tsserver, when it opens a file: the texts of it that TypeScript 7 has read from disk for these programs, by version. Each
+ * has read the file at its own time; mostly it is one text, and it is large for lib.dom.d.ts. `present`: what tsserver has of the
+ * file, which it has opened before.
+ */
+export function tnbTextsFromDisk(programs: readonly (Program | undefined)[], path: Path, present: { getText(start: number, end: number): string; getLength(): number; } | undefined): ReadonlyMap<string, string> {
+    const texts = new Map<string, string>(), known = present && givenOf(present).version;
+    for (const program of programs) {
+        const go = program && getProgramContext(program)?.go, version = go?.versionFromDisk(path);
+        if (version !== undefined && !texts.has(version)) texts.set(version, version === known ? present!.getText(0, present!.getLength()) : go!.texts.textOf(path)!);
+    }
+    return texts;
+}
+/** @internal What tsserver gives for an open file has the text of this version. */
+export function tnbNoteVersion(snapshot: object, version: string): void {
+    givenOf(snapshot).version = version;
 }
 
 /**
@@ -1027,7 +1049,7 @@ function textsOfHost(askHost: AskHost | undefined, files: FileNames, held: Reado
  * Any other text of a file that left the program goes.
  */
 function askForTexts(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, files: Map<Path, string>, isChanged: (path: Path) => boolean, last?: LastProject): Pick<ProgramInput, "files" | "own" | "round" | "last"> {
-    const { rootFiles } = ctx, held = base?.texts.held ?? new Map<Path, HostText>(), gone = new Map<Path, string>(), open = openFilesOf(ctx);
+    const { rootFiles } = ctx, held = heldOf(base), gone = new Map<Path, string>(), open = openFilesOf(ctx);
     for (const [path, { fileName }] of held) {
         if (!rootFiles.has(path) && !base!.filesByPath.has(path)) {
             if (!open.has(path)) gone.set(path, fileName);
@@ -1041,7 +1063,7 @@ function askForTexts(ctx: TnbProgramContext, askHost: AskHost | undefined, base:
         isChanged: last ? path => !last.isInSameRun || !isKeptForRun(path) || last.program.texts.held.has(path) || sinceLast!.isChanged(path) : isChanged,
         isListed: false,
     };
-    const own = textsOfHost(askHost, open.size ? new Map([...open, ...files]) : files, held, round);
+    const own = textsOfHost(askHost, open.size ? new Map([...open, ...files]) : files, base, round);
     return { files, own: gone.size ? { ...own, released: new Map([...own.released, ...gone]) } : own, round, last };
 }
 /**
@@ -1115,7 +1137,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         }
         learned.forEach((fileName, path) => files.set(path, fileName));
         before = go;
-        const late = textsOfHost(askHost, found, go.texts.held, { ...round, isListed: true, isChanged: path => readAgain.has(path) || round.isChanged(path) });
+        const late = textsOfHost(askHost, found, go, { ...round, isListed: true, isChanged: path => readAgain.has(path) || round.isChanged(path) });
         if (learned.size) request = requestOf(ctx);
         else if (!late.texts.size && !late.released.size) {
             go.given = round.given;
@@ -4172,11 +4194,6 @@ export function createTsgoProgram(
         getSourceFileNames,
         /** For tsserver: the names by path, also of the other copies of a package's file. The same map as long as the program has the same files. */
         __tnbFilesByPath: () => programCtx.go.filesByPath,
-        /** For tsserver: see Project.tnbTextFromDisk. */
-        __tnbTextFromDisk: (path: Path): string | undefined => {
-            const { filesByPath, texts } = programCtx.go;
-            return filesByPath.has(path) && !texts.held.has(path) ? texts.textOf(path) : undefined;
-        },
         getSourceFile: (fileName: string) => {
             // Mirror stock Program.getSourceFile: undefined for non-members so
             // hosts (Volar component-meta) can detect the miss and re-root the

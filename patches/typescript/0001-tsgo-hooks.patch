@@ -2140,29 +2140,36 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..ccc99ae4c7 100644
+index 8635d543cd..5db40ab6ca 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
-@@ -25,6 +25,7 @@ import {
-     IScriptSnapshot,
-     isString,
-     LineInfo,
-+    mapDefined,
-     missingFileModifiedTime,
-     orderedRemoveItem,
-     Path,
-@@ -34,6 +35,7 @@ import {
+@@ -14,6 +14,7 @@ import {
+     emptyOptions,
+     FileWatcher,
+     FileWatcherEventKind,
++    firstIterator,
+     forEach,
+     FormatCodeSettings,
+     getBaseFileName,
+@@ -34,6 +35,9 @@ import {
      SourceFile,
      SourceFileLike,
      TextSpan,
 +    tnbNoteExternalFileChange,
++    tnbNoteVersion,
++    tnbTextsFromDisk,
  } from "./_namespaces/ts.js";
  import {
      AbsolutePositionAndLineText,
-@@ -170,6 +172,13 @@ export class TextStorage {
+@@ -170,6 +174,18 @@ export class TextStorage {
          return false;
      }
  
++    /** Undefined where nobody has read the contents, and where they are to be read again. */
++    public getPresentSnapshot(): IScriptSnapshot | undefined {
++        return this.pendingReloadFromDisk || this.text === undefined && !this.svc ? undefined : this.getSnapshot();
++    }
++
 +    /** Sets the contents, where nobody has read them yet, to the text on disk that a program has read. */
 +    public startFromTextOfDisk(text: string): void {
 +        if (this.text !== undefined || this.svc || this.pendingReloadFromDisk) return;
@@ -2173,7 +2180,7 @@ index 8635d543cd..ccc99ae4c7 100644
      /**
       * Reads the contents from tempFile(if supplied) or own file and sets it as contents
       * returns true if text changed
-@@ -179,6 +188,11 @@ export class TextStorage {
+@@ -179,6 +195,11 @@ export class TextStorage {
              this.getFileTextAndSize(tempFileName) :
              { text: "", fileSize: undefined };
          const reloaded = this.reload(newText);
@@ -2185,7 +2192,7 @@ index 8635d543cd..ccc99ae4c7 100644
          this.fileSize = fileSize; // NB: after reload since reload clears it
          this.ownFileText = !tempFileName || tempFileName === this.info.fileName;
          // In case we update this text before mTime gets updated to present file modified time
-@@ -202,6 +216,19 @@ export class TextStorage {
+@@ -202,6 +223,19 @@ export class TextStorage {
              false;
      }
  
@@ -2205,7 +2212,7 @@ index 8635d543cd..ccc99ae4c7 100644
      public delayReloadFromFileIntoText(): void {
          this.pendingReloadFromDisk = true;
      }
-@@ -220,7 +247,9 @@ export class TextStorage {
+@@ -220,7 +254,9 @@ export class TextStorage {
              ? this.text.length // Could be wrong if this.pendingReloadFromDisk
              : !!this.svc
              ? this.svc.getSnapshot().getLength() // Could be wrong if this.pendingReloadFromDisk
@@ -2216,29 +2223,33 @@ index 8635d543cd..ccc99ae4c7 100644
      }
  
      public getSnapshot(): IScriptSnapshot {
-@@ -437,11 +466,20 @@ export class ScriptInfo {
+@@ -437,11 +473,21 @@ export class ScriptInfo {
      }
  
      public open(newText: string | undefined): void {
 +        // Stock has read the files of its programs, and what the editor gives is a change when it is another text. Here TypeScript 7
 +        // has read them, each program at its own time, and the file may have been written since without an event.
 +        const isRead = this.containingProjects.length && !this.isScriptOpen();
-+        const read = isRead ? mapDefined(this.containingProjects, project => project.tnbTextFromDisk(this.path)) : [];
-+        if (newText !== undefined && read.length) this.textStorage.startFromTextOfDisk(read[0]);
++        const read = isRead ? tnbTextsFromDisk(this.containingProjects.map(project => project.getCurrentProgram()), this.path, this.textStorage.getPresentSnapshot()) : new Map<string, string>();
++        if (newText !== undefined && read.size) this.textStorage.startFromTextOfDisk(firstIterator(read.values()));
 +        // The first positions in an open file come from the text that it had before.
 +        if (isRead) this.getSnapshot();
          this.textStorage.isOpen = true;
-         if (
-             newText !== undefined &&
+-        if (
+-            newText !== undefined &&
 -            this.textStorage.reload(newText)
-+                this.textStorage.reload(newText) ||
-+            read.length && read.some(text => text !== (newText ??= getSnapshotText(this.getSnapshot())))
-         ) {
+-        ) {
++        let isChanged = newText !== undefined && this.textStorage.reload(newText);
++        if (read.size) {
++            const snapshot = this.getSnapshot(), opened = getSnapshotText(snapshot);
++            read.forEach((text, version) => text === opened ? tnbNoteVersion(snapshot, version) : isChanged = true);
++        }
++        if (isChanged) {
 +            tnbNoteExternalFileChange(this.fileName);
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
          }
-@@ -449,7 +487,7 @@ export class ScriptInfo {
+@@ -449,7 +495,7 @@ export class ScriptInfo {
  
      public close(fileExists = true): void {
          this.textStorage.isOpen = false;
@@ -2247,7 +2258,7 @@ index 8635d543cd..ccc99ae4c7 100644
              this.markContainingProjectsAsDirty();
          }
      }
-@@ -675,6 +713,9 @@ export class ScriptInfo {
+@@ -675,6 +721,9 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);
