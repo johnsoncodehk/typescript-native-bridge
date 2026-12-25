@@ -3122,6 +3122,19 @@ function resolveHostAliasedSymbol(symbol: any): any {
     }
     return current ?? symbol;
 }
+/**
+ * Whether getTypeOfSymbolAtLocation is sure to answer at `place` what it answers anywhere else. Go's
+ * GetTypeOfSymbolAtLocation looks at three things: an identifier that names the symbol (narrowing), the right side of an
+ * access that is written to, and the name of a set accessor.
+ */
+function placeIsIrrelevant(symbol: any, place: any): boolean {
+    const parent = place.parent;
+    if (!parent || parent.name === place || parent.argumentExpression === place || ts.isPrivateIdentifier(place)) return false;
+    if (!ts.isIdentifier(place)) return true;
+    // An identifier stands for a symbol of its own name, or for one that is exported as `default`.
+    const name = isTsgoBridgeSymbol(symbol) ? symbol.name : ts.symbolName(symbol);
+    return name !== ts.InternalSymbolName.Default && name !== ts.idText(place);
+}
 /** True when SF was host-parsed + binder-run (overlay brand or Soft-P′ soft-bind). */
 function isHostParsedSourceFile(sf: any): boolean {
     return !!(sf && (sf.__tnbHostBound || sf.__tnbSoftBound));
@@ -6612,6 +6625,16 @@ export function createTsgoChecker(program: any): any {
         mergedSymbolCache: new Map<any, any>(),
         nodeTypeCache: new Map<any, any>(),
         typeOfSymbolCache: new Map<any, any>(),
+        // What a linter asks again for every overload, parameter and rule.
+        /** Type of a symbol where the place does not matter (placeIsIrrelevant), by symbol. */
+        typeElsewhereCache: new Map<any, any>(),
+        /** Expected types of the arguments of the last call that was asked about. */
+        lastArguments: undefined as { call: any; types: Map<number, any>; } | undefined,
+        resolvedSignatureCache: new WeakMap<any, any>(),
+        baseConstraintCache: new Map<any, any>(),
+        typePredicateCache: new Map<any, any>(),
+        aliasedSymbolCache: new Map<any, any>(),
+        immediateAliasCache: new Map<any, any>(),
         propertiesCache: new Map<any, any>(),
         // Per-type name→property map, built lazily from the memoized
         // getPropertiesOfType result. Collapses N getPropertyOfType(name)
@@ -7248,10 +7271,16 @@ export function createTsgoChecker(program: any): any {
             // crash on `type.symbol` (cluster E: typeDefinition at `return`).
             // errorType() converges undefined onto a real
             // Type, incl. the cold-prefix case before checker intrinsics are wired.
+            const elsewhere = symbol && location && placeIsIrrelevant(symbol, location);
+            if (elsewhere && gen.typeElsewhereCache.has(symbol)) return gen.typeElsewhereCache.get(symbol);
             const tsgoNode = tsgoNodeOf(location);
             if (tsgoNode) {
                 const t = rpc().getTypeOfSymbolAtLocation(symbol, tsgoNode);
-                if (t) return fixupType(t);
+                if (t) {
+                    fixupType(t);
+                    if (elsewhere) gen.typeElsewhereCache.set(symbol, t);
+                    return t;
+                }
             }
             // Auto-import completion entries may query export symbols at virtual-doc
             // locations where the host AST node has no tsgo mirror yet — fall back
@@ -7284,9 +7313,10 @@ export function createTsgoChecker(program: any): any {
         },
         getResolvedSignature(node: any): any {
             ensureProject();
-            const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
-            if (!tsgoNode) return undefined;
-            return project.checker.getResolvedSignature(tsgoNode);
+            return node && memoGet(gen.resolvedSignatureCache, node, () => {
+                const tsgoNode = tsgoNodeOf(node, ts.isCallLikeExpression);
+                return tsgoNode && project.checker.getResolvedSignature(tsgoNode);
+            });
         },
         // Signature help uses CheckMode.IsForSignatureHelp + cache clear — not
         // the ordinary getResolvedSignature RPC. Stock fills candidatesOutArray
@@ -7717,7 +7747,10 @@ export function createTsgoChecker(program: any): any {
         getReturnTypeOfSignature(signature: any): any {
             ensureProject();
             if (!signature) return undefined;
-            return fixupType(objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", false));
+            // The client's own memo: the id once it is known, false before.
+            const t = objectRegistryOf(project.checker).fetchType(signature, "getReturnTypeOfSignature", signature.returnType);
+            signature.returnType = t.id;
+            return fixupType(t);
         },
         getBaseConstraintOfType(type: any): any {
             ensureProject();
@@ -7726,9 +7759,11 @@ export function createTsgoChecker(program: any): any {
             // substitutions, indexed accesses derived from them) through
             // checker.getBaseConstraintOfType — route every type through the
             // Go RPC, not just type parameters (issue #23).
-            const t = project.checker.getBaseConstraintOfType(type);
-            if (t) fixupType(t);
-            return t;
+            return memoGet(gen.baseConstraintCache, type, () => fixupType(project.checker.getBaseConstraintOfType(type)));
+        },
+        getTypePredicateOfSignature(signature: any): any {
+            ensureProject();
+            return memoGet(gen.typePredicateCache, signature, () => project.checker.getTypePredicateOfSignature(signature));
         },
         getOptionalType(): any {
             ensureProject();
@@ -8514,14 +8549,14 @@ export function createTsgoChecker(program: any): any {
             if (!(symbol.flags & SF.Alias)) {
                 return symbol;
             }
-            return rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol);
+            return memoGet(gen.aliasedSymbolCache, symbol, () => rpc().getAliasedSymbol(symbol) ?? resolveHostAliasedSymbol(symbol));
         },
         getImmediateAliasedSymbol(symbol: any): any {
             ensureProject();
             if (!symbol) return symbol;
             const SF = sync.SymbolFlags;
             if (!(symbol.flags & SF.Alias)) return symbol;
-            const target = rpc().getImmediateAliasedSymbol(symbol) ?? symbol.target;
+            const target = memoGet(gen.immediateAliasCache, symbol, () => rpc().getImmediateAliasedSymbol(symbol) ?? symbol.target);
             // Stock never echoes the input alias back: an unresolvable alias
             // yields undefined (issue #18 shape). Returning `symbol` here
             // makes alias-chain walks non-terminating (issue #27).
@@ -8653,11 +8688,11 @@ export function createTsgoChecker(program: any): any {
         getContextualTypeForArgumentAtIndex(callTarget: any, argIndex: number): any {
             if (!callTarget) return undefined;
             ensureProject();
-            const tsgoNode = tsgoNodeOf(callTarget, ts.isCallLikeExpression);
-            if (!tsgoNode) return undefined;
-            const t = project.checker.getContextualTypeForArgumentAtIndex(tsgoNode, argIndex);
-            if (t) fixupType(t);
-            return t;
+            if (gen.lastArguments?.call !== callTarget) gen.lastArguments = { call: callTarget, types: new Map() };
+            return memoGet(gen.lastArguments!.types, argIndex, () => {
+                const tsgoNode = tsgoNodeOf(callTarget, ts.isCallLikeExpression);
+                return tsgoNode && fixupType(project.checker.getContextualTypeForArgumentAtIndex(tsgoNode, argIndex));
+            });
         },
         // JSX attribute value contextual type. Go has no contextFlags; LS omits flags.
         // "Extract constant" asks this about the selected expression.
@@ -8948,6 +8983,7 @@ const _tnbCheckerCoverage = {
     getSuggestedSymbolForNonexistentModule: "adapter",
     getSuggestedSymbolForNonexistentClassMember: "adapter",
     getBaseConstraintOfType: "adapter",
+    getTypePredicateOfSignature: "adapter",
     getDefaultFromTypeParameter: "adapter",
     getAnyType: "tsgo",
     getStringType: "tsgo",
@@ -9004,7 +9040,6 @@ const _tnbCheckerCoverage = {
     getJsxNamespace: "adapter",
     getJsxFragmentFactory: "adapter",
     getAccessibleSymbolChain: "adapter",
-    getTypePredicateOfSignature: "tsgo",
     resolveExternalModuleName: "adapter",
     resolveExternalModuleSymbol: "adapter",
     tryGetThisTypeAt: "adapter",
