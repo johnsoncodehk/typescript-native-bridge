@@ -68,6 +68,10 @@ const cases = {
 		files: { 'src/near.d.ts': v('number'), 'src/a.ts': 'import { v } from "./near.js";\nexport const a: string = v;\n' },
 		change: { 'src/near.ts': 'export const v = "";\n' },
 	},
+	'the file that an import found removed': {
+		files: { 'src/near.ts': 'export const v = 1;\n', 'src/a.ts': 'import { v } from "./near.js";\nexport const a: string = v;\n' },
+		change: { 'src/near.ts': null },
+	},
 	'a root file that was missing': { roots: ['src/late.ts'], change: { 'src/late.ts': 'export const late: string = 1;\n' } },
 	'an @types package beside another, types: ["*"]': {
 		options: { types: ['*'] },
