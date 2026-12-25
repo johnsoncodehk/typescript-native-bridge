@@ -35,6 +35,7 @@ const GROUPS = [
 		'triage-diag-determinism',
 		'triage-checker-fullwalk',
 		'triage-build-second-project',
+		'triage-build-again-in-process',
 		'triage-spellnb-batch',
 		'triage-qi-delete-min',
 		'triage-f2r6-samevue',

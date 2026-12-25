@@ -33,7 +33,7 @@ import { createProgramFiles, tnbHostBound, tnbSoftBound, type TnbProgramFiles } 
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { askHostForText, readDiskText, readsDisk } from "./tsgoHostReads.js";
-import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
+import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -926,6 +926,18 @@ function askForTexts({ rootFiles }: TnbProgramContext, askHost: AskHost | undefi
     const own = textsOfHost(askHost, files, held, isChanged, /*isListed*/ false);
     return { files, own: askHost ? { ...own, released: [...own.released, ...gone] } : own };
 }
+/**
+ * The build info that `tsc -b` goes on from is the host's, like every text. No other program has one: TypeScript 7's is no
+ * build info for the builders of `tsc -p` and of an API.
+ */
+function buildInfoOfHost({ kind, lsHost, options }: TnbProgramContext): HostBuildInfo | undefined {
+    if (kind !== "build" || readsDisk(lsHost.readFile)) return undefined;
+    const fileName = getTsBuildInfoEmitOutputFilePath(options);
+    if (!fileName) return undefined;
+    // Stock takes an empty one for none.
+    const text = lsHost.readFile(fileName) || undefined;
+    return text === (readDiskText(fileName) || undefined) ? undefined : { fileName, text };
+}
 interface ProgramInput {
     readonly request: GoProgramRequest;
     /** The files that the host was asked for. */
@@ -943,17 +955,19 @@ interface ProgramInput {
  * import that TypeScript 7 did not: that is repeated until there is nothing new.
  */
 function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
+    const buildInfo = buildInfoOfHost(ctx);
     let go = base ? base.next(request, {
         texts,
         edits,
         released,
+        buildInfo,
         changed: any ? undefined : [...new Set([...changed, ...onDisk])].filter(f => !texts.has(f) && (!base.texts.held.has(f) || released.includes(f))),
         created,
         any,
         // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
         lookups: ctx.kind === "service" && !ctx.lsHost.projectService,
         seen,
-    }, { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, texts) }) : GoProgram.create(_api, request, { texts, seen }, prefetchDiagnostics, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
+    }, { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, texts) }) : GoProgram.create(_api, request, { texts, buildInfo, seen }, prefetchDiagnostics, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
     for (let listed = base?.names.nameSet;;) {
         const { names, nameSet } = go.names;
         // The next program has the files of a new extension, and gets their texts at once.
@@ -965,7 +979,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         if (learned.length) request = requestOf(ctx);
         else if (!late.texts.size && !late.released.length) return go;
         // The new snapshot takes the place of one that checks the program already (prefetchDiagnostics).
-        go = go === base ? base.next(request, { ...late, seen }, { prefetchDiagnostics }) : go.replace(request, { ...late, seen }, { prefetchDiagnostics });
+        go = go === base ? base.next(request, { ...late, buildInfo, seen }, { prefetchDiagnostics }) : go.replace(request, { ...late, buildInfo, seen }, { prefetchDiagnostics });
     }
 }
 
