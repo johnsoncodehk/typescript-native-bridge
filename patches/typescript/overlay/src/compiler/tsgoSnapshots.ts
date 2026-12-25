@@ -347,14 +347,22 @@ export class GoProgram {
      * TypeScript 7 keeps the configs and the files that both have. Not for one of the same project: that is another run of
      * `tsc -b` in the process, which goes by the build info that is there now, and TypeScript 7 would give it the same program with what
      * that has emitted.
+     *
+     * In one run, a declaration file and a .json file that both have stay as `last` read them. Stock keeps them for the run, except
+     * for what it writes (changeCompilerHostLikeToUseCache), and no project writes a file that it has read (TS5055). It reads the
+     * other files again for each project.
      */
     static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
         const { program, extraFileExtensions = [] } = request;
         if (last?.request.program.options!.configFile!.fileName === program.options!.configFile!.fileName) last = undefined;
         const released = last?.snapshot ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
         const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, last?.snapshot && last.buildInfo), ...options };
+        const compared = (last: GoProgram): Pick<TsgoSync.CreateSnapshotParams, "compareDisk" | "compareFiles"> => {
+            const { any, changed } = fileSignalsSince(last.seen);
+            return any ? { compareDisk: true } : { compareFiles: [...last.fileNames.filter(f => !ts.isDeclarationFileName(f) && !ts.fileExtensionIs(f, ts.Extension.Json)), ...changed] };
+        };
         const snapshot = last?.snapshot
-            ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], compareDisk: true })
+            ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], ...compared(last) })
             : api.createSnapshot({ ...input, createPrograms: [program] });
         return new GoProgram(api, request, new ProgramTexts(texts), buildInfo, seen, snapshot, snapshot.getProjects()[0].id);
     }
