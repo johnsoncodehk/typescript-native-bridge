@@ -2,6 +2,8 @@ package ls
 
 import (
 	"context"
+	"reflect"
+	"slices"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
@@ -45,9 +47,22 @@ func (l *LanguageService) GetImportFixes(ctx context.Context, file *ast.SourceFi
 		if fix.Kind == lsproto.AutoImportFixKindAddNew && fix.ImportKind == lsproto.ImportKindCommonJS && !info.export.IsRenameable() {
 			fix.NamespacePrefix = namespaceNameOf(info.export, view)
 		}
+		// TypeScript 7 gives the same action once: ProvideCodeActions
+		// (codeactions.go) drops a later one by CodeAction.Compare. The bridge
+		// takes the fixes before they are made into actions, so it does that here.
+		// The registry has a module twice when a file of the project and a package
+		// both provide it.
+		if i := slices.IndexFunc(fixes, fix.writesSameImport); i >= 0 {
+			fixes[i].OutsideProgram = fixes[i].OutsideProgram && fix.OutsideProgram
+			continue
+		}
 		fixes = append(fixes, fix)
 	}
 	return fixes, nil
+}
+
+func (f ImportFix) writesSameImport(other ImportFix) bool {
+	return f.NamespacePrefix == other.NamespacePrefix && reflect.DeepEqual(f.AutoImportFix, other.AutoImportFix)
 }
 
 // namespaceNameOf names the module of a member: what its `export =` is called,
