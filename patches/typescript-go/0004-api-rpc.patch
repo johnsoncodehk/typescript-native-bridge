@@ -278,7 +278,7 @@ index 25439d5be1..1b64d6c8fc 100644
  	}
  	return &v, nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..946620836c 100644
+index 04c8946d53..0c566bb595 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -705,7 +705,14 @@ index 04c8946d53..946620836c 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6195,7 +6313,12 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6188,14 +6306,16 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+ 	}
+ 	result, err := run(sd.snapshot, program)
+ 	if errors.Is(err, ls.ErrNeedsAutoImports) {
+-		if params.IncludeSymbol {
+-			return nil, fmt.Errorf("%w: snapshot is not prepared for auto-imports for %s", ErrClientError, params.File)
+-		}
+ 		sourceFile := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
  		if sourceFile == nil {
  			return nil, nil
  		}
@@ -719,7 +726,24 @@ index 04c8946d53..946620836c 100644
  		if s.projectSession != nil {
  			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, preparedSnapshot)
  		}
-@@ -6217,33 +6340,8 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6208,42 +6328,23 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+ 		if proj == nil {
+ 			return nil, fmt.Errorf("%w: project %d not found", ErrClientError, projectID)
+ 		}
+-		program = proj.GetProgram()
+-		if program == nil {
++		prepared := proj.GetProgram()
++		if prepared == nil {
+ 			return nil, fmt.Errorf("%w: project has no program", ErrClientError)
+ 		}
++		// Preparing auto-imports keeps the program, and with it the symbols of the client's snapshot.
++		// Ledger(tsgo-completion-symbols-with-auto-imports)
++		if params.IncludeSymbol && prepared != program {
++			return nil, fmt.Errorf("%w: snapshot is not prepared for auto-imports for %s", ErrClientError, params.File)
++		}
++		program = prepared
+ 		result, err = run(preparedSnapshot, program)
+ 	}
  	if err != nil || result == nil {
  		return nil, err
  	}
@@ -756,24 +780,26 @@ index 04c8946d53..946620836c 100644
  
  // handleGetReferencedSymbolsForNode returns node handles for all references found at a node.
 diff --git a/tsc/internal/api/session_completion_test.go b/tsc/internal/api/session_completion_test.go
-index a2e5790772..230f10f14b 100644
+index a2e5790772..397eba5de7 100644
 --- a/tsc/internal/api/session_completion_test.go
 +++ b/tsc/internal/api/session_completion_test.go
-@@ -190,6 +190,69 @@ func TestCompletionRetriesWithAutoImports(t *testing.T) {
+@@ -190,14 +190,78 @@ func TestCompletionRetriesWithAutoImports(t *testing.T) {
  	t.Fatal("expected auto-import completion for someValue")
  }
  
+-func TestCompletionWithSymbolsRequiresPreparedAutoImports(t *testing.T) {
 +// A file in two projects: a request names the project that is not the file's
 +// default, so the retry must prepare auto-imports for that project.
 +// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
 +func TestCompletionRetriesWithAutoImportsForRequestedProject(t *testing.T) {
-+	t.Parallel()
-+	if !bundled.Embedded {
-+		t.Skip("bundled files are not embedded")
-+	}
-+
+ 	t.Parallel()
+ 	if !bundled.Embedded {
+ 		t.Skip("bundled files are not embedded")
+ 	}
+ 
+-	const fileName = "/home/projects/p/src/index.ts"
 +	const fileName = "/home/projects/shared/index.ts"
-+	const content = "someV"
+ 	const content = "someV"
 +	const options = `"compilerOptions": { "module": "esnext", "target": "esnext" }`
 +	projectSession, _ := projecttestutil.Setup(map[string]any{
 +		"/home/projects/a/tsconfig.json":  `{ ` + options + `, "files": ["../shared/index.ts", "../shared/export.ts"] }`,
@@ -826,9 +852,52 @@ index a2e5790772..230f10f14b 100644
 +	t.Fatal("expected auto-import completion for someValue")
 +}
 +
- func TestCompletionWithSymbolsRequiresPreparedAutoImports(t *testing.T) {
- 	t.Parallel()
- 	if !bundled.Embedded {
++// Ledger(tsgo-completion-symbols-with-auto-imports)
++func TestCompletionWithSymbolsPreparesAutoImports(t *testing.T) {
++	t.Parallel()
++	if !bundled.Embedded {
++		t.Skip("bundled files are not embedded")
++	}
++
++	const fileName = "/home/projects/p/src/index.ts"
++	const content = "const someVariable = 1; someV"
+ 	projectSession, _ := projecttestutil.Setup(map[string]any{
+ 		"/home/projects/p/tsconfig.json": `{ "compilerOptions": { "module": "esnext", "target": "esnext" } }`,
+ 		"/home/projects/p/src/export.ts": "export const someValue = 1;",
+@@ -221,14 +285,31 @@ func TestCompletionWithSymbolsRequiresPreparedAutoImports(t *testing.T) {
+ 	})
+ 	assert.NilError(t, err)
+ 
+-	_, err = session.handleGetCompletionsAtPosition(t.Context(), &GetCompletionsAtPositionParams{
++	completions, err := session.handleGetCompletionsAtPosition(t.Context(), &GetCompletionsAtPositionParams{
+ 		Snapshot:      snapshotResp.Snapshot,
+ 		Project:       proj.Handle,
+ 		File:          DocumentIdentifier{FileName: fileName},
+ 		Position:      uint32(len(content)),
+ 		IncludeSymbol: true,
+ 	})
+-	assert.ErrorContains(t, err, "snapshot is not prepared for auto-imports")
++	assert.NilError(t, err)
++	assert.Assert(t, completions != nil)
++	found := map[string]*CompletionEntryResponse{}
++	for _, entry := range completions.Entries {
++		found[entry.Name] = entry
++	}
++	assert.Assert(t, found["someValue"] != nil && found["someValue"].HasAction != nil)
++	variable := found["someVariable"]
++	assert.Assert(t, variable != nil && variable.Symbol != nil)
++
++	// The symbol is one of the snapshot that the request named.
++	symbolType, err := session.handleGetTypeOfSymbol(t.Context(), &GetTypeOfSymbolParams{
++		Snapshot: snapshotResp.Snapshot,
++		Project:  proj.Handle,
++		Symbol:   variable.Symbol.Reference,
++	})
++	assert.NilError(t, err)
++	assert.Assert(t, symbolType != nil)
+ }
+ 
+ func TestCompletionWithSymbolsUsesPreparedSnapshot(t *testing.T) {
 diff --git a/tsc/internal/api/session_snapshot_filesystem_changes_test.go b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
 index 66796fe730..f43082cc9c 100644
 --- a/tsc/internal/api/session_snapshot_filesystem_changes_test.go
