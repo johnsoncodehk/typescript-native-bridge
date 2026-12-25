@@ -1497,6 +1497,8 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     let sortedPaths: Path[] | undefined;
     let packageJsons = new Map<Path, string>();
     let files = new Map<Path, string>();
+    /** Those of `files` that were on disk when the watchers were computed. */
+    let presentFiles = new Set<Path>();
     let missingDirectories = new Map<Path, string>();
     // What the watchers were last computed from. Go's answer is a function of
     // its project's snapshot, and a typing edit usually leaves it as it was
@@ -1528,22 +1530,23 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             if (host.isOpen?.(path)) return;
             tnbNoteExternalFileChange(fileOrDirectory);
         }
+        // It did not come: Go compares its text, and a `package.json` with the same one is no change.
+        else if (presentFiles.has(path)) tnbNoteExternalFileChange(fileOrDirectory);
         else if (files.has(path) || isUnderMissingDirectory(path)) tnbNoteFileCameOrWent(fileOrDirectory);
         else {
-            let isKnown = false;
+            let isAffected = false;
             for (const below of getPathsBelow(path)) {
-                const missing = missingDirectories.get(below);
-                if (missing === undefined) {
-                    isKnown = true;
-                    if (files.has(below) || !host.isOpen?.(below)) tnbNoteExternalFileChange((files.get(below) ?? packageFiles.get(below))!);
+                const present = packageFiles.get(below) ?? (presentFiles.has(below) ? files.get(below) : undefined);
+                // What was not there is no change until it comes with the directory: `node_modules/@types` with `node_modules`.
+                if (present === undefined) {
+                    const absent = (files.get(below) ?? missingDirectories.get(below))!;
+                    if (!nodeFs().existsSync(absent)) continue;
+                    tnbNoteFileCameOrWent(absent);
                 }
-                // A new directory can bring a missing one with it: `node_modules` that of `node_modules/@types`.
-                else if (nodeFs().existsSync(missing)) {
-                    isKnown = true;
-                    _pendingCreatedPaths.add(resolveHostFileName(missing));
-                }
+                else if (!packageFiles.has(below) || !host.isOpen?.(below)) tnbNoteExternalFileChange(present);
+                isAffected = true;
             }
-            if (!isKnown) return;
+            if (!isAffected) return;
         }
         // The path may be on disk now where it was not, or the other way round:
         // the watchers follow, also when Go's answer stays the same.
@@ -1626,11 +1629,13 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
             sortedPaths = undefined;
             missingDirectories = new Map(names.slice(locations.files.length).map((name, i) => [paths[locations.files.length + i], name]));
             packageJsons = new Map();
+            presentFiles = new Set();
             lookupDirectories = new Map();
             unwatchedLookups = new Set();
             const symlinked = new Map<Path, boolean>();
             for (let i = 0; i < names.length; i++) {
                 if (files.has(paths[i]) && nodeFs().existsSync(names[i])) {
+                    presentFiles.add(paths[i]);
                     if (ts.getBaseFileName(names[i]) === "package.json") packageJsons.set(paths[i], names[i]);
                     continue;
                 }

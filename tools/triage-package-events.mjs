@@ -8,10 +8,11 @@
  *
  * The same events in two projects. The packages of the second one import others
  * that are not installed, which are looked for in many directories. The text of
- * the files stays the same, so there is nothing else to do.
+ * the files stays the same, so Go must not make another snapshot either: it did
+ * for a `package.json`, and for a file that was looked for in a directory.
  *
  * Usage: node tools/triage-package-events.mjs
- * Exit: 0 = the events cost about the same in both, 1 = FAIL.
+ * Exit: 0 = no snapshot, and the events cost about the same in both, 1 = FAIL.
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -23,7 +24,7 @@ const tsserver = path.resolve(import.meta.dirname, '..', 'lib/tsserver.js');
 const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tnb-package-events-')).replace(/\\/g, '/');
 process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 
-/** The milliseconds from the events to the errors of a file, the best of three. `missing`: how many packages that are not installed each package imports. */
+/** The milliseconds from the events to the errors of a file, the best of three, and the snapshots in all three. `missing`: how many packages that are not installed each package imports. */
 async function run(missing) {
 	const project = `${root}/${missing}`, mainFile = `${project}/src/main.ts`, files = [];
 	const write = (fileName, text) => {
@@ -33,18 +34,20 @@ async function run(missing) {
 	let main = 'export const s: string = v0;\n';
 	for (let i = 0; i < PACKAGES; i++) {
 		const directory = `${project}/node_modules/p${i}`, imports = Array.from({ length: missing }, (_, n) => `import "missing-${i}-${n}";\n`).join('');
-		const all = { 'package.json': `{"name":"p${i}","version":"1.0.0","types":"index.d.ts"}`, 'index.d.ts': `${imports}export declare const v${i}: number;\n` };
+		const all = { 'package.json': `{"name":"p${i}","version":"1.0.0","types":"index.d.ts"}`, 'index.d.ts': `${imports}export * from "./lib/types";\nexport declare const v${i}: number;\n`, 'lib/types.d.ts': `export declare const t${i}: number;\n` };
 		for (let j = 0; j < FILES; j++) all[`lib/f${j}.js`] = `export const f${j} = 1;\n`;
 		for (const [name, text] of Object.entries(all)) {
 			write(`${directory}/${name}`, text);
 			files.push(`${directory}/${name}`);
 		}
+		files.push(`${directory}/lib`);
 		main += `import { v${i} } from "p${i}";\nv${i};\n`;
 	}
 	write(mainFile, main);
 	write(`${project}/tsconfig.json`, JSON.stringify({ compilerOptions: { target: 'es2022', module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['src'] }));
 
-	const server = spawn(process.execPath, [tsserver, '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents', '--canUseWatchEvents'], { cwd: project, stdio: ['pipe', 'pipe', 'ignore'] });
+	const trace = `${root}/${missing}.trace`, snapshots = () => fs.readFileSync(trace, 'utf8').split('\n').filter(line => / ENTER .* getCurrentLanguageServerSnapshot$/.test(line)).length;
+	const server = spawn(process.execPath, [tsserver, '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents', '--canUseWatchEvents'], { cwd: project, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, TNB_TRACE_RPC: '1', TNB_TRACE_RPC_FILE: trace } });
 	const watchers = new Map(), waiting = new Map();
 	let rest = '', seq = 0;
 	server.stdout.setEncoding('utf8').on('data', data => {
@@ -65,7 +68,8 @@ async function run(missing) {
 	});
 	try {
 		send('open', { file: mainFile, fileContent: main });
-		const before = JSON.stringify(await errors()), times = [];
+		const before = JSON.stringify(await errors()), times = [], sent = snapshots();
+		if (!sent) throw new Error('no snapshot in the trace');
 		for (let round = 0; round < 3; round++) {
 			const start = performance.now();
 			let told = 0;
@@ -79,14 +83,17 @@ async function run(missing) {
 			if (JSON.stringify(await errors()) !== before) throw new Error('there are other errors after the events');
 			times.push(performance.now() - start);
 		}
-		return Math.min(...times);
+		return { time: Math.min(...times), sent: snapshots() - sent };
 	} finally {
 		server.kill();
 	}
 }
 
 const none = await run(0), many = await run(MISSING);
-console.log(`${PACKAGES * (FILES + 2)} files updated, to the errors of a file: ${none.toFixed(0)} ms, and ${many.toFixed(0)} ms with ${PACKAGES * MISSING} missing packages`);
-const pass = many <= none * LIMIT;
-console.log(pass ? 'VERDICT: PASS' : `VERDICT: FAIL (more than ${LIMIT} times as long)`);
-process.exit(pass ? 0 : 1);
+console.log(`all packages updated, to the errors of a file: ${none.time.toFixed(0)} ms, and ${many.time.toFixed(0)} ms with ${PACKAGES * MISSING} missing packages; snapshots: ${none.sent} and ${many.sent}`);
+const failed = [
+	...many.time > none.time * LIMIT ? [`more than ${LIMIT} times as long`] : [],
+	...none.sent || many.sent ? ['a snapshot without a change'] : [],
+];
+console.log(failed.length ? `VERDICT: FAIL (${failed.join(', ')})` : 'VERDICT: PASS');
+process.exit(failed.length ? 1 : 0);
