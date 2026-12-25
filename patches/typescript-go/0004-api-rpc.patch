@@ -521,7 +521,7 @@ index 6990c96e5f..7e56f1cafa 100644
  	}
  	return nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..fb7c3bd64d 100644
+index 04c8946d53..912cf9a32e 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -982,6 +982,24 @@ index 04c8946d53..fb7c3bd64d 100644
  	if t == nil {
  		return nil, nil
  	}
+@@ -5430,7 +5571,7 @@ func (s *Session) handleGetAliasedSymbol(ctx context.Context, params *CheckerSym
+ 	}
+ 	defer setup.done()
+ 
+-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
++	symbol, err := setup.resolveAliasHandle(params.Symbol)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -5482,7 +5623,7 @@ func (s *Session) handleGetImmediateAliasedSymbol(ctx context.Context, params *C
+ 	}
+ 	defer setup.done()
+ 
+-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
++	symbol, err := setup.resolveAliasHandle(params.Symbol)
+ 	if err != nil {
+ 		return nil, err
+ 	}
 @@ -5756,7 +5897,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  			var projectChanges ProjectFileChanges
  			core.DiffMaps(
@@ -1005,12 +1023,12 @@ index 04c8946d53..fb7c3bd64d 100644
 +			projectChanges.KeepsStructure = newProj.SharesStructure(oldProj)
 +			if !projectChanges.KeepsStructure {
 +				projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, filesOfOtherFormat(oldProj.GetProgram(), newProj.GetProgram())...)
- 			}
++			}
 +			projectChanges.States = statesOfChanges(newProj.GetProgram(), &projectChanges)
 +			// Also without another file: an import can lead to another one that the program has too.
 +			if changes.ChangedProjects == nil {
 +				changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
-+			}
+ 			}
 +			changes.ChangedProjects[newProj.ID()] = &projectChanges
  		},
  	)

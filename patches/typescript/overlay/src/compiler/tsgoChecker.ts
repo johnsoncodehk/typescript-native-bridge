@@ -2240,7 +2240,8 @@ function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | un
     for (const decl of symbol.declarations ?? []) {
         const hostDecl = remapDeclarationToHost(decl, getHostSf);
         if (hostDecl === decl) continue;
-        for (const candidate of [hostDecl.symbol, hostDecl.localSymbol, hostDecl.parent?.locals?.get(symbol.escapedName)]) {
+        const declared = symbol.exportSymbolReference && hostDecl.localSymbol || hostDecl.symbol;
+        for (const candidate of [declared, hostDecl.parent?.locals?.get(symbol.escapedName)]) {
             if (candidate && (kinds ? candidate.flags & kinds : !(candidate.flags & DECLARED_SYMBOL_KINDS))) return candidate;
         }
     }
@@ -5184,14 +5185,17 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         if (!symbol) return undefined;
         if (isTsgoBridgeSymbol(symbol)) return symbol;
         // The local side of an export (what a module's scope holds) names no
-        // type: a checker shows `any` for it. It stands for the export.
-        if (symbol.exportSymbol) return resolveRpcSymbol(symbol.exportSymbol);
+        // type: a checker shows `any` for it. It stands for the export, unless
+        // the module has something else of that name: an import, or a
+        // declaration that it does not export.
+        if (symbol.exportSymbol && !(symbol.flags & ~SymbolFlags.ExportValue)) return resolveRpcSymbol(symbol.exportSymbol);
         if (gen.rpcSymbolCache.has(symbol)) return gen.rpcSymbolCache.get(symbol);
         let resolved: any;
         const decls = symbol.declarations?.length
             ? symbol.declarations
             : symbol.valueDeclaration ? [symbol.valueDeclaration] : [];
         for (const decl of decls) {
+            if (decl.localSymbol === symbol) continue; // this declaration gives the export
             resolved = tsgoSymbolForHostDeclaration(decl);
             if (resolved) break;
         }
@@ -5539,7 +5543,8 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
             if (!target || target === current) {
                 target = current.target;
             }
-            if (!target || target === current) break;
+            if (!target) return SymbolFlags.All; // an import that leads nowhere can be anything
+            if (target === current) break;
             if (typeof target.flags === "number") flags |= target.flags;
             current = target;
         }
