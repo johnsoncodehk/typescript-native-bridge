@@ -6,6 +6,7 @@ package project
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -60,16 +61,18 @@ func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tsp
 }
 
 // looksUpOtherwise reports whether a program that goes on with the structure of the
-// project's has another answer in fileSystem: a package.json where there was none, which
-// can give files another module format, or what TypeScript 6 looks up again.
+// project's has another answer in fileSystem: a package.json where there was none and
+// where it gives files their module format, or what TypeScript 6 looks up again.
 func (p *Project) looksUpOtherwise(changed []tspath.PathKey, fileSystem vfs.FS) bool {
 	if p.Program == nil || p.host == nil || p.host.sourceFS.lookups == nil {
 		return false
 	}
 	lookups, found := p.host.sourceFS.lookups, false
 	lookups.settle(p.host.sourceFS.seenFiles, p.containsFile)
+	kind := p.Program.Options().GetModuleResolutionKind()
+	ofEachFile := core.ModuleResolutionKindNode16 <= kind && kind <= core.ModuleResolutionKindNodeNext
 	lookups.missingPackages.Range(func(path tspath.PathKey) bool {
-		found = fileSystem.FileExists(tspath.RootedFilePath(path))
+		found = (ofEachFile || strings.Contains(string(path), "/node_modules/")) && fileSystem.FileExists(tspath.RootedFilePath(path))
 		return !found
 	})
 	return found || p.Program.LooksUpOtherwise(changed, fileSystem)
