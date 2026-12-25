@@ -756,6 +756,8 @@ const (
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
 	MethodImplementations                                     Method = "implementations"
+	MethodFileReferences                                      Method = "fileReferences"
+	MethodRenamedImports                                      Method = "renamedImports"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
 	MethodSignatureHelp                                       Method = "signatureHelp"
 	MethodGetRenameInfo                                       Method = "getRenameInfo"
@@ -867,6 +869,8 @@ func init() {
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodImplementations:                                     unmarshallerFor[ImplementationsParams],
+		MethodFileReferences:                                      unmarshallerFor[FileReferencesParams],
+		MethodRenamedImports:                                      unmarshallerFor[RenamedImportsParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
 		MethodSignatureHelp:                                       unmarshallerFor[SignatureHelpParams],
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
