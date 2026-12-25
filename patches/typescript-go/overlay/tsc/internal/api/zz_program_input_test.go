@@ -36,10 +36,17 @@ func newProgramInputClient(t *testing.T, files map[string]any) *programInputClie
 
 func newProgramInputClientWithOptions(t *testing.T, files map[string]any, options *project.SessionOptions) *programInputClient {
 	t.Helper()
+	return newProgramInputClientOf(t, files, options, func(fs vfs.FS) vfs.FS { return fs })
+}
+
+// newProgramInputClientOf wraps the disk.
+func newProgramInputClientOf(t *testing.T, files map[string]any, options *project.SessionOptions, wrap func(vfs.FS) vfs.FS) *programInputClient {
+	t.Helper()
 	if !bundled.Embedded {
 		t.Skip("bundled files are not embedded")
 	}
 	init, _ := projecttestutil.GetSessionInitOptions(files, options, &projecttestutil.TypingsInstallerOptions{})
+	init.FS = wrap(init.FS)
 	session := NewStandaloneSession(init, nil)
 	t.Cleanup(session.Close)
 	return &programInputClient{t: t, session: session, fs: init.FS}

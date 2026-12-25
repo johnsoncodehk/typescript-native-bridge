@@ -2,10 +2,14 @@ package api
 
 import (
 	"encoding/binary"
+	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/microsoft/TypeScript/tsc/internal/json"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/vfstest"
 	"gotest.tools/v3/assert"
 )
 
@@ -71,6 +75,62 @@ func TestClosedProgramKeepsItsFiles(t *testing.T) {
 	assert.DeepEqual(t, client.semanticErrors(again), errors)
 	client.release(again, false)
 	assert.Equal(t, len(client.session.fileTables), 0)
+}
+
+// A program that is made again has the errors that it had, whatever came since. Before,
+// the answers took about 200 bytes for each name: a client that adds one root file
+// after the other closes a program for each, and the memory grew with the square of them.
+func TestClosedProgramKeepsItsAnswersInAFewBytes(t *testing.T) {
+	const modules, closed = 200, 40
+	var imports strings.Builder
+	for i := range modules {
+		fmt.Fprintf(&imports, "import './folder/missing%d';\n", i)
+	}
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts":              `import { linked } from "linked"; import { a } from "./late"; import { b } from "./dir/late"; import { c } from "late"; export const text: string = linked; [a, b, c];`,
+		"/p/many.ts":               imports.String(),
+		"/p/folder/other.ts":       `export {};`,
+		"/store/linked/index.d.ts": `export declare const linked: number;`,
+		"/p/node_modules/linked":   vfstest.Symlink("/store/linked"),
+	})
+	const program = `"createPrograms":[{"rootFiles":["/p/index.ts"],` + lookupOptions + `}}]`
+	response, err := client.create(`{` + program + `}`)
+	assert.NilError(t, err)
+	errors, names := client.semanticErrors(response), client.program(response).GetSourceFiles()
+	assert.Equal(t, len(errors), 4)
+	client.release(response, true)
+	client.write(map[string]string{"/p/late.ts": `export {};`, "/p/dir/late.ts": `export {};`, "/p/node_modules/late/index.d.ts": `export {};`, "/p/node_modules/linked.d.ts": `export declare const linked: string;`})
+	// Another program has one of them: its text tells whether the file is there.
+	_, err = client.create(`{"createPrograms":[{"rootFiles":["/p/late.ts"],` + lookupOptions + `}}]}`)
+	assert.NilError(t, err)
+	handle, err := json.Marshal(response.Snapshot)
+	assert.NilError(t, err)
+	again, err := client.create(`{"filesOf":` + string(handle) + `,` + program + `}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(again), errors)
+	assert.Equal(t, len(client.program(again).GetSourceFiles()), len(names))
+	client.release(again, false)
+
+	heap := func() int64 {
+		var stats runtime.MemStats
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	many := func() *CreateSnapshotResponse {
+		response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/many.ts"],` + lookupOptions + `}}]}`)
+		assert.NilError(t, err)
+		return response
+	}
+	client.release(many(), true)
+	before := heap()
+	for range closed {
+		client.release(many(), true)
+	}
+	// Each module is looked for with five extensions at least, and as a directory.
+	perName := (heap() - before) / (closed * modules * 6)
+	assert.Assert(t, perName < 40, "%d bytes for each name that a closed program has looked for", perName)
 }
 
 // Before, a layer could replace a text or say that the file is gone, but not

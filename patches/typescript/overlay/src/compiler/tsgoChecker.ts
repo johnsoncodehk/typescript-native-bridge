@@ -33,7 +33,7 @@ import { createProgramFiles, LibraryFiles, tnbHostBound, tnbSoftBound, type TnbP
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { askHostForFile, type Given, givenOf, isTextStillOnDisk, isUnreadOnDisk, readDiskText, readsDisk } from "./tsgoHostReads.js";
-import { type FileImports, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, isKeptForRun, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
+import { type FileImports, type FilesOfReferences, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, isKeptForRun, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -1096,6 +1096,7 @@ interface ProgramInput {
     readonly round: HostRound;
     /** The program of the project before, in `tsc -b` (GoProgram.givesWayTo). */
     readonly last: GoProgram | undefined;
+    readonly filesOfReferences: FilesOfReferences;
     /** The signals that the program before has not taken in. */
     readonly changes: NewFileSignals;
     readonly prefetchDiagnostics?: boolean;
@@ -1106,7 +1107,7 @@ interface ProgramInput {
  * host is asked for the files that it lists. A text can import files that the one on disk does not, and the host can resolve an
  * import that TypeScript 7 did not: that is repeated until there is nothing new.
  */
-function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, round, last, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
+function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, round, last, filesOfReferences, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
     const options = { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx, base, texts) };
     const buildInfo = buildInfoOfHost(ctx);
     let go = base ? base.next(request, {
@@ -1114,13 +1115,14 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         edits,
         released,
         buildInfo,
+        filesOfReferences,
         changed: any ? undefined : [...new Set([...changed, ...onDisk])].filter(f => !texts.has(f) && (!base.texts.held.has(f) || released.includes(f))),
         created,
         any,
         // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
         lookups: ctx.kind === "service",
         seen,
-    }, options) : GoProgram.create(_api, request, { texts, buildInfo, seen }, options, last);
+    }, options) : GoProgram.create(_api, request, { texts, buildInfo, filesOfReferences, seen }, options, last);
     for (let before = base;;) {
         // The next program has the files of a new extension, and gets their texts at once.
         const learned = learnImportedExtensions(ctx, go.project.unknownExtensionFiles);
@@ -1134,7 +1136,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
             return go;
         }
         // The new snapshot takes the place of one that checks the program already (prefetchDiagnostics).
-        go = go === base ? base.next(request, { ...late, buildInfo, seen }, { prefetchDiagnostics }) : go.replace(request, { ...late, buildInfo, seen }, { prefetchDiagnostics });
+        go = go === base ? base.next(request, { ...late, buildInfo, filesOfReferences, seen }, { prefetchDiagnostics }) : go.replace(request, { ...late, buildInfo, filesOfReferences, seen }, { prefetchDiagnostics });
     }
 }
 
@@ -3609,6 +3611,7 @@ export function createTsgoProgram(
     const go = programCtx.go = makeGoProgram(programCtx, askHost, base, {
         request: requestOf(programCtx),
         ...asked,
+        filesOfReferences: new Map(ts.mapDefinedIterator(references.byPath, ([path, ref]) => ref && [path, ref.commandLine.fileNames] as const)),
         // Nobody gives signals to these two.
         changes: { ...changes, any: changes.any || kind === "direct" || kind === "build" },
         // Build mode: tsgo checks the program in the background as soon as it is made. That overlaps with the JS builder's
@@ -4119,7 +4122,7 @@ export function createTsgoProgram(
             (changes.any ? names.names : changes.changed).forEach(add);
             const input = askForTexts(programCtx, askHost, go, candidates, changes.isChanged), { own } = input;
             if (!own.texts.size && !own.released.length && !own.onDisk.length && changes.last === go.seen) return;
-            const next = makeGoProgram(programCtx, askHost, go, { request: go.request, ...input, changes });
+            const next = makeGoProgram(programCtx, askHost, go, { request: go.request, ...input, filesOfReferences: go.filesOfReferences, changes });
             if (next === go) return;
             // Before the switch, as it can fail: the program would leave the one before behind, and be half of each.
             const { replaced, unread } = files.advance(next);

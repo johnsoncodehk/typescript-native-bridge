@@ -19,6 +19,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/cachedvfs"
 	"github.com/zeebo/xxh3"
 )
 
@@ -97,6 +98,16 @@ func (d diskFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKe
 		d.texts.note(path, diskText{info: info, readAt: readAt, hash: file.hash, text: weak.Make(file.text)})
 	}
 	return file
+}
+
+// sharedTexts are the texts that the snapshots hold, for one that reads fs. None for
+// the files of a closed program: one that it did not find is not there for it, also
+// when it came since and another snapshot has its text.
+func (h *SnapshotHost) sharedTexts(fs vfs.FS) *diskTexts {
+	if _, isClosed := fs.(*closedFileSystem); isClosed {
+		return nil
+	}
+	return &h.diskTexts
 }
 
 // holds reports whether a snapshot holds a text of the file.
@@ -234,6 +245,42 @@ const diskCompareChunk = 64
 // disk, without the answers that it keeps.
 func (s *SnapshotFS) uncached() LayeredFileSystem {
 	return s.fs.(*cachedLayeredFileSystem).layered
+}
+
+// closedFileSystem has the answers that a snapshot got to its lookups.
+type closedFileSystem struct {
+	*cachedvfs.Answered
+	layered LayeredFileSystem
+}
+
+func (fs *closedFileSystem) GetFile(fileName tspath.RootedFilePath) FileHandle {
+	return fs.layered.GetFile(fileName)
+}
+
+func (fs *closedFileSystem) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
+	return fs.layered.GetFileByPath(fileName, path)
+}
+
+func (fs *closedFileSystem) Overlays() map[tspath.PathKey]*Overlay {
+	return fs.layered.Overlays()
+}
+
+// Closed is what is left of the files when the snapshot is gone: the texts, and the
+// answers to its lookups. It holds none of the programs.
+func (s *SnapshotFS) Closed() *SnapshotFS {
+	fs := s.fs.(*cachedLayeredFileSystem)
+	closed := &SnapshotFS{
+		caseSensitivity:            s.caseSensitivity,
+		fs:                         &closedFileSystem{Answered: fs.Answered(), layered: fs.layered},
+		cacheFiles:                 s.cacheFiles,
+		cacheDirectories:           s.cacheDirectories,
+		nodeModulesRealpathAliases: s.nodeModulesRealpathAliases,
+	}
+	s.readFiles.Range(func(path tspath.PathKey, file memoizedCachedFile) bool {
+		closed.readFiles.Store(path, file)
+		return true
+	})
+	return closed
 }
 
 // lookupRecord is what the lookups of a program build leave for LookupLocations

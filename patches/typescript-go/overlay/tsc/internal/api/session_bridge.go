@@ -1609,31 +1609,11 @@ func statesOfChanges(program *compiler.Program, changes *ProjectFileChanges) *So
 
 // addDiskChanges adds to fileChanges what the disk has otherwise than snapshot, an
 // updated one, in the files that the client asks about.
-func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, changes *CreateSnapshotParams, fileChanges *project.FileChangeSummary) {
+func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, changes *CreateSnapshotParams, reconfigured []*project.APIReconfigureProgramRequest, fileChanges *project.FileChangeSummary) {
 	if fileSystem == nil {
 		fileSystem = s.FS()
 	}
-	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.CompareLookups, core.Map(changes.CompareFiles, s.toFileName), fileChanges)
-}
-
-// lookAgain is for CompareLookups. The programs of snapshot that were made anew have
-// looked up everything, and got the answers of the snapshots before: where one is
-// not true any more, it returns a snapshot without those in the place of this one.
-func (s *Session) lookAgain(ctx context.Context, snapshot *project.Snapshot, request *project.APISnapshotRequest) (*project.Snapshot, error) {
-	if !snapshot.IsMadeAnew() {
-		return snapshot, nil
-	}
-	var changes project.FileChangeSummary
-	if snapshot.AddChangedLookups(&changes); changes.IsEmpty() {
-		return snapshot, nil
-	}
-	defer snapshot.Deref()
-	return s.snapshotHost.CloneSnapshot(ctx, snapshot, changes, &project.APISnapshotRequest{
-		EnsurePrograms:    request.EnsurePrograms,
-		EnsureAllPrograms: request.EnsureAllPrograms,
-		FileSystem:        request.FileSystem,
-		AutoImportFiles:   request.AutoImportFiles,
-	})
+	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.CompareLookups, core.Map(changes.CompareFiles, s.toFileName), reconfigured, fileChanges)
 }
 
 // fileTable is what is left of a snapshot that the client has closed: the files
@@ -1648,11 +1628,12 @@ type fileTable struct {
 
 // closeSnapshot releases a snapshot and keeps its file table.
 func (s *Session) closeSnapshot(handle SnapshotID) error {
-	s.snapshotsMu.Lock()
-	if sd := s.snapshots[handle]; sd != nil {
-		s.fileTables[handle] = fileTable{files: sd.snapshot.Files(), fileSystem: sd.fileSystem}
+	if sd, err := s.getSnapshotData(handle); err == nil {
+		table := fileTable{files: sd.snapshot.Files().Closed(), fileSystem: sd.fileSystem}
+		s.snapshotsMu.Lock()
+		s.fileTables[handle] = table
+		s.snapshotsMu.Unlock()
 	}
-	s.snapshotsMu.Unlock()
 	return s.releaseSnapshot(handle)
 }
 

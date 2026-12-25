@@ -1071,7 +1071,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..e571ddb221 100644
+index e51e9c79c8..f84945c31d 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -23,6 +23,7 @@ import (
@@ -1149,7 +1149,7 @@ index e51e9c79c8..e571ddb221 100644
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
-+	fs.diskTexts = &store.diskTexts
++	fs.diskTexts = store.sharedTexts(baseFS)
 +	extraFileExtensions := s.extraFileExtensions
 +	if change.apiRequest != nil && change.apiRequest.ExtraFileExtensions != nil {
 +		extraFileExtensions = change.apiRequest.ExtraFileExtensions
