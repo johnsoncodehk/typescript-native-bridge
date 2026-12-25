@@ -525,7 +525,10 @@ export class GoProgram {
     }
 }
 
-/** Tells of the files that have come, and of those that the configs of the references have more or fewer of than `before`. */
+/**
+ * Tells of the files that have come, and of those that the configs of the references have more or fewer of than `before`. A file
+ * that a config leaves out now, and that is still there, is not gone: TypeScript 7 compares the config itself.
+ */
 function notificationsOf(came: readonly string[] = [], before: FilesOfReferences, now: FilesOfReferences): TsgoSync.CreateSnapshotParams["fileNotifications"] {
     const created = [...came], deleted: string[] = [];
     if (now !== before) {
@@ -534,7 +537,7 @@ function notificationsOf(came: readonly string[] = [], before: FilesOfReferences
             if (!earlier || ts.arrayIsEqualTo(earlier, files)) return;
             const had = new Set(earlier), has = new Set(files);
             created.push(...files.filter(f => !had.has(f)));
-            deleted.push(...earlier.filter(f => !has.has(f)));
+            deleted.push(...earlier.filter(f => !has.has(f) && !ts.sys.fileExists(f)));
         });
     }
     return created.length + deleted.length ? { created, deleted } : undefined;
