@@ -11,6 +11,8 @@
  *
  * The files change while the build runs, or between two builds of one process.
  * `first` and `last` read the same files, and `middle` is built between them.
+ * Each case runs with TypeScript's own host, and with one that looks into each
+ * file that it passes on, as vue-tsc does: TNB asks such a host for every file.
  *
  * Usage: STOCK_TSSERVER_PATH=<typescript@6 lib/tsserver.js> node tools/triage-build-reads-once.mjs
  * TNB_LIB=<typescript.js> asks another build. Exit: 0 = PASS, 1 = FAIL.
@@ -26,7 +28,8 @@ const stock = require(process.env.STOCK_TYPESCRIPT_PATH
 	?? (process.env.STOCK_TSSERVER_PATH ? path.join(path.dirname(process.env.STOCK_TSSERVER_PATH), 'typescript.js') : '/tmp/stock-ts-p3/package/lib/typescript.js'));
 
 const text = 'export declare const value: ', aNumber = `${text}number;\n`, aString = `${text}string;\n`;
-/** `answer`: where it is not stock's. `files`: before the build. `during`: written by somebody else when `middle` writes its output. `between`: written before a second build. */
+const numberOfPackage = 'import { value } from "pkg";\nexport const isNumber: number = value;\n';
+/** `answer`: where it is not stock's. `files`: before the build. `during`: written by somebody else when `middle` writes its output. `between`: written before a second build. `own`: the text of a host for a file in a project. */
 const cases = {
 	'a declaration file that the build writes': {
 		files: { 'middle/out/index.d.ts': aNumber, 'middle/src/index.ts': 'export const value: string = "";\n' },
@@ -68,9 +71,31 @@ const cases = {
 		imports: 'pkg',
 		between: { 'node_modules/pkg/index.d.ts': aNumber },
 	},
+	// These are in each of the three projects.
+	'a file of a package that the host has a text of its own for': {
+		files: { 'node_modules/pkg/index.d.ts': aNumber, 'middle/src/index.ts': numberOfPackage },
+		imports: 'pkg',
+		own: { 'node_modules/pkg/index.d.ts': () => aString },
+	},
+	'a file of a package that the host has a text of its own for in the first project': {
+		files: { 'node_modules/pkg/index.d.ts': aNumber, 'middle/src/index.ts': numberOfPackage },
+		imports: 'pkg',
+		own: { 'node_modules/pkg/index.d.ts': project => project === 'first' ? aString : undefined },
+	},
+	'a file of a package that the host has a text of its own for from the second project on': {
+		files: { 'node_modules/pkg/index.d.ts': aNumber, 'middle/src/index.ts': numberOfPackage },
+		imports: 'pkg',
+		own: { 'node_modules/pkg/index.d.ts': project => project === 'first' ? undefined : aString },
+	},
+	'a file of a package that the host keeps, written between two builds': {
+		files: { 'node_modules/pkg/index.d.ts': aNumber, 'middle/src/index.ts': numberOfPackage },
+		imports: 'pkg',
+		between: { 'node_modules/pkg/index.d.ts': aString },
+		own: { 'node_modules/pkg/index.d.ts': () => aNumber },
+	},
 };
 
-function run(ts, { files, imports, during = {}, between, watch }) {
+function run(ts, { files, imports, during = {}, between, watch, own }, looksIntoFiles) {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-build-reads-'))).replace(/\\/g, '/');
 	const write = files => {
 		for (const [name, text] of Object.entries(files)) {
@@ -105,7 +130,26 @@ function run(ts, { files, imports, during = {}, between, watch }) {
 		setTimeout: (callback, _ms, ...args) => timers.push(() => callback(...args)),
 		clearTimeout: timer => timers[timer - 1] = undefined,
 	};
-	const host = (watch ? ts.createSolutionBuilderWithWatchHost : ts.createSolutionBuilderHost)(system, undefined, d => errors.push(`${d.file ? path.relative(dir, d.file.fileName) : ''} ${d.code}`), () => {}, () => {});
+	let building;
+	const objects = new Map(), hosts = new Set();
+	const createProgram = (rootNames, options, host, ...rest) => {
+		building = options && path.basename(path.dirname(options.configFilePath));
+		if (host && !hosts.has(host)) {
+			hosts.add(host);
+			const { getSourceFile } = host;
+			host.getSourceFile = (fileName, ...rest) => {
+				const text = own?.[path.posix.relative(dir, fileName)]?.(building);
+				if (text === undefined) {
+					const file = getSourceFile(fileName, ...rest);
+					return file?.text === undefined ? undefined : file;
+				}
+				if (!objects.has(text)) objects.set(text, Object.assign(ts.createSourceFile(fileName, text, rest[0]), { version: text }));
+				return objects.get(text);
+			};
+		}
+		return ts.createEmitAndSemanticDiagnosticsBuilderProgram(rootNames, options, host, ...rest);
+	};
+	const host = (watch ? ts.createSolutionBuilderWithWatchHost : ts.createSolutionBuilderHost)(system, looksIntoFiles ? createProgram : undefined, d => errors.push(`${d.file ? path.relative(dir, d.file.fileName) : ''} ${d.code}`), () => {}, () => {});
 	const answer = () => answers.push(errors.splice(0).join(', ') || 'no errors');
 	const build = () => {
 		const builder = (watch ? ts.createSolutionBuilderWithWatch : ts.createSolutionBuilder)(host, [`${dir}/tsconfig.json`], { force: !watch });
@@ -114,6 +158,8 @@ function run(ts, { files, imports, during = {}, between, watch }) {
 		return builder;
 	};
 	const builder = build();
+	// An input with the time of the output is up to date, and the clock of a file system ticks every few milliseconds.
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 	if (between) write(between);
 	if (watch) {
 		for (const fileName of [`${dir}/first/src/index.ts`, `${dir}/last/src/index.ts`]) {
@@ -131,9 +177,11 @@ function run(ts, { files, imports, during = {}, between, watch }) {
 
 let failed = 0;
 for (const [name, files] of Object.entries(cases)) {
-	const want = files.answer ?? run(stock, files), got = run(tnb, files);
-	if (want !== got) failed++;
-	console.log(want === got ? `ok   ${name}: ${got}` : `FAIL ${name}: ${got}\n     expected: ${want}`);
+	for (const looksIntoFiles of files.own ? [true] : [false, true]) {
+		const want = files.answer ?? run(stock, files, looksIntoFiles), got = run(tnb, files, looksIntoFiles), title = looksIntoFiles ? `${name}, a host that looks into files` : name;
+		if (want !== got) failed++;
+		console.log(want === got ? `ok   ${title}: ${got}` : `FAIL ${title}: ${got}\n     expected: ${want}`);
+	}
 }
 console.log(failed ? `FAIL: ${failed}` : 'PASS');
 process.exitCode = failed ? 1 : 0;
