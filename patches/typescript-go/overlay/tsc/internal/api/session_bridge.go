@@ -987,30 +987,6 @@ func (s *Session) handleGetAccessibleSymbolChain(ctx context.Context, params *Ge
 	return results, nil
 }
 
-// handleGetContextualTypeForArgumentAtIndex returns the contextual type of a
-// call-like argument at the given index.
-func (s *Session) handleGetContextualTypeForArgumentAtIndex(ctx context.Context, params *GetContextualTypeForArgumentAtIndexParams) (*TypeResponse, error) {
-	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
-	if err != nil {
-		return nil, err
-	}
-	defer setup.done()
-
-	node, err := setup.sd.resolveNodeHandle(setup.program, params.Location)
-	if err != nil {
-		return nil, err
-	}
-	if node == nil {
-		return nil, nil
-	}
-
-	t := setup.checker.GetContextualTypeForArgumentAtIndex(node, int(params.ArgIndex))
-	if t == nil {
-		return nil, nil
-	}
-	return setup.newTypeResponse(t), nil
-}
-
 // handleGetContextualTypeForJsxAttribute returns the contextual type of a JSX
 // attribute (Go has no contextFlags; LS callers omit flags).
 func (s *Session) handleGetContextualTypeForJsxAttribute(ctx context.Context, params *CheckerNodeParams) (*TypeResponse, error) {
@@ -1646,6 +1622,8 @@ func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageSe
 	}
 
 	apiRequest := update.request
+	apiRequest.UserPreferences = changes.UserPreferences
+	apiRequest.CompareDisk = changes.CompareDisk
 	// A file this session fed content for that the request closes: enqueue an
 	// LSP-style close so the overlay goes with this snapshot.
 	var closeChanges []project.FileChange
@@ -1852,7 +1830,7 @@ func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProj
 // the graph through per-import checker RPCs — the computation is shared with
 // programToSnapshot, so the external builder invalidates exactly like tsgo's
 // own --incremental. No semantic pass runs: import resolution is alias-level.
-func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuilderFileGraphParams) ([]*BuilderFileGraphEntry, error) {
+func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuilderFileGraphParams) (*BuilderFileGraphResponse, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -1864,18 +1842,29 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 	}
 
 	entries := sd.builderFileGraph(program)
-	result := make([]*BuilderFileGraphEntry, len(entries))
+	response := &BuilderFileGraphResponse{Files: make([]*BuilderFileGraphEntry, len(entries))}
+	indexes := make(map[string]int32, len(entries))
 	for i := range entries {
 		e := &entries[i]
-		result[i] = &BuilderFileGraphEntry{
+		refs := make([]int32, len(e.ReferencedFiles))
+		for j, path := range e.ReferencedFiles {
+			index, ok := indexes[path]
+			if !ok {
+				index = int32(len(response.Paths))
+				indexes[path] = index
+				response.Paths = append(response.Paths, path)
+			}
+			refs[j] = index
+		}
+		response.Files[i] = &BuilderFileGraphEntry{
 			FileName:           string(e.File.FileName()),
 			Version:            e.Version,
 			AffectsGlobalScope: e.AffectsGlobalScope,
 			ImpliedNodeFormat:  int32(e.ImpliedNodeFormat),
-			Refs:               e.ReferencedFiles,
+			Refs:               refs,
 		}
 	}
-	return result, nil
+	return response, nil
 }
 
 // handleGetFilesChangedOnDisk lists those of the files that the disk does not
@@ -2996,8 +2985,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleIsPropertyAccessible(ctx, parsed.(*IsPropertyAccessibleParams))
 	case string(MethodGetAccessibleSymbolChain):
 		return s.handleGetAccessibleSymbolChain(ctx, parsed.(*GetAccessibleSymbolChainParams))
-	case string(MethodGetContextualTypeForArgumentAtIndex):
-		return s.handleGetContextualTypeForArgumentAtIndex(ctx, parsed.(*GetContextualTypeForArgumentAtIndexParams))
 	case string(MethodGetContextualTypeForJsxAttribute):
 		return s.handleGetContextualTypeForJsxAttribute(ctx, parsed.(*CheckerNodeParams))
 	case string(MethodAreValidPropertyAccesses):

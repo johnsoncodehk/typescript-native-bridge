@@ -12,10 +12,10 @@ index bd9684e481..74b178d66f 100644
  export * from "../sourcemap.js";
  export * from "../transformers/utilities.js";
 diff --git a/src/compiler/builder.ts b/src/compiler/builder.ts
-index 34adf6e49b..4048af803d 100644
+index 34adf6e49b..141ae30e14 100644
 --- a/src/compiler/builder.ts
 +++ b/src/compiler/builder.ts
-@@ -260,6 +260,17 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
+@@ -260,6 +260,32 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
      /** Already seen program emit */
      seenProgramEmit: BuilderFileEmit | undefined;
      hasErrorsFromOldState?: boolean;
@@ -30,10 +30,25 @@ index 34adf6e49b..4048af803d 100644
 +     * Used to skip that walk, which is O(files x reverse-edges) on full builds.
 +     */
 +    allFilesChangedOnCreate?: boolean;
++    /**
++     * Where the last search of affectedFilesPendingEmit ended. With `noEmit` a
++     * file stays in that list after the check of its declarations, so a search
++     * from the start for every file is O(files x files).
++     */
++    pendingEmitSearch?: PendingEmitSearch;
++}
++
++/** The files before `path` have nothing pending of the kind that was asked for. */
++interface PendingEmitSearch {
++    files: Map<Path, BuilderFileEmit>;
++    emitOnlyDtsFiles: boolean | undefined;
++    isForDtsErrors: boolean;
++    paths: MapIterator<Path>;
++    path: IteratorResult<Path, undefined>;
  }
  
  interface BuilderProgramStateWithDefinedProgram extends BuilderProgramState {
-@@ -369,6 +380,7 @@ function createBuilderProgramState(
+@@ -369,6 +395,7 @@ function createBuilderProgramState(
      else {
          // We arent using old state, so atleast emit buildInfo with current information
          state.buildInfoEmitPending = isIncrementalCompilation(compilerOptions);
@@ -41,7 +56,44 @@ index 34adf6e49b..4048af803d 100644
      }
  
      // Update changed files and copy semantic diagnostics if we can
-@@ -826,6 +838,12 @@ function handleDtsMayChangeOfAffectedFile(
+@@ -753,12 +780,22 @@ function getNextAffectedFilePendingEmit(
+     emitOnlyDtsFiles: boolean | undefined,
+     isForDtsErrors: boolean,
+ ) {
+-    if (!state.affectedFilesPendingEmit?.size) return undefined;
+-    return forEachEntry(state.affectedFilesPendingEmit, (emitKind, path) => {
++    const files = state.affectedFilesPendingEmit;
++    if (!files?.size) return undefined;
++    let search = state.pendingEmitSearch;
++    if (search?.files !== files || search.emitOnlyDtsFiles !== emitOnlyDtsFiles || search.isForDtsErrors !== isForDtsErrors) {
++        const paths = files.keys();
++        state.pendingEmitSearch = search = { files, emitOnlyDtsFiles, isForDtsErrors, paths, path: paths.next() };
++    }
++    // The file found last is looked at again: its emit may have been cancelled.
++    for (; !search.path.done; search.path = search.paths.next()) {
++        const path = search.path.value;
++        const emitKind = files.get(path);
++        if (!emitKind) continue;
+         const affectedFile = state.program.getSourceFileByPath(path);
+         if (!affectedFile || !sourceFileMayBeEmitted(affectedFile, state.program)) {
+-            state.affectedFilesPendingEmit!.delete(path);
+-            return undefined;
++            files.delete(path);
++            continue;
+         }
+         const seenKind = state.seenEmittedFiles?.get(affectedFile.resolvedPath);
+         const pendingKind = getPendingEmitKindWithSeen(
+@@ -768,7 +805,8 @@ function getNextAffectedFilePendingEmit(
+             isForDtsErrors,
+         );
+         if (pendingKind) return { affectedFile, emitKind: pendingKind };
+-    });
++    }
++    state.pendingEmitSearch = undefined;
+ }
+ 
+ function getNextPendingEmitDiagnosticsFile(
+@@ -826,6 +864,12 @@ function handleDtsMayChangeOfAffectedFile(
          return;
      }
      if (state.compilerOptions.assumeChangesOnlyAffectDirectDependencies) return;
@@ -54,7 +106,7 @@ index 34adf6e49b..4048af803d 100644
      handleDtsMayChangeOfReferencingExportOfAffectedFile(
          state,
          affectedFile,
-@@ -1406,8 +1424,15 @@ function getBuildInfo(state: BuilderProgramStateWithDefinedProgram): BuildInfo {
+@@ -1406,8 +1450,15 @@ function getBuildInfo(state: BuilderProgramStateWithDefinedProgram): BuildInfo {
      }
  
      function tryAddRoot(path: Path, fileId: IncrementalBuildInfoFileId) {
@@ -72,6 +124,14 @@ index 34adf6e49b..4048af803d 100644
          // First fileId as is
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
+@@ -2222,6 +2273,7 @@ function addToAffectedFilesPendingEmit(
+ ) {
+     const existingKind = state.affectedFilesPendingEmit?.get(affectedFilePendingEmit) || BuilderFileEmit.None;
+     (state.affectedFilesPendingEmit ??= new Map()).set(affectedFilePendingEmit, existingKind | kind);
++    state.pendingEmitSearch = undefined;
+     state.emitDiagnosticsPerFile?.delete(affectedFilePendingEmit);
+ }
+ 
 diff --git a/src/compiler/builderState.ts b/src/compiler/builderState.ts
 index 625a64e266..14339c0733 100644
 --- a/src/compiler/builderState.ts
@@ -1227,18 +1287,20 @@ index 4bcedabb7e..7a09de53d1 100644
                  if (
                      isIgnoredFileFromWildCardWatching({
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..2c923eb041 100644
+index aa578c7ed0..2bc2dae069 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
-@@ -121,6 +121,7 @@ import {
+@@ -121,6 +121,9 @@ import {
      startsWith,
      Ternary,
      TextChange,
++    tnbIncludeTakes,
 +    tnbNoteExternalFileChange,
++    tnbOpenRootFiles,
      toFileNameLowerCase,
      toPath,
      tracing,
-@@ -1847,7 +1848,7 @@ export class ProjectService {
+@@ -1847,7 +1850,7 @@ export class ProjectService {
  
      private doEnsureDefaultProjectForFile(fileNameOrScriptInfo: NormalizedPath | ScriptInfo): Project {
          this.ensureProjectStructuresUptoDate();
@@ -1247,7 +1309,7 @@ index aa578c7ed0..2c923eb041 100644
          return scriptInfo ?
              scriptInfo.getDefaultProject() :
              (this.logErrorForScriptInfoNotFound(isString(fileNameOrScriptInfo) ? fileNameOrScriptInfo : fileNameOrScriptInfo.fileName), Errors.ThrowNoProject());
-@@ -1855,7 +1856,36 @@ export class ProjectService {
+@@ -1855,7 +1858,37 @@ export class ProjectService {
  
      getScriptInfoEnsuringProjectsUptoDate(uncheckedFileName: string): ScriptInfo | undefined {
          this.ensureProjectStructuresUptoDate();
@@ -1276,16 +1338,17 @@ index aa578c7ed0..2c923eb041 100644
 +     */
 +    getScriptInfoOfProgramFile(fileName: NormalizedPath): ScriptInfo | undefined {
 +        const info = this.getScriptInfoForNormalizedPath(fileName);
-+        if (info && (info.isScriptOpen() || !info.isOrphan())) return info;
++        if (info?.isScriptOpen()) return info;
 +        const path = normalizedPathToPath(fileName, this.currentDirectory, this.toCanonicalFileName);
 +        this.forEachEnabledProject(project => {
 +            if (project.getCurrentProgram()?.getSourceFileByPath(path)?.resolvedPath === path) project.getScriptSnapshot(fileName);
++            else if (info) project.attachProgramFile(info);
 +        });
 +        return this.getScriptInfoForNormalizedPath(fileName);
      }
  
      /**
-@@ -1900,6 +1930,9 @@ export class ProjectService {
+@@ -1900,6 +1933,9 @@ export class ProjectService {
  
      private onSourceFileChanged(info: ScriptInfo, eventKind: FileWatcherEventKind) {
          Debug.assert(!info.isScriptOpen());
@@ -1295,7 +1358,7 @@ index aa578c7ed0..2c923eb041 100644
          if (eventKind === FileWatcherEventKind.Deleted) {
              this.handleDeletedFile(info, /*deferredDelete*/ true);
          }
-@@ -2191,7 +2224,28 @@ export class ProjectService {
+@@ -2191,7 +2227,28 @@ export class ProjectService {
          this.logger.info("`remove Project::");
          project.print(/*writeProjectFileNames*/ true, /*writeFileExplaination*/ true, /*writeFileVersionAndText*/ false);
  
@@ -1324,7 +1387,7 @@ index aa578c7ed0..2c923eb041 100644
          if (Debug.shouldAssert(AssertionLevel.Normal)) {
              this.filenameToScriptInfo.forEach(info =>
                  Debug.assert(
-@@ -2219,22 +2273,6 @@ export class ProjectService {
+@@ -2219,22 +2276,6 @@ export class ProjectService {
                  )
              );
          }
@@ -1347,7 +1410,7 @@ index aa578c7ed0..2c923eb041 100644
      }
  
      /** @internal */
-@@ -2718,6 +2756,11 @@ export class ProjectService {
+@@ -2718,6 +2759,11 @@ export class ProjectService {
      }
  
      private printProjects() {
@@ -1359,24 +1422,37 @@ index aa578c7ed0..2c923eb041 100644
          if (!this.logger.hasLevel(LogLevel.normal)) {
              return;
          }
-@@ -4346,6 +4389,16 @@ export class ProjectService {
+@@ -4331,6 +4377,10 @@ export class ProjectService {
+         const project = this.findExternalProjectContainingOpenScriptInfo(info);
+         let retainProjects: ConfigureProjectToLoadKind | undefined;
+         let sentConfigDiag: Set<ConfiguredProject> | undefined;
++        // A program that is there already does not have this root file yet
++        this.configuredProjects.forEach(project => {
++            if (project.getCurrentProgram() && !project.containsScriptInfo(info) && tnbOpenRootFiles(project).includes(info.fileName)) project.markAsDirty();
++        });
+         if (!project && this.serverMode === LanguageServiceMode.Semantic) { // Checking semantic mode is an optimization
+             const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
+                 info,
+@@ -4346,6 +4396,9 @@ export class ProjectService {
              }
          }
  
-+        // Stock's program build reads every file through the project, which
-+        // attaches it. A tsgo-backed program takes a newly opened file in
-+        // without that read, and where a plugin serves the text itself (.vue)
-+        // no later read makes up for it: the file would be an orphan below.
-+        if (info.isOrphan()) {
-+            this.forEachEnabledProject(project => {
-+                if (project.containsScriptInfo(info)) info.attachToProject(project);
-+            });
-+        }
++        // Also a program that needed no update can have the file, by an import
++        this.forEachEnabledProject(project => project.attachProgramFile(info));
 +
          // Project we have at this point is going to be updated since its either found through
          // - external project search, which updates the project before checking if info is present in it
          // - configured project - either created or updated to ensure we know correct status of info
-@@ -4864,6 +4917,7 @@ export class ProjectService {
+@@ -4495,6 +4548,8 @@ export class ProjectService {
+     ) {
+         // If info is root of the file
+         if (config.fileNames.some(rootName => this.toPath(rootName) === info.path)) return true;
++        // or becomes one by being open (tnbOpenRootFiles)
++        if (this.openFiles.has(info.path) && tnbIncludeTakes(info.fileName, config.options, this.host, fileName => config.fileNames.includes(fileName))) return true;
+ 
+         if (
+             isSupportedSourceFileName(
+@@ -4864,6 +4919,7 @@ export class ProjectService {
      }
  
      openClientFileWithNormalizedPath(fileName: NormalizedPath, fileContent?: string, scriptKind?: ScriptKind, hasMixedContent?: boolean, projectRootPath?: NormalizedPath): OpenConfiguredProjectResult {
@@ -1384,7 +1460,7 @@ index aa578c7ed0..2c923eb041 100644
          const existing = this.getScriptInfoForPath(normalizedPathToPath(
              fileName,
              projectRootPath ? this.getNormalizedAbsolutePath(projectRootPath) : this.currentDirectory,
-@@ -4920,6 +4974,17 @@ export class ProjectService {
+@@ -4920,6 +4976,17 @@ export class ProjectService {
              const info = this.getScriptInfoForPath(path)!;
              // Part of external project
              if (find(info.containingProjects, isExternalProject)) return;
@@ -1402,7 +1478,7 @@ index aa578c7ed0..2c923eb041 100644
              // We want to retain the projects for open file if they are pending updates so deferredClosed projects are ok
              const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
                  info,
-@@ -5092,6 +5157,7 @@ export class ProjectService {
+@@ -5092,6 +5159,7 @@ export class ProjectService {
          let assignOrphanScriptInfosToInferredProject = false;
          if (openFiles) {
              for (const file of openFiles) {
@@ -2064,7 +2140,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..8c1f0ca1d7 100644
+index 9885093ed6..1f8a48bd65 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -2094,7 +2170,7 @@ index 9885093ed6..8c1f0ca1d7 100644
      timestamp,
      TodoComment,
      TodoCommentDescriptor,
-+    tnbCollectOpenRootFileNames,
++    tnbOpenRootFiles,
      Token,
      toPath,
      tracing,
@@ -2109,18 +2185,15 @@ index 9885093ed6..8c1f0ca1d7 100644
      UnionOrIntersectionType,
      UnionType,
      updateSourceFile,
-@@ -1723,6 +1731,10 @@ export function createLanguageService(
+@@ -1723,6 +1731,7 @@ export function createLanguageService(
          // so we need to make a copy in case the host mutates the underlying array - otherwise it would look
          // like every program always has the host's current list of root files.
          const rootFileNames = host.getScriptFileNames().slice();
-+        const scriptFileNames = new Set(rootFileNames);
-+        for (const fn of tnbCollectOpenRootFileNames(host)) {
-+            if (!scriptFileNames.has(fn)) rootFileNames.push(fn);
-+        }
++        rootFileNames.push(...tnbOpenRootFiles(host));
  
          // Get a fresh cache of the host information
          const newSettings = host.getCompilationSettings() || getDefaultCompilerOptions();
-@@ -1774,6 +1786,7 @@ export function createLanguageService(
+@@ -1774,6 +1783,7 @@ export function createLanguageService(
              getParsedCommandLine,
              jsDocParsingMode: host.jsDocParsingMode,
              getGlobalTypingsCacheLocation: maybeBind(host, host.getGlobalTypingsCacheLocation),
@@ -2128,7 +2201,7 @@ index 9885093ed6..8c1f0ca1d7 100644
          };
  
          const originalGetSourceFile = compilerHost.getSourceFile;
-@@ -1807,7 +1820,17 @@ export function createLanguageService(
+@@ -1807,7 +1817,17 @@ export function createLanguageService(
          let releasedScriptKinds: Set<Path> | undefined = new Set();
  
          // If the program is already up-to-date, we can reuse it
@@ -2147,7 +2220,7 @@ index 9885093ed6..8c1f0ca1d7 100644
              compilerHost = undefined;
              parsedCommandLines = undefined;
              releasedScriptKinds = undefined;
-@@ -1828,6 +1851,7 @@ export function createLanguageService(
+@@ -1828,6 +1848,7 @@ export function createLanguageService(
              projectReferences,
          };
          program = createProgram(options);
@@ -2155,7 +2228,7 @@ index 9885093ed6..8c1f0ca1d7 100644
  
          // 'getOrCreateSourceFile' depends on caching but should be used past this point.
          // After this point, the cache needs to be cleared to allow all collected snapshots to be released
-@@ -1960,6 +1984,17 @@ export function createLanguageService(
+@@ -1960,6 +1981,17 @@ export function createLanguageService(
          }
      }
  
@@ -2173,7 +2246,7 @@ index 9885093ed6..8c1f0ca1d7 100644
      // TODO: GH#18217 frequently asserted as defined
      function getProgram(): Program | undefined {
          if (languageServiceMode === LanguageServiceMode.Syntactic) {
-@@ -2034,9 +2069,16 @@ export function createLanguageService(
+@@ -2034,9 +2066,16 @@ export function createLanguageService(
  
      function cleanupSemanticCache(): void {
          if (program) {
@@ -2189,11 +2262,11 @@ index 9885093ed6..8c1f0ca1d7 100644
 +                const key = documentRegistry.getKeyForCompilationSettings(program.getCompilerOptions());
 +                forEach(program.getSourceFiles(), f => documentRegistry.releaseDocumentWithKey(f.resolvedPath, key, f.scriptKind, f.impliedNodeFormat));
 +            }
-+            (program as any).__tnbServiceReleased?.();
++            (program as any).__tnbServiceClosed?.();
              program = undefined!; // TODO: GH#18217
          }
      }
-@@ -2238,7 +2280,8 @@ export function createLanguageService(
+@@ -2238,7 +2277,8 @@ export function createLanguageService(
              includeCompletionsForModuleExports: options.includeCompletionsForModuleExports || options.includeExternalModuleExports,
              includeCompletionsWithInsertText: options.includeCompletionsWithInsertText || options.includeInsertTextCompletions,
          };
@@ -2203,7 +2276,7 @@ index 9885093ed6..8c1f0ca1d7 100644
          return Completions.getCompletionsAtPosition(
              host,
              program,
-@@ -2261,7 +2304,7 @@ export function createLanguageService(
+@@ -2261,7 +2301,7 @@ export function createLanguageService(
              log,
              getValidSourceFile(fileName),
              position,
@@ -2212,7 +2285,7 @@ index 9885093ed6..8c1f0ca1d7 100644
              host,
              (formattingOptions && formatting.getFormatContext(formattingOptions, host))!, // TODO: GH#18217
              preferences,
-@@ -2271,11 +2314,21 @@ export function createLanguageService(
+@@ -2271,11 +2311,21 @@ export function createLanguageService(
  
      function getCompletionEntrySymbol(fileName: string, position: number, name: string, source?: string, preferences: UserPreferences = emptyOptions): Symbol | undefined {
          synchronizeHostData();
@@ -2236,7 +2309,7 @@ index 9885093ed6..8c1f0ca1d7 100644
  
          const sourceFile = getValidSourceFile(fileName);
          const node = getTouchingPropertyName(sourceFile, position);
-@@ -2402,7 +2455,8 @@ export function createLanguageService(
+@@ -2402,7 +2452,8 @@ export function createLanguageService(
      }
  
      function getDefinitionAndBoundSpan(fileName: string, position: number): DefinitionInfoAndBoundSpan | undefined {
@@ -2246,7 +2319,7 @@ index 9885093ed6..8c1f0ca1d7 100644
          return GoToDefinition.getDefinitionAndBoundSpan(program, getValidSourceFile(fileName), position);
      }
  
-@@ -2415,7 +2469,13 @@ export function createLanguageService(
+@@ -2415,7 +2466,13 @@ export function createLanguageService(
  
      function getImplementationAtPosition(fileName: string, position: number): ImplementationLocation[] | undefined {
          synchronizeHostData();
@@ -2261,7 +2334,7 @@ index 9885093ed6..8c1f0ca1d7 100644
      }
  
      /// References and Occurrences
-@@ -2430,7 +2490,10 @@ export function createLanguageService(
+@@ -2430,7 +2487,10 @@ export function createLanguageService(
      }
  
      function findRenameLocations(fileName: string, position: number, findInStrings: boolean, findInComments: boolean, preferences?: UserPreferences | boolean): RenameLocation[] | undefined {
@@ -2273,7 +2346,7 @@ index 9885093ed6..8c1f0ca1d7 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2532,8 @@ export function createLanguageService(
+@@ -2469,7 +2529,8 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -2283,7 +2356,7 @@ index 9885093ed6..8c1f0ca1d7 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2561,8 @@ export function createLanguageService(
+@@ -2497,7 +2558,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -2293,7 +2366,7 @@ index 9885093ed6..8c1f0ca1d7 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3320,8 @@ export function createLanguageService(
+@@ -3255,7 +3317,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {

@@ -46,13 +46,15 @@ export function rpcTraceEvent(kind: string, detail: string): void {
 }
 
 // ── RPC profile (TSGO_PROFILE=1) ──
+// Read once: a read of process.env goes to the environment of the process, about half a microsecond, and ESLint makes
+// millions of requests.
+export const profileEnabled: boolean = process.env.TSGO_PROFILE === "1";
 export const rpcProfile: { count: number; ms: number; byMethod: Map<string, { count: number; ms: number }> } = {
     count: 0,
     ms: 0,
     byMethod: new Map<string, { count: number; ms: number }>(),
 };
 function profRpc(method: string, ms: number): void {
-    if (process.env.TSGO_PROFILE !== "1") return;
     rpcProfile.count++;
     rpcProfile.ms += ms;
     let b = rpcProfile.byMethod.get(method);
@@ -78,7 +80,7 @@ export class BridgeClient {
             this.arena ??= new ArenaClient(this.handle, this.fns, this.unpackSourceFileDescriptor);
             return this.arena.apiRequest(method, params);
         }
-        const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
+        const t0 = profileEnabled ? Date.now() : 0;
         const paramsJson = params == null ? null : JSON.stringify(params);
         const traceId = rpcTraceEnter(method, false, this.handle);
         const r = this.fns.BridgeCall(this.handleBigInt, method, paramsJson);
@@ -86,12 +88,12 @@ export class BridgeClient {
         // Envelope-free: scalars (null/bool) arrive as JS values; a string is
         // the raw result JSON (objects/arrays/string results) to parse.
         const result = typeof r === "string" ? JSON.parse(r) : r;
-        if (process.env.TSGO_PROFILE === "1") profRpc(method, Date.now() - t0);
+        if (profileEnabled) profRpc(method, Date.now() - t0);
         return result;
     }
 
     apiRequestBinary<K extends SourceFileResponseMethod>(method: K, params?: APIMethodInfo[K]["params"]): Uint8Array | undefined {
-        const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
+        const t0 = profileEnabled ? Date.now() : 0;
         const paramsJson = params == null ? null : JSON.stringify(params);
         const traceId = rpcTraceEnter(method, true, this.handle);
         // NAPI addon returns the blob as a V8-allocated Buffer (one memcpy
@@ -100,7 +102,7 @@ export class BridgeClient {
         // empty results.
         const buf = this.fns.BridgeCallBinary(this.handleBigInt, method, paramsJson);
         rpcTraceExit(traceId, method);
-        if (process.env.TSGO_PROFILE === "1") profRpc(method, Date.now() - t0);
+        if (profileEnabled) profRpc(method, Date.now() - t0);
         return buf ?? undefined;
     }
 
@@ -145,7 +147,7 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["getSymbolAtLocation", ["node", "symbol"]],
     ["getResolvedSignature", ["node", "signature"]],
     ["getContextualType", ["contextual", "type"]],
-    ["getContextualTypeForArgumentAtIndex", ["contextualArg", "type"]],
+    ["getContextualTypeForArgument", ["contextualArg", "type"]],
     ["getApparentType", ["type", "type"]],
     ["getBaseTypeOfLiteralType", ["type", "type"]],
     ["getNonNullableType", ["type", "type"]],
@@ -290,11 +292,11 @@ class ArenaClient {
     }
 
     apiRequest(method: string, params: any): any {
-        const t0 = process.env.TSGO_PROFILE === "1" ? Date.now() : 0;
+        const t0 = profileEnabled ? Date.now() : 0;
         const traceId = rpcTraceEnter(method, true, this.handle);
         const r = this.request(method, params);
         rpcTraceExit(traceId, method);
-        if (process.env.TSGO_PROFILE === "1") profRpc(method, Date.now() - t0);
+        if (profileEnabled) profRpc(method, Date.now() - t0);
         return r;
     }
 
@@ -357,7 +359,7 @@ class ArenaClient {
                 break;
             case "contextualArg":
                 putHandle(params.location, 16);
-                v.setInt32(32, params.argIndex ?? 0, true);
+                v.setInt32(32, params.index ?? 0, true);
                 break;
             case "type":
                 v.setUint32(16, typeId >>> 0, true);
