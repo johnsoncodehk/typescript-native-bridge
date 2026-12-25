@@ -1,0 +1,14 @@
+diff --git a/tsc/internal/vfs/internal/internal.go b/tsc/internal/vfs/internal/internal.go
+index d8465cf9a9..505d5988a1 100644
+--- a/tsc/internal/vfs/internal/internal.go
++++ b/tsc/internal/vfs/internal/internal.go
+@@ -171,7 +171,8 @@ func decodeBytes(s string) (contents string, ok bool) {
+ 		s = s[3:]
+ 	}
+ 
+-	return s, true
++	// Ledger(tsgo-file-text-is-utf8)
++	return validUTF8(s), true
+ }
+ 
+ func decodeUtf16(s string, order binary.ByteOrder) string {
