@@ -595,6 +595,16 @@ export class LibraryFiles {
             });
         }
         (api.sourceFileCache as any).objectFor = (file: any) => this.objectFor(file);
+        // A declaration in a package is in a file of the client. What a parser does not know of a file, the program's object for it says.
+        for (const field of ["resolvedPath", "originalFileName", "impliedNodeFormat", "packageJsonScope", "packageJsonLocations"] as const) {
+            Object.defineProperty(RemoteSourceFile.prototype, field, {
+                configurable: true,
+                get(this: any) {
+                    const path = canonicalSourceFilePath(this.fileName);
+                    return ts.firstDefined(openPrograms(), ({ table }) => (table.files.get(path) as any)?.[field]);
+                },
+            });
+        }
     }
 
     /** `isChanged`: TypeScript 7 has another text for it than before. */

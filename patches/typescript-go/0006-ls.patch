@@ -1567,6 +1567,21 @@ index 6ed90f4416..088d5a0c5f 100644
  		p.Write(sigNode, sourceFile, tempDpw, nil)
  		dpw.WriteFrom(tempDpw)
  	}
+diff --git a/tsc/internal/ls/jsdoc.go b/tsc/internal/ls/jsdoc.go
+index c3ac3eb1cb..8c13f68239 100644
+--- a/tsc/internal/ls/jsdoc.go
++++ b/tsc/internal/ls/jsdoc.go
+@@ -162,6 +162,10 @@ func getJSDocTagText(tag *ast.Node) string {
+ }
+ 
+ func getJSDoc(node *ast.Node) *ast.Node {
++	// Ledger(tsgo-overload-comment)
++	if jsDoc := jsDocOfOverload(node); jsDoc != nil {
++		return jsDoc
++	}
+ 	return core.LastOrNil(node.JSDoc(nil))
+ }
+ 
 diff --git a/tsc/internal/ls/jsdoc_snippet.go b/tsc/internal/ls/jsdoc_snippet.go
 index a436e085bf..ee1e819762 100644
 --- a/tsc/internal/ls/jsdoc_snippet.go

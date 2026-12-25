@@ -47,6 +47,11 @@ its name (`program.getSourceFile`). If your tool walks over `program.getSourceFi
   has given up its tree.
 - So is a change of `statements`. What you put on the source file itself stays.
 
+In a program of a `tsconfig.json`, a declaration in a package that the checker gives can be in a second tree of the same
+file: `declaration.getSourceFile() === program.getSourceFile(fileName)` is `false` until somebody has read the tree of
+the program's file, and `true` for the declarations that you ask for after that. Compare the `fileName`, or read
+`program.getSourceFile(fileName).statements` first.
+
 ## Small differences
 
 - **Build information.** `tsc -b` writes the `.tsbuildinfo` file of TypeScript 7. `tsc -p` and the builder programs of

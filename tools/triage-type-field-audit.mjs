@@ -337,9 +337,7 @@ function normValue(v) {
 	return typeof v === 'bigint' ? `raw bigint ${v}n` : v;
 }
 
-// Declaration canon for labeledElementDeclarations: stock nodes and bridge
-// NodeHandles both expose getSourceFile/getStart/end/kind (NodeHandles via
-// the installNodeHandleHooks prototype delegation). Basename keeps the key
+// Declaration canon for labeledElementDeclarations. Basename keeps the key
 // machine-local-path free.
 function canonDecl(d) {
 	if (d == null) return 'undefined';

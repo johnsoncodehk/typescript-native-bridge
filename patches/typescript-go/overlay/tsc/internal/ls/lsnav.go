@@ -255,15 +255,41 @@ func slicesContains(list []string, s string) bool {
 	return false
 }
 
-// jsDocTagPayloads mirrors symbol.getJsDocTags(checker) (getJsDocTagsFromDeclarations:
-// unique declarations, typedef-skip unless param/return); each tag's text is
-// segmented per stock's getCommentDisplayParts (link segments stay flattened).
-// A symbol without tags has those of the comment that its documentation is from:
-// the one of the member that it overrides.
-func (l *LanguageService) jsDocTagPayloads(c *checker.Checker, symbol *ast.Symbol) []JSDocTagPayload {
+// jsDocOfOverload is the comment with the `@overload` tag that the parser has made this
+// function of. The function has no comment of its own, and is where the name of the tag is.
+func jsDocOfOverload(declaration *ast.Node) *ast.Node {
+	if declaration.Flags&ast.NodeFlagsReparsed == 0 || declaration.Symbol() == nil ||
+		!ast.IsFunctionDeclaration(declaration) && !ast.IsMethodDeclaration(declaration) && !ast.IsConstructorDeclaration(declaration) {
+		return nil
+	}
+	for _, other := range declaration.Symbol().Declarations() {
+		if ast.GetSourceFileOfNode(other) != ast.GetSourceFileOfNode(declaration) {
+			continue
+		}
+		for _, jsDoc := range other.JSDoc(nil) {
+			if tags := jsDoc.AsJSDoc().Tags; tags != nil && core.Some(tags.Nodes, func(tag *ast.Node) bool {
+				return tag.Kind == ast.KindJSDocOverloadTag && tag.TagName().Loc == declaration.Loc
+			}) {
+				return jsDoc
+			}
+		}
+	}
+	return nil
+}
+
+func (l *LanguageService) jsDocTagsOfSymbol(c *checker.Checker, symbol *ast.Symbol) []JSDocTagPayload {
 	if symbol == nil {
 		return nil
 	}
+	return l.jsDocTagPayloads(c, symbol.Declarations())
+}
+
+// jsDocTagPayloads mirrors getJsDocTagsOfDeclarations (getJsDocTagsFromDeclarations:
+// unique declarations, typedef-skip unless param/return); each tag's text is
+// segmented per stock's getCommentDisplayParts (link segments stay flattened).
+// Declarations without tags have those of the comment that their documentation is from:
+// the one of the member that they override. An `@overload` has none, as in stock.
+func (l *LanguageService) jsDocTagPayloads(c *checker.Checker, declarations []*ast.Node) []JSDocTagPayload {
 	var out []JSDocTagPayload
 	add := func(tags []*ast.Node) {
 		hasTypedef := core.Some(tags, func(t *ast.Node) bool {
@@ -277,13 +303,17 @@ func (l *LanguageService) jsDocTagPayloads(c *checker.Checker, symbol *ast.Symbo
 		}
 		for _, tag := range tags {
 			out = append(out, JSDocTagPayload{Name: tag.TagName().Text(), Text: jsDocTagTextParts(tag)})
+			// `@param {object} a` has the tags `@param {string} a.b` in its type.
+			if tag.Kind == ast.KindJSDocParameterTag && tag.TypeExpression() != nil && tag.TypeExpression().Type().Kind == ast.KindJSDocTypeLiteral {
+				for _, property := range tag.TypeExpression().Type().AsJSDocTypeLiteral().JSDocPropertyTags {
+					out = append(out, JSDocTagPayload{Name: property.TagName().Text(), Text: jsDocTagTextParts(property)})
+				}
+			}
 		}
 	}
-	declarations := core.Deduplicate(symbol.Declarations())
+	declarations = core.Filter(core.Deduplicate(declarations), func(decl *ast.Node) bool { return decl != nil && jsDocOfOverload(decl) == nil })
 	for _, decl := range declarations {
-		if decl != nil {
-			add(declarationJSDocTags(decl))
-		}
+		add(declarationJSDocTags(decl))
 	}
 	if len(out) == 0 {
 		var seenSymbols collections.Set[*ast.Symbol]
@@ -469,7 +499,7 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 			DisplayString:             display.String(),
 			DisplayParts:              parts,
 			Documentation:             l.documentationCommentParts(c, t.Symbol()),
-			Tags:                      l.jsDocTagPayloads(c, t.Symbol()),
+			Tags:                      l.jsDocTagsOfSymbol(c, t.Symbol()),
 			CanIncreaseVerbosityLevel: canIncrease,
 			NoDocumentation:           t.Symbol() == nil,
 		}
@@ -489,18 +519,25 @@ func (l *LanguageService) GetQuickInfoForAPI(ctx context.Context, file *ast.Sour
 		DisplayString:             info.displayParts.String(),
 		DisplayParts:              stockDisplayParts(info.displayParts),
 		Documentation:             l.quickInfoDocumentation(c, symbol, nodeForQuickInfo, info.declaration),
-		Tags:                      l.quickInfoTags(c, symbol),
+		Tags:                      l.quickInfoTags(c, symbol, info.declaration),
 		CanIncreaseVerbosityLevel: canIncrease,
 	}
 }
 
-// quickInfoTags mirrors the stock display worker's tag chain: the symbol's own
-// tags, else an alias takes its target's (tagsFromAlias).
-func (l *LanguageService) quickInfoTags(c *checker.Checker, symbol *ast.Symbol) []JSDocTagPayload {
-	tags := l.jsDocTagPayloads(c, symbol)
+// quickInfoTags mirrors the stock display worker's tag chain: the tags of the signature
+// that is shown; if there is no other, the symbol's own; else an alias takes its
+// target's (tagsFromAlias).
+func (l *LanguageService) quickInfoTags(c *checker.Checker, symbol *ast.Symbol, declaration *ast.Node) []JSDocTagPayload {
+	if declaration != nil && ast.IsFunctionLike(declaration) {
+		tags := l.jsDocTagPayloads(c, []*ast.Node{declaration})
+		if len(tags) != 0 || declaration.Symbol() != nil && core.CountWhere(declaration.Symbol().Declarations(), ast.IsFunctionLike) > 1 {
+			return tags
+		}
+	}
+	tags := l.jsDocTagsOfSymbol(c, symbol)
 	if len(tags) == 0 && symbol.Flags()&ast.SymbolFlagsAlias != 0 {
 		if aliased := c.GetAliasedSymbol(symbol); aliased != symbol && aliased != c.GetUnknownSymbol() && len(aliased.Declarations()) > 0 {
-			return l.jsDocTagPayloads(c, aliased)
+			return l.jsDocTagsOfSymbol(c, aliased)
 		}
 	}
 	return tags
@@ -1305,9 +1342,7 @@ func (l *LanguageService) signatureHelpItemForCandidate(ctx context.Context, can
 		if doc := getDocumentationFromDeclaration(noMappedLocation, c, nil, declaration, nil, lsproto.MarkupKindPlainText, true /*commentOnly*/); doc != "" {
 			documentation = []DisplayPart{{Text: doc, Kind: "text"}}
 		}
-		if sym := declaration.Symbol(); sym != nil {
-			tags = l.jsDocTagPayloads(c, sym)
-		}
+		tags = l.jsDocTagPayloads(c, []*ast.Node{declaration})
 	}
 	if documentation == nil {
 		documentation = []DisplayPart{}
@@ -1478,7 +1513,7 @@ func (l *LanguageService) GetSignatureHelpForAPI(ctx context.Context, file *ast.
 					return signatureHelpParameterForTypeParameter(tp, enclosing, file, c)
 				}),
 				Documentation: l.documentationCommentParts(c, candidateInfo.typeInfo),
-				Tags:          l.jsDocTagPayloads(c, candidateInfo.typeInfo),
+				Tags:          l.jsDocTagsOfSymbol(c, candidateInfo.typeInfo),
 			}},
 			ApplicableSpan: applicableSpan,
 			ArgumentIndex:  uint32(argumentInfo.argumentIndex),
