@@ -2019,7 +2019,7 @@ function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string
  * name. A name the compiler does not know, an extra extension that the host may
  * report as Deferred, holds embedded TypeScript.
  */
-export function getHostScriptKind(host: any, requestFileName: string, hostFileName = requestFileName): ScriptKind {
+export function getHostScriptKind(host: any, requestFileName: string, hostFileName: string = requestFileName): ScriptKind {
     const kind = host?.getScriptKind?.(requestFileName) ?? host?.getScriptKind?.(hostFileName);
     return ensureScriptKind(hostFileName, kind === ScriptKind.Deferred || kind === ScriptKind.External ? undefined : kind);
 }

@@ -107,9 +107,9 @@ func TestAnEditIsOfTheTextOfTheUpdatedSnapshot(t *testing.T) {
 	}
 	first, err := client.create(`{"fileSystem":{"kind":"layer","files":{"/p/a.ts":"const face = \"😀\", x = 1;"}},"createPrograms":[{"rootFiles":["/p/a.ts"],"compilerOptions":{"noLib":true}}]}`)
 	assert.NilError(t, err)
-	second := update(first, `"edits":{"/p/a.ts":{"start":18,"length":1,"newText":"yy"}}`)
+	second := update(first, `"edits":{"/p/a.ts":{"start":19,"length":1,"newText":"yy"}}`)
 	third := update(second, `"edits":{"/p/a.ts":{"start":25,"length":0,"newText":"0"}},"scriptKinds":{"/p/a.ts":3}`)
-	other := update(first, `"edits":{"/p/a.ts":{"start":22,"length":1,"newText":""}}`)
+	other := update(first, `"edits":{"/p/a.ts":{"start":23,"length":1,"newText":""}}`)
 	assert.Equal(t, client.textOf(first, "/p/a.ts"), `const face = "😀", x = 1;`)
 	assert.Equal(t, client.textOf(second, "/p/a.ts"), `const face = "😀", yy = 1;`)
 	assert.Equal(t, client.textOf(third, "/p/a.ts"), `const face = "😀", yy = 10;`)
