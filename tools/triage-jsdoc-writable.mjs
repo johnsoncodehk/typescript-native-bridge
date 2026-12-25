@@ -17,7 +17,7 @@
  * 2. Pin the jsDoc cache write on the tsgo-backed RemoteNode.
  *
  * Stock TypeScript's NodeObject.jsDoc is a writable cache slot; the bridge's
- * NodeHandle (RemoteNode) exposes `jsDoc` as a getter-only property. Third-party
+ * RemoteNode exposes `jsDoc` as a getter-only property. Third-party
  * plugins (e.g. ts-lit-plugin) call ts.getJSDocTags(node) and then write the
  * cache back via `node.jsDoc ??= []` — on the RemoteNode that SET throws
  * "Cannot set property jsDoc ... which has only a getter", which aborts the
@@ -145,9 +145,8 @@ try {
     const libDom = program.getSourceFile(path.join(path.dirname(defaultLib), 'lib.dom.d.ts'));
     if (!libDom) throw new Error('lib.dom.d.ts not found');
 
-    // Find the first interface declaration node, then resolve its symbol's
-    // declaration through the checker — that returns a NodeHandle (the wrapper
-    // whose jsDoc is getter-only), which is the object ts-lit-plugin passes to
+    // Find the first interface declaration node, then its symbol's declaration
+    // through the checker, which is the object ts-lit-plugin passes to
     // getJSDocTags.
     const checker = program.getTypeChecker();
     let target;
@@ -170,7 +169,7 @@ try {
         console.log(`check:jsdoc-writable ok (getJSDocTags returned ${tags.length} tags)`);
     }
     catch (e) {
-        throw new Error(`getJSDocTags threw on a lib.dom.d.ts NodeHandle: ${e?.message ?? e}`);
+        throw new Error(`getJSDocTags threw on a declaration of lib.dom.d.ts: ${e?.message ?? e}`);
     }
 }
 finally {

@@ -3641,20 +3641,6 @@
       "answer": "3c801cc4649e"
     },
     {
-      "key": "nav:tsc/#6375/runtime.vue:6:20:typeDefinition",
-      "file": "tsc/#6375/runtime.vue",
-      "line": 6,
-      "offset": 20,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "mixed",
-      "seqClass": "ALWAYS",
-      "facts": [
-        "LIB:lib.es5.d.ts"
-      ],
-      "answer": "7ca6daf94f15"
-    },
-    {
       "key": "nav:tsc/#6423_target3.5/Vapor.vue:2:1:quickinfo",
       "file": "tsc/#6423_target3.5/Vapor.vue",
       "line": 2,
@@ -12301,20 +12287,6 @@
         "exactType"
       ],
       "answer": "94324ff3e27b"
-    },
-    {
-      "key": "nav:tsc/#2206/main.vue:5:46:typeDefinition",
-      "file": "tsc/#2206/main.vue",
-      "line": 5,
-      "offset": 46,
-      "cmd": "typeDefinition",
-      "detail": "loc-set-mismatch",
-      "locClass": "mixed",
-      "seqClass": "ALWAYS",
-      "facts": [
-        "tsc/#2206/main.vue|14|18"
-      ],
-      "answer": "2b6fc8ae322f"
     },
     {
       "key": "nav:tsc/#2206/main.vue:11:9:definitionAndBoundSpan",

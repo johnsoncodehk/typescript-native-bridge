@@ -1475,25 +1475,16 @@ export function ensureHostSourceFileBound(sf: any, options: any): void {
 }
 /**
  * The comments and tags of a symbol or a signature are what stock's own class reads from its declarations, inherited ones
- * included. That class is in the services: the compiler alone has none, as in stock. It gets the nodes of the
- * declarations: a handle is not the child that its own parent has, and stock compares the two.
+ * included. That class is in the services: the compiler alone has none, as in stock.
  */
 function defineDocumentation(proto: object, stock: any): void {
     for (const name of ["getDocumentationComment", "getContextualDocumentationComment", "getJsDocTags", "getContextualJsDocTags"]) {
         if (stock[name]) {
             defineProtoMethod(proto, name, function (...args) {
-                return stock[name].apply(this.__tnbDocumented ??= documentedObject(this), args);
+                return stock[name].apply(this.__tnbDocumented ??= Object.create(this, { checker: { value: checkerForBridgeObject(this) } }), args);
             });
         }
     }
-}
-function documentedObject(obj: any): any {
-    const nodeOf = (decl: any) => typeof decl?.resolve === "function" ? decl.resolve() ?? decl : decl;
-    return Object.create(obj, {
-        declarations: { value: obj.declarations?.map(nodeOf) },
-        declaration: { value: nodeOf(obj.declaration) },
-        checker: { value: checkerForBridgeObject(obj) },
-    });
 }
 
 // ── Bundle-prototype hooks (installed exactly once per process) ─────
@@ -1722,8 +1713,8 @@ function patchSignatureProto(s: any): void {
     Object.defineProperty(proto, "declaration", {
         configurable: true,
         get(this: any) {
-            const handle = declaration.call(this);
-            return handle && (checkerForBridgeObject(this)?.__tnbHostDeclaration(handle) ?? handle);
+            const node = declaration.call(this);
+            return node && (checkerForBridgeObject(this)?.__tnbHostDeclaration(node) ?? node);
         },
     });
     // getReturnType — delegate to checker.getReturnTypeOfSignature (the
@@ -1749,7 +1740,7 @@ function patchSignatureProto(s: any): void {
         configurable: true,
         get(this: any) { return this.typeParameterHandles.length ? typeParameters.call(this) : noTypeParameters; },
     });
-    // getDeclaration — tsgo stores it as `this.declaration` (a NodeHandle).
+    // getDeclaration — tsgo stores it as `this.declaration`.
     if (!proto.getDeclaration) {
         proto.getDeclaration = function () { return this.declaration; };
     }
@@ -1870,14 +1861,23 @@ function defineNestedTypes(proto: any): void {
     define("typeArguments", type => getObjectFlags(type) & ObjectFlags.Reference ? checkerForBridgeObject(type).getTypeArguments(type) : undefined);
     define("root", type => {
         if (!(type.flags & TypeFlags.Conditional)) return undefined;
-        const { alias, inferTypeParameters, ...root } = type.getRoot();
-        return { ...root, inferTypeParameters: inferTypeParameters.length ? inferTypeParameters : undefined, aliasSymbol: publicSymbols(alias && [alias.symbol], type)?.[0], aliasTypeArguments: alias?.typeArguments };
+        const { alias, inferTypeParameters, node, ...root } = type.getRoot();
+        return defineNodes({ ...root, inferTypeParameters: inferTypeParameters.length ? inferTypeParameters : undefined, aliasSymbol: publicSymbols(alias && [alias.symbol], type)?.[0], aliasTypeArguments: alias?.typeArguments }, "node", type, nodeOf => nodeOf(node));
     });
 }
 
 function memoizedOwnValue(obj: any, prop: string, value: any): any {
     Object.defineProperty(obj, prop, { configurable: true, enumerable: true, writable: true, value });
     return value;
+}
+
+/** Nodes that `type` names are made when somebody reads them: the text of a type needs no node, and the file of one may have no tree yet. */
+function defineNodes(obj: any, prop: string, type: any, read: (nodeOf: (handle: any) => any) => any): any {
+    const nodeOf = (handle: any) => {
+        const node = handle?.resolve();
+        return node && (checkerForBridgeObject(type)?.__tnbHostDeclaration(node) ?? node);
+    };
+    return Object.defineProperty(obj, prop, { configurable: true, enumerable: true, get: () => memoizedOwnValue(obj, prop, read(nodeOf)) });
 }
 
 function convertTypeWireShape(t: any): void {
@@ -1905,6 +1905,10 @@ function convertTypeWireShape(t: any): void {
         t.minLength = minLength;
         t.combinedFlags = combinedFlags;
         t.hasRestElement = (combinedFlags & Variable) !== 0;
+    }
+    const labels: readonly any[] | undefined = t.labeledElementDeclarations;
+    if (labels) {
+        defineNodes(t, "labeledElementDeclarations", t, nodeOf => labels.map(nodeOf));
     }
 }
 
@@ -2326,14 +2330,6 @@ function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any 
     const hostSf = getHostSf(decl.getSourceFile().fileName);
     if (!hostSf || decl.kind === SyntaxKind.SourceFile) return hostSf ?? decl;
     return hostNodeWithSpan(hostSf, decl.getStart(), decl.getEnd(), decl.kind) ?? decl;
-}
-/**
- * What a symbol or a signature of the client gives as its declaration. In a declaration file it is the node of the client's tree,
- * the one that is also the child of its parent and the parent of its children. Other files have a tree of the host, and
- * remapDeclarationToHost gives the node of that.
- */
-function nodeOfDeclaration(handle: any): any {
-    return ts.isDeclarationFileName(handle.path) ? handle.resolve() : handle;
 }
 /** The client's Symbol reads its declarations through getters: the host's nodes become the symbol's own values. */
 function remapSymbolDeclarationsToHost(symbol: any, hostDeclaration: (declaration: any) => any): any {
@@ -4860,214 +4856,13 @@ function extraFilesOf(names: TnbProgramNames): FileNames {
     return files;
 }
 
-/** JS-side backing store for NodeHandle lazy cache slots (jsDoc,
- * type, …). Stock NodeObject is a plain mutable object; these slots are
- * written during lazy computation (e.g. services/jsDoc does
- * `node.jsDoc ??= []`). The handle's structural getters are getter-only, so a
- * plain assignment throws ("only a getter") — instead the setter caches here
- * and the getter shadows the Go-side fall-through with the cached value.
- * Module scope is load-bearing: the getters land once on the process-global
- * NodeHandle.prototype and must outlive any single program generation. */
-const nodeHandleLazySlots = new WeakMap<object, Record<string, unknown>>();
-
-function installNodeHandleHooks(s: any): void {
+function installNodeHooks(s: any): void {
     installRemoteNodeTraversalHooks(s);
     const proc = tnbBridgeProcessState();
     if (proc.nodeHandlePatched) return;
-    const NodeHandle = s.NodeHandle;
-    if (!NodeHandle?.prototype) return;
-    const proto = NodeHandle.prototype;
-    // Resolve the handle to its full tsgo RemoteNode once, caching on the
-    // instance so repeat reads skip the resolve() walk.
-    const resolveSelf = (self: any): any => {
-        if (self._resolvedNode === undefined || self._resolvedNode === null) {
-            // A handle names its project, or the file that it belongs to. A miss is null, and asked again.
-            self._resolvedNode = self.resolve() ?? null;
-        }
-        return self._resolvedNode;
-    };
-    // NodeHandle.getSourceFile() — scope manager calls this on declaration
-    // handles to check if a symbol is from a lib file. Short-circuit to
-    // project.program.getSourceFile(path) without full Node materialisation.
-    if (typeof proto.getSourceFile !== "function") {
-        proto.getSourceFile = function (this: any) {
-            // A file-owned symbol's declaration (7.1: a file's own symbols are
-            // shared by every program holding that file) names its exact file
-            // and no project.
-            const owner = this.fileOwner;
-            return owner ? owner.record.file ?? this.fetchOwnerFile(owner) : this.canonicalProject.program.getSourceFile(this.path);
-        };
-    }
-    // NodeHandle.fileName — a bare handle ({index, kind, path}) has no own
-    // fileName. In the TS AST only SourceFile nodes carry `fileName`, so expose
-    // it for SourceFile handles (resolve the real cased name, else fall back to
-    // the always-present `path`) and undefined otherwise. This restores the AST
-    // contract so downstream (remapDeclarationToHost, tsgoLibPaths) always sees
-    // a string for SourceFile declarations instead of undefined.
-    if (!Object.getOwnPropertyDescriptor(proto, "fileName")) {
-        Object.defineProperty(proto, "fileName", {
-            configurable: true,
-            get() {
-                if (this.kind !== SyntaxKind.SourceFile) return undefined;
-                return this.getSourceFile()?.fileName ?? wireFileNameToHost(this.path);
-            },
-        });
-    }
-    // NodeHandle.originalFileName — stock moduleSpecifiers
-    // (getAllModulePathsWorker) reads SourceFile.originalFileName; a SourceFile
-    // handle without it silently computes garbage relative specifiers (".."),
-    // tripping the completionEntryDetails auto-import assert
-    // (moduleSpecifier === data.moduleSpecifier). Mirror the fileName getter.
-    if (!Object.getOwnPropertyDescriptor(proto, "originalFileName")) {
-        Object.defineProperty(proto, "originalFileName", {
-            configurable: true,
-            get() {
-                if (this.kind !== SyntaxKind.SourceFile) return undefined;
-                return this.getSourceFile()?.originalFileName ?? this.getSourceFile()?.fileName ?? wireFileNameToHost(this.path);
-            },
-        });
-    }
-    // NodeHandle.parent — rule code reads `.parent` on declarations. Resolve
-    // the handle to a full tsgo Node, then read its parent.
-    if (!Object.getOwnPropertyDescriptor(proto, "parent")) {
-        Object.defineProperty(proto, "parent", {
-            configurable: true,
-            get() { return resolveSelf(this)?.parent; },
-        });
-    }
-    // Position methods — a bare NodeHandle only carries {index, kind, path}.
-    // When a full symbol's `declarations` (NodeHandles) are materialised to
-    // ESTree (compat-eslint's lazy-estree `range(tn)` calls tn.getStart()/
-    // getEnd()/getFullStart()), the handle would throw `getStart is not a
-    // function`. The prefetch path uses light symbols (no declarations) and
-    // never hits this, but the on-demand / lib-file fallback resolves full
-    // symbols whose declaration handles DO get materialised. Delegate every
-    // position accessor to the resolved RemoteNode so declaration → ESTree
-    // conversion produces correct ranges instead of crashing.
-    for (const m of ["getStart", "getEnd", "getFullStart", "getWidth", "getText", "getLeadingTriviaWidth", "getFullWidth"]) {
-        if (typeof proto[m] !== "function") {
-            proto[m] = function (...args: any[]) {
-                const n = resolveSelf(this);
-                return n && typeof n[m] === "function" ? n[m](...args) : undefined;
-            };
-        }
-    }
-    for (const p of ["pos", "end"]) {
-        if (!Object.getOwnPropertyDescriptor(proto, p)) {
-            Object.defineProperty(proto, p, {
-                configurable: true,
-                get() { return resolveSelf(this)?.[p]; },
-            });
-        }
-    }
-    // Structural-field delegation — a bare NodeHandle only carries
-    // {index, kind, path}. Rules read declaration fields off symbol
-    // declarations/valueDeclaration directly (e.g. no-base-to-string's
-    // isSymbolToPrimitiveMethod reads `node.name`, then `.expression`,
-    // `.text`; await-thenable reads `param.valueDeclaration.dotDotDotToken`).
-    // Without these, the field is `undefined` and the rule crashes
-    // (`Cannot read properties of undefined (reading 'kind')`). Delegate every
-    // named child accessor (and a few scalar fields) to the resolved
-    // RemoteNode, which exposes them with already-remapped child kinds.
-    const STRUCTURAL_FIELDS = [
-        "argument", "argumentExpression", "arguments", "assertsModifier", "asteriskToken",
-        "attributes", "awaitModifier", "block", "body", "caseBlock", "catchClause", "checkType",
-        "children", "className", "clauses", "closingElement", "closingFragment", "colonToken",
-        "comment", "condition", "constraint", "declarationList", "declarations", "default", "defaultType",
-        "dotDotDotToken", "elements", "elementType", "elseStatement", "endOfFileToken",
-        "equalsGreaterThanToken", "equalsToken", "exclamationToken", "exportClause", "expression",
-        "exprName", "extendsType", "falseType", "finallyBlock", "head", "heritageClauses",
-        "importClause", "incrementor", "indexType", "initializer", "jsdocPropertyTags", "label",
-        "left", "literal", "members", "modifiers", "moduleReference", "moduleSpecifier", "name",
-        "namedBindings", "nameExpression", "namespace", "nameType", "objectAssignmentInitializer",
-        "objectType", "openingElement", "openingFragment", "operand", "operatorToken",
-        "parameterName", "parameters", "postfixToken", "properties", "propertyName", "qualifier",
-        "questionDotToken", "questionToken", "readonlyToken", "right", "statement", "statements",
-        "tag", "tagName", "tags", "template", "templateSpans", "thenStatement", "thisArg",
-        "trueType", "tryBlock", "tupleNameSource", "type", "typeArguments", "typeExpression",
-        "typeName", "typeParameter", "typeParameters", "types", "value", "variableDeclaration",
-        "whenFalse", "whenTrue",
-        // JSDoc nodes attached to a declaration. Needed so stock jsDoc helpers
-        // (getJSDocCommentsAndTags / hasJSDocNodes) work when callers pass a bare
-        // declaration handle — e.g. vue-component-meta's getDescription reads
-        // ts.getJSDocCommentsAndTags(componentNode) where componentNode is a
-        // symbol.valueDeclaration handle under a tsconfig-backed project.
-        "jsDoc",
-        // Scalar fields rules read directly off declaration nodes.
-        "text", "flags", "modifierFlags", "operator", "keywordToken", "isExportEquals",
-        // Binding/identity: createDefinitionFromSignatureDeclaration reads
-        // decl.symbol (IndexInfo.declaration / Signature.declaration handles).
-        "symbol",
-    ];
-    for (const f of STRUCTURAL_FIELDS) {
-        if (!Object.getOwnPropertyDescriptor(proto, f)) {
-            Object.defineProperty(proto, f, {
-                configurable: true,
-                get() { return resolveSelf(this)?.[f]; },
-            });
-        }
-    }
-    // Lazy cache slots — stock NodeObject is a plain mutable object and stock
-    // code writes these during lazy computation. The structural getters above
-    // (jsDoc/symbol/type) are getter-only, so `node.jsDoc ??= []` throws
-    // "only a getter" (services/jsDoc, ts-lit-plugin). Make each lazy slot
-    // writable with a JS-side WeakMap backing store: the getter returns the
-    // cached value when set, else falls through to the Go-side getter; the
-    // setter stores the JS-side value. Core AST fields (kind/pos/end/flags/
-    // parent) stay read-only.
-    const LAZY_CACHE_SLOTS = [
-        "jsDoc",              // JSDocContainer.jsDoc (types.ts:959) — services getJSDocTagsWorker writes node.jsDoc ??= []
-        "jsDocCache",         // JSDocArray.jsDocCache (types.ts:964) — array-level in stock; kept for parity
-        "localSymbol",        // Declaration.localSymbol (types.ts:1759)
-        "locals",             // LocalsContainer.locals (types.ts:969)
-        "nextContainer",      // LocalsContainer.nextContainer (types.ts:970)
-        "flowNode",           // FlowContainer.flowNode (types.ts:975)
-        "endFlowNode",        // FunctionLike/ClassStaticBlock.endFlowNode (types.ts:2070/2177/4453)
-        "returnFlowNode",     // FunctionLike/ClassStaticBlock.returnFlowNode (types.ts:2071/2178/4453)
-        "type",               // type-carrying nodes (TypeNode/Expression.type)
-        "transformFlags",     // Node.transformFlags (types.ts:946)
-        "modifierFlagsCache", // Node.modifierFlagsCache (types.ts:945)
-        "emitNode",           // Node.emitNode (types.ts:950)
-        "original",           // Node.original (types.ts:949)
-    ];
-    for (const slot of LAZY_CACHE_SLOTS) {
-        const prev = Object.getOwnPropertyDescriptor(proto, slot);
-        if (typeof prev?.set === "function") continue; // already writable
-        const prevGet = typeof prev?.get === "function" ? prev.get : undefined;
-        Object.defineProperty(proto, slot, {
-            configurable: true,
-            get(this: any) {
-                const rec = nodeHandleLazySlots.get(this);
-                if (rec && slot in rec) return rec[slot];
-                return prevGet ? prevGet.call(this) : undefined;
-            },
-            set(this: any, value: any) {
-                let rec = nodeHandleLazySlots.get(this);
-                if (!rec) {
-                    rec = {};
-                    nodeHandleLazySlots.set(this, rec);
-                }
-                rec[slot] = value;
-            },
-        });
-    }
-    // getChildren / forEachChild — some rules walk declaration subtrees.
-    for (const m of ["getChildren", "forEachChild", "getChildCount", "getFirstToken", "getLastToken"]) {
-        if (typeof proto[m] !== "function") {
-            proto[m] = function (...args: any[]) {
-                const n = resolveSelf(this);
-                return n && typeof n[m] === "function" ? n[m](...args) : undefined;
-            };
-        }
-    }
-    // Remap NodeHandle.kind from raw tsgo SyntaxKind to fork SyntaxKind. The
-    // kind is a constructor-set own property (a prototype getter would be
-    // shadowed), so the native-preview NodeHandle constructor applies a remap
-    // hook we install here. RemoteNode.kind is remapped via patchRemoteNodeKinds;
-    // this keeps NodeHandle.kind consistent so `ts.isXxx(handle)` type-guards
-    // (which compare against fork kind values) fire correctly.
+    // A declaration is given as the node itself, so nobody outside the bridge gets a handle.
     s.setNodeHandleKindRemap(remapKind);
-    s.setDeclarationOf(nodeOfDeclaration);
+    s.setDeclarationOf((handle: any) => handle.resolve());
     proc.nodeHandlePatched = true;
 }
 
@@ -5077,7 +4872,7 @@ function installClientHooks(project: TsgoSync.Project): void {
     patchSignatureProto(_sync);
     patchSignatureFlagsRemap(_sync, project);
     patchRegistryWireShapes(project);
-    installNodeHandleHooks(_sync);
+    installNodeHooks(_sync);
     patchRemoteNodeKinds(requireClientModule("api", "node", "node.js").RemoteSourceFile.prototype);
 }
 
@@ -5172,13 +4967,13 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
         fixupType(info.valueType);
         fixupType(info.keyType);
-        const stockInfo = { ...info, type: info.valueType, declaration: info.declaration && remapDeclarationToHost(nodeOfDeclaration(info.declaration), getHostBoundSf) };
+        const stockInfo = { ...info, type: info.valueType, declaration: info.declaration && hostDeclaration((info.declaration as any).resolve()) };
         if (info.declaration) stockIndexInfoDeclarationHandles.set(stockInfo, info.declaration);
         return stockInfo;
     }
 
     /** The client's IndexInfo for a stock one toStockIndexInfo made: the client
-     * reads `valueType` and resolves `declaration` as a NodeHandle, where the
+     * reads `valueType` and has a NodeHandle as `declaration`, where the
      * stock info carries `type` and the resolved node. */
     function toClientIndexInfo(info: any): TsgoSync.IndexInfo {
         return {
@@ -6497,15 +6292,11 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
             if (!symbol) return undefined;
             // As in TypeScript 6, a declaration that says `type` itself is the answer, whatever it resolves to. TypeScript 7 has none for a default import of an unknown module.
             const own = symbol.flags & SymbolFlags.Alias ? symbol.declarations?.[0] : undefined;
-            if (own && ts.isTypeOnlyImportOrExportDeclaration(own)) return remapDeclarationToHost(own, getHostBoundSf);
+            if (own && ts.isTypeOnlyImportOrExportDeclaration(own)) return hostDeclaration(own);
             ensureProject();
             const handle = rpc().getTypeOnlyAliasDeclaration(symbol);
             if (!handle) return undefined;
-            if (typeof handle.resolve === "function") {
-                const resolved = handle.resolve(project);
-                if (resolved) return remapDeclarationToHost(resolved, getHostBoundSf);
-            }
-            return handle;
+            return hostDeclaration(handle.resolve(project));
         },
         resolveExternalModuleName(moduleSpecifier: any): any {
             if (!moduleSpecifier) return undefined;
@@ -6687,19 +6478,11 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
             ensureProject();
             const info = project.checker.getParameterIdentifierInfoAtPosition(signature, position);
             if (!info) return undefined;
-            let parameter = info.parameter;
-            if (parameter && typeof parameter.resolve === "function") {
-                const resolved = parameter.resolve(project);
-                if (resolved) {
-                    // Prefer host Identifier when the declaration file is host-bound
-                    // (interactive inlay displayParts need createTextSpanFromNode).
-                    parameter = remapDeclarationToHost(resolved, (fileName: string) => {
-                        if (!fileName) return undefined;
-                        const hostFile = resolveHostFileName(fileName, lsHost);
-                        return sourceFileFromHostSnapshot(lsHost, hostFile, hostFile, ts.getEmitScriptTarget(options));
-                    });
-                }
-            }
+            // The host's identifier when the host has the file: an inlay hint makes a text span of it.
+            const parameter = remapDeclarationToHost((info.parameter as any)?.resolve(project), (fileName: string) => {
+                const hostFile = resolveHostFileName(fileName, lsHost);
+                return sourceFileFromHostSnapshot(lsHost, hostFile, hostFile, ts.getEmitScriptTarget(options));
+            });
             return {
                 parameter,
                 parameterName: info.parameterName,
@@ -7228,7 +7011,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         // below stays symbol-free by construction.
         getReferencesToSymbolInFile(file: any, symbol: any): any[] {
             ensureProject();
-            return rpc().getReferencesToSymbolInFile(file, symbol) ?? [];
+            return (rpc().getReferencesToSymbolInFile(file, symbol) ?? []).map((handle: any) => hostDeclaration(handle.resolve(project)));
         },
         getMemberInModuleExports(symbol: any, name: string): any {
             return adapter.tryGetMemberInModuleExports(name, symbol);
