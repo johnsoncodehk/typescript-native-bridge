@@ -13,13 +13,17 @@
  * Each case drives tsserver as an editor does: open, type, save, type again, a checkout, a package that comes, a tab that is
  * closed without a save and opened again, and a file that gets another case. After each step the errors and the rename have to be stock's.
  *
+ * The tools make programs of the same names, and not all of them absolute: `createProgram(['src/main.ts'])` had no file on Windows.
+ * There a file that came to a referenced project was no file of it when its config was `C:/repo/a/tsconfig.json`, since an event
+ * says `c:`. The program then took the source and not the output, had other errors, and wrote the output itself.
+ *
  * Linux has two spellings for a folder here by a link beside it (`disk` for `Disk`), and tsserver is told that the
  * system does not tell the cases apart. Windows has them anyway, and nightly runs this there (test-bridge-win32).
  *
  * STOCK_TSSERVER_PATH: tsserver.js of stock 6.0.3.
  * Usage: node tools/triage-names-of-open-files.mjs [part of a case's name]
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -50,6 +54,15 @@ const LAYOUTS = {
 		},
 		tab: 'a/src/y.ts',
 	},
+	'a referenced project that is built': {
+		files: {
+			'a/tsconfig.json': config({ composite: true, noEmit: false, rootDir: 'src', outDir: 'out' }), 'a/src/y.ts': y, 'a/out/y.d.ts': 'export declare const v: number;\n', 'a/out/more.d.ts': 'export declare const more: string;\n',
+			'src/main.ts': main('../a/src/y'), 'tsconfig.json': config({ disableSourceOfProjectReferenceRedirect: true }, { include: ['src'], references: [{ path: './a' }] }),
+		},
+		tab: 'a/src/y.ts',
+		// The output has another type.
+		comes: { 'a/src/more.ts': 'export const more = 1;\n' },
+	},
 	'a file of two projects': {
 		files: {
 			'shared/y.ts': y, 'src/main.ts': main('../shared/y'), 'tsconfig.json': config(),
@@ -70,7 +83,7 @@ let folders = 0;
 
 /** What an editor gets after each step. */
 async function run(lib, { layout, names, watch }) {
-	const { files, link, tab, also } = LAYOUTS[layout];
+	const { files, link, tab, also, comes } = LAYOUTS[layout];
 	const folder = path.join(base, String(++folders)), disk = path.join(folder, 'Disk', 'repo');
 	const onDisk = (f) => path.join(disk, f);
 	const spelled = names === 'same' ? disk : isWindows ? disk[0].toLowerCase() + disk.slice(1) : path.join(folder, 'disk', 'repo');
@@ -163,6 +176,13 @@ async function run(lib, { layout, names, watch }) {
 		await tell('created', 'node_modules/@types/two', 'node_modules/@types/two/index.d.ts');
 		await type(tab, 'export const w: number = two;\n');
 		await look('a package has come');
+		if (comes) {
+			await type('src/main.ts', 'import { more } from "../a/src/more";\nexport const s: string = more;\n');
+			await look('the import of a file that is not there');
+			for (const f in comes) create(f, comes[f]);
+			await tell('created', ...Object.keys(comes));
+			await look('a file has come to the referenced project');
+		}
 		await request('updateOpen', { closedFiles: [name(tab)] });
 		await look('closed without a save');
 		await open(tab);
@@ -180,11 +200,79 @@ async function run(lib, { layout, names, watch }) {
 	return steps;
 }
 
+/** What a tool gets that makes programs with the API. `config` has the spelling of the disk, and the root files have the other one. */
+function programs() {
+	const [lib, disk, spelled] = process.argv.slice(-3);
+	const fs = require('fs'), ts = require(lib + '/typescript.js');
+	ts.sys.useCaseSensitiveFileNames = false;
+	const configFilePath = disk + '/tsconfig.json', { config } = ts.readConfigFile(configFilePath, ts.sys.readFile);
+	const { options, projectReferences } = ts.parseJsonConfigFileContent(config, ts.sys, disk, undefined, configFilePath);
+	const answerOf = program => ({
+		errors: ts.getPreEmitDiagnostics(program).map(({ code }) => code),
+		files: program.getSourceFiles().map(({ fileName }) => fileName.replace(/^.*\/repo\//i, '')).filter(f => !/node_modules|(^|\/)lib\./.test(f)),
+	});
+	const more = disk + '/a/src/more.ts', main = spelled + '/src/main.ts';
+	const steps = {
+		'createProgram'(look) {
+			let program;
+			const make = () => look(answerOf(program = ts.createProgram({ rootNames: [main], options, projectReferences, host: ts.createCompilerHost(options), oldProgram: program })));
+			make();
+			fs.writeFileSync(more, 'export const more = 1;\n');
+			make();
+		},
+		'a language service'(look) {
+			let version = 1;
+			const service = ts.createLanguageService({
+				getCompilationSettings: () => options, getProjectReferences: () => projectReferences, getScriptFileNames: () => [main], getScriptVersion: () => String(version),
+				getScriptSnapshot: f => fs.existsSync(f) ? ts.ScriptSnapshot.fromString(fs.readFileSync(f, 'utf8')) : undefined,
+				getCurrentDirectory: () => disk, getDefaultLibFileName: ts.getDefaultLibFilePath, fileExists: ts.sys.fileExists, readFile: ts.sys.readFile, realpath: ts.sys.realpath,
+				directoryExists: ts.sys.directoryExists, getDirectories: ts.sys.getDirectories, readDirectory: ts.sys.readDirectory, useCaseSensitiveFileNames: () => false,
+			});
+			look(answerOf(service.getProgram()));
+			fs.writeFileSync(more, 'export const more = 1;\n');
+			version++;
+			look(answerOf(service.getProgram()));
+		},
+		'a relative root file'(look) {
+			look(answerOf(ts.createProgram(['src/main.ts'], options)));
+		},
+	};
+	for (const name in steps) {
+		fs.rmSync(more, { force: true });
+		const answers = [];
+		try {
+			steps[name](answer => answers.push(answer));
+		}
+		catch (e) {
+			answers.push(String(e.message).split('\n')[0]);
+		}
+		console.log(JSON.stringify({ name, answers }));
+	}
+}
+function runPrograms(lib) {
+	const disk = path.join(base, String(++folders), 'Disk', 'repo'), spelled = isWindows ? disk[0].toLowerCase() + disk.slice(1) : disk.replace(/Disk\/repo$/, 'disk/repo');
+	const { files } = LAYOUTS['a referenced project that is built'];
+	for (const f in files) {
+		fs.mkdirSync(path.dirname(path.join(disk, f)), { recursive: true });
+		fs.writeFileSync(path.join(disk, f), files[f]);
+	}
+	fs.appendFileSync(path.join(disk, 'src/main.ts'), 'import { more } from "../a/src/more";\nexport const s: string = more;\n');
+	if (!isWindows) fs.symlinkSync('Disk', path.join(disk, '../../disk'));
+	return spawnSync(process.execPath, ['-e', `(${programs})()`, '--', lib, slash(disk), slash(spelled)], { cwd: disk, encoding: 'utf8' }).stdout.split('\n').filter((line) => line.startsWith('{"name"')).map((line) => JSON.parse(line));
+}
+
 const wanted = process.argv[2] ?? '';
 const todo = CASES.map((c) => ({ ...c, title: `${c.layout}, ${c.names === 'other' ? 'another spelling than the disk' : 'the spelling of the disk'}, watched by ${c.watch}` })).filter(({ title }) => title.includes(wanted));
 let failed = 0;
 fs.mkdirSync(base);
 try {
+	const [expected, got] = [engines.stock, engines.tnb].map(runPrograms);
+	for (const [i, { name, answers }] of expected.entries()) {
+		if (!`programs: ${name}`.includes(wanted)) continue;
+		const isSame = answers.length > 0 && JSON.stringify(answers) === JSON.stringify(got[i]?.answers);
+		if (!isSame) failed++;
+		console.log(`${isSame ? 'ok  ' : 'FAIL'} programs: ${name}${isSame ? '' : `\n  stock ${JSON.stringify(answers)}\n  tnb   ${JSON.stringify(got[i]?.answers)}`}`);
+	}
 	// tsserver waits most of the time.
 	const next = async () => {
 		for (let c; c = todo.shift();) {

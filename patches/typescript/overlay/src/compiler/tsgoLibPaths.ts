@@ -4,10 +4,10 @@
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+import { getNormalizedAbsolutePath, pathIsAbsolute } from "./_namespaces/ts.js";
+
 const BUNDLED_LIB_PREFIX = "bundled:///libs/";
 
-// require("path") per call measured hot (resolveHostFileName runs per corpus
-// file per watch generation) — share one lookup.
 let _nodePath: typeof import("path") | undefined;
 function nodePath(): typeof import("path") {
     return _nodePath ??= require("path");
@@ -23,8 +23,7 @@ export function isBundledLibPath(fileName: string): boolean {
 
 export function bundledLibPathToHostPath(bundledPath: string): string {
     const libFile = bundledPath.slice(BUNDLED_LIB_PREFIX.length);
-    // Forward-slash host form (see resolveHostFileName) — path.join would
-    // emit backslashes on Windows.
+    // path.join would emit backslashes on Windows.
     return nodePath().join(getTnbPackageRoot(), "lib", libFile).replace(/\\/g, "/");
 }
 
@@ -49,22 +48,10 @@ export function wireFileNameToHost(fileName: string): string {
     return mapped.indexOf("\\") === -1 ? mapped : mapped.replace(/\\/g, "/");
 }
 
-/** Normalize host file paths — tsserver may use cwd-relative paths for project files. */
+/** A name that a host gives, in the form that TypeScript has for it: absolute, with forward slashes. The case stays (canonicalSourceFilePath). */
 export function resolveHostFileName(fileName: string, host?: { getCurrentDirectory?: () => string }): string {
-    const mapped = toHostFileName(fileName);
-    const path = nodePath();
-    // Stock toPath form: absolute, forward-slash (stock normalizePath never
-    // emits backslashes; case folding lives in getCanonicalFileName /
-    // canonicalSourceFilePath). path.normalize would emit backslashes on
-    // Windows, breaking canonicalSourceFilePath's forward-slash key contract
-    // (BuilderState fileInfos keyed from Go's forward-slash names then misses
-    // every resolvedPath — win32 tsc -b updateShapeSignature crash).
-    const normalized = mapped.replace(/\\/g, "/");
-    if (path.isAbsolute(normalized) || /^[A-Za-z]:\//.test(normalized)) {
-        return path.posix.normalize(normalized);
-    }
-    const cwd = (host?.getCurrentDirectory?.() ?? process.cwd()).replace(/\\/g, "/");
-    return path.posix.normalize(path.posix.resolve(cwd, normalized));
+    const name = toHostFileName(fileName);
+    return getNormalizedAbsolutePath(name, pathIsAbsolute(name) ? undefined : host?.getCurrentDirectory?.() ?? process.cwd());
 }
 
 /** Identity under noembed — tsgo reads packageRoot/lib from disk (setLibPath handoff). */

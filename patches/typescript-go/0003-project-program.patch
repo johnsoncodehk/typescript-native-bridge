@@ -1609,7 +1609,7 @@ index 30123e2715..8f52489877 100644
  		fs:           tr.fs,
  		checkerIndex: checkerIndex,
 diff --git a/tsc/internal/tsoptions/parsedcommandline.go b/tsc/internal/tsoptions/parsedcommandline.go
-index 8a116bf3fc..1208f08fe8 100644
+index 8a116bf3fc..6f8d89faf9 100644
 --- a/tsc/internal/tsoptions/parsedcommandline.go
 +++ b/tsc/internal/tsoptions/parsedcommandline.go
 @@ -69,6 +69,12 @@ type ParsedCommandLine struct {
@@ -1636,7 +1636,33 @@ index 8a116bf3fc..1208f08fe8 100644
  	}
  }
  
-@@ -569,7 +579,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -292,6 +302,7 @@ func (p *ParsedCommandLine) WildcardDirectories() map[tspath.RootedDirectoryPath
+ 	return p.wildcardDirectories
+ }
+ 
++// WildcardDirectoryGlobs match a PathKey. Ledger(tsgo-include-of-a-path): a name does not say which file it is where the case does not count.
+ func (p *ParsedCommandLine) WildcardDirectoryGlobs() []*glob.Glob {
+ 	wildcardDirectories := p.WildcardDirectories()
+ 	if wildcardDirectories == nil {
+@@ -303,7 +314,7 @@ func (p *ParsedCommandLine) WildcardDirectoryGlobs() []*glob.Glob {
+ 			fileGlob, recursiveFileGlob := p.fileGlobPatterns()
+ 			globs := make([]*glob.Glob, 0, len(wildcardDirectories))
+ 			for dir, recursive := range wildcardDirectories {
+-				pattern := tspath.CombinePaths(dir.AsString(), core.IfElse(recursive, recursiveFileGlob, fileGlob))
++				pattern := tspath.CombinePaths(string(p.caseSensitivity.PathKey(dir.AsPath())), core.IfElse(recursive, recursiveFileGlob, fileGlob))
+ 				if parsed, err := glob.Parse(pattern); err == nil {
+ 					globs = append(globs, parsed)
+ 				}
+@@ -502,7 +513,7 @@ func (p *ParsedCommandLine) PossiblyMatchesFileName(fileName tspath.RootedFilePa
+ 	}
+ 	if wildcardDirectoryGlobs := p.WildcardDirectoryGlobs(); len(wildcardDirectoryGlobs) > 0 {
+ 		for _, glob := range wildcardDirectoryGlobs {
+-			if glob.Match(fileName.AsString()) {
++			if glob.Match(string(path)) {
+ 				return true
+ 			}
+ 		}
+@@ -569,7 +580,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		p.BaseDirectory(),
  		p.CompilerOptions(),
  		fs,
@@ -1645,7 +1671,7 @@ index 8a116bf3fc..1208f08fe8 100644
  		p.ContentMapperFileMatcher(),
  	)
  	parsedConfig.FileNames = fileNames
-@@ -586,6 +596,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -586,6 +597,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		includeGlobs:                p.includeGlobs,
  		literalFileNamesLen:         literalFileNamesLen,
  		rootFileNamesForDiagnostics: p.rootFileNamesForDiagnostics,
