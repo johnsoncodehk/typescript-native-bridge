@@ -61,6 +61,7 @@ class Held {
 }
 declare let __v: string | number;
 if (typeof __v === 'string') __v;
+if (typeof __flag === 'string') __flag;
 export let shared: string | number = 1;
 if (typeof shared === 'string') shared.trim();
 export default function start(options: Options, size: string | number, __size: string | number, ...rest: string[]) {
@@ -79,6 +80,8 @@ export default function start(options: Options, size: string | number, __size: s
 }
 var size = 1;
 start({ size, label: undefined, run() {} }, size, 1);
+`,
+	'globals.d.ts': `declare var __flag: string | number;
 `,
 	'names.ts': `function local(text: string, size: unknown) { return text + size; }
 export { local as named };
@@ -152,7 +155,7 @@ const nodesOf = (ts, program, name, test) => {
 			if (symbol && !symbols.has(symbol)) symbols.set(symbol, `${symbol.name} (${show(n)})`);
 		}
 		for (const [symbol, name] of symbols) for (const place of places) asked.push([`${name} at ${show(place)}`, () => checker.getTypeOfSymbolAtLocation(symbol, place)]);
-		// A symbol that a type gives comes from Go, one of a declaration from the parser. They write `__v` in two ways.
+		// The symbols of the declarations and of the signatures of their types. `__flag` above is one from Go: no file of the parser has it.
 		const names = places.filter(n => ts.isIdentifier(n) || ts.isStringLiteral(n));
 		for (const n of places.filter(n => n.symbol && n.name)) {
 			const given = checker.getTypeAtLocation(n.name).getCallSignatures().flatMap(signature => signature.parameters.map(p => [p, `${p.name} of a signature of`]));
