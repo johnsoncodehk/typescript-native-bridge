@@ -456,9 +456,53 @@ func (r *Registry) hasOtherPackages(fs vfs.FS, directory tspath.RootedDirectoryP
 // OutdatedNow adds to outdated what the disk answers otherwise than when the
 // registry was made, for a host that was told only now where to look (Watched).
 func (r *Registry) OutdatedNow(fs vfs.FS, textOf TextOf, outdated *Outdated) {
+	r.askAgain(fs, textOf, func(tspath.PathKey) bool { return true }, outdated)
+}
+
+// OutdatedOf is OutdatedNow for these files alone. It is for a host that names a file
+// which may be as before: one that it has told of already, or that it knows nothing of.
+func (r *Registry) OutdatedOf(fs vfs.FS, textOf TextOf, files []tspath.RootedFilePath, outdated *Outdated) {
+	if r == nil || r.reads == nil || len(files) == 0 {
+		return
+	}
+	key := r.caseSensitivity.PathKey
+	// A package that is a link was asked for by one of its names, which may be another.
+	links := make(map[tspath.PathKey][]tspath.RootedPath)
+	for _, at := range r.reads.places {
+		if at.real != "" {
+			links[key(at.real)] = append(links[key(at.real)], at.name)
+		}
+	}
+	// A file is in the answers for the directories above it too.
+	paths := collections.Set[tspath.PathKey]{}
+	addWithParents := func(path tspath.PathKey) {
+		for ; !paths.Has(path); path = path.Parent() {
+			paths.Add(path)
+		}
+	}
+	for _, file := range files {
+		name := file.AsPath()
+		addWithParents(key(name))
+		for above := name; above.Directory().AsPath() != above; above = above.Directory().AsPath() {
+			real, below := above, name[len(above):]
+			if at := r.reads.places[key(above)]; at.real != "" {
+				real = at.real
+				addWithParents(key(real + below))
+			}
+			for _, link := range links[key(real)] {
+				addWithParents(key(link + below))
+			}
+		}
+	}
+	r.askAgain(fs, textOf, paths.Has, outdated)
+}
+
+// askAgain asks what the registry was made from again, as far as isAsked says so.
+func (r *Registry) askAgain(fs vfs.FS, textOf TextOf, isAsked func(path tspath.PathKey) bool, outdated *Outdated) {
 	if r == nil || r.reads == nil {
 		return
 	}
+	key := r.caseSensitivity.PathKey
 	var mu sync.Mutex
 	wg := core.NewWorkGroup(0)
 	for reader, lookups := range r.reads.lookups {
@@ -469,7 +513,7 @@ func (r *Registry) OutdatedNow(fs vfs.FS, textOf TextOf, outdated *Outdated) {
 					if isOther.Load() {
 						return
 					}
-					if lookup.hasOtherAnswer(fs, textOf) && !isOther.Swap(true) {
+					if isAsked(key(lookup.Name)) && lookup.hasOtherAnswer(fs, textOf) && !isOther.Swap(true) {
 						mu.Lock()
 						outdated.Readers.Add(reader)
 						mu.Unlock()
@@ -484,11 +528,11 @@ func (r *Registry) OutdatedNow(fs vfs.FS, textOf TextOf, outdated *Outdated) {
 		if directory.packageJson.Exists() {
 			packageJson.Asked, packageJson.Answer = AskedFile, r.reads.packageJsons[path]
 		}
-		nodeModules := directory.name.ResolveDirectory("node_modules")
-		if packageJson.hasOtherAnswer(fs, textOf) || fs.DirectoryExists(nodeModules) != directory.hasNodeModules {
+		nodeModules, nodeModulesPath := directory.name.ResolveDirectory("node_modules"), path.AppendCanonicalComponent("node_modules")
+		if isAsked(key(packageJson.Name)) && packageJson.hasOtherAnswer(fs, textOf) || isAsked(nodeModulesPath) && fs.DirectoryExists(nodeModules) != directory.hasNodeModules {
 			outdated.Directories.Add(path)
 		}
-		if !outdated.Readers.Has(anyPackage) && r.hasOtherPackages(fs, nodeModules, path.AppendCanonicalComponent("node_modules")) {
+		if !outdated.Readers.Has(anyPackage) && isAsked(nodeModulesPath) && r.hasOtherPackages(fs, nodeModules, nodeModulesPath) {
 			outdated.Readers.Add(anyPackage)
 		}
 	}
