@@ -83,11 +83,11 @@ func SpliceUTF16(text string, start, deleteLength int, insert string) (string, e
 	}
 	startByte, ok := utf16UnitOffsetToByteOffset(text, start)
 	if !ok {
-		return "", fmt.Errorf("start %d beyond text", start)
+		return "", fmt.Errorf("no character of the text starts at %d", start)
 	}
 	endByte, ok := utf16UnitOffsetToByteOffset(text[startByte:], deleteLength)
 	if !ok {
-		return "", fmt.Errorf("delete end %d beyond text", start+deleteLength)
+		return "", fmt.Errorf("no character of the text ends at %d", start+deleteLength)
 	}
 	var b strings.Builder
 	b.Grow(len(text) - endByte + len(insert))
@@ -98,7 +98,8 @@ func SpliceUTF16(text string, start, deleteLength int, insert string) (string, e
 }
 
 // utf16UnitOffsetToByteOffset converts a UTF-16 code-unit offset to a byte
-// offset; ok=false when the text has fewer units.
+// offset; ok=false when the text has fewer units, or a character has units on
+// both sides of the offset (the client sends whole characters).
 func utf16UnitOffsetToByteOffset(s string, units int) (int, bool) {
 	if units == 0 {
 		return 0, true
@@ -106,7 +107,7 @@ func utf16UnitOffsetToByteOffset(s string, units int) (int, bool) {
 	u := 0
 	for i, r := range s {
 		if u >= units {
-			return i, true
+			return i, u == units
 		}
 		if r > 0xFFFF {
 			u += 2

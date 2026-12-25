@@ -38,7 +38,13 @@ export class HostText {
     editSince(earlier: HostText): TextEdit | undefined {
         if (this.scriptKind !== earlier.scriptKind || typeof this.given === "string" || typeof earlier.given === "string") return undefined;
         const range = this.given.getChangeRange(earlier.given);
-        return range && { start: range.span.start, length: range.span.length, newText: this.given.getText(range.span.start, range.span.start + range.newLength) };
+        if (!range) return undefined;
+        // TypeScript 7's text is UTF-8: it cannot be cut between the two halves of an emoji. An editor cuts there when it sends
+        // the difference of two texts, since many emoji share a half.
+        const before = earlier.given, { span: { start, length }, newLength } = range;
+        const half = (position: number) => before.getText(position, position + 1).charCodeAt(0) & 0xFC00;
+        const from = start && half(start - 1) === 0xD800 ? 1 : 0, to = start + length < before.getLength() && half(start + length) === 0xDC00 ? 1 : 0;
+        return { start: start - from, length: from + length + to, newText: this.given.getText(start - from, start + newLength + to) };
     }
 }
 /** In place of a range of the text, in UTF-16 code units. */
