@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Completions at a position behind the end of the text, compared with stock TypeScript.
+ * Completions at the end of the text and behind it, compared with stock TypeScript.
  * An editor asks there when its text is ahead of the server's. TypeScript 6 answers as if
  * white space came before the cursor: `value.na|` is no member completion any more, and
  * nothing is replaced.
  *
- * It used to end the whole process (`slice bounds out of range`).
+ * It used to end the whole process (`slice bounds out of range`), and so did accepting an
+ * auto-import that goes to the end of the text.
  *
  * Usage: STOCK_TSSERVER_PATH=<typescript@6 lib/tsserver.js> node tools/triage-completion-behind-the-end.mjs
  */
@@ -45,7 +46,18 @@ const ENDS = {
 	'a letter of two bytes': 'const é = 1; é',
 	'an emoji': '"😀"',
 };
-const TEXTS = Object.entries(ENDS).map(([name, end]) => [name, HEAD + end]);
+/** The whole text. Only a directive or a comment: an import goes to the end of it. */
+const WHOLE = {
+	'an empty file': '',
+	'only a directive': '"use client"',
+	'only a directive with a semicolon': '"use client";',
+	'only a directive and a line break': '"use client";\n',
+	'only a comment': '/* a note */ ',
+	'only a line comment': '// a note\n',
+	'only a shebang': '#!/usr/bin/env node\n',
+	'only a name': 'x',
+};
+const TEXTS = [...Object.entries(ENDS).map(([name, end]) => [name, HEAD + end]), ...Object.entries(WHOLE)];
 const BEHIND = [0, 1, 4, 400];
 
 if (process.argv[2] === '--child') {

@@ -788,6 +788,21 @@ index fc7cd71962..8bd5df704d 100644
  					})
  					continue outer
  				}
+diff --git a/tsc/internal/ls/change/tracker.go b/tsc/internal/ls/change/tracker.go
+index d797d2cc82..b0cce1a227 100644
+--- a/tsc/internal/ls/change/tracker.go
++++ b/tsc/internal/ls/change/tracker.go
+@@ -566,7 +566,9 @@ func (t *Tracker) InsertAtTopOfFile(sourceFile *ast.SourceFile, insert []*ast.St
+ 	if originalPos != 0 {
+ 		options.Prefix = t.newLine
+ 	}
+-	if len(sourceFile.Text()) == 0 || !stringutil.IsLineBreak(rune(sourceFile.Text()[pos])) {
++	// Ledger(tsgo-import-behind-a-directive) — README behavior table row.
++	// The position is the end of the text where the file has only a directive or a comment.
++	if pos >= len(sourceFile.Text()) || !stringutil.IsLineBreak(rune(sourceFile.Text()[pos])) {
+ 		options.Suffix = t.newLine
+ 	}
+ 	if blankLineBetween {
 diff --git a/tsc/internal/ls/codeactions_importfixes.go b/tsc/internal/ls/codeactions_importfixes.go
 index 490d760c73..847e39d3a7 100644
 --- a/tsc/internal/ls/codeactions_importfixes.go
