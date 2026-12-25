@@ -111,8 +111,8 @@ if (libDir) {
 	answers['edits in a language service'] = JSON.stringify(seen);
 
 	// What a second program of the same config costs, and one that has no such file.
-	const cost = (text, plain) => {
-		const dir = createProject({ 'main.ts': text, 'style.css': 'p {}\n', 'part.ts': 'export {};\n' });
+	const cost = (text, plain, more) => {
+		const dir = createProject({ 'main.ts': text, 'style.css': 'p {}\n', 'part.ts': 'export {};\n', ...more });
 		return [1, 2].map(() => {
 			const before = requests().length;
 			hosts(ts, dir, false, {}, plain).createProgram({}).getSourceFiles();
@@ -124,7 +124,8 @@ if (libDir) {
 		'no other extension': cost("import './part';\n"),
 		'no resolution of its own': cost("import './App.vue';\nimport './style.css';\n", /*plain*/ true),
 		'a file that the host does not resolve': cost("import './style.css';\n"),
-		'a component': cost("import './App.vue';\n"),
+		// The first program is made in several requests, and both configs are the same for the second one.
+		'a component': cost("import './App.vue';\n", false, { 'tsconfig.json': config({ extends: './base.json', include: ['.'] }), 'base.json': '{}\n' }),
 	};
 	fs.writeFileSync(1, JSON.stringify({ answers, costs }));
 	process.exit();

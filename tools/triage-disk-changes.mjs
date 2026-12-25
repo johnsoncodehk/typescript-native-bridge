@@ -39,6 +39,11 @@ const references = {
 	'b/src/main.ts': main('../../a/src/x'),
 };
 
+/** Nobody watches a/src/x.ts from the moment that it is no file of a and that another file is opened, until b includes it. */
+const left = { ...project('a'), ...project('b'), ...installed, 'a/src/x.ts': 'declare var fromX: number;\n', 'b/src/main.ts': 'export const n: number = fromX;\n\n', 'c/main.ts': 'export {};\n' };
+const forgotten = [at => fs.writeFileSync(at('a/tsconfig.json'), config({}, { include: ['src/main.ts'] })), (at, server) => server.send('open', { file: at('c/main.ts') })];
+const wide = config({}, { include: ['src', '../a/src/x.ts'] });
+
 /** `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers. */
 const cases = {
 	'only the types change': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')) },
@@ -85,6 +90,11 @@ const cases = {
 		files: references,
 		change: at => fs.writeFileSync(at('a/src/new.ts'), 'export const v = "";\n'),
 		edit: { 'b/src/main.ts': main('../../a/src/new') },
+	},
+	'a file that left its project is deleted, and another project includes it then': {
+		files: left,
+		change: [...forgotten, at => fs.rmSync(at('a/src/x.ts')), at => fs.writeFileSync(at('b/tsconfig.json'), wide)],
+		stays: true,
 	},
 	'reload: a package that changed without an event': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')), silent: true, reload: true },
 	'reload: a file outside of the projects that changed without an event': {
@@ -184,7 +194,7 @@ async function run(tsserverPath, editor, { files: own = files, change, silent, r
 		const seen = [await ask()];
 		for (const step of [change].flat()) {
 			const before = contents(root);
-			step(at);
+			step(at, server);
 			if (editor && !silent) server.tell(before, contents(root));
 			// tsserver's own watchers need a moment.
 			if (!editor && !silent) for (let i = 0; i < (heard ? 60 : 8) && (await ask()).join() === seen.at(-1).join(); i++) await new Promise(resolve => setTimeout(resolve, 200));
