@@ -3929,6 +3929,8 @@ export function createTsgoProgram(
         getRootFileNames: () => rootNames,
         getCompilerOptions: () => options,
         getSourceFileNames,
+        /** For tsserver: the names by path. The same map as long as the program has the same files. */
+        __tnbFilesByPath: (): ReadonlyMap<string, string> => ownNames().canonicalToHost,
         getSourceFile: (fileName: string) => {
             // Mirror stock Program.getSourceFile: undefined for non-members so
             // hosts (Volar component-meta) can detect the miss and re-root the

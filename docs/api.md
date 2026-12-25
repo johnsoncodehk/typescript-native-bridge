@@ -47,9 +47,6 @@ its name (`program.getSourceFile`). If your tool walks over `program.getSourceFi
   has given up its tree.
 - So is a change of `statements`. What you put on the source file itself stays.
 
-`program.getSourceFiles()` lists a `lib.*.d.ts` as one object, and `program.getSourceFile()` gives another one, which
-takes its place in the list from then on. In TypeScript 6 they are the same.
-
 ## Small differences
 
 - **Build information.** `tsc -b` writes the `.tsbuildinfo` file of TypeScript 7. `tsc -p` and the builder programs of

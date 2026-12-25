@@ -11,17 +11,16 @@
  * VS Code reaches this through Show Call Hierarchy on a call into a package:
  * prepareCallHierarchy in the open file answers an item in the package's
  * .d.ts, and turning that item into a protocol item needs its ScriptInfo.
- * Fixed by attaching the ScriptInfo on the request to every project whose
- * program holds the file (ProjectService.getScriptInfoOfProgramFile), so
- * project load still creates none.
+ * Every file of the program has a ScriptInfo now (Project.attachProgramFiles,
+ * triage-program-file-infos.mjs).
  *
  * Opening the .d.ts took the same gap: the open found an orphan ScriptInfo
  * and gave the file an inferred project of its own, whose program lacks the
  * importers, so highlights and file references inside it lost main.ts; and
  * the open ScriptInfo, its text never read while closed, answered positions
  * through the ScriptVersionCache (navtree's module span ended at 3:34 where
- * stock's ends at 4:1). The open now attaches the file first, text read, the
- * state stock's program build leaves it in.
+ * stock's ends at 4:1). The open now reads the text on disk first, the state
+ * stock's program build leaves it in.
  *
  * Once the request reached a project, two more gaps left the file's host
  * AST and what the request compared against it out of step. A first
