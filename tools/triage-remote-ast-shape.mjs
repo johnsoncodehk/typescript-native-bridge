@@ -7,7 +7,7 @@
  * file no request has served yet, are tsgo's AST (RemoteNode), read by
  * stock's own services code and by API users that know the 6.0 AST. This parses the same texts with stock and walks both trees in
  * step, over the library files and the syntax fixture
- * (triage-remote-ast-shape/): kind and range of every node, every child
+ * (triage-remote-ast-shape/, with every JSDoc tag): kind and range of every node, every child
  * property stock's node has, every scalar SyntaxKind property, and the child
  * sequence of both walks (the bundle's ts.forEachChild, which reads the
  * properties by kind, and the node's own forEachChild).
@@ -42,6 +42,11 @@ const KNOWN = [
 	{ cls: /^(JSDoc\w+|FirstJSDocTagNode|LastJSDocTagNode) (ts|node)\.forEachChild$/, reason: COMMENT_TEXT },
 	{ cls: /\.jsDoc\[\] JSDocComment (pos|start)$/, reason: 'a JSDoc node\'s pos is the end of the previous token, not its `/**`; getStart() then stops at a comment that stands before it, if there is one' },
 	{ cls: /^JSDocComment\.tags(\[\] FirstJSDocTagNode end|: list length)$/, reason: 'two tag lists differ in where a tag that the parser does not know ends' },
+	{ cls: /^JSDocComment\.tags(\[\] JSDocSeeTag end|: list end)$/, reason: 'a `@see` with only a name, at the end of a comment, ends behind the space that follows' },
+	{ cls: /^(JSDocComment\.tags\[\] kind: JSDoc(Class|Enum|Author)Tag is FirstJSDocTagNode|JSDocEnumTag\.typeExpression: .* is missing)$/, reason: 'TypeScript 7 does not know the tag' },
+	{ cls: /^JSDoc(TypedefTag\.typeExpression JSDocTypeLiteral|CallbackTag\.typeExpression JSDocSignature) (pos|start)$/, reason: 'the type starts at its first `@property` or `@param`, in stock at the tag' },
+	{ cls: /^ModuleDeclaration\.flags: (NestedNamespace)? is /, reason: '`@typedef {T} A.B`: the namespace has the flag of a written `namespace`' },
+	{ cls: /^(FirstJSDocNode(\.type (kind: JSDoc(Unknown|Function|Namepath)Type is|JSDoc(Function|Namepath)Type end)| (ts|node)\.forEachChild)|JSDocTypeTag\.typeExpression FirstJSDocNode end$|JSDocFunctionType\.)/, reason: 'TypeScript 7 does not know the types `?`, `function(...)` and `module:...` of a comment' },
 	{ cls: /^JSDocTemplateTag\.typeParameters: list (pos|end)$/, reason: 'the list has another range, its elements the same' },
 	{ cls: /^ModuleDeclaration (ts|node)\.forEachChild$/, reason: 'the inner declarations of `namespace A.B` carry an `export` modifier' },
 	{ cls: /^AssertClause( ts\.forEachChild|\.elements: list is missing)$|^ImportDeclaration\.assertClause: /, reason: 'import attributes are read as `attributes` only, not under the older names' },

@@ -2675,7 +2675,7 @@ function remapKind(tsgoKind: number): number {
 
 /**
  * TypeScript 7.1 parses what a type refers to in `implements X` and in an
- * interface's `extends X` as a TypeReference (`typeName`, a QualifiedName for
+ * interface's `extends X`, and in the tags `@extends X` and `@implements X`, as a TypeReference (`typeName`, a QualifiedName for
  * `A.B`); stock's node there is an ExpressionWithTypeArguments (`expression`,
  * a PropertyAccessExpression for `A.B`), as it still is in both for a class's
  * `extends`. The texts, ranges, children and their order are the same, so the
@@ -2685,8 +2685,8 @@ function remapKind(tsgoKind: number): number {
  * without this an open file's heritage type found the wrong node.
  */
 function patchHeritageTypeShape(prototype: any): void {
-    const { TypeReference, QualifiedName, HeritageClause } = loadTsgoEnum("SyntaxKind");
-    const isHeritageType = (node: any): boolean => node._rawKind === TypeReference && node.parent?._rawKind === HeritageClause;
+    const { TypeReference, QualifiedName, HeritageClause, JSDocAugmentsTag, JSDocImplementsTag } = loadTsgoEnum("SyntaxKind");
+    const isHeritageType = (node: any): boolean => node._rawKind === TypeReference && ts.contains([HeritageClause, JSDocAugmentsTag, JSDocImplementsTag], node.parent?._rawKind);
     const isHeritageQualifiedName = (node: any): boolean => {
         if (node._rawKind !== QualifiedName) return false;
         let parent = node.parent;
@@ -2979,6 +2979,7 @@ function installRemoteNodeTraversalHooks(s: any): void {
             },
         });
     }
+    installJSDocFieldNames(RemoteNode.prototype);
     // Boundary invariant: file names visible to JS consumers are host
     // paths. RemoteSourceFile.fileName reads the wire string, which is
     // bundled:///libs/lib.*.d.ts for tsgo's embedded libs — leaking that
@@ -3014,6 +3015,39 @@ function installRemoteNodeTraversalHooks(s: any): void {
         };
     }
     proc.remoteNodeTraversalPatched = true;
+}
+
+/** The fields of JSDoc nodes that TypeScript 7 has under another name. All others have stock's (tools/triage-remote-ast-shape has every tag). */
+function installJSDocFieldNames(proto: object): void {
+    const nameOf = Object.getOwnPropertyDescriptor(proto, "name")!.get!;
+    const isNamedType = (node: any) => node.kind === SyntaxKind.JSDocTypedefTag || node.kind === SyntaxKind.JSDocCallbackTag;
+    const fields: Record<string, (node: any) => any> = {
+        // `@extends`, `@implements`
+        class: node => node.className,
+        // They are not a list there: every tag is a child of its own.
+        jsDocPropertyTags: node => {
+            if (node.kind !== SyntaxKind.JSDocTypeLiteral) return undefined;
+            const tags: any = [];
+            node.forEachChild((tag: any) => { tags.push(tag); });
+            return ts.setTextRangePosEnd(tags, -1, -1);
+        },
+        // `@typedef {string} Outer.Inner`: TypeScript 7 has only the whole name.
+        fullName: node => isNamedType(node) ? nameOf.call(node) : undefined,
+        name: node => {
+            let name = nameOf.call(node);
+            if (!name) return node.kind === SyntaxKind.JSDocSeeTag ? node.nameExpression : undefined;
+            if (isNamedType(node)) while (ts.isModuleDeclaration(name)) name = name.body;
+            return name;
+        },
+    };
+    for (const [name, get] of Object.entries(fields)) {
+        Object.defineProperty(proto, name, {
+            configurable: true,
+            get(this: any) {
+                return get(this);
+            },
+        });
+    }
 }
 
 /** Keyword kind of the leading token that stock exposes as a child but tsgo does not. */
