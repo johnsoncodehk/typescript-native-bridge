@@ -17,6 +17,8 @@
  * watch mode) did not have the libraries among its files, reported nothing and
  * exited 0.
  *
+ * Such an error has no place: its `start` and `length` are undefined, not 0 or -1.
+ *
  * Each project runs through stock's tsc and the fork's, with the same flags:
  * same output lines, same exit code. Then the API in one process each.
  *
@@ -37,7 +39,7 @@ if (process.argv[2] === '--api') {
 	const { createRequire } = await import('node:module');
 	const ts = createRequire(self)(tsPath);
 	const parsed = ts.getParsedCommandLineOfConfigFile(configFile, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: d => { throw new Error(String(d.messageText)); } });
-	const text = d => `${d.file ? path.basename(d.file.fileName) : '-'} ${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`.replaceAll(path.dirname(configFile), '.');
+	const text = d => `${d.file ? path.basename(d.file.fileName) : '-'} ${d.start}+${d.length} ${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`.replaceAll(path.dirname(configFile), '.');
 	const texts = diags => ts.sortAndDeduplicateDiagnostics(diags).map(text);
 	const create = () => ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, configFileParsingDiagnostics: parsed.errors });
 	const own = program => program.getSourceFiles().filter(f => !f.isDeclarationFile);
