@@ -9,6 +9,11 @@
  *    has those of the member it overrides or implements, a variable of a library
  *    has those of its statement, and a link is a part of its own.
  *
+ *    Every kind of tag, in the declarations of a package, reads as in stock
+ *    (triage-remote-ast-shape/jsdoc-tags.d.ts). `@extends` and `@implements`
+ *    threw, and `@see` had no name: ESLint swallows the exception, and a
+ *    deprecated class with an `@extends` was no longer reported.
+ *
  * 2. Pin the jsDoc cache write on the tsgo-backed RemoteNode.
  *
  * Stock TypeScript's NodeObject.jsDoc is a writable cache slot; the bridge's
@@ -25,7 +30,7 @@
  * Exit 0: the texts are there and getJSDocTags returns without throwing.
  * Exit 1: one of them is not so.
  *
- * Usage: node tools/triage-jsdoc-writable.mjs [path/to/typescript.js]
+ * Usage: STOCK_TSSERVER_PATH=<typescript 6.0.3 lib/tsserver.js> node tools/triage-jsdoc-writable.mjs [path/to/typescript.js]
  */
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
@@ -83,6 +88,38 @@ document;
     }
     if (!process.exitCode) console.log('check:jsdoc-without-service ok');
     fs.rmSync(file);
+}
+
+{
+    const project = path.join(dir, 'tags'), types = path.join(project, 'node_modules', 'tags');
+    fs.mkdirSync(types, { recursive: true });
+    fs.writeFileSync(path.join(types, 'package.json'), '{ "name": "tags", "version": "1.0.0", "types": "index.d.ts" }');
+    fs.copyFileSync(path.join(repoRoot, 'tools', 'triage-remote-ast-shape', 'jsdoc-tags.d.ts'), path.join(types, 'index.d.ts'));
+    const names = [...fs.readFileSync(path.join(types, 'index.d.ts'), 'utf8').matchAll(/^export declare \w+ (\w+)/gm)].map(m => m[1]);
+    const file = path.join(project, 'a.ts');
+    fs.writeFileSync(file, 'import * as tags from "tags";\n' + names.map(name => `tags.${name};`).join('\n'));
+    fs.writeFileSync(path.join(project, 'tsconfig.json'), '{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "files": ["a.ts"] }');
+    const read = lib => {
+        const { options } = lib.getParsedCommandLineOfConfigFile(path.join(project, 'tsconfig.json'), {}, { ...lib.sys, onUnRecoverableConfigFileDiagnostic() {} });
+        const program = lib.createProgram([file], options), checker = program.getTypeChecker();
+        return program.getSourceFile(file).statements.slice(1).map(({ expression }) => {
+            try {
+                return checker.getSymbolAtLocation(expression.name).getJsDocTags(checker).map(tag => `@${tag.name} ${lib.displayPartsToString(tag.text)}`).join('; ');
+            }
+            catch (e) {
+                return `throws ${e.message}`;
+            }
+        });
+    };
+    const want = read(require(path.join(path.dirname(process.env.STOCK_TSSERVER_PATH), 'typescript.js'))), got = read(ts);
+    // TypeScript 7 does not know `@enum`, and the types `function(...)` and `module:...`: they are read as text.
+    const known = { enum1: '@enum {string}', function1: '@type {function (string, number): void}', namepath: '@type {module :one~two}' };
+    names.forEach((name, i) => {
+        if (got[i] === (known[name] ?? want[i])) return;
+        console.error(`FAIL tags of a package, ${name}: ${JSON.stringify(got[i])}, not ${JSON.stringify(want[i])}`);
+        process.exitCode = 1;
+    });
+    console.log(`tags of a package: ${names.length} declarations read`);
 }
 
 const host = {
