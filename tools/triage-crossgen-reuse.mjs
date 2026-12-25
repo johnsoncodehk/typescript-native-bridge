@@ -8,7 +8,7 @@
  *  - gen 2 with no edits re-fetches NOTHING (runB.rpc == runA.rpc) and the
  *    vendored Program.getSourceFile returns the IDENTICAL RemoteSourceFile
  *    object for every unchanged file (WeakMap-keyed indexes stay valid).
- *  - An overlay edit (host snapshot content != disk) invalidates exactly the
+ *  - A text of the host that is not the one on disk invalidates exactly the
  *    edited file: runC.rpc == runB.rpc + 1, the file decodes to a new object
  *    whose text carries the edit (never serve stale content).
  *  - program.getSourceFile returns a full TS surface in the pure-disk thin
@@ -56,7 +56,7 @@ function makeWorkspace() {
     return dir;
 }
 
-/** Run up to `gens` createTsgoProgram generations (gen 3 edits b.ts via host overlay). */
+/** Run up to `gens` createTsgoProgram generations (in gen 3 the host has another b.ts than the disk). */
 function childMain(gens) {
     const ts = require(tsPath);
     // Wrap the vendored client BEFORE typescript.js loads it (shared require
@@ -122,13 +122,11 @@ function childMain(gens) {
     for (let gen = 1; gen <= maxGen; gen++) {
         let host;
         if (gen === 3) {
-            // Overlay edit on b.ts: host snapshot content differs from disk.
             const base = ts.createCompilerHost(options);
             host = {
                 ...base,
-                getScriptSnapshot: (fileName) =>
-                    path.resolve(fileName) === bPath ? ts.ScriptSnapshot.fromString(editedB) : undefined,
-                getScriptVersion: () => '1',
+                getSourceFile: (fileName, ...rest) =>
+                    path.resolve(fileName) === bPath ? ts.createSourceFile(fileName, editedB, ...rest) : base.getSourceFile(fileName, ...rest),
             };
         }
         globalThis.__tnbGen = gen;

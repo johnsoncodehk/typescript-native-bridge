@@ -2,16 +2,10 @@
 /**
  * Two configured projects a/ and b/ include the same shared/s.ts. With both
  * projects open, s.ts is opened with unsaved text that adds `bar`. tsserver
- * updates project a first (s.ts's default project), so a's program sync
- * carries the overlay to the shared tsgo session, and Go's snapshot rebuilds
- * both programs. Project b's own sync then has nothing to push (the overlay
- * mirror is per process) and was skipped as a no-op, so b kept the program of
- * the snapshot before the overlay: `import { bar }` in b/c.ts reported
- * TS2305, the quick fix for `bar` in b/b.ts lacked the import, and auto-import
- * completion offered no `bar`. Fixed by re-syncing a config whose content
- * epoch moved since its last send (syncSnapshot in tsgoChecker.ts). On
- * TypeScript 7.1, Go marks b dirty instead of rebuilding it, and a dirty
- * project is not in the snapshot's change report: its epoch moves on `dirty`.
+ * updates project a first (s.ts's default project), and b has to take the same
+ * text in: when the first of the two used it up, `import { bar }` in b/c.ts
+ * reported TS2305, the quick fix for `bar` in b/b.ts lacked the import, and
+ * auto-import completion offered no `bar`.
  *
  * Expected values are stock 6.0.3's (measured with the same sequence).
  *

@@ -33,12 +33,21 @@ func TestLookupLocationsKeepSpelling(t *testing.T) {
 	_, err := session.GetLanguageService(context.Background(), uri)
 	assert.NilError(t, err)
 
-	project := session.Snapshot().ProjectCollection.ConfiguredProject(tspath.PathKey("/home/projects/ts/app/tsconfig.json"))
+	snapshot := session.Snapshot()
+	project := snapshot.ProjectCollection.ConfiguredProject(tspath.PathKey("/home/projects/ts/app/tsconfig.json"))
 	assert.Assert(t, project != nil)
-	locations := project.LookupLocations()
-	assert.Assert(t, slices.Contains(locations.Files, "/home/projects/TS/Lib/o.ts"), "files: %v", locations.Files)
-	assert.Assert(t, slices.Contains(locations.MissingDirectories, "/home/projects/TS/App/node_modules"), "missing directories: %v", locations.MissingDirectories)
-	for _, name := range slices.Concat(locations.Files, locations.MissingDirectories) {
-		assert.Assert(t, !strings.HasPrefix(name, "/home/projects/ts/"), "folded: %s", name)
+	locations := snapshot.LookupLocations(project, snapshot, "")
+	names := func(directory string) (files, missingDirectories []string) {
+		for _, folder := range locations.Folders {
+			assert.Assert(t, !strings.HasPrefix(folder.Directory, "/home/projects/ts/"), "folded: %s", folder.Directory)
+			if folder.Directory == directory {
+				files, missingDirectories = append(files, folder.MissingFiles...), append(missingDirectories, folder.MissingDirectories...)
+			}
+		}
+		return files, missingDirectories
 	}
+	lookedUp, _ := names("/home/projects/TS/Lib")
+	assert.Assert(t, slices.Contains(lookedUp, "o.ts"), "files: %v", lookedUp)
+	_, missingDirectories := names("/home/projects/TS/App")
+	assert.Assert(t, slices.Contains(missingDirectories, "node_modules"), "missing directories: %v", missingDirectories)
 }

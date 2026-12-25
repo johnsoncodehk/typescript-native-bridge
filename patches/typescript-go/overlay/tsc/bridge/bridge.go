@@ -179,7 +179,7 @@ func BridgeSetLibPath(dir *C.char) *C.char {
 	return nil
 }
 
-// BridgeNewSession creates a project session + api session rooted at cwd.
+// BridgeNewSession creates an api session rooted at cwd.
 // Returns the session handle.
 //
 // useCaseSensitiveFileNames is the JS host's decision (stock sys.ts: does
@@ -193,7 +193,7 @@ func BridgeSetLibPath(dir *C.char) *C.char {
 // /volumes/x, and tsserver filed the folded spelling as a second file
 // (issue #84). Pristine tsgo probes its own binary in the package, which is
 // the question stock asks; one answer, made by the host, restores that.
-// Ledger(bridge-host-case-sensitivity) — README behavior table row.
+// Ledger(bridge-host-case-sensitivity).
 //
 //export BridgeNewSession
 func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
@@ -210,7 +210,11 @@ func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
 	parseCache := project.NewParseCache(project.RefCountCacheOptions{})
 	parseCache.SetPin(pinnedParseCacheKey)
 
-	ps := project.NewSession(&project.SessionInit{
+	// UseBinaryResponses=true makes getSourceFile/echo return api.RawBinary
+	// (raw bytes) instead of a base64 JSON object, so BridgeCallBinary can
+	// hand the bytes straight to JS with no base64 round-trip. Other handlers
+	// are unaffected by this flag.
+	as := api.NewStandaloneSession(&project.SessionInit{
 		BackgroundCtx: context.Background(),
 		FS:            fs,
 		ParseCache:    parseCache,
@@ -221,15 +225,7 @@ func BridgeNewSession(cwd *C.char, useCaseSensitiveFileNames C.int) C.int64_t {
 			CheckerPoolOptions: bridgeCheckerPoolOptions(),
 			DebounceDelay:      500 * time.Millisecond, // as TypeScript 7's language server
 		},
-	})
-
-	// UseBinaryResponses=true makes getSourceFile/echo return api.RawBinary
-	// (raw bytes) instead of a base64 JSON object, so BridgeCallBinary can
-	// hand the bytes straight to JS with no base64 round-trip. Other handlers
-	// are unaffected by this flag.
-	as := api.NewLSPSession(ps, &api.SessionOptions{
-		UseBinaryResponses: true,
-	})
+	}, &api.SessionOptions{UseBinaryResponses: true})
 
 	mu.Lock()
 	nextID++

@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/api/proto.go b/tsc/internal/api/proto.go
-index 25439d5be1..1b64d6c8fc 100644
+index 25439d5be1..3504dc5dad 100644
 --- a/tsc/internal/api/proto.go
 +++ b/tsc/internal/api/proto.go
 @@ -313,6 +313,10 @@ type InitializeResponse struct {
@@ -13,66 +13,73 @@ index 25439d5be1..1b64d6c8fc 100644
  }
  
  // DocumentIdentifier identifies a document by either a file name (plain string) or a URI object.
-@@ -444,6 +448,17 @@ type SnapshotRequestChangesParams struct {
+@@ -442,7 +446,8 @@ type SnapshotRequestChangesParams struct {
+ 	// If a file cannot be loaded into any project, the request fails.
+ 	OpenFiles []DocumentIdentifier `json:"openFiles,omitempty"`
  	// CloseFiles lists files to release in the new snapshot. A file is only fully
- 	// closed once every API client that opened it closes it.
+-	// closed once every API client that opened it closes it.
++	// closed once every API client that opened it closes it. An independent
++	// snapshot also stops keeping auto-imports ready for a closed file.
  	CloseFiles []DocumentIdentifier `json:"closeFiles,omitempty"`
-+	// ProjectOptions carries the client's effective compiler options for
-+	// projects this request opens or keeps open (see OpenProjectParams).
-+	ProjectOptions []OpenProjectParams `json:"projectOptions,omitempty"`
-+	// AdditionalFiles lists extra files to add as program roots for projects
-+	// opened by this request (union with the tsconfig expansion; files the
-+	// program already contains are skipped). Use for host-computed root files
-+	// the config does not cover — e.g. ambient shim d.ts a LanguageService
-+	// host injects via getScriptFileNames (svelte-check) — which the
-+	// default-project search would exile to the inferred project (its
-+	// ancestor search stops at node_modules boundaries).
-+	AdditionalFiles []DocumentIdentifier `json:"additionalFiles,omitempty"`
  	// CreatePrograms describes synthetic programs to create in the snapshot.
  	CreatePrograms []*CreateSnapshotProgramParams `json:"createPrograms,omitempty"`
- 	// ReconfigurePrograms replaces the configuration of existing synthetic programs.
-@@ -517,6 +532,40 @@ type UpdateSnapshotParams struct {
- type GetCurrentLanguageServerSnapshotParams struct {
- 	BaseSnapshot SnapshotID                     `json:"baseSnapshot,omitempty"`
- 	Changes      *LanguageServerSnapshotChanges `json:"changes,omitempty"`
-+
-+	// The fields below change the language server session's own state (its
-+	// overlays, its registered extensions, its prefetch work), so they ride the
-+	// language-server snapshot request, beside its changes.
-+
-+	// OpenFilesWithContent feeds file content from the client (host overlays)
-+	// instead of reading from disk. Each entry creates a SnapshotFS overlay,
-+	// making the client host the single source of truth for file content.
-+	// Used by the fork to avoid double disk reads and to inject Volar virtual
-+	// TS content (.vue/.mdx) that doesn't exist on disk.
-+	OpenFilesWithContent []OpenFileWithContent `json:"openFilesWithContent,omitempty"`
-+	// ExtraFileExtensions extends tsconfig file-name discovery for allowArbitraryExtensions
-+	// hosts (vue-tsc / Volar). Each entry uses core.ScriptKind values; 7, the
-+	// value TypeScript 7.1 reserves (formerly Deferred) and Volar registers, is
-+	// decoded as TS.
+@@ -492,6 +497,35 @@ type CreateSnapshotParams struct {
+ 	// filesystem overlays retained request entries from another active snapshot,
+ 	// then applies an optional layer or full filesystem.
+ 	FileSystem *requestfilesystem.RequestFileSystem `json:"fileSystem,omitempty"`
++	// ExtraFileExtensions are the extensions the host serves as scripts
++	// (stock's parameter of the same name), for the programs of the snapshot and
++	// the configs of their project references. Omitted in an update, the ones of
++	// the snapshot it updates stay.
 +	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
-+	// PrefetchDiagnostics starts the whole-program semantic pass for projects
-+	// opened by this request in the background, overlapping it with the
-+	// client's work between this response and its getDiagnosticsBatch call.
-+	// Solution-build clients (tsc -b) set this; interactive (LSP) clients must
-+	// not, or every keystroke would trigger a full check.
++	// PrefetchDiagnostics starts the semantic pass over every program that this
++	// request creates or rebuilds in the background: the client asks for all
++	// errors next (`tsc`). Not for an editor, where every edit would start one.
 +	PrefetchDiagnostics bool `json:"prefetchDiagnostics,omitempty"`
-+	// FileChanges are disk changes the client saw (a re-stat, a watcher event)
-+	// that the session's own file watching did not report: the bridge runs
-+	// in-process without LSP file events.
-+	FileChanges *FileNotifications `json:"fileChanges,omitempty"`
-+	// UserPreferences are those the editor asks with in the file that this
-+	// request edits, for the auto-imports that the session prepares after the
-+	// edit. Like those of a completion request they are not the session's.
-+	UserPreferences *lsutil.UserPreferences `json:"userPreferences,omitempty"`
-+	// CompareDisk compares every file that the session holds with the disk first. The client
-+	// opens a project of which it has watched nothing until now: what the project shares with
-+	// another one can be older than the disk.
++	// FilesOf names a snapshot that was released with KeepFiles: the new one is
++	// made of the files that it read and the answers that it got, whatever the
++	// disk has since. Fork-added.
++	FilesOf SnapshotID `json:"filesOf,omitempty"`
++	// CompareFiles are files that may have changed on disk since the updated snapshot
++	// read them, as far as the client knows: each counts as changed, or as deleted, if
++	// the disk has something else. Fork-added.
++	CompareFiles []DocumentIdentifier `json:"compareFiles,omitempty"`
++	// CompareDisk is for a client that has heard of no change since the updated
++	// snapshot: every file that it read is compared with the disk, and what its
++	// programs looked up is looked up again. Fork-added.
 +	CompareDisk bool `json:"compareDisk,omitempty"`
++	// CompareLookups is for a client that tells of the programs' own files only. The
++	// other files that were read (package.json, configs) are compared with the disk, and
++	// so is what the programs looked for, where TypeScript 6 looks again: for the imports
++	// of the changed files, and for all when more than texts changed. Fork-added.
++	CompareLookups bool `json:"compareLookups,omitempty"`
++	// WarmAutoImports is for an editor: with the first program, and in the update for
++	// an edit. Fork-added.
++	WarmAutoImports *WarmAutoImportsParams `json:"warmAutoImports,omitempty"`
  }
  
- // LanguageServerSnapshotChanges describes API-driven changes to adopt into the
-@@ -617,6 +666,11 @@ type ProjectFileChanges struct {
+ type CreateSnapshotProgramParams struct {
+@@ -529,6 +563,19 @@ type CreateProgramOptions struct {
+ 	ProjectReferences            []*core.ProjectReference `json:"projectReferences,omitempty"`
+ 	ConfigFileParsingDiagnostics []*DiagnosticResponse    `json:"configFileParsingDiagnostics,omitempty"`
+ 	ModuleResolver               ModuleResolverID         `json:"moduleResolver,omitempty"`
++	// ConfigFile is the config file the client took the options and root files
++	// from. Errors about options and the reasons of root files name places in
++	// its text; it decides neither the options nor the root files.
++	ConfigFile *ProgramConfigFile `json:"configFile,omitempty"`
++	// ImportedExtensions, RootExtensions, UnfoundFiles and TypingsLocation: see project.APIProgramHost.
++	ImportedExtensions []string             `json:"importedExtensions,omitempty"`
++	RootExtensions     []string             `json:"rootExtensions,omitempty"`
++	UnfoundFiles       []DocumentIdentifier `json:"unfoundFiles,omitempty"`
++	TypingsLocation    string               `json:"typingsLocation,omitempty"`
++	// ReferencedProjects are those of the projects that this one references, directly or
++	// through another one, whose options in the client's host are not what their configs
++	// say: `tsc -b` puts its flags over each.
++	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
+ }
+ 
+ type (
+@@ -617,6 +664,16 @@ type ProjectFileChanges struct {
  	ChangedFiles []tspath.PathKey `json:"changedFiles,omitempty"`
  	// DeletedFiles lists source file paths removed from the project's program.
  	DeletedFiles []tspath.PathKey `json:"deletedFiles,omitempty"`
@@ -81,10 +88,25 @@ index 25439d5be1..1b64d6c8fc 100644
 +	// but whole-program answers (builder file graph, source-file names) must
 +	// not treat the project as unchanged.
 +	AddedFiles []tspath.PathKey `json:"addedFiles,omitempty"`
++	// KeepsStructure is set when the program went on with the structure of the
++	// one before: the same files in the same order, with the same resolutions.
++	KeepsStructure bool `json:"keepsStructure,omitempty"`
++	// States are those of ChangedFiles, and then of AddedFiles.
++	States *SourceFileStates `json:"states,omitempty"`
  }
  
  // SnapshotChanges describes what changed between a response base and a new
-@@ -1149,6 +1203,8 @@ type ProjectResponse struct {
+@@ -1024,6 +1081,9 @@ type BatchResponse struct {
+ // ReleaseParams are the parameters for the release method.
+ type ReleaseParams struct {
+ 	Snapshot SnapshotID `json:"snapshot"`
++	// KeepFiles leaves the files that the snapshot has read, for getFileTexts and
++	// for CreateSnapshotParams.FilesOf, until a second release. Fork-added.
++	KeepFiles bool `json:"keepFiles,omitempty"`
+ }
+ 
+ type ReleaseSourceFileParams struct {
+@@ -1149,6 +1209,8 @@ type ProjectResponse struct {
  	CurrentDirectory  tspath.RootedDirectoryPath `json:"currentDirectory"`
  	Dirty             bool                       `json:"dirty"`
  	ParsedCommandLine *ConfigFileResponse        `json:"parsedCommandLine" nonnil:"true"`
@@ -93,7 +115,7 @@ index 25439d5be1..1b64d6c8fc 100644
  }
  
  func NewConfigFileResponse(parsedCommandLine *tsoptions.ParsedCommandLine) *ConfigFileResponse {
-@@ -1188,13 +1244,18 @@ func NewProjectResponse(p *project.Project) *ProjectResponse {
+@@ -1188,13 +1250,18 @@ func NewProjectResponse(p *project.Project) *ProjectResponse {
  		value := p.ConfigFileName()
  		configFileName = &value
  	}
@@ -118,7 +140,7 @@ index 25439d5be1..1b64d6c8fc 100644
  	}
  }
  
-@@ -1245,6 +1306,11 @@ type SymbolResponse struct {
+@@ -1245,6 +1312,11 @@ type SymbolResponse struct {
  	ValueDeclaration NodeHandle              `json:"valueDeclaration,omitempty"`
  	Parent           *CompactSymbolReference `json:"parent,omitempty"`
  	ExportSymbol     *CompactSymbolReference `json:"exportSymbol,omitempty"`
@@ -130,7 +152,7 @@ index 25439d5be1..1b64d6c8fc 100644
  }
  
  type SymbolOwnerKind uint32
-@@ -1391,6 +1457,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1391,6 +1463,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		if flags&checker.TypeFlagsLiteral != 0 {
  			resp.Value = literalValueToJSON(lit.Value())
  		}
@@ -148,7 +170,7 @@ index 25439d5be1..1b64d6c8fc 100644
  		if lit.FreshType() != nil {
  			resp.FreshType = TypeHandle(lit.FreshType())
  		}
-@@ -1401,10 +1478,20 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1401,10 +1484,20 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		resp.ObjectFlags = uint32(t.ObjectFlags())
  		resp.IsTupleType = checker.IsTupleType(t)
  		objectFlags := t.ObjectFlags()
@@ -171,7 +193,7 @@ index 25439d5be1..1b64d6c8fc 100644
  				resp.ElementFlags = tuple.ElementFlags()
  				fixedLen := tuple.FixedLength()
  				resp.FixedLength = &fixedLen
-@@ -1420,9 +1507,6 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1420,9 +1513,6 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  			resp.TypeParameters = typeHandles(iface.TypeParameters())
  			resp.OuterTypeParameters = typeHandles(iface.OuterTypeParameters())
  			resp.LocalTypeParameters = typeHandles(iface.LocalTypeParameters())
@@ -181,7 +203,7 @@ index 25439d5be1..1b64d6c8fc 100644
  		}
  	case flags&checker.TypeFlagsUniqueESSymbol != 0:
  		resp.EscapedName = ast.EscapeAllInternalSymbolNames(t.AsUniqueESSymbolType().Name())
-@@ -1683,9 +1767,10 @@ type GetSignaturePropertyParams struct {
+@@ -1683,9 +1773,10 @@ type GetSignaturePropertyParams struct {
  
  // GetContextualTypeParams returns the contextual type for a node.
  type GetContextualTypeParams struct {
@@ -195,7 +217,7 @@ index 25439d5be1..1b64d6c8fc 100644
  }
  
  type GetContextualTypeForArgumentParams struct {
-@@ -1747,6 +1832,15 @@ type GetCompletionsAtPositionParams struct {
+@@ -1747,6 +1838,15 @@ type GetCompletionsAtPositionParams struct {
  	Position         uint32             `json:"position"`
  	TriggerCharacter *string            `json:"triggerCharacter,omitempty"`
  	IncludeSymbol    bool               `json:"includeSymbol,omitempty"`
@@ -211,7 +233,7 @@ index 25439d5be1..1b64d6c8fc 100644
  }
  
  // FormatNodeForInsertionParams are the parameters for the formatNodeForInsertion method.
-@@ -1766,20 +1860,43 @@ type CompletionEntryLabelDetailsResponse struct {
+@@ -1766,20 +1866,43 @@ type CompletionEntryLabelDetailsResponse struct {
  
  // CompletionEntryResponse represents a single completion item.
  type CompletionEntryResponse struct {
@@ -265,7 +287,17 @@ index 25439d5be1..1b64d6c8fc 100644
  }
  
  // GetIntrinsicTypeParams is used for intrinsic type getters (anyType, stringType, etc.).
-@@ -2372,7 +2489,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
+@@ -2201,6 +2324,9 @@ type GetDiagnosticsParams struct {
+ 	Snapshot SnapshotID           `json:"snapshot"`
+ 	Project  project.Handle       `json:"project"`
+ 	Files    []DocumentIdentifier `json:"files,omitempty"`
++	// FromBuildInfo (getSemanticDiagnostics) is set by a client that goes on from the
++	// build info of an earlier run. Fork-added.
++	FromBuildInfo bool `json:"fromBuildInfo,omitempty"`
+ }
+ 
+ // GetProjectDiagnosticsParams are parameters for project-wide diagnostic methods.
+@@ -2372,7 +2498,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
  
  func unmarshallerFor[T any](data []byte) (any, error) {
  	var v T
@@ -277,8 +309,259 @@ index 25439d5be1..1b64d6c8fc 100644
  		return nil, fmt.Errorf("failed to unmarshal %T: %w", (*T)(nil), err)
  	}
  	return &v, nil
+diff --git a/tsc/internal/api/requestfilesystem/filechanges.go b/tsc/internal/api/requestfilesystem/filechanges.go
+index 03c21d2b6a..9711582ea8 100644
+--- a/tsc/internal/api/requestfilesystem/filechanges.go
++++ b/tsc/internal/api/requestfilesystem/filechanges.go
+@@ -5,6 +5,7 @@ import (
+ 	"slices"
+ 
+ 	"github.com/microsoft/TypeScript/tsc/internal/collections"
++	"github.com/microsoft/TypeScript/tsc/internal/core"
+ 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
+ 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project"
+@@ -101,7 +102,7 @@ func addRebaseFileChanges(summary *project.FileChangeSummary, source *requestFil
+ 			}
+ 			switch entry := child.entry.(type) {
+ 			case *requestFile:
+-				if previous, ok := baseContents.ReadFile(entry.fileName); !ok || previous != entry.content {
++				if previous, ok := baseContents.ReadFile(entry.fileName); !ok || previous != entry.content || entry.kind != core.ScriptKindUnknown {
+ 					addChangeAndAliases(entry.fileName.AsPath(), lsproto.FileChangeTypeChanged)
+ 				}
+ 			case *requestDirectory:
+@@ -189,6 +190,10 @@ func addFileChanges(summary *project.FileChangeSummary, request *RequestFileSyst
+ 		}
+ 		addChangeAndAliases(absolutePath, true)
+ 	}
++	for _, releasedPath := range request.ReleasedPaths {
++		absolutePath := tspath.ToRootedPath(releasedPath, currentDirectory)
++		addChangeAndAliases(absolutePath, !fileSystem.FileExists(tspath.RootedFilePathFromPath(absolutePath)))
++	}
+ 	// Replacing a listing or a symlink can change every cached descendant.
+ 	// Delete events expand through the snapshot's cached directory tree and create
+ 	// events that refresh wildcard roots and previously missing module resolutions.
+diff --git a/tsc/internal/api/requestfilesystem/pathtree.go b/tsc/internal/api/requestfilesystem/pathtree.go
+index 8b5cf492b4..41c334faa6 100644
+--- a/tsc/internal/api/requestfilesystem/pathtree.go
++++ b/tsc/internal/api/requestfilesystem/pathtree.go
+@@ -2,10 +2,14 @@ package requestfilesystem
+ 
+ import (
+ 	"io/fs"
++	"iter"
+ 	"maps"
+ 	"slices"
++	"strings"
+ 	"time"
+ 
++	"github.com/microsoft/TypeScript/tsc/internal/core"
++	"github.com/microsoft/TypeScript/tsc/internal/project"
+ 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+ 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
+ )
+@@ -25,6 +29,12 @@ type requestEntry interface {
+ type requestFile struct {
+ 	fileName tspath.RootedFilePath
+ 	content  string
++	// kind is the client's; Unknown leaves it to the name. Fork-added.
++	kind core.ScriptKind
++	// text keeps content's one copy in the process alive (project.SharedText). Fork-added.
++	text *project.HeldText
++	// realpathOfHost: see RequestFileSystem.RealpathsOfHost. Fork-added.
++	realpathOfHost bool
+ }
+ 
+ type requestSymlink struct {
+@@ -36,6 +46,8 @@ type requestSymlink struct {
+ type requestDirectory struct {
+ 	directoryName tspath.RootedDirectoryPath
+ 	listing       *vfs.Entries
++	// realpathOfHost: only files with one imply this directory. Fork-added.
++	realpathOfHost bool
+ }
+ 
+ func (*requestFile) isRequestEntry()      {}
+@@ -85,22 +97,27 @@ func (node *requestPathNode) replacesSubtree() bool {
+ 	return false
+ }
+ 
+-func requestPathAncestors(path tspath.PathKey) []tspath.PathKey {
+-	var paths []tspath.PathKey
+-	for {
+-		paths = append(paths, path)
+-		parent := path.Parent()
+-		if parent == path {
+-			break
++// requestPathAncestors yields the root of path, the directories from there down to
++// it, and path. Every lookup of a name walks them a few times: it makes no list.
++func requestPathAncestors(path tspath.PathKey) iter.Seq[tspath.PathKey] {
++	return func(yield func(tspath.PathKey) bool) {
++		root := tspath.GetRootLength(string(path))
++		for end, from := root, root; end < len(path); from = end + 1 {
++			if !yield(path[:end]) {
++				return
++			}
++			if next := strings.IndexByte(string(path[from:]), '/'); next >= 0 {
++				end = from + next
++			} else {
++				end = len(path)
++			}
+ 		}
+-		path = parent
++		yield(path)
+ 	}
+-	slices.Reverse(paths)
+-	return paths
+ }
+ 
+ func (node *requestPathNode) ensure(path tspath.PathKey) *requestPathNode {
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node.children == nil {
+ 			node.children = make(map[tspath.PathKey]*requestPathNode)
+ 		}
+@@ -116,7 +133,7 @@ func (node *requestPathNode) ensure(path tspath.PathKey) *requestPathNode {
+ 
+ func (node *requestPathNode) lookup(path tspath.PathKey) (*requestPathNode, requestFallback) {
+ 	fallback := requestFallbackInherit
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node == nil {
+ 			break
+ 		}
+@@ -193,7 +210,11 @@ func composeRequestPaths(base *requestPathNode, overlay *requestPathNode, fallba
+ 	if overlay.entry != nil {
+ 		result.entry = overlay.entry
+ 		if overlayDirectory != nil && overlayDirectory.listing == nil && previousDirectory != nil {
+-			result.entry = &requestDirectory{directoryName: overlayDirectory.directoryName, listing: previousDirectory.listing}
++			result.entry = &requestDirectory{
++				directoryName:  overlayDirectory.directoryName,
++				listing:        previousDirectory.listing,
++				realpathOfHost: overlayDirectory.realpathOfHost && previousDirectory.realpathOfHost,
++			}
+ 		}
+ 	}
+ 	for path, child := range overlay.children {
+@@ -235,7 +256,7 @@ func composeRequestPaths(base *requestPathNode, overlay *requestPathNode, fallba
+ }
+ 
+ func (node *requestPathNode) firstSymlink(path tspath.PathKey) (tspath.PathKey, *requestSymlink) {
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node == nil {
+ 			break
+ 		}
+@@ -250,7 +271,7 @@ func (node *requestPathNode) firstSymlink(path tspath.PathKey) (tspath.PathKey,
+ }
+ 
+ func (node *requestPathNode) containsFileAncestor(path tspath.PathKey) bool {
+-	for _, ancestor := range requestPathAncestors(path) {
++	for ancestor := range requestPathAncestors(path) {
+ 		if node == nil {
+ 			return false
+ 		}
+diff --git a/tsc/internal/api/requestfilesystem/requestfilesystem.go b/tsc/internal/api/requestfilesystem/requestfilesystem.go
+index 6990c96e5f..6782bffe45 100644
+--- a/tsc/internal/api/requestfilesystem/requestfilesystem.go
++++ b/tsc/internal/api/requestfilesystem/requestfilesystem.go
+@@ -6,6 +6,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/microsoft/TypeScript/tsc/internal/core"
+ 	"github.com/microsoft/TypeScript/tsc/internal/project"
+ 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+ 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
+@@ -50,6 +51,9 @@ type RequestFileSystem struct {
+ 	FileSystem *RequestFileSystem `json:"fileSystem,omitempty"`
+ 	// Files maps file names to their complete contents.
+ 	Files map[string]string `json:"files" nonnil:"true"`
++	// ScriptKinds gives the kind of an entry of Files whose name does not tell
++	// it or tells another: the TSX a host serves for a `.vue` file.
++	ScriptKinds map[string]core.ScriptKind `json:"scriptKinds,omitempty"`
+ 	// Directories maps directory names to complete listing results. Directory
+ 	// structure implied by Files is derived when a listing is omitted.
+ 	Directories map[string]RequestDirectoryEntries `json:"directories,omitempty"`
+@@ -58,6 +62,15 @@ type RequestFileSystem struct {
+ 	// RemovedPaths lists files or directory trees that must be treated as missing
+ 	// even when present in an underlying snapshot or host filesystem.
+ 	RemovedPaths []string `json:"removedPaths,omitempty"`
++	// ReleasedPaths lists files that this layer has no text for any more: the
++	// host filesystem answers for them again. Fork-added.
++	ReleasedPaths []string `json:"releasedPaths,omitempty"`
++	// Edits gives files the text that they have in the updated snapshot from an
++	// earlier layer, with a range replaced: an editor sends each keystroke. Fork-added.
++	Edits map[string]RequestFileEdit `json:"edits,omitempty"`
++	// RealpathsOfHost says that Files gives texts for paths of the host filesystem, as an editor has them for its open files:
++	// a link of the host leads where it leads, with a text behind it or without. Otherwise such a file is its own real path. Fork-added.
++	RealpathsOfHost bool `json:"realpathsOfHost,omitempty"`
+ }
+ 
+ // ReplacesFileSystem reports whether the request includes an explicit full replacement.
+@@ -103,6 +116,10 @@ func NewForUpdate(params *RequestFileSystem, base vfs.FS, currentDirectory tspat
+ 	if params == nil {
+ 		return base, nil
+ 	}
++	params, err := params.withEdits(base, currentDirectory)
++	if err != nil {
++		return nil, err
++	}
+ 	baseFileSystem := base
+ 	if params.Kind == KindFull {
+ 		if requestBase := getRequestFileSystem(base); requestBase != nil {
+@@ -192,9 +209,12 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
+ 		if existing, ok := node.entry.(*requestFile); ok {
+ 			return nil, fmt.Errorf("duplicate request filesystem file path %q and %q", existing.fileName, absoluteFileName)
+ 		}
+-		node.entry = &requestFile{fileName: absoluteFileName, content: content}
++		node.entry = newRequestFile(absoluteFileName, content)
+ 		result.registerDirectory(absoluteFileName.Directory())
+ 	}
++	if err := result.setScriptKinds(params.ScriptKinds); err != nil {
++		return nil, err
++	}
+ 	seenDirectories := make(map[tspath.PathKey]struct{}, len(params.Directories))
+ 	var listedDirectories []tspath.RootedDirectoryPath
+ 	for directoryName, entries := range params.Directories {
+@@ -250,6 +270,15 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
+ 		node.fallback = requestFallbackMissing
+ 		node.fallbackPath = absolutePath
+ 	}
++	for _, path := range params.ReleasedPaths {
++		absolutePath := result.toAbsolutePath(path)
++		node := result.paths.ensure(result.caseSensitivity.PathKey(absolutePath))
++		node.fallback = requestFallbackAllowed
++		node.fallbackPath = absolutePath
++	}
++	if params.RealpathsOfHost {
++		result.paths.setRealpathsOfHost()
++	}
+ 	result.paths = composeRequestPaths(nil, result.paths, requestFallbackAllowed, result.caseSensitivity)
+ 	return &result, nil
+ }
+@@ -486,6 +515,9 @@ func (s requestFileSystem) GetFileByPath(fileName tspath.RootedFilePath, _ tspat
+ 		return nil
+ 	}
+ 	if file, ok := lookup.info.(*requestFile); ok {
++		if file.kind != core.ScriptKindUnknown {
++			return project.NewCachedFileHandleWithKind(fileName, file.content, file.kind)
++		}
+ 		return project.NewCachedFileHandle(fileName, file.content)
+ 	}
+ 	return nil
+@@ -689,6 +721,9 @@ func (s requestFileSystem) Realpath(path tspath.RootedPath) tspath.RootedPath {
+ 	if lookup.fileSystem != nil {
+ 		return lookup.fileSystem.Realpath(lookup.path)
+ 	}
++	if s.hasRealpathOfHost(lookup) {
++		return s.base.Realpath(lookup.path)
++	}
+ 	if lookup.info != nil || !lookup.followedSymlink {
+ 		return lookup.path
+ 	}
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..68c8696730 100644
+index 04c8946d53..1b264372c9 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -289,15 +572,16 @@ index 04c8946d53..68c8696730 100644
  	"github.com/microsoft/TypeScript/tsc/internal/execute/tsc"
  	"github.com/microsoft/TypeScript/tsc/internal/format"
  	"github.com/microsoft/TypeScript/tsc/internal/ipc"
-@@ -105,6 +106,7 @@ type snapshotData struct {
- 	handle     SnapshotID
+@@ -106,6 +107,8 @@ type snapshotData struct {
  	snapshot   *project.Snapshot
  	fileSystem vfs.FS
-+	disk       vfs.FS
  	refCount   int
++	// autoImports is what the snapshot's requests prepared (session_bridge.go).
++	autoImports preparedAutoImports
  
  	openProjects collections.Set[tspath.PathKey]
-@@ -127,6 +129,59 @@ type snapshotData struct {
+ 	openFiles    collections.Set[tspath.PathKey]
+@@ -127,6 +130,58 @@ type snapshotData struct {
  
  	projectRegistries   map[project.Handle]*projectRegistryData
  	projectRegistriesMu sync.RWMutex
@@ -322,13 +606,9 @@ index 04c8946d53..68c8696730 100644
 +	semanticDiagInflight map[*compiler.Program]chan struct{}
 +	semanticDiagMemoMu   sync.Mutex
 +
-+	// prefetchCancels cancel the build-mode diagnostics prefetch goroutines
-+	// launched for this snapshot (handleUpdateSnapshot). Once a client sync
-+	// supersedes this snapshot (or it is released), its program is dead and
-+	// an in-flight whole-program pass on it is pure waste — worse, it holds
-+	// its pool's query checkers while the live snapshot's pass runs on
-+	// another pool, doubling checker pressure (elk build mode: an orphaned
-+	// prefetch stretched the live pass ~1.3s -> ~2.1s). prefetchDead makes
++	// prefetchCancels cancel the diagnostics prefetch goroutines launched for this
++	// snapshot. Once it is released its program is dead, and a whole-program pass on
++	// it holds checkers that the live snapshot's pass needs. prefetchDead makes
 +	// launches racing the cancel exit instead of starting new work.
 +	// Guarded by s.snapshotsMu.
 +	prefetchCancels []context.CancelFunc
@@ -338,11 +618,14 @@ index 04c8946d53..68c8696730 100644
 +	// incremental-capable project (incremental/composite) in an
 +	// incremental.Program seeded from the on-disk buildinfo — the read/serve
 +	// counterpart of handleEmitBuildInfo's write path, mirroring
-+	// performIncrementalCompilation in execute/tsc.go. Diagnostic RPCs route
-+	// through the wrapper so unchanged files hit the buildinfo's per-file
-+	// semantic diagnostics cache and only affected files are re-checked.
-+	// Keyed by program identity, and dropped when a build begins
-+	// (prefetchDiagnostics): the next one starts from the buildinfo on disk.
++	// performIncrementalCompilation in execute/tsc.go. Diagnostic RPCs with
++	// FromBuildInfo route through the wrapper so unchanged files hit the
++	// buildinfo's per-file semantic diagnostics cache and only affected files are
++	// re-checked. A program can be shared with clients that have read no build
++	// info (createProgram, an editor): they neither get a wrapper nor make one.
++	// Keyed by program identity: a snapshot update replaces project programs,
++	// which naturally invalidates the wrapper (and the rebuilt wrapper re-reads
++	// the buildinfo handleEmitBuildInfo wrote back to disk in the meantime).
 +	incrementalPrograms   map[*compiler.Program]*incrementalProgramEntry
 +	incrementalProgramsMu sync.Mutex
 +
@@ -365,7 +648,26 @@ index 04c8946d53..68c8696730 100644
  	return resp
  }
  
-@@ -352,14 +408,18 @@ func (sd *snapshotData) newTypeResponse(projectID project.Handle, t *checker.Typ
+@@ -293,10 +349,18 @@ func symbolNodeHandleFrom(node *ast.Node, owner *ast.SourceFile) NodeHandle {
+ 	return nodeHandleFrom(node)
+ }
+ 
++// nodeHandleFrom names a node of a file. A node that the checker made for itself is in no file and has no name (""): the
++// declaration of the signature it gives a decorator, that of the property it gives the children of a JSX element.
+ func nodeHandleFrom(node *ast.Node) NodeHandle {
+ 	sourceFile := ast.GetSourceFileOfNode(node)
++	if sourceFile == nil {
++		return ""
++	}
+ 	table := encoder.GetNodeIndexTable(sourceFile)
+ 	idx := table.GetIndex(node)
++	if idx == 0 {
++		return ""
++	}
+ 	return NodeHandle(fmt.Sprintf("%d.%d.#%d.%s", idx, node.Kind, sourceFileNodeID(sourceFile), sourceFile.PathKey()))
+ }
+ 
+@@ -352,14 +416,18 @@ func (sd *snapshotData) newTypeResponse(projectID project.Handle, t *checker.Typ
  		resp.NameType = sd.registerType(projectID, mapped.NameType())
  		resp.TemplateType = sd.registerType(projectID, mapped.TemplateType())
  	}
@@ -391,34 +693,23 @@ index 04c8946d53..68c8696730 100644
  			}
  		}
  	}
-@@ -592,6 +652,44 @@ type Session struct {
+@@ -581,7 +649,11 @@ type Session struct {
+ 	// snapshot creation bookkeeping takes it for writing. This is what
+ 	// lets queries against an existing snapshot run concurrently with the building of
+ 	// the next one.
+-	snapshots   map[SnapshotID]*snapshotData
++	snapshots map[SnapshotID]*snapshotData
++	// fileTables are the files of the closed snapshots (session_bridge.go).
++	fileTables map[SnapshotID]fileTable
++	// warmingFile is the file that warmAutoImports was asked for last.
++	warmingFile tspath.RootedFilePath
+ 	snapshotsMu sync.RWMutex
+ 
+ 	// openProjects, openFiles, and createdPrograms are the canonical LSP-state resources
+@@ -592,6 +664,20 @@ type Session struct {
  
  	languageServerUpdateMu sync.Mutex
  
-+	// overlayOpenFiles tracks files this session opened WITH CONTENT
-+	// (openFilesWithContent), i.e. files backed by an fs overlay. A close for
-+	// such a file must also enqueue an LSP-style didClose so the overlay is
-+	// removed — otherwise the overlay keeps the file's default project alive
-+	// and a solution build accumulates open projects. Guarded by
-+	// languageServerUpdateMu.
-+	overlayOpenFiles map[tspath.PathKey]lsproto.DocumentUri
-+
-+	// overlayVersions counts delta pushes applied per overlay file (0 after a
-+	// full-content push). The wire's baseVersion must match before edits are
-+	// spliced in — a silent gap corrupts every later text, so a mismatch is an
-+	// error, never a fallback. Guarded by languageServerUpdateMu.
-+	overlayVersions map[tspath.PathKey]int
-+
-+	// referenceOptions are the last options given for a referenced project.
-+	// Guarded by languageServerUpdateMu.
-+	referenceOptions map[tspath.PathKey]*project.APIReference
-+
-+	// languageServerSnapshot is the handle of the last snapshot
-+	// getCurrentLanguageServerSnapshot returned. Its build-mode prefetches are
-+	// cancelled when the next one supersedes it. Guarded by
-+	// languageServerUpdateMu.
-+	languageServerSnapshot SnapshotID
-+
 +	// arena is the session's V8-allocated binary transport buffer for the hot
 +	// query path. nil unless the client installed one via SetArena.
 +	arena *arena
@@ -436,7 +727,24 @@ index 04c8946d53..68c8696730 100644
  	buildOrchestrators map[BuildOrchestratorID]*build.Orchestrator
  	buildMu            sync.Mutex
  
-@@ -735,6 +833,7 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
+@@ -651,6 +737,7 @@ func newSession(snapshotHost *project.SnapshotHost, withLocale func(context.Cont
+ 		snapshotHost:              snapshotHost,
+ 		withLocale:                withLocale,
+ 		snapshots:                 make(map[SnapshotID]*snapshotData),
++		fileTables:                make(map[SnapshotID]fileTable),
+ 		buildOrchestrators:        make(map[BuildOrchestratorID]*build.Orchestrator),
+ 		moduleResolvers:           make(map[ModuleResolverID]*moduleResolverRegistration),
+ 		programResolutionContexts: make(map[uint64]*programResolutionContext),
+@@ -708,7 +795,7 @@ func (s *Session) getSnapshotData(handle SnapshotID) (*snapshotData, error) {
+ 	sd, ok := s.snapshots[handle]
+ 	s.snapshotsMu.RUnlock()
+ 	if !ok {
+-		return nil, fmt.Errorf("%w: snapshot %d not found", ErrClientError, handle)
++		return nil, fmt.Errorf("%w: snapshot %d not found: another program has taken the place of the one that this type, symbol or signature is of", ErrClientError, handle)
+ 	}
+ 	return sd, nil
+ }
+@@ -735,12 +822,14 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
  	sd.refCount--
  	if sd.refCount <= 0 {
  		delete(s.snapshots, handle)
@@ -444,7 +752,14 @@ index 04c8946d53..68c8696730 100644
  	} else {
  		sd = nil
  	}
-@@ -1317,7 +1416,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
+ 	s.snapshotsMu.Unlock()
+ 	if sd != nil {
+ 		sd.snapshot.Deref()
++		sd.autoImports.release()
+ 	}
+ 	return nil
+ }
+@@ -1317,7 +1406,7 @@ func (s *Session) HandleRequest(ctx context.Context, method string, params json.
  	case string(MethodFormatNodeForInsertion):
  		return s.handleFormatNodeForInsertion(ctx, parsed.(*FormatNodeForInsertionParams))
  	default:
@@ -453,7 +768,7 @@ index 04c8946d53..68c8696730 100644
  	}
  }
  
-@@ -1442,7 +1541,9 @@ func isSourceFileResponseMethod(method Method) bool {
+@@ -1442,7 +1531,9 @@ func isSourceFileResponseMethod(method Method) bool {
  		MethodSymbolToParameterDeclaration,
  		MethodTypeParameterToDeclaration,
  		MethodIndexInfoToIndexSignatureDeclaration,
@@ -464,7 +779,7 @@ index 04c8946d53..68c8696730 100644
  		return true
  	default:
  		return false
-@@ -1490,6 +1591,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
+@@ -1490,6 +1581,7 @@ func (s *Session) handleInitialize(ctx context.Context) (*InitializeResponse, er
  	return &InitializeResponse{
  		CaseSensitivity:  s.caseSensitivity(),
  		CurrentDirectory: s.currentDirectory(),
@@ -472,22 +787,138 @@ index 04c8946d53..68c8696730 100644
  	}, nil
  }
  
-@@ -1764,7 +1866,7 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
- 			apiRequest.EnsurePrograms.Add(program)
- 		}
+@@ -1505,6 +1597,9 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+ 		return nil, err
  	}
--	return apiRequest, nil
-+	return apiRequest, s.addBridgeSnapshotRequest(changes, apiRequest)
+ 	apiRequest.UserPreferences = params.UserPreferences
++	if apiRequest.ExtraFileExtensions, err = decodeExtraFileExtensions(params.ExtraFileExtensions); err != nil {
++		return nil, err
++	}
+ 	if params.PrepareAutoImports != nil {
+ 		apiRequest.PrepareAutoImports = params.PrepareAutoImports.ToURI(s.GetCurrentDirectory())
+ 	}
+@@ -1512,7 +1607,15 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+ 	openState := s.reconcileSnapshotOpens(apiRequest, snapshotOpenState{})
+ 	fileChanges := s.toFileChangeSummary(params.FileNotifications)
+ 	var snapshotFileSystem vfs.FS
+-	if params.FileSystem != nil {
++	root := s.snapshotHost.NewRootSnapshot()
++	if params.FilesOf != 0 {
++		table, ok := s.fileTable(params.FilesOf)
++		if !ok {
++			return nil, fmt.Errorf("%w: no files of snapshot %d are kept", ErrClientError, params.FilesOf)
++		}
++		root, snapshotFileSystem = s.snapshotHost.NewSnapshotOfFiles(table.files), table.fileSystem
++		apiRequest.FileSystem = table.files.FS()
++	} else if params.FileSystem != nil {
+ 		fileSystem, fileSystemErr := s.createRequestFileSystem(params.FileSystem, s.FS(), s.FS(), &fileChanges)
+ 		if fileSystemErr != nil {
+ 			return nil, fmt.Errorf("%w: %w", ErrClientError, fileSystemErr)
+@@ -1521,7 +1624,6 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+ 		apiRequest.FileSystem = fileSystem
+ 		apiRequest.ReplaceFileSystem = params.FileSystem.ReplacesFileSystem()
+ 	}
+-	root := s.snapshotHost.NewRootSnapshot()
+ 	snapshot, err := s.snapshotHost.CloneSnapshot(ctx, root, fileChanges, apiRequest)
+ 	root.Deref()
+ 	if err != nil {
+@@ -1538,7 +1640,11 @@ func (s *Session) handleCreateSnapshot(ctx context.Context, params *CreateSnapsh
+ 	}
+ 
+ 	response := s.createSnapshotResponse(snapshot, nil, &params.SnapshotRequestChangesParams)
+-	s.registerSnapshot(snapshot, openState, snapshotFileSystem)
++	sd := s.registerSnapshot(snapshot, openState, snapshotFileSystem)
++	if params.PrefetchDiagnostics {
++		s.prefetchPrograms(ctx, sd, nil)
++	}
++	s.warmAutoImports(ctx, sd, params.WarmAutoImports)
+ 	return response, nil
  }
  
- func (s *Session) validatePreparedAutoImports(ctx context.Context, snapshot *project.Snapshot, file *DocumentIdentifier) error {
-@@ -1887,11 +1989,13 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
- 			handle:                  handle,
- 			snapshot:                snapshot,
- 			fileSystem:              fileSystem,
-+			disk:                    s.FS(),
- 			refCount:                1,
- 			openProjects:            *openState.openProjects.Clone(),
+@@ -1558,6 +1664,18 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+ 		return nil, err
+ 	}
+ 	apiRequest.UserPreferences = changes.UserPreferences
++	if apiRequest.ExtraFileExtensions, err = decodeExtraFileExtensions(changes.ExtraFileExtensions); err != nil {
++		return nil, err
++	}
++	// Who tells of a file that no program has can mean one of the auto-imports.
++	baseSD.autoImports.noteFiles(baseSD.snapshot, core.Map(changes.CompareFiles, s.toFileName))
++	if changes.CompareDisk {
++		baseSD.autoImports.compareAll(baseSD.snapshot)
++	}
++	baseSnapshot, importingFiles, outdated := s.retainPrepared(baseSD)
++	defer baseSnapshot.Deref()
++	apiRequest.AutoImportFiles = s.withoutFiles(importingFiles, changes.CloseFiles)
++	apiRequest.AutoImportsOutdated = outdated
+ 	if changes.PrepareAutoImports != nil {
+ 		apiRequest.PrepareAutoImports = changes.PrepareAutoImports.ToURI(s.GetCurrentDirectory())
+ 	}
+@@ -1579,7 +1697,12 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+ 		apiRequest.FileSystem = snapshotFileSystem
+ 		apiRequest.ReplaceFileSystem = changes.FileSystem.ReplacesFileSystem()
+ 	}
+-	snapshot, err := s.snapshotHost.CloneSnapshot(ctx, baseSD.snapshot, fileChanges, apiRequest)
++	if s.addDiskChanges(baseSD.snapshot, snapshotFileSystem, changes, apiRequest.ReconfigurePrograms, &fileChanges); fileChanges.IsEmpty() && changes.onlyCompares(baseSD.snapshot) {
++		s.snapshotHost.RetainSnapshot(baseSD.snapshot)
++		s.registerSnapshot(baseSD.snapshot, openState, snapshotFileSystem)
++		return s.createSnapshotResponse(baseSD.snapshot, baseSD.snapshot, &changes.SnapshotRequestChangesParams), nil
++	}
++	snapshot, err := s.snapshotHost.CloneSnapshot(ctx, baseSnapshot, fileChanges, apiRequest)
+ 	if err != nil {
+ 		snapshot.Deref()
+ 		return nil, fmt.Errorf("%w: failed to update snapshot: %w", ErrClientError, err)
+@@ -1594,13 +1717,18 @@ func (s *Session) handleUpdateSnapshot(ctx context.Context, params *UpdateSnapsh
+ 	}
+ 
+ 	response := s.createSnapshotResponse(snapshot, baseSD.snapshot, &changes.SnapshotRequestChangesParams)
+-	s.registerSnapshot(snapshot, openState, snapshotFileSystem)
++	sd := s.registerSnapshot(snapshot, openState, snapshotFileSystem)
++	sd.autoImports.goOn(&baseSD.autoImports, apiRequest.AutoImportFiles)
++	if changes.PrefetchDiagnostics {
++		s.prefetchPrograms(ctx, sd, baseSD.snapshot)
++	}
++	s.warmAutoImports(ctx, sd, changes.WarmAutoImports)
+ 	return response, nil
+ }
+ 
+ func (s *Session) createRequestFileSystem(params *requestfilesystem.RequestFileSystem, base vfs.FS, baseContents vfs.FS, fileChanges *project.FileChangeSummary) (vfs.FS, error) {
+ 	if params.Kind == requestfilesystem.KindSnapshot {
+-		if len(params.Files) != 0 || len(params.Directories) != 0 || len(params.Symlinks) != 0 || len(params.RemovedPaths) != 0 {
++		if len(params.Files) != 0 || len(params.Directories) != 0 || len(params.Symlinks) != 0 || len(params.RemovedPaths) != 0 || len(params.ReleasedPaths) != 0 {
+ 			return nil, fmt.Errorf("%w: snapshot filesystem entries must be supplied in fileSystem", ErrClientError)
+ 		}
+ 		if params.FileSystem != nil && params.FileSystem.Kind != requestfilesystem.KindLayer && params.FileSystem.Kind != requestfilesystem.KindFull {
+@@ -1699,6 +1827,9 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
+ 			}
+ 			request.ModuleResolverFactory = factory
+ 			request.ModuleResolverID = uint64(programParams.Options.ModuleResolver)
++			if request.Host, err = s.toAPIProgramHost(programParams.Options); err != nil {
++				return nil, err
++			}
+ 		} else {
+ 			request.ConfigFileParsingDiagnostics = optionDiagnostics
+ 		}
+@@ -1741,6 +1872,9 @@ func (s *Session) toAPISnapshotRequest(ctx context.Context, changes *SnapshotReq
+ 			}
+ 			request.ModuleResolverFactory = factory
+ 			request.ModuleResolverID = uint64(programParams.Options.ModuleResolver)
++			if request.Host, err = s.toAPIProgramHost(programParams.Options); err != nil {
++				return nil, err
++			}
+ 		} else {
+ 			request.ConfigFileParsingDiagnostics = optionDiagnostics
+ 		}
+@@ -1871,7 +2005,7 @@ func (s *Session) reconcileSnapshotOpens(apiRequest *project.APISnapshotRequest,
+ 	return state
+ }
+ 
+-func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapshotOpenState, fileSystem vfs.FS) {
++func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapshotOpenState, fileSystem vfs.FS) *snapshotData {
+ 	// If the same snapshot ID is returned (no changes), we increment the ref count
+ 	// so each client-side Snapshot can be disposed independently.
+ 	handle := snapshotHandle(snapshot)
+@@ -1892,11 +2026,13 @@ func (s *Session) registerSnapshot(snapshot *project.Snapshot, openState snapsho
  			openFiles:               *openState.openFiles.Clone(),
  			symbolRegistry:          make(map[SymbolID]*ast.Symbol),
  			symbolCanonicalProjects: make(map[SymbolID]project.Handle),
@@ -495,28 +926,26 @@ index 04c8946d53..68c8696730 100644
  			projectRegistries:       make(map[project.Handle]*projectRegistryData),
  		}
  		s.snapshots[handle] = sd
-@@ -1924,8 +2028,11 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
- 	if err != nil {
- 		return nil, err
  	}
-+	if err := s.applyLanguageServerBridgeChanges(params, update); err != nil {
-+		return nil, err
-+	}
- 
--	snapshot, err := s.projectSession.APIUpdate(ctx, project.FileChangeSummary{}, update.request)
-+	snapshot, err := s.projectSession.APIUpdate(ctx, s.toFileChangeSummary(params.FileChanges), update.request)
- 	if err != nil {
- 		return nil, fmt.Errorf("%w: failed to update language server snapshot: %w", ErrClientError, err)
- 	}
-@@ -1933,6 +2040,7 @@ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, pa
- 	update.commit(s, snapshot)
- 	response := s.createSnapshotResponse(snapshot, baseSnapshot, &changes.SnapshotRequestChangesParams)
- 	s.registerSnapshot(snapshot, snapshotOpenState{openProjects: s.openProjects, openFiles: s.openFiles}, nil)
-+	s.prefetchDiagnostics(ctx, params, update, snapshot, baseSnapshot)
- 	return response, nil
+ 	s.snapshotsMu.Unlock()
++	return sd
  }
  
-@@ -2490,21 +2598,24 @@ func transpileOutput(ctx context.Context, input string, options TranspileOptions
+ func (s *Session) handleGetCurrentLanguageServerSnapshot(ctx context.Context, params *GetCurrentLanguageServerSnapshotParams) (*CreateSnapshotResponse, error) {
+@@ -1943,6 +2079,12 @@ func (s *Session) handleRelease(ctx context.Context, params *ReleaseParams) (any
+ 		return nil, fmt.Errorf("%w: empty handle", ErrClientError)
+ 	}
+ 
++	if params.KeepFiles {
++		return true, s.closeSnapshot(params.Snapshot)
++	}
++	if s.releaseFileTable(params.Snapshot) {
++		return true, nil
++	}
+ 	if err := s.releaseSnapshot(params.Snapshot); err != nil {
+ 		return nil, err
+ 	}
+@@ -2490,21 +2632,24 @@ func transpileOutput(ctx context.Context, input string, options TranspileOptions
  }
  
  func (s *Session) handleGetProgramStatistics(ctx context.Context, params *GetProjectDiagnosticsParams) (*ProgramStatisticsResponse, error) {
@@ -530,7 +959,7 @@ index 04c8946d53..68c8696730 100644
 +	if err != nil {
 +		return nil, err
 +	}
-+	// Ledger(tsgo-program-counts) — README behavior table row.
++	// Ledger(tsgo-program-counts).
  	result := &ProgramStatisticsResponse{
 -		SymbolCount:        int(setup.checker.SymbolCount),
 -		TypeCount:          setup.checker.TypeCount,
@@ -550,7 +979,7 @@ index 04c8946d53..68c8696730 100644
  	}
  	return result, nil
  }
-@@ -2601,12 +2712,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
+@@ -2601,12 +2746,11 @@ func (s *Session) encodeSourceFileResponse(sourceFile *ast.SourceFile) (any, err
  		return nil, nil
  	}
  
@@ -565,7 +994,7 @@ index 04c8946d53..68c8696730 100644
  
  	if s.useBinaryResponses {
  		return RawBinary(data), nil
-@@ -3300,7 +3410,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
+@@ -3300,7 +3444,9 @@ func (s *Session) handleGetLocalTypeParametersOfType(ctx context.Context, params
  
  // @gen-proto-nullable
  func (s *Session) handleGetThisTypeOfType(ctx context.Context, params *GetTypePropertyParams) (*TypeResponse, error) {
@@ -576,17 +1005,30 @@ index 04c8946d53..68c8696730 100644
  }
  
  // @gen-proto-nullable
-@@ -3443,7 +3555,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
+@@ -3430,7 +3576,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
+ 		return nil, err
+ 	}
+ 	logicalProjectID := proj.ID()
+-	workingSnapshot := sd.snapshot
++	workingSnapshot := s.retainMarked(ctx, sd)
++	defer workingSnapshot.Deref()
+ 	program, err := sd.getProgram(params.Project)
+ 	if err != nil {
+ 		return nil, err
+@@ -3443,10 +3590,8 @@ func (s *Session) handleGetImportAdderEdits(ctx context.Context, params *GetImpo
  	userPreferences := workingSnapshot.UserPreferences()
  	if registry := workingSnapshot.AutoImportRegistry(); registry == nil ||
  		!registry.IsPreparedForImportingFile(sourceFile.FileName(), logicalProjectID, userPreferences) {
 -		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImports(ctx, workingSnapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), nil)
-+		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-+		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, workingSnapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), logicalProjectID, &userPreferences, nil)
- 		if s.projectSession != nil {
- 			s.projectSession.TryAdoptSnapshotInBackground(workingSnapshot, preparedSnapshot)
- 		}
-@@ -3819,7 +3932,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
+-		if s.projectSession != nil {
+-			s.projectSession.TryAdoptSnapshotInBackground(workingSnapshot, preparedSnapshot)
+-		}
++		// Ledger(tsgo-autoimport-requested-project).
++		preparedSnapshot := s.prepareAutoImports(ctx, sd, sourceFile.FileName(), logicalProjectID, &userPreferences)
+ 		defer preparedSnapshot.Deref()
+ 
+ 		workingSnapshot = preparedSnapshot
+@@ -3819,7 +3964,7 @@ func (s *Session) handleGetContextualType(ctx context.Context, params *GetContex
  		return nil, nil
  	}
  
@@ -595,7 +1037,25 @@ index 04c8946d53..68c8696730 100644
  	if t == nil {
  		return nil, nil
  	}
-@@ -5756,7 +5869,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5430,7 +5575,7 @@ func (s *Session) handleGetAliasedSymbol(ctx context.Context, params *CheckerSym
+ 	}
+ 	defer setup.done()
+ 
+-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
++	symbol, err := setup.resolveAliasHandle(params.Symbol)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -5482,7 +5627,7 @@ func (s *Session) handleGetImmediateAliasedSymbol(ctx context.Context, params *C
+ 	}
+ 	defer setup.done()
+ 
+-	symbol, err := setup.resolveSymbolHandle(params.Symbol)
++	symbol, err := setup.resolveAliasHandle(params.Symbol)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -5756,7 +5901,9 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  			var projectChanges ProjectFileChanges
  			core.DiffMaps(
  				oldFiles, newFiles,
@@ -606,16 +1066,29 @@ index 04c8946d53..68c8696730 100644
  				func(path tspath.PathKey, _ *ast.SourceFile) {
  					projectChanges.DeletedFiles = append(projectChanges.DeletedFiles, path)
  				},
-@@ -5764,7 +5879,7 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
+@@ -5764,12 +5911,16 @@ func computeSnapshotChanges(prev *project.Snapshot, next *project.Snapshot) *Sna
  					projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, path)
  				},
  			)
 -			if len(projectChanges.ChangedFiles) > 0 || len(projectChanges.DeletedFiles) > 0 {
-+			if len(projectChanges.ChangedFiles) > 0 || len(projectChanges.DeletedFiles) > 0 || len(projectChanges.AddedFiles) > 0 {
- 				if changes.ChangedProjects == nil {
- 					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
- 				}
-@@ -5852,12 +5967,17 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
+-				if changes.ChangedProjects == nil {
+-					changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
+-				}
+-				changes.ChangedProjects[newProj.ID()] = &projectChanges
++			projectChanges.KeepsStructure = newProj.SharesStructure(oldProj)
++			if !projectChanges.KeepsStructure {
++				projectChanges.ChangedFiles = append(projectChanges.ChangedFiles, filesOfOtherFormat(oldProj.GetProgram(), newProj.GetProgram())...)
++			}
++			projectChanges.States = statesOfChanges(newProj.GetProgram(), &projectChanges)
++			// Also without another file: an import can lead to another one that the program has too.
++			if changes.ChangedProjects == nil {
++				changes.ChangedProjects = make(map[project.ID]*ProjectFileChanges)
+ 			}
++			changes.ChangedProjects[newProj.ID()] = &projectChanges
+ 		},
+ 	)
+ 
+@@ -5852,15 +6003,21 @@ func (s *Session) createSnapshotOperationResponse(snapshot *project.Snapshot, re
  // regardless of their ref counts.
  func (s *Session) Close() {
  	s.closeOnce.Do(func() {
@@ -633,7 +1106,11 @@ index 04c8946d53..68c8696730 100644
  			snapshots = append(snapshots, sd.snapshot)
  		}
  		clear(s.snapshots)
-@@ -5993,8 +6113,15 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
++		clear(s.fileTables)
+ 		s.snapshotsMu.Unlock()
+ 		for _, snapshot := range snapshots {
+ 			snapshot.Deref()
+@@ -5993,8 +6150,19 @@ func (s *Session) handleGetBindDiagnostics(ctx context.Context, params *GetDiagn
  
  // @gen-proto-nullable
  func (s *Session) handleGetSemanticDiagnostics(ctx context.Context, params *GetDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -643,7 +1120,11 @@ index 04c8946d53..68c8696730 100644
 +	if err != nil {
 +		return nil, err
 +	}
-+	diags, err := s.getDiagnostics(ctx, params, sd.semanticDiagnostics)
++	getter := (*compiler.Program).GetSemanticDiagnostics
++	if params.FromBuildInfo {
++		getter = sd.semanticDiagnosticsFromBuildInfo
++	}
++	diags, err := s.getDiagnostics(ctx, params, getter)
 +	if err == nil && ctx.Err() != nil {
 +		return nil, ctx.Err()
 +	}
@@ -651,7 +1132,7 @@ index 04c8946d53..68c8696730 100644
  }
  
  // @gen-proto-nullable
-@@ -6046,33 +6173,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
+@@ -6046,33 +6214,19 @@ func (s *Session) handleGetProgramDiagnostics(ctx context.Context, params *GetPr
  // handleGetGlobalDiagnostics returns global (non-file-specific) semantic diagnostics.
  // @gen-proto-nullable
  func (s *Session) handleGetGlobalDiagnostics(ctx context.Context, params *GetProjectDiagnosticsParams) ([]*DiagnosticResponse, error) {
@@ -689,7 +1170,7 @@ index 04c8946d53..68c8696730 100644
  }
  
  // resolveOptionalSourceFile resolves an optional DocumentIdentifier to a source file.
-@@ -6165,19 +6278,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6165,19 +6319,25 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  	if params.IncludeSymbol {
  		ctx = core.WithCheckerLifetime(ctx, core.CheckerLifetimeAPI)
  	}
@@ -718,9 +1199,14 @@ index 04c8946d53..68c8696730 100644
  		internalPos := sourceFile.GetPositionMap().UTF16ToUTF8(int(params.Position))
  		return langSvc.GetCompletionsAtPosition(ctx, sourceFile, internalPos, params.TriggerCharacter, params.IncludeSymbol)
  	}
-@@ -6188,14 +6307,16 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+@@ -6186,19 +6346,20 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
+ 	if err != nil {
+ 		return nil, err
  	}
- 	result, err := run(sd.snapshot, program)
+-	result, err := run(sd.snapshot, program)
++	baseSnapshot := s.retainMarked(ctx, sd)
++	defer baseSnapshot.Deref()
++	result, err := run(baseSnapshot, program)
  	if errors.Is(err, ls.ErrNeedsAutoImports) {
 -		if params.IncludeSymbol {
 -			return nil, fmt.Errorf("%w: snapshot is not prepared for auto-imports for %s", ErrClientError, params.File)
@@ -730,16 +1216,18 @@ index 04c8946d53..68c8696730 100644
  			return nil, nil
  		}
 -		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImports(ctx, sd.snapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), nil)
+-		if s.projectSession != nil {
+-			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, preparedSnapshot)
 +		requested, projErr := sd.getProject(params.Project)
 +		if projErr != nil {
 +			return nil, projErr
-+		}
-+		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-+		preparedSnapshot := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, sd.snapshot, lsconv.FileNameToDocumentURI(sourceFile.FileName()), requested.ID(), &preferences, nil)
- 		if s.projectSession != nil {
- 			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, preparedSnapshot)
  		}
-@@ -6208,42 +6329,23 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
++		// Ledger(tsgo-autoimport-requested-project).
++		preparedSnapshot := s.prepareAutoImports(ctx, sd, sourceFile.FileName(), requested.ID(), &preferences)
+ 		defer preparedSnapshot.Deref()
+ 		if err = ctx.Err(); err != nil {
+ 			return nil, err
+@@ -6208,42 +6369,23 @@ func (s *Session) handleGetCompletionsAtPosition(ctx context.Context, params *Ge
  		if proj == nil {
  			return nil, fmt.Errorf("%w: project %d not found", ErrClientError, projectID)
  		}
@@ -912,10 +1400,10 @@ index a2e5790772..397eba5de7 100644
  
  func TestCompletionWithSymbolsUsesPreparedSnapshot(t *testing.T) {
 diff --git a/tsc/internal/api/session_snapshot_filesystem_changes_test.go b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
-index 66796fe730..f43082cc9c 100644
+index 66796fe730..3d285089d9 100644
 --- a/tsc/internal/api/session_snapshot_filesystem_changes_test.go
 +++ b/tsc/internal/api/session_snapshot_filesystem_changes_test.go
-@@ -295,6 +295,17 @@ func TestSnapshotFileSystemGeneratedFilesAreRelativeToTarget(t *testing.T) {
+@@ -295,6 +295,23 @@ func TestSnapshotFileSystemGeneratedFilesAreRelativeToTarget(t *testing.T) {
  			assert.Equal(t, len(proj.GetProgram().SourceFiles()), count+1)
  			assert.Equal(t, proj.GetProgram().GetSourceFile("/index.ts").Text(), "export const value = 3;")
  			assert.Assert(t, snapshot.ProjectCollection.GetProject(project.ID("/other/tsconfig.json")).GetProgram() == unrelated)
@@ -930,6 +1418,12 @@ index 66796fe730..f43082cc9c 100644
 +			projectChanges := rebased.Changes.ChangedProjects["/tsconfig.json"]
 +			assert.DeepEqual(t, projectChanges.AddedFiles, expectedAdded, cmpopts.SortSlices(func(a, b tspath.PathKey) bool { return a < b }))
 +			projectChanges.AddedFiles = nil
++			// The bridge's KeepsStructure: only a clone has the files of the program before.
++			assert.Equal(t, projectChanges.KeepsStructure, targetHasGeneratedFiles)
++			projectChanges.KeepsStructure = false
++			// The bridge's States: of the changed file, and then of the added ones.
++			assert.Equal(t, len(projectChanges.States.Versions), 1+len(expectedAdded))
++			projectChanges.States = nil
  			assert.DeepEqual(t, rebased.Changes, &SnapshotChanges{
  				ChangedProjects: map[project.ID]*ProjectFileChanges{
  					"/tsconfig.json": {ChangedFiles: []tspath.PathKey{"/index.ts"}},

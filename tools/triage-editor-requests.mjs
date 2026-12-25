@@ -70,7 +70,7 @@ const files = {
 			target: 'es2022', module: 'esnext', moduleResolution: 'bundler', jsx: 'preserve', strict: true, noEmit: true, types: [],
 			allowJs: true, allowArbitraryExtensions: true, allowImportingTsExtensions: true, paths: { '@/*': ['./lib/*'] },
 		},
-		include: ['*', 'button', 'lib'],
+		include: ['*', 'button', 'lib', 'misplaced', 'taken'],
 	}),
 	// A second project: the first one does not hold its file.
 	'other/tsconfig.json': '{ "compilerOptions": { "noEmit": true, "types": [], "noUncheckedIndexedAccess": true } }',
@@ -117,6 +117,21 @@ const lazy = import('./lib/util');
 type V = import('./math').Vec;
 c + c2 + button + button2 + zero + zero2 + util + pkg;
 `,
+	// ── a text that begins with a byte order mark, as an editor may send it ──
+	'marked.ts': `\uFEFFclass Marked {
+	constructor(readonly size = 1) {}
+	twice() { return this.size * 2; }
+}
+const sign = '\uFEFFsign';
+export const marked = new Marked().twice() + sign.length;
+`,
+
+	// ── the head of a file that `tsc` wrote ──
+	'written.js': `// @ts-check
+exports.first = exports.second = exports.third = undefined;
+exports.first = 1;
+`,
+
 	// ── a new name in places that keep the old one ──
 	'renamed.ts': `declare function state<T>(value: T): [T, (value: T) => void];
 export const [count, setCount] = state(0);
@@ -191,6 +206,35 @@ exports.from = from;
 	'legacy.cjs': `const { zero } = require('./math');
 zero.toFixed();
 const guess = 1;
+`,
+
+	// ── a decorator where an expression has to be ──
+	'misplaced/argument.ts': `export {};
+declare function dec(...args: any[]): any;
+const extra = 1;
+dec(@dec);
+dec(1, @dec(extra), 2);
+`,
+	'misplaced/value.ts': `export {};
+declare function dec(...args: any[]): any;
+const made = @dec function () { return 1; };
+const arrow = @dec () => 2;
+const last = [@dec, 1, @dec];
+const field = { a: @dec, b: 1 };
+`,
+
+	// ── names that are quotes ──
+	'quotes.ts': `export const escapes = { '&': '&amp;', '"': '&quot;', "'": '&#39;', '""': 'two', '"q"': 'quoted' };
+escapes['"'] + escapes["'"] + escapes['""'] + escapes['"q"'];
+`,
+
+	// ── a property that JavaScript takes out of what it requires ──
+	'taken/all.ts': `export const all = { taken: 1, given: 2, deep: { below: 3 } };
+`,
+	'taken/take.js': `const { taken, deep: { below } } = require("./all").all;
+const given = require("./all").all.given;
+exports.sum = taken + given + below;
+module.exports = { taken, given };
 `,
 
 	// ── a class that is exported apart from its declaration ──
@@ -564,6 +608,12 @@ const table = [
 	{ at: ['app.tsx', "<Pan|el"], ask: 'implementation', expect: '"file":"/ui.tsx"', why: 'a JSX tag' },
 	{ at: ['types.ts', "Pick<Squ|are"], ask: 'implementation', expect: '"file":"/types.ts"', why: 'a type argument' },
 
+	...['tak|en: 1', 'giv|en: 2', 'bel|ow: 3'].flatMap(place => [
+		{ at: ['taken/all.ts', place], ask: 'implementation', expect: '"file":"/taken/all.ts"', why: 'a property that JavaScript takes out of what it requires: TypeScript 7 declares a variable there, no import. Asking where that import leads ended the process' },
+		{ at: ['taken/all.ts', place], ...references, expect: '"file":"/taken/all.ts"', why: 'the same' },
+	]),
+	...['const { tak|en', '= tak|en', '{ tak|en, g', 'const giv|en', 'taken, giv|en', '{ bel|ow'].map(place => ({ at: ['taken/take.js', place], ask: 'implementation', expect: '"file":"/taken/', why: 'the same, from the file that takes it' })),
+
 	// ── a package that is installed twice ──
 	{ at: [secondCopy, "const on|ce"], ask: 'references', expect: ['"file":"/node_modules/twice/index.d.ts"', '"file":"/twice.ts"', '"file":"/lib/twice.ts"'], why: 'the file of the second copy belongs to the project: the uses of both copies' },
 	{ at: [secondCopy, "const on|ce"], ask: 'quickinfo', expect: 'const once: number', why: 'the same file' },
@@ -594,6 +644,17 @@ const table = [
 	{ at: ['use.ts', 'as com|p3'], ...highlights, expect: '"file":"/use.ts"', why: 'the local name' },
 	{ at: ['use.ts', 'new Ma|de'], ...highlights, expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'a class exported by `export { }`' },
 
+	// ── a byte order mark ──
+	...['class Mar|ked', 'twi|ce() {', 'const si|gn', 'const mar|ked'].flatMap(place => ['quickinfo', 'definitionAndBoundSpan', 'references', 'rename', 'implementation'].map(ask => (
+		{ at: ['marked.ts', place], ...ask === 'references' ? references : { ask }, expect: '"start"', why: 'the byte order mark is a character of the text, so each place is behind it' }
+	))),
+	{ at: ['marked.ts', 'const|ructor('], ...references, expect: '"start"', why: 'the client took the mark off its copy of the text, and did not find the keyword there' },
+	{ at: ['marked.ts', 'const|ructor('], ask: 'implementation', expect: '"start"', why: 'the same' },
+	{ at: ['marked.ts', "const sign = |'"], ask: 'getEditsForRefactor', args: { refactor: 'Extract Symbol', action: 'function_scope_0', startLine: 6, startOffset: 23, endLine: 6, endOffset: 43 }, expect: 'newFunction', why: 'the edits have their places in the text with the mark' },
+	{ at: ['marked.ts', 'si|gn.length'], ask: 'quickinfo', expect: '\uFEFFsign', why: 'a string that begins with the mark' },
+
+	{ at: ['written.js', 'exports.se|cond'], ask: 'getCombinedCodeFix', args: ({ file }) => ({ scope: { type: 'file', args: { file } }, fixId: 'inferFromUsage' }), expect: '"changes":[]', why: 'TypeScript 7 reports another error for the name, and its fix took the assignment for a statement' },
+
 	// ── references ──
 	{ at: ['use.ts', 'def|ault as'], ...references, expect: '"file":"/comp.ts"', why: 'the keyword in an import is the default export' },
 	{ at: ['use.ts', 'as com|p3'], ...references, expect: '"file":"/use.ts"', why: 'the local name' },
@@ -601,6 +662,23 @@ const table = [
 	{ at: ['use.ts', 'new Ma|de'], ask: 'implementation', expect: '"file":"/made.ts"', why: 'the same' },
 	{ at: ['use.ts', 'new Ma|de'], ask: 'rename', expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'the same' },
 	{ at: ['made.ts', '// T|he first'], ask: 'implementation', expect: "Cannot read properties of undefined (reading 'kind')", why: 'a comment: TypeScript 6 fails, and TNB in the same way' },
+
+	...[`{ '&': '&amp;', '"|':`, `escapes['"|']`, `"'|": '&#39;'`, `escapes["'|"]`].flatMap(place => [
+		{ at: ['quotes.ts', place], ...references, expect: '"file":"/quotes.ts"', why: 'a property whose name is a quote: one quote is no name between quotes. Asking for its uses ended the process' },
+		{ at: ['quotes.ts', place], ask: 'rename', expect: '"file":"/quotes.ts"', why: 'the same' },
+	]),
+	...[`'"|"': 'two'`, `escapes['"|"']`, `'"|q"': 'quoted'`, `escapes['"|q"']`].flatMap(place => [
+		{ at: ['quotes.ts', place], ...references, expect: '"refs":[]', why: 'a name between two quotes is taken for that of a module, also by TypeScript 6' },
+		{ at: ['quotes.ts', place], ask: 'rename', expect: '"locs":[]', why: 'the same' },
+	]),
+
+	// TypeScript 6 itself fails at the uses of a decorator that the call or the value ends with, so its hover is asked there.
+	...[['argument', 'dec(@de|c);'], ['value', '= @de|c function'], ['value', '[@de|c'], ['value', '1, @de|c'], ['value', 'a: @de|c']].map(([file, place]) => (
+		{ at: [`misplaced/${file}.ts`, place], ask: 'quickinfo', expect: 'function dec(...args: any[]): any', why: 'a decorator where an expression has to be: the tree has it. The hover ended the process' }
+	)),
+	...[['argument', '1, @de|c'], ['argument', '(ext|ra)'], ['value', '= @de|c ()']].flatMap(([file, place]) => ['quickinfo', 'definitionAndBoundSpan', 'references', 'rename', 'implementation'].map(ask => (
+		{ at: [`misplaced/${file}.ts`, place], ...ask === 'references' ? references : { ask }, expect: '"start"', why: 'the same' }
+	))),
 
 	// ── hover ──
 	{ at: ['types.ts', 'function re|st('], ask: 'quickinfo', expect: ['function rest(first: number, ...others: number[]): number', 'Sums.'], why: 'a name' },
@@ -669,7 +747,7 @@ const rows = table.filter(row => JSON.stringify(row).includes(process.argv[2] ??
 const requests = rows.map(row => {
 	const at = place(row.at);
 	// A code fix is asked for a span: this one is empty.
-	return { ...at, startLine: at.line, startOffset: at.offset, endLine: at.line, endOffset: at.offset, ...row.args };
+	return { ...at, startLine: at.line, startOffset: at.offset, endLine: at.line, endOffset: at.offset, ...typeof row.args === 'function' ? row.args(at) : row.args };
 });
 
 async function answers(tsserverPath, env) {

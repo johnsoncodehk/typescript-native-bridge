@@ -3,11 +3,11 @@
  * A type check does not parse the program a second time in JavaScript.
  *
  * TypeScript 7 reads and parses the files. The program that TNB hands to
- * tsc's builder has a small stand-in for each of them (getOrCreateLightSourceFile);
- * where the builder gets a real SourceFile instead, JavaScript reads and parses
- * every file again, and all answers stay right: only time and memory tell.
- * So this runs tsc over a project and looks which source files JavaScript
- * opens: only the one with an error, for the line in the message.
+ * tsc's builder has an object for each of them that is not read yet (tsgoFiles.ts);
+ * where the builder reads a file, JavaScript parses every file again, and all
+ * answers stay right: only time and memory tell. So this runs tsc over a project
+ * and looks which source files JavaScript opens: none. The text of the line in a
+ * message comes from TypeScript 7 too.
  *
  * Usage: node tools/check-sourcefile-guard.mjs
  */
@@ -49,7 +49,7 @@ function check(title, args) {
 	// The one error, all files in the build information and tsconfig.json among
 	// the opened files: tsc did its work, and the count sees what it opens.
 	const worked = errors.length === 1 && errors[0].includes('m0.ts(1,14): error TS2322') && inBuildInfo === FILES && opened.includes('tsconfig.json');
-	const ok = worked && sources.join() === 'm0.ts';
+	const ok = worked && !sources.length;
 	console.log(`${ok ? 'ok  ' : 'FAIL'} ${title}: JavaScript opened ${sources.length} of ${FILES} source files`);
 	if (!worked) console.log(`  tsc exit ${tsc.status}, ${inBuildInfo} files in the build information\n${tsc.stdout}${tsc.stderr}`);
 	return ok;

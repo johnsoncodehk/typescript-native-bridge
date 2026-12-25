@@ -27,6 +27,8 @@ const GROUPS = [
 		'triage-project-reference-redirect',
 		'triage-f2qi-names',
 		'triage-xrefs-diag-variants',
+		'triage-wide-letters-services',
+		'triage-file-objects',
 	],
 	[
 		'triage-external-edits',
@@ -35,10 +37,18 @@ const GROUPS = [
 		'triage-diag-determinism',
 		'triage-checker-fullwalk',
 		'triage-build-second-project',
+		'triage-build-again-in-process',
 		'triage-spellnb-batch',
 		'triage-qi-delete-min',
 		'triage-f2r6-samevue',
 		'triage-extra-extension-dts',
+	],
+	[
+		'triage-disk-changes',
+		'triage-names-of-open-files',
+		'triage-build-memory',
+		'triage-watch-rewritten-files',
+		'triage-every-autoimport-details',
 	],
 ];
 
@@ -65,6 +75,7 @@ const PLATFORM_SMOKE = [
 	'triage-builder-keyform', // BuilderState keys vs resolvedPath: case folding on a case-insensitive host
 	'triage-external-dts-flags', // node_modules flags of files under a /var -> /private/var realpath
 	'triage-external-edits', // disk stamps (mtime granularity, inode reuse) per file system
+	'triage-looked-up-paths', // links and folders per file system
 	'triage-bridge-thread-race', // native module under worker_threads + teardown unload (dyld, not ld.so)
 	'triage-napi-fuzz', // payload marshalling on arm64
 	'triage-case-sensitive-volume', // host vs executable case rule on a case-insensitive system; + case-sensitive APFS image under /Volumes (issue #84)

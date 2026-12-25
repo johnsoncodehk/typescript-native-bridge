@@ -134,7 +134,7 @@ function child(dir) {
 	// (libraries always, others through a symbol's declarations); the decoded
 	// files of the native project are the same objects, for any file.
 	program.getTypeChecker().getTypeAtLocation(program.getSourceFile(cfg.fileNames[0]));
-	const project = globalThis[Symbol.for('typescript-native-bridge.bridgeState')].projectCache.get(configFile);
+	const project = globalThis[Symbol.for('typescript-native-bridge.bridgeState')].session.directPrograms.values().next().value.deref().project;
 	let files = 0;
 	for (const fileName of cfg.fileNames) {
 		const remote = project.program.getSourceFile(fileName);

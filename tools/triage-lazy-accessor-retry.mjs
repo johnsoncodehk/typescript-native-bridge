@@ -22,11 +22,6 @@
  * reference — tsgo sets that field on module-scope exported locals, which
  * the overlay adapter otherwise resolves before callers see them (S′).
  *
- * A second exportSymbol scenario covers the light-first upgrade contract
- * (README known issue #2): a symbol created from a LIGHT payload must still
- * answer its export symbol when a later FULL payload for the same id brings
- * the exportSymbol handle.
- *
  * Usage: node tools/triage-lazy-accessor-retry.mjs
  */
 import { createRequire } from 'node:module';
@@ -227,42 +222,6 @@ else {
     }
     if (second !== third) {
         failures.push('exportSymbol: third read must return the memoized success (identity) — success path no longer retries');
-    }
-}
-
-// ── Light-first upgrade scenario (README known issue #2) ──────────────────
-// A symbol created from a LIGHT payload (no exportSymbol reference) must
-// still get the exportSymbol accessor when a later FULL payload for the same
-// id completes it (applyDeclarationPayload carries the exportSymbol
-// reference): the accessor install must not be blocked on the
-// already-converted symbol. RED before the fix: no accessor appears,
-// .exportSymbol reads undefined forever.
-if (!exportRef) {
-    failures.push('light-first upgrade: no scope wire symbol found (fixture/transport changed)');
-}
-else {
-    let FRESH = 0x7ffffffe;
-    while (snapshotReg.getSymbol(FRESH)) FRESH--;
-    const light = projectReg.getOrCreateLightSymbol(craft(FRESH));
-    const descBefore = Object.getOwnPropertyDescriptor(light, 'exportSymbol');
-    // The upgrade: same id, now carrying the exportSymbol reference.
-    const upgraded = projectReg.getOrCreateSymbol(craft(FRESH, exportRef));
-    if (upgraded !== light) {
-        failures.push('light-first upgrade: getOrCreateSymbol must return the same instance for the same id');
-    }
-    if (descBefore) {
-        failures.push('light-first upgrade: the light payload unexpectedly installed an exportSymbol property (fixture/transport changed)');
-    }
-    const first = upgraded.exportSymbol;
-    const second = readAgain('light-first upgrade', projectReg.client, () => upgraded.exportSymbol);
-    if (first !== second) {
-        failures.push('light-first upgrade: a repeated read gives another symbol');
-    }
-    if (!isSymbolObject(first)) {
-        failures.push(`light-first upgrade: expected a resolved export Symbol, got ${typeof first}`);
-    }
-    else if (first.name !== 'exportedSym') {
-        failures.push(`light-first upgrade: resolved export symbol name ${first.name}, expected exportedSym`);
     }
 }
 

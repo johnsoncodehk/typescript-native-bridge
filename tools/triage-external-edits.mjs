@@ -18,7 +18,10 @@
  *   - tsslookup: a missing import created later outside the config's
  *               directory, a package installed into a missing node_modules
  *               (also after edits to another open file let Go clone the
- *               program, and an @types package for `"types": ["*"]`), and an
+ *               program, and an @types package for `"types": ["*"]`, then
+ *               one beside it, also one that comes while the server's watcher
+ *               still waits for the directory, and one whose file comes
+ *               when tsgo has just looked for it), and an
  *               import the client edits in before its file is created must
  *               reach the next request like stock (stock's
  *               failed-lookup watchers; the project watches Go's lookups).
@@ -76,11 +79,18 @@
  *               is one array that holds the SourceFile getSourceFile gives,
  *               also one that is parsed later, like stock's.
  *   - hosttext: a CompilerHost serving its own text for an on-disk file,
- *               nothing on disk moving — pins the accepted boundary
- *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
- *               stock-identical, a file read through the program one program
- *               late, an unread dependency never.
- * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tsslookup|tscwatch|stablecache|createprogram|service|latefile|watchreuse|hosttext...]
+ *               nothing on disk moving: every program checks that text, like
+ *               stock, with or without configFilePath, for a root, an imported
+ *               file and one that nobody reads. (Before, a file that was read
+ *               through the program was one program late, and one that nobody
+ *               read never came.)
+ *   - shared:   two watch programs that have a file in common, of two configs
+ *               and of one config with other options, and typescript-eslint
+ *               with two projects. Each has to see every edit of the file:
+ *               before, a watch program asked whether the session had the new
+ *               text, and the one that was asked second heard that nothing
+ *               had changed.
+ * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tsslookup|tscwatch|stablecache|createprogram|service|latefile|watchreuse|hosttext|shared...]
  * Exit: 0 = PASS, 1 = FAIL. Network required on first run (stock pack).
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
@@ -180,12 +190,13 @@ function ensureEstree() {
 	execSync('npm install --no-audit --no-fund @typescript-eslint/typescript-estree@8.70.1', { cwd: estreeDir, stdio: 'ignore' });
 }
 
-function runEstree() {
+/** What a driver that loads typescript-eslint prints with each of the two. */
+function runWithEstree(text) {
 	ensureEstree();
 	// Driver must live inside the fixture: ESM resolves the bare
 	// @typescript-eslint import relative to the driver file, not cwd.
 	const driver = path.join(estreeDir, '.tnb-49-driver.mjs');
-	fs.writeFileSync(driver, ESTREE_DRIVER);
+	fs.writeFileSync(driver, text);
 	const tsLink = path.join(estreeDir, 'node_modules', 'typescript');
 	const linkTo = (target) => { fs.rmSync(tsLink, { force: true, recursive: true }); fs.symlinkSync(target, tsLink); };
 	let outTnb, outStock;
@@ -199,6 +210,11 @@ function runEstree() {
 		linkTo(tnbPackageRoot);
 		fs.rmSync(driver, { force: true });
 	}
+	return { outTnb, outStock };
+}
+
+function runEstree() {
+	const { outTnb, outStock } = runWithEstree(ESTREE_DRIVER);
 	const tnb = estreePhases(outTnb), stock = estreePhases(outStock);
 	const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 	if (!(stock.cold?.length === 0 && eq(stock.buffer, [2322]) && stock.diskAgain?.length === 0 && eq(stock.edited, [2322]) && eq(stock.unsaved, [2322]))) {
@@ -330,7 +346,7 @@ if (mode === 'found') {
 	fs.writeFileSync(path.join(pkg, 'one.d.ts'), 'export declare const p: number;\\n');
 	fs.writeFileSync(path.join(pkg, 'two.d.ts'), 'export declare const p: string;\\n');
 }
-const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : mode === 'config' ? 'const unused = 1;\\nexport {};\\n' : mode === 'types' ? 'export const n: number = ofTypesPackage;\\n' : mode === 'renamed' || mode === 'saved' ? imported.replace('../../lib/o', './o') : imported;
+const initial = mode === 'edit' ? 'export const n: number = 1;\\n' : mode === 'found' ? found : mode === 'config' ? 'const unused = 1;\\nexport {};\\n' : ['types', 'waiting', 'late'].includes(mode) ? 'export const n: number = ofTypesPackage;\\nexport const m: number = ofTheNext;\\n' : mode === 'renamed' || mode === 'saved' ? imported.replace('../../lib/o', './o') : imported;
 const o = path.join(app, 'src', 'o.ts'), number = 'export const o = 1;\\n', string = "export const o = 'x';\\n";
 if (mode === 'renamed' || mode === 'saved') fs.writeFileSync(o, number);
 fs.writeFileSync(main, initial);
@@ -343,9 +359,22 @@ if (mode === 'config') {
 		if (/[cf]$|open/.test(name)) opened.unshift({ file, fileContent: 'export {};\\n', scriptKindName: 'TS' });
 	}
 }
-fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: mode === 'types' ? ['*'] : [], ...(mode === 'renamed' ? { jsx: 'preserve' } : {}) }, include: ['src'] }));
+fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: ['types', 'waiting', 'late'].includes(mode) ? ['*'] : [], ...(mode === 'renamed' ? { jsx: 'preserve' } : {}) }, include: ['src'] }));
 
-const srv = spawn('node', [process.argv[2], '--disableAutomaticTypingAcquisition'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
+const next = path.join(app, 'node_modules', '@types', 'next', 'index.d.ts'), ofTheNext = 'declare const ofTheNext: string;\\n';
+const preload = path.join(dir, 'preload.cjs');
+if (mode === 'late') {
+	fs.mkdirSync(path.join(app, 'node_modules', '@types', 'auto'), { recursive: true });
+	fs.writeFileSync(path.join(app, 'node_modules', '@types', 'auto', 'index.d.ts'), 'declare const ofTypesPackage: string;\\n');
+	// Written when tsgo has told the server that the file is missing.
+	fs.writeFileSync(preload, 'const fs = require("fs"), next = ' + JSON.stringify(next) + ', state = globalThis[Symbol.for("typescript-native-bridge.bridgeState")] = {}; let client; Object.defineProperty(state, "client", { get: () => client, set(value) { client = value; const { apiRequest } = client; client.apiRequest = function (method, params) { const answer = apiRequest.call(this, method, params); if (method === "getLookupLocations" && fs.existsSync(require("path").dirname(next)) && !fs.existsSync(next)) fs.writeFileSync(next, ' + JSON.stringify(ofTheNext) + '); return answer; }; } });');
+}
+if (mode === 'waiting') {
+	// The server's watcher on a missing directory asks every now and then whether it is there. Here it always learns so
+	// when the second package is in it: that one has no event of its own.
+	fs.writeFileSync(preload, 'const fs = require("fs"), next = ' + JSON.stringify(next) + ', { watchFile, unwatchFile } = fs, waiting = new Map(); fs.watchFile = (name, options, listener) => { if (name !== require("path").join(next, "../..")) return watchFile(name, options, listener); const wait = (...stats) => fs.existsSync(next) ? listener(...stats) : setTimeout(wait, 20, ...stats); waiting.set(listener, wait); return watchFile(name, options, wait); }; fs.unwatchFile = (name, listener) => unwatchFile(name, waiting.get(listener) ?? listener);');
+}
+const srv = spawn('node', [...fs.existsSync(preload) ? ['--require', preload] : [], process.argv[2], '--disableAutomaticTypingAcquisition'], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
 let buf = '', seq = 0; const pending = new Map();
 srv.stdout.on('data', (d) => {
 	buf += d;
@@ -378,10 +407,9 @@ if (root) {
 send('updateOpen', { openFiles: [{ file: main, fileContent: initial, scriptKindName: 'TS' }, ...opened, ...(mode === 'pkgedit2' ? [{ file: other, fileContent: 'export const k = 1;\\n', scriptKindName: 'TS' }] : []), ...(mode === 'saved' ? [{ file: o, fileContent: number, scriptKindName: 'TS' }] : [])] });
 const seen = [await codes()];
 // Polled: the server learns of a change from its own watchers.
-const changed = async () => {
-	const last = seen[seen.length - 1];
-	let now = last;
-	for (let i = 0; i < 40 && now === last; i++) {
+const changed = async (from = seen.slice(-1)) => {
+	let now = from[0];
+	for (let i = 0; i < 40 && from.includes(now); i++) {
 		await new Promise(r => setTimeout(r, 250));
 		now = await codes();
 	}
@@ -431,24 +459,39 @@ else if (mode.startsWith('pkg')) {
 	fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"pkg","types":"index.d.ts"}');
 	fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare const o: string;\\n');
 }
-else if (mode === 'types') {
-	fs.mkdirSync(path.join(app, 'node_modules', '@types', 'auto'), { recursive: true });
-	fs.writeFileSync(path.join(app, 'node_modules', '@types', 'auto', 'index.d.ts'), 'declare const ofTypesPackage: string;\\n');
+else if (mode === 'types' || mode === 'waiting') {
+	const auto = path.join(app, 'node_modules', '@types', 'auto');
+	fs.mkdirSync(auto, { recursive: true });
+	fs.writeFileSync(path.join(auto, 'index.d.ts'), 'declare const ofTypesPackage: string;\\n');
+	if (mode === 'types') await changed();
+	else for (let i = 0; i < 16 && await codes() === seen[0]; i++) await new Promise(r => setTimeout(r, 250));
+	fs.mkdirSync(path.dirname(next));
+	fs.writeFileSync(next, ofTheNext);
+}
+else if (mode === 'late') {
+	fs.mkdirSync(path.dirname(next));
+	// Stock has nothing that writes the file.
+	for (let i = 0; i < 8 && !fs.existsSync(next); i++) {
+		await new Promise(r => setTimeout(r, 250));
+		await codes();
+	}
+	if (!fs.existsSync(next)) fs.writeFileSync(next, ofTheNext);
 }
 else if (mode === 'config') fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], noUnusedLocals: true }, include: ['src'] }));
 else fs.writeFileSync(path.join(dir, 'lib', 'o.ts'), "export const o = 'x';\\n");
-await changed();
+// Stock learns of both packages at once, from the one watcher that is made to wait; tsgo may know the first one before.
+await changed(mode === 'waiting' ? [seen[0], '[2322,2304]'] : undefined);
 console.log('stage ' + mode + ': [' + seen.join(',') + ']');
 srv.kill();
 process.exit(0);
 `;
 
-const TSSLOOKUP_MODES = ['outside', 'pkg', 'types', 'edit', 'pkgedit2', 'found', 'config', 'renamed', 'saved', 'root-deleted', 'root-renamed', 'root-deleted-second', 'root-renamed-second'];
+const TSSLOOKUP_MODES = ['outside', 'pkg', 'types', 'waiting', 'late', 'edit', 'pkgedit2', 'found', 'config', 'renamed', 'saved', 'root-deleted', 'root-renamed', 'root-deleted-second', 'root-renamed-second'];
 
 function runTsslookupCase() {
 	const driver = path.join(scratchRoot, 'tsslookup-driver.mjs');
 	fs.writeFileSync(driver, TSSLOOKUP_DRIVER);
-	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', types: '[[2304],[2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]', renamed: '[[],[2322]]', saved: '[[],[2322],[2322],[2305]]', ...Object.fromEntries(['deleted', 'renamed'].flatMap(how => ['', '-second'].map(when => ['root-' + how + when, `[main other root.vue [2307],main other${how === 'renamed' ? ' renamed.vue' : ''} [2307]]`]))) };
+	const expected = { outside: '[[2307],[2322]]', pkg: '[[2307],[2322]]', types: '[[2304,2304],[2322,2304],[2322,2322]]', waiting: '[[2304,2304],[2322,2322]]', late: '[[2322,2304],[2322,2322]]', edit: '[[],[2307],[2322]]', pkgedit2: '[[2307],[2307],[2307],[2322]]', found: '[[],["5:2322"],["5:2322","6:2322"],["3:2307","5:2322","6:2322"],["3:2307","5:2322","6:2322","8:2322"]]', config: '[a b c d e f g h main other i j k l m n [],a b c d e f g h main other i j k l m n [6133]]', renamed: '[[],[2322]]', saved: '[[],[2322],[2322],[2305]]', ...Object.fromEntries(['deleted', 'renamed'].flatMap(how => ['', '-second'].map(when => ['root-' + how + when, `[main other root.vue [2307],main other${how === 'renamed' ? ' renamed.vue' : ''} [2307]]`]))) };
 	for (const mode of TSSLOOKUP_MODES) {
 		const stage = (out) => out.match(/stage [\w-]+: (.*)/)?.[1];
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'tsserver.js'), mode], scratchRoot);
@@ -460,7 +503,7 @@ function runTsslookupCase() {
 			return fail('tsslookup', `${mode}: mismatch vs stock:\n  tnb:   ${stage(outTnb)}\n  stock: ${stage(outStock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program, and an @types package for "types": ["*"]), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted, a package.json naming other types, a file renamed to .tsx, a root of another extension deleted or renamed (also after a request for another file) and one saved and rewritten while open reach the next request, and the files of a config that changed keep their order, stock-identical)');
+	console.log('[tsslookup] ok (a missing import created outside the config directory, a package installed into a missing node_modules (also after edits to another open file, which let Go clone the program, and an @types package for "types": ["*"], then one beside it, also one that comes while the server\'s watcher still waits for the directory, and one whose file comes when tsgo has just looked for it), an import edited in then created, and a file of another directory rewritten, replaced by an older one or deleted, a package.json naming other types, a file renamed to .tsx, a root of another extension deleted or renamed (also after a request for another file) and one saved and rewritten while open reach the next request, and the files of a config that changed keep their order, stock-identical)');
 	return true;
 }
 
@@ -1048,15 +1091,9 @@ function runWatchreuseCase() {
 }
 
 // ── Repro 8: a CompilerHost's own text for an on-disk file, no event ─────
-// Pins the accepted boundary (AGENTS.md, "A CompilerHost's text for an
-// on-disk file reaches tsgo through the program's own reads"): a host serves
-// text for a.ts or b.ts that disk does not have, nothing else moves. Stock
-// checks the host's text in every program. TNB: without configFilePath the
-// program is stock's JS program; a host with getScriptSnapshot is compared
-// on every creation, for the files that are only imported too — both stock-identical; a file the caller reads through
-// the program (b.ts, materialized by getSourceFile) reaches tsgo one program
-// late; a dependency nobody reads (a.ts) never does. A change to any row is
-// a change to the documented boundary: update AGENTS.md and docs/api.md too.
+// A host serves text for a.ts or b.ts that disk does not have, nothing else
+// moves. Stock checks the host's text in every program, the first one included
+// (ESLint lints a buffer that nobody has saved).
 
 const HOSTTEXT_DRIVER = `
 import { createRequire } from 'node:module';
@@ -1077,17 +1114,89 @@ const cfg = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'),
 const options = kind === 'noconfig' ? { ...cfg.options, configFilePath: undefined } : cfg.options;
 const target = kind === 'read' ? b : a;
 const bad = target === a ? "export const a: string = 'x';\\n" : "import { a } from './a';\\nexport const n: string = a;\\n";
+// A watch asks for the version of a file by its path, which has no capitals where the file system ignores case.
+const nameOf = (f) => ts.sys.useCaseSensitiveFileNames ? path.resolve(f) : path.resolve(f).toLowerCase();
+const isTarget = (f) => nameOf(f) === nameOf(target);
 let text;
 const build = () => {
 	const host = ts.createCompilerHost(options);
 	const { readFile, getSourceFile } = host;
-	host.readFile = (f) => path.resolve(f) === target && text !== undefined ? text : readFile(f);
-	host.getSourceFile = (f, lang, ...rest) => path.resolve(f) === target && text !== undefined ? ts.createSourceFile(f, text, lang) : getSourceFile(f, lang, ...rest);
+	host.readFile = (f) => isTarget(f) && text !== undefined ? text : readFile(f);
+	host.getSourceFile = (f, lang, ...rest) => isTarget(f) && text !== undefined ? ts.createSourceFile(f, text, lang) : getSourceFile(f, lang, ...rest);
 	if (kind === 'snapshot' || kind === 'imported') host.getScriptSnapshot = (f) => { const t = host.readFile(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); };
 	const p = ts.createProgram({ rootNames: cfg.fileNames, options, host });
 	const diags = kind === 'read' ? p.getSemanticDiagnostics(p.getSourceFile(b)) : ts.getPreEmitDiagnostics(p);
 	return diags.map(d => path.basename(d.file?.fileName ?? '') + ':' + d.code).sort();
 };
+const none = () => ({ close() {} });
+let changed;
+const watching = () => {
+	const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { if (isTarget(f)) changed = callback; return none(); } };
+	const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, system, ts.createAbstractBuilder, () => {}, () => {});
+	const { readFile } = host;
+	host.readFile = (f, ...rest) => isTarget(f) && text !== undefined ? text : readFile(f, ...rest);
+	host.afterProgramCreate = () => {};
+	const watch = ts.createWatchProgram(host);
+	return () => {
+		const p = watch.getProgram().getProgram();
+		return p.getSourceFiles().flatMap(f => p.getSemanticDiagnostics(f)).map(d => path.basename(d.file.fileName) + ':' + d.code);
+	};
+};
+if (kind === 'returns' || kind === 'service') {
+	// The text of a file that nobody imports for a while, and what changed about it meanwhile.
+	const texts = new Map(), versions = new Map(), watchers = new Map();
+	const give = (file, content) => {
+		const name = nameOf(file);
+		texts.set(name, content);
+		versions.set(name, (versions.get(name) ?? 0) + 1);
+		watchers.get(name)?.(file, ts.FileWatcherEventKind.Changed);
+	};
+	fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, files: ['b.ts'] }));
+	const read = (file, ...rest) => texts.get(nameOf(file)) ?? ts.sys.readFile(file, ...rest);
+	let program;
+	if (kind === 'service') {
+		const service = ts.createLanguageService({ ...ts.sys, useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames, readFile: read, getScriptFileNames: () => [b], getCompilationSettings: () => cfg.options, getScriptVersion: f => String(versions.get(nameOf(f)) ?? 0), getScriptSnapshot: f => { const t = read(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); }, getCurrentDirectory: () => dir, getDefaultLibFileName: ts.getDefaultLibFilePath });
+		program = () => service.getProgram();
+	}
+	else {
+		const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { watchers.set(nameOf(f), callback); return none(); } };
+		const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, system, ts.createAbstractBuilder, () => {}, () => {});
+		host.readFile = read;
+		host.afterProgramCreate = () => {};
+		const watch = ts.createWatchProgram(host);
+		program = () => watch.getProgram().getProgram();
+	}
+	const errors = () => JSON.stringify(program().getSemanticDiagnostics(program().getSourceFile(b)).map(d => path.basename(d.file.fileName) + ':' + d.code));
+	const imports = fs.readFileSync(b, 'utf8'), without = 'export {};\\n';
+	give(a, bad);
+	console.log('stage own:', errors());
+	give(b, without);
+	console.log('stage left:', errors());
+	give(b, imports);
+	console.log('stage back:', errors());
+	give(a, undefined);
+	console.log('stage disk:', errors());
+	give(b, without);
+	errors();
+	give(a, bad);
+	errors();
+	give(b, imports);
+	console.log('stage changed-meanwhile:', errors());
+	process.exit();
+}
+if (kind === 'watch') {
+	// typescript-eslint in an editor: nobody has saved the buffer, and no program was there before.
+	text = bad;
+	const errors = watching();
+	console.log('stage first:', JSON.stringify(errors()));
+	text = undefined;
+	changed(target, ts.FileWatcherEventKind.Changed);
+	console.log('stage disk:', JSON.stringify(errors()));
+	text = bad;
+	changed(target, ts.FileWatcherEventKind.Changed);
+	console.log('stage again:', JSON.stringify(errors()));
+	process.exit();
+}
 console.log('stage disk:', JSON.stringify(build()));
 text = bad;
 console.log('stage host-1:', JSON.stringify(build()));
@@ -1095,34 +1204,143 @@ console.log('stage host-2:', JSON.stringify(build()));
 console.log('stage host-3:', JSON.stringify(build()));
 `;
 
-// Per kind, TNB's stages where the boundary makes them differ from stock.
-const HOSTTEXT_PINNED = {
-	noconfig: null,
-	snapshot: null,
-	imported: null,
-	read: { disk: '[]', 'host-1': '[]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' },
-	dependency: { disk: '[]', 'host-1': '[]', 'host-2': '[]', 'host-3': '[]' },
-};
-
 function runHosttextCase() {
 	const driver = path.join(scratchRoot, 'hosttext-driver.mjs');
 	fs.writeFileSync(driver, HOSTTEXT_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
-	const expectedStock = { disk: '[]', 'host-1': '["b.ts:2322"]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' };
-	for (const [kind, pinned] of Object.entries(HOSTTEXT_PINNED)) {
+	for (const kind of ['noconfig', 'snapshot', 'imported', 'read', 'dependency', 'watch', 'returns', 'service']) {
+		const error = '["b.ts:2322"]';
+		const expectedStock = kind === 'returns' || kind === 'service' ? { own: error, left: '[]', back: error, disk: '[]', 'changed-meanwhile': error } : kind === 'watch' ? { first: error, disk: '[]', again: error } : { disk: '[]', 'host-1': error, 'host-2': error, 'host-3': error };
 		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), kind], scratchRoot);
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), kind], scratchRoot);
 		const tnb = parse(outTnb), stock = parse(outStock);
 		if (JSON.stringify(stock) !== JSON.stringify(expectedStock)) {
 			return fail('hosttext', `${kind}: stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expectedStock)})\n${outStock}`);
 		}
-		const want = pinned ?? stock;
-		if (JSON.stringify(tnb) !== JSON.stringify(want)) {
-			return fail('hosttext', `${kind}: ${pinned ? 'the pinned boundary moved — update the AGENTS.md tradeoff and docs/api.md with it' : 'stage mismatch vs stock'}:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(want)}\n--- tnb output ---\n${outTnb}`);
+		if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
+			return fail('hosttext', `${kind}: stage mismatch vs stock:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[hosttext] ok (host text without configFilePath or behind getScriptSnapshot, of a root or an imported file, stock-identical; a file read through the program one program late, an unread dependency never — as pinned)');
+	console.log('[hosttext] ok (the text of a host for a root, an imported file and one that nobody reads, in every program, in the first one of a watch, and when the file comes back to the program of a watch or a language service, stock-identical)');
 	return true;
+}
+
+// ── One file, two programs ───────────────────────────────────────────────
+
+const SHARED_FIXTURE = `
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createRequire } from 'node:module';
+const root = ${JSON.stringify(path.join(scratchRoot, 'shared'))};
+const texts = ['"two"', 'true', '[3]'].map(value => 'export const s = ' + value + ';\\n');
+let projects = 0;
+/** Two configs beside each other, whose files import the same one; \`include\`: that lists it too. */
+function project(include) {
+	const dir = path.join(root, String(projects++)), shared = path.join(dir, 'shared', 's.ts');
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.mkdirSync(path.dirname(shared), { recursive: true });
+	fs.writeFileSync(shared, 'export const s = 1;\\n');
+	for (const name of ['A', 'B']) {
+		fs.mkdirSync(path.join(dir, name));
+		fs.writeFileSync(path.join(dir, name, 'index.ts'), 'import { s } from "../shared/s";\\nexport const own = s;\\nexport const wrong: number = s;\\nexport const loose: string = null;\\n');
+		fs.writeFileSync(path.join(dir, name, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'], module: 'esnext', moduleResolution: 'bundler' }, include: ['*.ts', ...include] }));
+	}
+	return { dir, shared };
+}
+/** Writes the file, and waits: a time stamp says nothing about a file that was written just now. */
+async function write(file, text) {
+	fs.writeFileSync(file, text);
+	await new Promise(resolve => setTimeout(resolve, 120));
+}
+`;
+
+const SHARED_WATCH_DRIVER = `${SHARED_FIXTURE}
+const ts = createRequire(import.meta.url)(process.argv[2]);
+const callbacks = new Map();
+const watching = (map, name, callback) => {
+	map.set(name, [...map.get(name) ?? [], callback]);
+	return { close: () => map.set(name, map.get(name).filter(other => other !== callback)) };
+};
+function watch(config, options) {
+	const host = ts.createWatchCompilerHost(config, options, ts.sys, ts.createSemanticDiagnosticsBuilderProgram, () => {}, () => {});
+	host.watchFile = (name, callback) => watching(callbacks, path.normalize(name), callback);
+	host.watchDirectory = () => ({ close() {} });
+	host.setTimeout = host.clearTimeout = undefined;
+	const program = ts.createWatchProgram(host);
+	return {
+		close: () => program.close(),
+		look(shared) {
+			const present = program.getProgram().getProgram();
+			return present.getSourceFile(shared).text.slice(17, -2) + ' ' + ts.getPreEmitDiagnostics(present).map(d => d.code).join();
+		},
+	};
+}
+async function run(name, open) {
+	const { dir, shared } = project([]);
+	const programs = open(dir), seen = [];
+	const look = () => seen.push(programs.map(program => program.look(shared)).join(' / '));
+	look();
+	for (const text of texts) {
+		await write(shared, text);
+		for (const callback of callbacks.get(path.normalize(shared)) ?? []) callback(shared, ts.FileWatcherEventKind.Changed);
+		look();
+	}
+	programs.forEach(program => program.close());
+	console.log(name + ': ' + seen.join(', '));
+}
+const configOf = (dir, name) => path.join(dir, name, 'tsconfig.json');
+await run('A then B', dir => ['A', 'B'].map(name => watch(configOf(dir, name), {})));
+await run('B then A', dir => ['B', 'A'].map(name => watch(configOf(dir, name), {})));
+await run('one config, other options', dir => [{}, { strict: false }, {}].map(options => watch(configOf(dir, 'A'), options)));
+`;
+
+const SHARED_ESTREE_DRIVER = `${SHARED_FIXTURE}
+import { parseAndGenerateServices } from '@typescript-eslint/typescript-estree';
+for (const saved of [false, true]) {
+	const { dir, shared } = project(['../shared/*.ts']);
+	const typeIn = (filePath, code) => {
+		const { ast, services } = parseAndGenerateServices(code, { filePath, tsconfigRootDir: dir, project: ['./A/tsconfig.json', './B/tsconfig.json'], disallowAutomaticSingleRunInference: true, loc: true, range: true });
+		const { id } = ast.body.find(statement => statement.declaration).declaration.declarations[0];
+		return services.program.getTypeChecker().typeToString(services.getTypeAtLocation(id));
+	};
+	const typeOf = name => typeIn(path.join(dir, name, 'index.ts'), fs.readFileSync(path.join(dir, name, 'index.ts'), 'utf8'));
+	const seen = [[typeOf('A'), typeOf('B')].join(' / ')];
+	for (const text of texts) {
+		if (saved) await write(shared, text);
+		seen.push([typeIn(shared, text), typeOf('A'), typeOf('B'), typeOf('A')].join(' / '));
+	}
+	console.log((saved ? 'typescript-eslint, saved: ' : 'typescript-eslint, typed: ') + seen.join(', '));
+}
+`;
+
+const SHARED_STOCK = {
+	'A then B': '1 2322 / 1 2322, "two" 2322,2322 / "two" 2322,2322, true 2322,2322 / true 2322,2322, [3] 2322,2322 / [3] 2322,2322',
+	'B then A': '1 2322 / 1 2322, "two" 2322,2322 / "two" 2322,2322, true 2322,2322 / true 2322,2322, [3] 2322,2322 / [3] 2322,2322',
+	'one config, other options': '1 2322 / 1  / 1 2322, "two" 2322,2322 / "two" 2322 / "two" 2322,2322, true 2322,2322 / true 2322 / true 2322,2322, [3] 2322,2322 / [3] 2322 / [3] 2322,2322',
+};
+
+function runSharedCase() {
+	const driver = path.join(scratchRoot, 'shared-driver.mjs');
+	fs.writeFileSync(driver, SHARED_WATCH_DRIVER);
+	const outcomes = [[
+		runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot),
+		runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot),
+	]];
+	const eslint = runWithEstree(SHARED_ESTREE_DRIVER);
+	outcomes.push([eslint.outTnb, eslint.outStock]);
+	let ok = true, rows = 0;
+	for (const [outTnb, outStock] of outcomes) {
+		const parse = out => new Map(out.split('\n').map(line => line.match(/^([^:]+): (.*)$/)).filter(Boolean).map(([, name, seen]) => [name, seen]));
+		const tnb = parse(outTnb), stock = parse(outStock);
+		if (!stock.size) return fail('shared', `stock said nothing:\n${outStock}`);
+		for (const [name, seen] of stock) {
+			rows++;
+			if (name in SHARED_STOCK && SHARED_STOCK[name] !== seen) return fail('shared', `${name}: stock control diverged: ${seen}\n${outStock}`);
+			if (tnb.get(name) !== seen) ok = fail('shared', `${name}:\n  tnb:   ${tnb.get(name) ?? outTnb}\n  stock: ${seen}`);
+		}
+	}
+	if (ok) console.log(`[shared] ok (${rows} rows: two watch programs of two configs and of one, typescript-eslint with two projects: each sees three edits of a file they share, stock-identical)`);
+	return ok;
 }
 
 // ── driver ───────────────────────────────────────────────────────────────
@@ -1134,7 +1352,7 @@ function fail(name, msg) {
 
 ensureStock();
 const wanted = process.argv.slice(2);
-const CASES = { estree: runEstree, tsserver: runTsserver, tsslookup: runTsslookupCase, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, service: runServiceCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase };
+const CASES = { estree: runEstree, tsserver: runTsserver, tsslookup: runTsslookupCase, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, service: runServiceCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase, shared: runSharedCase };
 const names = wanted.length ? wanted : Object.keys(CASES);
 let ok = true;
 for (const name of names) {

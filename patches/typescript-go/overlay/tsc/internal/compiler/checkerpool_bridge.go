@@ -59,6 +59,19 @@ func (p *Program) passGroups(files []*ast.SourceFile, count int) [][]int {
 	return slices.DeleteFunc(groups, func(group []int) bool { return len(group) == 0 })
 }
 
+// GetTypeCheckerForReferences returns a checker that resolves the imports of a file.
+// Ledger(tsgo-checker-pool-groups) — README behavior table row.
+// The project pool gives a file the checker that it had before, and all files are
+// asked for their imports at once. If that counted, the scheduling of goroutines
+// would decide which checker checks a file later, when a builder asks file by
+// file: up to four checkers made the same types, another number in each run.
+func (p *Program) GetTypeCheckerForReferences(ctx context.Context, file *ast.SourceFile) (*checker.Checker, func()) {
+	if p.compilerCheckerPool != nil {
+		return p.compilerCheckerPool.getCheckerForFileExclusive(ctx, file)
+	}
+	return p.checkerPool.GetChecker(ctx, nil)
+}
+
 // RelationCacheSizes adds up the caches of the program's checkers, as TypeCount
 // and the other counts do.
 func (p *Program) RelationCacheSizes() (sum checker.RelationCacheSizes) {

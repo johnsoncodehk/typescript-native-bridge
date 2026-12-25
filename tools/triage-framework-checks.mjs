@@ -7,8 +7,8 @@
  * invariants for the failure modes that were fixed:
  *   - glint: must NOT be fail-silent (virtual App.gts→App.ts via readFile
  *     override reaches tsgo; was: 0 errors where stock reports them)
- *   - svelte: must NOT report the svelteHTML false positive (ambient shim
- *     d.ts reach tsgo via updateSnapshot additionalFiles)
+ *   - svelte: must NOT report the svelteHTML false positive (its ambient shim
+ *     d.ts are roots of the program that no config names)
  *   - astro: full text parity with stock (volar-based, control case)
  *   - astro7: astro@7 cross-directory typed-Props shape — no TS2304 'Fragment'
  *     / TS2708 namespace-'Astro' false positives (#38: plugin ambient roots
@@ -164,7 +164,7 @@ const wrong: string = double(count);
 			// #38 coverage: a typed-Props .astro outside `include`, pulled in via
 			// a relative import, plus global `Astro` in value position and
 			// `<Fragment>` — all resolve only while astro's plugin-injected
-			// ambient roots (additionalFiles) survive snapshot rebuilds. On
+			// ambient roots, which no config names, stay in each program. On
 			// bridge.7 the first rebuild dropped them: TS2304 'Fragment' +
 			// TS2708 namespace-'Astro'-as-value on this file.
 			'src/page.astro': `---

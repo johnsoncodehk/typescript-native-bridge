@@ -115,7 +115,8 @@ try {
 
     const sf = program.getSourceFile(mainVue);
     if (!sf) throw new Error('main.vue not in program');
-    if (!sf.__tnbHostBound) throw new Error('main.vue was not materialized as a host-bound SourceFile');
+    // The host's text, not the file on disk: the parser finds imports in that too.
+    if (!sf.text.includes('__VLS_')) throw new Error('main.vue does not have the text that Vue generates');
 
     const imports = (sf.imports ?? []).map(i => i.text);
     const augs = (sf.moduleAugmentations ?? []).map(a => (a.kind === ts.SyntaxKind.StringLiteral ? a.text : undefined));

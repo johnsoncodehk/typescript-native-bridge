@@ -5,84 +5,26 @@ package api
 
 import (
 	"context"
+	"reflect"
+	"slices"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
-// OpenProjectParams pairs a tsconfig with the client's effective compiler
-// options and project references (a snapshot request's projectOptions).
-//
-// CompilerOptions is the client host's merged CLI + tsconfig + extends parse
-// (stock parseCommandLine result). CLI-only flags never appear in the on-disk
-// tsconfig, so a Go program built from the disk parse alone silently diverges
-// from the client's (`tsc --strict` against a `"strict": false` tsconfig
-// reported nothing). When present, the wire options REPLACE the disk-parsed
-// options for this project (file expansion still comes from the disk config),
-// and so do the references: a client that gives none has none, as in stock's
-// createProgram, whatever the tsconfig says. A project without an entry keeps
-// the disk parse.
-type OpenProjectParams struct {
-	File            DocumentIdentifier    `json:"file"`
-	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
-	// ProjectReferences has the shape of createPrograms' projectReferences.
-	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
-	// ExtraFileExtensions are the extensions beyond TypeScript's that the client's root files have. The
-	// field of the same name beside the changes is for the configs of the whole session.
-	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
-	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
-	ImportedExtensions []string `json:"importedExtensions,omitempty"`
-	// RootExtensions are the extensions that the client's compiler has for its own: a root file or a
-	// reference may have one without allowNonTsExtensions.
-	RootExtensions []string `json:"rootExtensions,omitempty"`
-	// TypingsLocation is where the client's typings installer puts the types it installs.
-	TypingsLocation string `json:"typingsLocation,omitempty"`
-	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
-	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each. Without options,
-	// they are those that an earlier request gave for the file: many projects reference the same one.
-	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
-}
-
+// ReferencedProjectParams is an entry of CreateProgramOptions.ReferencedProjects.
 type ReferencedProjectParams struct {
 	File            DocumentIdentifier    `json:"file"`
-	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
 }
 
-// ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
+// ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo.
 type ExtraFileExtensionWire struct {
 	Extension  string `json:"extension"`
 	ScriptKind int    `json:"scriptKind"`
-}
-
-// OpenFileWithContent pairs a file name with its content and script kind for
-// host-fed overlays (mirrors LSP textDocument/didOpen with content).
-type OpenFileWithContent struct {
-	FileName   string `json:"fileName"`
-	Content    string `json:"content"`
-	ScriptKind int    `json:"scriptKind"` // core.ScriptKind: 0 (infer from the name), JS, JSX, TS, TSX or JSON; any other value is rejected
-	// Edits carries an incremental update to the overlay the session already
-	// holds: instead of re-sending full content per host edit, the client
-	// forwards the tsserver change deltas (UTF-16 code units, stock
-	// ScriptInfo.editContent's native domain). Content is empty when Edits
-	// is set; the session splices them into its stored overlay text.
-	Edits []TextEditWire `json:"edits,omitempty"`
-	// BaseVersion is the client-side count of delta pushes already applied to
-	// this file's overlay (0 right after a full-content push). The session
-	// rejects a mismatch loudly: a silent gap would corrupt every later text.
-	BaseVersion *int `json:"baseVersion,omitempty"`
-}
-
-// LightSymbolResponse is a symbol wire shape without declarations (cheap to
-// serialize). It carries the same owner a SymbolResponse would: the client
-// interns a symbol in its owner's table (a file-owned symbol in its source
-// file's), so a symbol first seen light and later in full is one object.
-type LightSymbolResponse struct {
-	Reference  SymbolReference         `json:"reference"`
-	Name       string                  `json:"name"`
-	Flags      uint32                  `json:"flags"`
-	CheckFlags uint32                  `json:"checkFlags"`
-	Parent     *CompactSymbolReference `json:"parent,omitempty"`
 }
 
 // GetBuilderFileGraphParams are parameters for the getBuilderFileGraph method,
@@ -91,6 +33,8 @@ type LightSymbolResponse struct {
 type GetBuilderFileGraphParams struct {
 	Snapshot SnapshotID     `json:"snapshot"`
 	Project  project.Handle `json:"project"`
+	// FromBuildInfo is the one of GetDiagnosticsParams: the client will ask for them too.
+	FromBuildInfo bool `json:"fromBuildInfo,omitempty"`
 }
 
 // BuilderFileGraphResponse is the response of getBuilderFileGraph. Paths are the
@@ -120,9 +64,55 @@ type GetProgramInfoParams struct {
 	Project  project.Handle `json:"project"`
 }
 
-// GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
-type GetFilesChangedOnDiskParams struct {
-	Files []DocumentIdentifier `json:"files"`
+// GetFileImportsParams are parameters for the getFileImports method. Since is
+// the snapshot of the program before, which has the same handle; without it,
+// the answer has every file.
+type GetFileImportsParams struct {
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	Since    *SnapshotID    `json:"since,omitempty"`
+}
+
+// WarmAutoImportsParams names a file that the user opens or edits. Its auto-imports
+// are prepared in the background once the snapshot is not replaced for a while,
+// for the completion that may follow, with the preferences that it will ask with.
+type WarmAutoImportsParams struct {
+	File            tspath.RootedFilePath   `json:"file"`
+	UserPreferences *lsutil.UserPreferences `json:"userPreferences,omitempty"`
+}
+
+// onlyCompares reports whether the request asks for nothing but what the disk has
+// otherwise than base. A program that an earlier update left out of date is made.
+func (p CreateSnapshotParams) onlyCompares(base *project.Snapshot) bool {
+	if p.CompareFiles == nil && !p.CompareDisk && !p.CompareLookups || slices.ContainsFunc(base.ProjectCollection.Projects(), (*project.Project).IsDirty) {
+		return false
+	}
+	p.CompareFiles, p.CompareDisk, p.CompareLookups, p.EnsurePrograms, p.PrefetchDiagnostics = nil, false, false, nil, false
+	return reflect.DeepEqual(p, CreateSnapshotParams{})
+}
+
+// GetSourceFileStatesParams are parameters for the getSourceFileStates method.
+type GetSourceFileStatesParams struct {
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	// Files are those to tell of: all files of the program, in the order of
+	// getSourceFileNames, if there is none.
+	Files []tspath.RootedFilePath `json:"files,omitempty"`
+}
+
+// SourceFileStates is the getSourceFileStates payload.
+type SourceFileStates struct {
+	// Versions are the hashes of the texts, "" for a file that the program does not
+	// have. Two programs have the same text for a file where the hashes are the same.
+	Versions []string `json:"versions" nonnil:"true"`
+	// Formats are the implied node formats, left out where no file has one.
+	Formats []int32 `json:"formats,omitempty"`
+}
+
+// GetFileTextsParams are parameters for the getFileTexts method.
+type GetFileTextsParams struct {
+	Snapshot SnapshotID              `json:"snapshot"`
+	Files    []tspath.RootedFilePath `json:"files"`
 }
 
 // StartTracingParams are parameters for the startTracing method: the directory,
@@ -142,15 +132,40 @@ type GetLookupLocationsParams struct {
 	Known    string         `json:"known,omitempty"`
 }
 
-// LookupLocationsResponse is the getLookupLocations payload: the files the
-// program build probed without the program holding them, and directories it
-// found missing, each as the name it was looked up under (not folded to its
-// path), with the key they hash to. Both lists are absent when the
-// key is the caller's Known one.
+// LookupLocationsResponse is the getLookupLocations payload
+// (project.LookupLocations). Both lists are absent when the key is the caller's
+// Known one.
 type LookupLocationsResponse struct {
-	Key                string   `json:"key"`
-	Files              []string `json:"files,omitempty"`
-	MissingDirectories []string `json:"missingDirectories,omitempty"`
+	Key      string                  `json:"key"`
+	Folders  []*project.LookupFolder `json:"folders,omitempty"`
+	Packages []string                `json:"packages,omitempty"`
+	// IsPreparing: the auto-imports are being made in the background, and there are
+	// other locations then.
+	IsPreparing bool `json:"isPreparing,omitempty"`
+}
+
+// GetChangedLookupsParams are parameters for the getChangedLookups method.
+type GetChangedLookupsParams struct {
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	// Events are what the watchers have told since the last call. Absent, everything is looked
+	// up again, for a client that has new watchers.
+	Events []LookupEvents `json:"events,omitempty"`
+	// Files are files of the program that nobody has watched since it read them.
+	Files []DocumentIdentifier `json:"files,omitempty"`
+}
+
+// LookupEvents are the names that came, went or were written in a directory.
+type LookupEvents struct {
+	Directory string   `json:"directory"`
+	Names     []string `json:"names"`
+}
+
+// ChangedLookupsResponse is the getChangedLookups payload
+// (project.Snapshot.ChangedLookups).
+type ChangedLookupsResponse struct {
+	Changed []string `json:"changed,omitempty"`
+	Created []string `json:"created,omitempty"`
 }
 
 // GetSymbolsInScopeResponse is the dedup response shape for getSymbolsInScope.
@@ -161,12 +176,6 @@ type LookupLocationsResponse struct {
 type GetSymbolsInScopeResponse struct {
 	Known   []SymbolID        `json:"known,omitempty"`
 	Symbols []*SymbolResponse `json:"symbols,omitempty"`
-}
-
-// GetSymbolsDeclarationsParams batch-upgrades light prefetch symbols to full
-// declaration payloads in one RPC (snapshot registry only; no checker).
-type GetSymbolsDeclarationsParams struct {
-	Symbols []SymbolReference `json:"symbols"`
 }
 
 // CompletionEntryDataResponse mirrors the stock CompletionEntryData payload:
@@ -629,13 +638,6 @@ type EmitBuildInfoParams struct {
 	EmitErrors bool `json:"emitErrors,omitempty"`
 }
 
-// TextEditWire is one host edit delta in UTF-16 code units.
-type TextEditWire struct {
-	Start        int    `json:"start"`
-	DeleteLength int    `json:"deleteLength"`
-	InsertText   string `json:"insertText"`
-}
-
 // withClientCapabilities gives a completion request the capabilities its client
 // states in it; the completion code reads them from the context.
 func (p *GetCompletionsAtPositionParams) withClientCapabilities(ctx context.Context) context.Context {
@@ -658,14 +660,17 @@ type TnbCompletionDataResponse struct {
 // implements under the same name, live in proto.go.
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
-	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodStartTracing                                        Method = "startTracing"
 	MethodStopTracing                                         Method = "stopTracing"
+	MethodGetFileTexts                                        Method = "getFileTexts"
+	MethodGetSourceFileStates                                 Method = "getSourceFileStates"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
+	MethodGetChangedLookups                                   Method = "getChangedLookups"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
+	MethodGetFileImports                                      Method = "getFileImports"
 	MethodGetUnresolvedImports                                Method = "getUnresolvedImports"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
@@ -681,8 +686,6 @@ const (
 	MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias Method = "getLocalTypeParametersOfClassOrInterfaceOrTypeAlias"
 	MethodGetContextualTypeForObjectLiteralElement            Method = "getContextualTypeForObjectLiteralElement"
 	MethodGetGlobalExportsOfSymbol                            Method = "getGlobalExportsOfSymbol"
-	MethodGetSymbolDeclarations                               Method = "getSymbolDeclarations"
-	MethodGetSymbolsDeclarations                              Method = "getSymbolsDeclarations"
 	MethodGetNonOptionalType                                  Method = "getNonOptionalType"
 	MethodGetUnionType                                        Method = "getUnionType"
 	MethodGetPromisedTypeOfPromise                            Method = "getPromisedTypeOfPromise"
@@ -760,7 +763,6 @@ const (
 	MethodGetErrorType                                        Method = "getErrorType"
 	MethodGetOptionalType                                     Method = "getOptionalType"
 	MethodEmitToHost                                          Method = "emitToHost"
-	MethodGetAmbientModuleIndex                               Method = "getAmbientModuleIndex"
 	MethodGetModeForUsageLocationAtPosition                   Method = "getModeForUsageLocationAtPosition"
 	MethodGetSymbolsInScopeDedup                              Method = "getSymbolsInScopeDedup"
 )
@@ -768,14 +770,17 @@ const (
 func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
-		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodStartTracing:                                        unmarshallerFor[StartTracingParams],
 		MethodStopTracing:                                         noParams,
+		MethodGetFileTexts:                                        unmarshallerFor[GetFileTextsParams],
+		MethodGetSourceFileStates:                                 unmarshallerFor[GetSourceFileStatesParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],
+		MethodGetChangedLookups:                                   unmarshallerFor[GetChangedLookupsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
+		MethodGetFileImports:                                      unmarshallerFor[GetFileImportsParams],
 		MethodGetUnresolvedImports:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
@@ -791,8 +796,6 @@ func init() {
 		MethodGetLocalTypeParametersOfClassOrInterfaceOrTypeAlias: unmarshallerFor[CheckerSymbolParams],
 		MethodGetContextualTypeForObjectLiteralElement:            unmarshallerFor[GetContextualTypeForObjectLiteralElementParams],
 		MethodGetGlobalExportsOfSymbol:                            unmarshallerFor[GetSymbolPropertyParams],
-		MethodGetSymbolDeclarations:                               unmarshallerFor[GetSymbolPropertyParams],
-		MethodGetSymbolsDeclarations:                              unmarshallerFor[GetSymbolsDeclarationsParams],
 		MethodGetNonOptionalType:                                  unmarshallerFor[GetNonOptionalTypeParams],
 		MethodGetUnionType:                                        unmarshallerFor[GetUnionTypeParams],
 		MethodGetPromisedTypeOfPromise:                            unmarshallerFor[CheckerTypeParams],
@@ -870,7 +873,6 @@ func init() {
 		MethodGetErrorType:                                        unmarshallerFor[GetIntrinsicTypeParams],
 		MethodGetOptionalType:                                     unmarshallerFor[GetIntrinsicTypeParams],
 		MethodEmitToHost:                                          unmarshallerFor[EmitToHostParams],
-		MethodGetAmbientModuleIndex:                               unmarshallerFor[GetAmbientModulesParams],
 		MethodGetModeForUsageLocationAtPosition:                   unmarshallerFor[GetModeForUsageLocationAtPositionParams],
 		MethodGetSymbolsInScopeDedup:                              unmarshallerFor[GetSymbolsInScopeParams],
 	} {
@@ -887,4 +889,10 @@ type FileQueryParams struct {
 	Snapshot SnapshotID          `json:"snapshot"`
 	Project  project.Handle      `json:"project"`
 	File     *DocumentIdentifier `json:"file,omitempty"`
+}
+
+// ProgramConfigFile is a config file as its client read it.
+type ProgramConfigFile struct {
+	FileName DocumentIdentifier `json:"fileName"`
+	Text     string             `json:"text"`
 }

@@ -328,20 +328,14 @@ func (s *Session) handleDefinitionAndBoundSpan(ctx context.Context, params *Defi
 	}, nil
 }
 
-// lspRangeToSpan converts an LSP (line, character) range back to a UTF-16
-// (start, length) span using the file's line map (LSP characters are UTF-16).
-func lspRangeToSpan(sourceFile *ast.SourceFile, r lsproto.Range) (uint32, uint32) {
-	lineMap := sourceFile.ECMALineMap()
+// lspRangeToSpan converts a range that the language service answered with to a
+// UTF-16 (start, length) span. The snapshot's converters made the range, and only
+// they know how it counts lines and characters (here: UTF-8, BridgeNewSession).
+func (sd *snapshotData) lspRangeToSpan(sourceFile *ast.SourceFile, r lsproto.Range) (uint32, uint32) {
 	pm := sourceFile.GetPositionMap()
-	toOffset := func(line, char uint32) uint32 {
-		if int(line) >= len(lineMap) {
-			return 0
-		}
-		return uint32(pm.UTF8ToUTF16(int(lineMap[line]))) + char
-	}
-	start := toOffset(r.Start.Line, r.Start.Character)
-	end := toOffset(r.End.Line, r.End.Character)
-	return start, end - start
+	textRange := sd.snapshot.Converters().FromLSPRangeToOriginal(sourceFile, r)
+	start := pm.UTF8ToUTF16(textRange.Pos())
+	return uint32(start), uint32(pm.UTF8ToUTF16(textRange.End()) - start)
 }
 
 // requestPrefsHost wraps the snapshot host with per-request preferences the
@@ -908,7 +902,7 @@ func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletion
 		}
 		entry.IsSnippet = item.InsertTextFormat != nil && *item.InsertTextFormat == lsproto.InsertTextFormatSnippet
 		if item.TextEdit != nil && item.TextEdit.TextEdit != nil {
-			start, length := lspRangeToSpan(sourceFile, item.TextEdit.TextEdit.Range)
+			start, length := sd.lspRangeToSpan(sourceFile, item.TextEdit.TextEdit.Range)
 			entry.ReplacementStart = &start
 			entry.ReplacementLength = &length
 		}
@@ -925,7 +919,7 @@ func (s *Session) completionInfoResponse(sd *snapshotData, params *GetCompletion
 		IsNewIdentifierLocation: result.IsNewIdentifierLocation,
 	}
 	if result.OptionalReplacementSpan != nil {
-		start, length := lspRangeToSpan(sourceFile, *result.OptionalReplacementSpan)
+		start, length := sd.lspRangeToSpan(sourceFile, *result.OptionalReplacementSpan)
 		resp.OptionalSpanStart = &start
 		resp.OptionalSpanLength = &length
 	}

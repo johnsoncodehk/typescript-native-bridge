@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ls"
-	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
@@ -42,18 +41,17 @@ func (s *Session) handleGetImportFixes(ctx context.Context, params *GetImportFix
 	if err != nil {
 		return nil, err
 	}
-	fixes, err := importFixesIn(ctx, sd.snapshot, params)
+	base := s.retainMarked(ctx, sd)
+	defer base.Deref()
+	fixes, err := importFixesIn(ctx, base, params)
 	if errors.Is(err, ls.ErrNeedsAutoImports) {
 		requested, projErr := sd.getProject(params.Project)
 		if projErr != nil {
 			return nil, projErr
 		}
 		// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
-		uri := lsconv.FileNameToDocumentURI(params.File.ToFileName(requested.GetProgram().BaseDirectory()))
-		prepared := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, sd.snapshot, uri, requested.ID(), &params.Preferences, nil)
-		if s.projectSession != nil {
-			s.projectSession.TryAdoptSnapshotInBackground(sd.snapshot, prepared)
-		}
+		fileName := params.File.ToFileName(requested.GetProgram().BaseDirectory())
+		prepared := s.prepareAutoImports(ctx, sd, fileName, requested.ID(), &params.Preferences)
 		defer prepared.Deref()
 		if err = ctx.Err(); err != nil {
 			return nil, err

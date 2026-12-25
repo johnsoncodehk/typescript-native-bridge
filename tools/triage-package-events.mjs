@@ -9,22 +9,24 @@
  * The same events in two projects. The packages of the second one import others
  * that are not installed, which are looked for in many directories. The text of
  * the files stays the same, so Go must not make another snapshot either: it did
- * for a `package.json`, and for a file that was looked for in a directory.
+ * for a `package.json`, and for a file that was looked for in a directory. And
+ * it is asked once about all events, not once for each: the pause that ends an
+ * install, or the next request.
  *
  * Usage: node tools/triage-package-events.mjs
- * Exit: 0 = no snapshot, and the events cost about the same in both, 1 = FAIL.
+ * Exit: 0 = no snapshot, few questions, and the events cost about the same in both, 1 = FAIL.
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-const PACKAGES = 200, FILES = 30, MISSING = 8, LIMIT = 6;
+const PACKAGES = 200, FILES = 30, MISSING = 8, LIMIT = 6, ROUNDS = 3;
 const tsserver = path.resolve(import.meta.dirname, '..', 'lib/tsserver.js');
 const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tnb-package-events-')).replace(/\\/g, '/');
 process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 
-/** The milliseconds from the events to the errors of a file, the best of three, and the snapshots in all three. `missing`: how many packages that are not installed each package imports. */
+/** The milliseconds from the events to the errors of a file, the best of three, and the snapshots and questions about events in all three. `missing`: how many packages that are not installed each package imports. */
 async function run(missing) {
 	const project = `${root}/${missing}`, mainFile = `${project}/src/main.ts`, files = [];
 	const write = (fileName, text) => {
@@ -46,7 +48,8 @@ async function run(missing) {
 	write(mainFile, main);
 	write(`${project}/tsconfig.json`, JSON.stringify({ compilerOptions: { target: 'es2022', module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['src'] }));
 
-	const trace = `${root}/${missing}.trace`, snapshots = () => fs.readFileSync(trace, 'utf8').split('\n').filter(line => / ENTER .* getCurrentLanguageServerSnapshot$/.test(line)).length;
+	const trace = `${root}/${missing}.trace`, count = what => fs.readFileSync(trace, 'utf8').split('\n').filter(line => what.test(line)).length;
+	const snapshots = () => count(/ ENTER .* createSnapshot$| program\.update .* new$/), questions = () => count(/ ENTER .* getChangedLookups$/);
 	const server = spawn(process.execPath, [tsserver, '--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents', '--canUseWatchEvents'], { cwd: project, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, TNB_TRACE_RPC: '1', TNB_TRACE_RPC_FILE: trace } });
 	const watchers = new Map(), waiting = new Map();
 	let rest = '', seq = 0;
@@ -68,9 +71,9 @@ async function run(missing) {
 	});
 	try {
 		send('open', { file: mainFile, fileContent: main });
-		const before = JSON.stringify(await errors()), times = [], sent = snapshots();
-		if (!sent) throw new Error('no snapshot in the trace');
-		for (let round = 0; round < 3; round++) {
+		const before = JSON.stringify(await errors()), times = [], sent = snapshots(), asked = questions();
+		if (!sent || !asked) throw new Error('no snapshot or no question in the trace');
+		for (let round = 0; round < ROUNDS; round++) {
 			const start = performance.now();
 			let told = 0;
 			for (const { id, path: directory, recursive, ignoreUpdate } of watchers.values()) {
@@ -83,17 +86,19 @@ async function run(missing) {
 			if (JSON.stringify(await errors()) !== before) throw new Error('there are other errors after the events');
 			times.push(performance.now() - start);
 		}
-		return { time: Math.min(...times), sent: snapshots() - sent };
+		return { time: Math.min(...times), sent: snapshots() - sent, asked: questions() - asked };
 	} finally {
 		server.kill();
 	}
 }
 
 const none = await run(0), many = await run(MISSING);
-console.log(`all packages updated, to the errors of a file: ${none.time.toFixed(0)} ms, and ${many.time.toFixed(0)} ms with ${PACKAGES * MISSING} missing packages; snapshots: ${none.sent} and ${many.sent}`);
+console.log(`all packages updated, to the errors of a file: ${none.time.toFixed(0)} ms, and ${many.time.toFixed(0)} ms with ${PACKAGES * MISSING} missing packages; snapshots: ${none.sent} and ${many.sent}, questions about the events: ${none.asked} and ${many.asked}`);
 const failed = [
 	...many.time > none.time * LIMIT ? [`more than ${LIMIT} times as long`] : [],
 	...none.sent || many.sent ? ['a snapshot without a change'] : [],
+	// The timer of the pause can come in between when the machine is slow.
+	...Math.max(none.asked, many.asked) > ROUNDS * 2 ? ['a question for each event'] : [],
 ];
 console.log(failed.length ? `VERDICT: FAIL (${failed.join(', ')})` : 'VERDICT: PASS');
 process.exit(failed.length ? 1 : 0);

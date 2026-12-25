@@ -10,6 +10,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
 // FileExtensionInfo is stock's extraFileExtensions entry: an extension a host
@@ -26,14 +27,6 @@ func (p *ParsedCommandLine) ExtraFileExtensions() []FileExtensionInfo {
 		return nil
 	}
 	return p.extraFileExtensions
-}
-
-// Text is the text that the extended config was parsed from.
-func (e *ExtendedConfigCacheEntry) Text() (string, bool) {
-	if e.extendedResult == nil {
-		return "", false
-	}
-	return e.extendedResult.SourceFile.Text(), true
 }
 
 // SupportedExtraExtensions is every extension beyond the built-in script ones
@@ -81,7 +74,7 @@ func withHostExtensions(contentMapperExtensions []string, options *core.Compiler
 // extraFileExtensions (stock's parameter of the same name, which tsgo's
 // signature dropped): the config's include specs match them too, and the
 // command line carries them to the program.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func ParseJsonSourceFileConfigFileContentWithExtraFileExtensions(
 	sourceFile *TsConfigSourceFile,
 	host ParseConfigHost,
@@ -101,12 +94,8 @@ func GetScriptKindForFileName(fileName tspath.RootedFilePath, extraFileExtension
 	if sk := core.GetScriptKindFromFileName(fileName); sk != core.ScriptKindUnknown {
 		return sk
 	}
-	ext := tspath.TryGetExtensionFromPath(fileName.AsString())
-	if ext == "" {
-		return core.ScriptKindUnknown
-	}
 	for _, info := range extraFileExtensions {
-		if info.Extension == ext {
+		if fileName.ExtensionIsOneOf([]string{info.Extension}) {
 			return info.ScriptKind
 		}
 	}
@@ -125,38 +114,10 @@ func (p *ParsedCommandLine) WithCompilerOptions(options *core.CompilerOptions) *
 	return result
 }
 
-// WithClientOptions returns a copy of this command line with the compiler
-// options, the project references and the extensions that an API client gives.
-// The config was read with the extensions of every client program so far: a
-// file with one that this program does not have is not its input.
-func (p *ParsedCommandLine) WithClientOptions(
-	options *core.CompilerOptions,
-	projectReferences []*core.ProjectReference,
-	extraFileExtensions []FileExtensionInfo,
-	hostExtensions []string,
-	rootExtensions []string,
-) *ParsedCommandLine {
-	var foreign []string
-	for _, x := range p.extraFileExtensions {
-		if !slices.ContainsFunc(extraFileExtensions, func(own FileExtensionInfo) bool { return own.Extension == x.Extension }) {
-			foreign = append(foreign, x.Extension)
-		}
-	}
-	result := p.WithFileNames(core.Filter(p.FileNames(), func(fileName tspath.RootedFilePath) bool {
-		return !fileName.ExtensionIsOneOf(foreign)
-	}))
-	result.ParsedConfig.CompilerOptions = options
-	result.ParsedConfig.ProjectReferences = projectReferences
-	result.extraFileExtensions = extraFileExtensions
-	result.hostExtensions = hostExtensions
-	result.rootExtensions = rootExtensions
-	return result
-}
-
 // GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions is
 // GetParsedCommandLineOfConfigFilePath for a host that registers
 // extraFileExtensions.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions(
 	configFileName tspath.RootedFilePath,
 	path tspath.PathKey,
@@ -172,4 +133,62 @@ func GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions(
 	}
 	tsConfigSourceFile := NewTsconfigSourceFileFromFilePath(configFileName, path, configFileText)
 	return ParseJsonSourceFileConfigFileContentWithExtraFileExtensions(tsConfigSourceFile, host, configFileName.Directory(), options, optionsRaw, nil, extraFileExtensions, extendedConfigCache), nil
+}
+
+// WithExtraFileExtensions returns a copy of this command line for a host that
+// registers extraFileExtensions.
+// Ledger(tsgo-extra-file-extensions).
+func (p *ParsedCommandLine) WithExtraFileExtensions(extraFileExtensions []FileExtensionInfo) *ParsedCommandLine {
+	result := p.WithFileNames(p.FileNames())
+	result.extraFileExtensions = extraFileExtensions
+	return result
+}
+
+// WithHostExtensions returns a copy of this command line for a host whose
+// module resolution knows hostExtensions and whose compiler has rootExtensions
+// for its own (see HostExtensions and SupportedRootExtensions).
+// Ledger(tsgo-extra-file-extensions).
+func (p *ParsedCommandLine) WithHostExtensions(hostExtensions []string, rootExtensions []string) *ParsedCommandLine {
+	result := p.WithFileNames(p.FileNames())
+	result.hostExtensions = hostExtensions
+	result.rootExtensions = rootExtensions
+	return result
+}
+
+// UnfoundFiles are files that no import leads to, whatever its name is.
+func (p *ParsedCommandLine) UnfoundFiles() []tspath.RootedFilePath {
+	return p.unfoundFiles
+}
+
+// WithUnfoundFiles returns a copy of this command line for a host whose module
+// resolution does not find these files (see UnfoundFiles).
+// Ledger(tsgo-files-that-no-import-finds).
+func (p *ParsedCommandLine) WithUnfoundFiles(files []tspath.RootedFilePath) *ParsedCommandLine {
+	result := p.WithFileNames(p.FileNames())
+	result.unfoundFiles = files
+	return result
+}
+
+// WithConfigFile returns a copy of this command line that knows the config file
+// its options and root files came from. The file decides neither: it is where
+// errors about an option point to, what the reason of a root file names, and
+// the directory that automatic type directives and type roots start from.
+func (p *ParsedCommandLine) WithConfigFile(fileName tspath.RootedFilePath, text string, fs vfs.FS) *ParsedCommandLine {
+	source := NewTsconfigSourceFileFromFilePath(fileName, p.caseSensitivity.PathKey(fileName.AsPath()), text)
+	config := ParseJsonSourceFileConfigFileContent(source, &defaultParseConfigHost{fs: noListingFS{fs}}, fileName.Directory(), nil /*existingOptions*/, nil /*existingOptionsRaw*/, nil /*resolutionStack*/, nil /*extendedConfigCache*/)
+	result := config.WithFileNames(p.FileNames())
+	result.ParsedConfig = p.ParsedConfig
+	result.Errors = p.Errors
+	result.Raw = p.Raw
+	result.CompileOnSave = p.CompileOnSave
+	result.literalFileNamesLen = 0
+	return result
+}
+
+// noListingFS reads files and lists no directory: the specs of a config are
+// wanted, not the files they match.
+type noListingFS struct{ vfs.FS }
+
+func (noListingFS) GetAccessibleEntries(tspath.RootedDirectoryPath) vfs.Entries {
+	return vfs.Entries{}
 }

@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * Witness: the root files that a host names are in the program where the
- * config does not list them.
+ * Witness: the root files of a program are the ones that the host names,
+ * whatever the config lists.
  *
  * - The config lists none: `"files": []`, as the root `tsconfig.json` of a Vite
  *   template with its `references`, or an `include` that matches nothing. TNB
  *   passed over the host's files for such a config, and the program was empty,
  *   without an error.
+ * - The config lists more. A file that the host leaves out was in the program all
+ *   the same, with its errors and its globals.
  * - The config lists others. The first program of a config left out the host's
  *   files and with them their errors: a file that is not there (TS6053), one
  *   that TypeScript does not read (TS6054), JavaScript without `allowJs` (TS6504).
@@ -44,9 +46,8 @@ const CONFIGS = {
 	'"include" of nothing': { include: ['none'] },
 	'"include": []': { include: [] },
 	'"files" with others': { files: ['part.ts'] },
+	'"include" of all': { include: ['*'] },
 };
-/** Not asked of a config that lists files: one that the host leaves out stays in TNB's program. */
-const LEAVES_OUT = ['createProgram with other files', 'createProgram without files', 'a language service'];
 
 const libDir = process.argv[2];
 if (libDir) {
@@ -63,7 +64,6 @@ if (libDir) {
 			fs.writeFileSync(`${dir}/${file}`, text);
 		}
 		for (const [question, ask] of Object.entries(questions(ts, dir))) {
-			if (config.files?.length && LEAVES_OUT.includes(question)) continue;
 			let answer;
 			try {
 				answer = ask();
@@ -109,6 +109,7 @@ function questions(ts, dir) {
 		'createProgram again': () => create(['main.ts'], parse()),
 		'createProgram with other files': () => create(['other.ts', ...GLOBALS], parse()),
 		'createProgram without files': () => create([], parse()),
+		'createProgram with a file, and without the one that has its globals': () => create(['uses.ts'], parse()),
 		'a watch over files': () => watch(inDir(['main.ts', ...GLOBALS]), parse().options),
 		'a watch over the config': () => watch(config, undefined),
 		'a language service': () => {
@@ -129,7 +130,7 @@ function questions(ts, dir) {
 				directoryExists: ts.sys.directoryExists,
 			});
 			const seen = [read(service.getProgram())];
-			for (const next of [['main.ts'], ['main.ts', ...GLOBALS], ['other.ts']]) {
+			for (const next of [['main.ts'], ['main.ts', ...GLOBALS], ['uses.ts'], ['other.ts']]) {
 				names = next;
 				seen.push(read(service.getProgram()));
 			}

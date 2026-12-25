@@ -1,16 +1,39 @@
 diff --git a/src/compiler/_namespaces/ts.ts b/src/compiler/_namespaces/ts.ts
-index bd9684e481..74b178d66f 100644
+index bd9684e481..230192363b 100644
 --- a/src/compiler/_namespaces/ts.ts
 +++ b/src/compiler/_namespaces/ts.ts
-@@ -29,6 +29,8 @@ export * from "../moduleNameResolver.js";
+@@ -29,6 +29,9 @@ export * from "../moduleNameResolver.js";
  export * from "../binder.js";
  export * from "../symbolWalker.js";
  export * from "../checker.js";
 +export * from "../tsgoChecker.js";
++export * from "../tsgoHostReads.js";
 +export * from "../tsgoBackedSourceFile.js";
  export * from "../visitorPublic.js";
  export * from "../sourcemap.js";
  export * from "../transformers/utilities.js";
+diff --git a/src/compiler/binder.ts b/src/compiler/binder.ts
+index 5980b113e7..535719f306 100644
+--- a/src/compiler/binder.ts
++++ b/src/compiler/binder.ts
+@@ -220,7 +220,7 @@ import {
+     isTypeAliasDeclaration,
+     isTypeOfExpression,
+     isVariableDeclaration,
+-    isVariableDeclarationInitializedToBareOrAccessedRequire,
++    isVariableDeclarationInitializedToRequire,
+     isVariableStatement,
+     JSDocCallbackTag,
+     JSDocClassTag,
+@@ -3654,7 +3654,7 @@ function createBinder(): (file: SourceFile, options: CompilerOptions) => void {
+             const possibleVariableDecl = node.kind === SyntaxKind.VariableDeclaration ? node : node.parent.parent;
+             if (
+                 isInJSFile(node) &&
+-                isVariableDeclarationInitializedToBareOrAccessedRequire(possibleVariableDecl) &&
++                isVariableDeclarationInitializedToRequire(possibleVariableDecl) && // tsgo: as Go binds it; `require("./a").b` is no import
+                 !getJSDocTypeTag(node) &&
+                 !(getCombinedModifierFlags(node) & ModifierFlags.Export)
+             ) {
 diff --git a/src/compiler/builder.ts b/src/compiler/builder.ts
 index 34adf6e49b..60f787ff03 100644
 --- a/src/compiler/builder.ts
@@ -489,10 +512,18 @@ index c17cc4ef9c..4ed0106a5d 100644
      return {
          options,
 diff --git a/src/compiler/executeCommandLine.ts b/src/compiler/executeCommandLine.ts
-index a43020c735..1d78eb7713 100644
+index a43020c735..1a0375b21e 100644
 --- a/src/compiler/executeCommandLine.ts
 +++ b/src/compiler/executeCommandLine.ts
-@@ -34,7 +34,6 @@ import {
+@@ -8,6 +8,7 @@ import {
+     combinePaths,
+     CommandLineOption,
+     compareStringsCaseInsensitive,
++    CompilerHost,
+     CompilerOptions,
+     contains,
+     convertToOptionsWithAbsolutePaths,
+@@ -34,7 +35,6 @@ import {
      DiagnosticMessage,
      DiagnosticReporter,
      Diagnostics,
@@ -500,7 +531,7 @@ index a43020c735..1d78eb7713 100644
      EmitAndSemanticDiagnosticsBuilderProgram,
      emitFilesAndReportErrorsAndGetExitStatus,
      ExitStatus,
-@@ -72,14 +71,14 @@ import {
+@@ -72,14 +72,14 @@ import {
      SolutionBuilderHostBase,
      SourceFile,
      startsWith,
@@ -517,7 +548,7 @@ index a43020c735..1d78eb7713 100644
      tscBuildOption,
      validateLocaleAndSetLanguage,
      version,
-@@ -895,7 +894,6 @@ function performBuild(
+@@ -895,7 +895,6 @@ function performBuild(
      const builder = createSolutionBuilder(buildHost, projects, buildOptions);
      const exitStatus = buildOptions.clean ? builder.clean() : builder.build();
      reportSolutionBuilderTimes(builder, solutionPerformance);
@@ -525,7 +556,43 @@ index a43020c735..1d78eb7713 100644
      return sys.exit(exitStatus);
  }
  
-@@ -1149,7 +1147,7 @@ function enableStatisticsAndTracing(system: System, compilerOptions: CompilerOpt
+@@ -918,6 +917,7 @@ function performCompilation(
+     const getCanonicalFileName = createGetCanonicalFileName(host.useCaseSensitiveFileNames());
+     changeCompilerHostLikeToUseCache(host, fileName => toPath(fileName, currentDirectory, getCanonicalFileName));
+     enableStatisticsAndTracing(sys, options, /*isBuildMode*/ false);
++    tnbIsOfCommandLine(host);
+ 
+     const programOptions: CreateProgramOptions = {
+         rootNames: fileNames,
+@@ -948,6 +948,7 @@ function performIncrementalCompilation(
+     enableStatisticsAndTracing(sys, options, /*isBuildMode*/ false);
+     const host = createIncrementalCompilerHost(options, sys);
+     host.jsDocParsingMode = defaultJSDocParsingMode;
++    tnbIsOfCommandLine(host);
+     const exitStatus = ts_performIncrementalCompilation({
+         host,
+         system: sys,
+@@ -978,6 +979,11 @@ function updateSolutionBuilderHost(
+     };
+ }
+ 
++/** The command line has made this host, no caller of the API (tellHostOfImports). A property, so that a copy of the host has it too. */
++function tnbIsOfCommandLine(host: CompilerHost): void {
++    (host as any).tnbOfCommandLine = true;
++}
++
+ function updateCreateProgram<T extends BuilderProgram>(sys: System, host: { createProgram: CreateProgram<T>; }, isBuildMode: boolean) {
+     const compileUsingBuilder = host.createProgram;
+     host.createProgram = (rootNames, options, host, oldProgram, configFileParsingDiagnostics, projectReferences) => {
+@@ -985,6 +991,7 @@ function updateCreateProgram<T extends BuilderProgram>(sys: System, host: { crea
+         if (options !== undefined) {
+             enableStatisticsAndTracing(sys, options, isBuildMode);
+         }
++        if (host) tnbIsOfCommandLine(host);
+         return compileUsingBuilder(rootNames, options, host, oldProgram, configFileParsingDiagnostics, projectReferences);
+     };
+ }
+@@ -1149,7 +1156,7 @@ function enableStatisticsAndTracing(system: System, compilerOptions: CompilerOpt
      }
  
      if (canTrace(system, compilerOptions)) {
@@ -534,7 +601,7 @@ index a43020c735..1d78eb7713 100644
      }
  }
  
-@@ -1161,7 +1159,7 @@ function reportStatistics(sys: System, program: Program, solutionPerformance: So
+@@ -1161,7 +1168,7 @@ function reportStatistics(sys: System, program: Program, solutionPerformance: So
      const compilerOptions = program.getCompilerOptions();
  
      if (canTrace(sys, compilerOptions)) {
@@ -574,7 +641,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..adc7b6f074 100644
+index b44a155f01..bf7ba60551 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -585,15 +652,86 @@ index b44a155f01..adc7b6f074 100644
      createTypeReferenceDirectiveResolutionCache,
      CustomTransformers,
      Debug,
-@@ -303,6 +304,7 @@ import {
+@@ -303,6 +304,10 @@ import {
      SyntaxKind,
      sys,
      System,
 +    timed,
++    tnbIsAsking,
++    tnbReadsThrough,
++    tnbUnreadFile,
      toFileNameLowerCase,
      tokenToString,
      toPath as ts_toPath,
-@@ -1177,6 +1179,7 @@ export interface ReferenceFileLocation {
+@@ -393,7 +398,8 @@ export function createGetSourceFile(
+     readFile: ProgramHost<any>["readFile"],
+     setParentNodes: boolean | undefined,
+ ): CompilerHost["getSourceFile"] {
+-    return (fileName, languageVersionOrOptions, onError) => {
++    return tnbReadsThrough((fileName, languageVersionOrOptions, onError) => {
++        if (tnbIsAsking()) return tnbUnreadFile(fileName, readFile, languageVersionOrOptions, setParentNodes);
+         let text: string | undefined;
+         try {
+             performance.mark("beforeIORead");
+@@ -408,7 +414,7 @@ export function createGetSourceFile(
+             text = "";
+         }
+         return text !== undefined ? createSourceFile(fileName, text, languageVersionOrOptions, setParentNodes) : undefined;
+-    };
++    }, () => readFile);
+ }
+ 
+ /** @internal */
+@@ -470,7 +476,7 @@ export function createCompilerHostWorker(
+     const newLine = getNewLineCharacter(options);
+     const realpath = system.realpath && ((path: string) => system.realpath!(path));
+     const compilerHost: CompilerHost = {
+-        getSourceFile: createGetSourceFile(fileName => compilerHost.readFile(fileName), setParentNodes),
++        getSourceFile: createGetSourceFile(tnbReadsThrough(fileName => compilerHost.readFile(fileName), () => compilerHost.readFile), setParentNodes),
+         getDefaultLibLocation,
+         getDefaultLibFileName: options => combinePaths(getDefaultLibLocation(), getDefaultLibFileName(options)),
+         writeFile: createWriteFileMeasuringIO(
+@@ -483,7 +489,7 @@ export function createCompilerHostWorker(
+         getCanonicalFileName,
+         getNewLine: () => newLine,
+         fileExists: fileName => system.fileExists(fileName),
+-        readFile: fileName => system.readFile(fileName),
++        readFile: tnbReadsThrough(fileName => system.readFile(fileName), () => system.readFile),
+         trace: (s: string) => system.write(s + newLine),
+         directoryExists: directoryName => system.directoryExists(directoryName),
+         getEnvironmentVariable: name => system.getEnvironmentVariable ? system.getEnvironmentVariable(name) : "",
+@@ -543,7 +549,8 @@ export function changeCompilerHostLikeToUseCache(
+         readFileCache.set(key, newValue !== undefined ? newValue : false);
+         return newValue;
+     };
+-    host.readFile = fileName => {
++    host.readFile = tnbReadsThrough(fileName => {
++        if (tnbIsAsking()) return originalReadFile.call(host, fileName);
+         const key = toPath(fileName);
+         const value = readFileCache.get(key);
+         if (value !== undefined) return value !== false ? value : undefined; // could be .d.ts from output
+@@ -553,9 +560,9 @@ export function changeCompilerHostLikeToUseCache(
+         }
+ 
+         return setReadFileCache(key, fileName);
+-    };
++    }, () => originalReadFile);
+ 
+-    const getSourceFileWithCache: CompilerHost["getSourceFile"] | undefined = getSourceFile ? (fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) => {
++    const getSourceFileWithCache: CompilerHost["getSourceFile"] | undefined = getSourceFile ? tnbReadsThrough((fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) => {
+         const key = toPath(fileName);
+         const impliedNodeFormat: ResolutionMode = typeof languageVersionOrOptions === "object" ? languageVersionOrOptions.impliedNodeFormat : undefined;
+         const forImpliedNodeFormat = sourceFileCache.get(impliedNodeFormat);
+@@ -567,7 +574,7 @@ export function changeCompilerHostLikeToUseCache(
+             sourceFileCache.set(impliedNodeFormat, (forImpliedNodeFormat || new Map()).set(key, sourceFile));
+         }
+         return sourceFile;
+-    } : undefined;
++    }, () => getSourceFile) : undefined;
+ 
+     // fileExists for any kind of extension
+     host.fileExists = fileName => {
+@@ -1177,6 +1184,7 @@ export interface ReferenceFileLocation {
      pos: number;
      end: number;
      packageId: PackageId | undefined;
@@ -601,7 +739,7 @@ index b44a155f01..adc7b6f074 100644
  }
  
  /** @internal */
-@@ -1193,6 +1196,7 @@ export function isReferenceFileLocation(location: ReferenceFileLocation | Synthe
+@@ -1193,6 +1201,7 @@ export function isReferenceFileLocation(location: ReferenceFileLocation | Synthe
  
  /** @internal */
  export function getReferencedFileLocation(program: Program, ref: ReferencedFile): ReferenceFileLocation | SyntheticReferenceFileLocation {
@@ -609,7 +747,7 @@ index b44a155f01..adc7b6f074 100644
      const file = Debug.checkDefined(program.getSourceFileByPath(ref.file));
      const { kind, index } = ref;
      let pos: number | undefined, end: number | undefined, packageId: PackageId | undefined;
-@@ -1229,7 +1233,8 @@ export function isProgramUptoDate(
+@@ -1229,7 +1238,8 @@ export function isProgramUptoDate(
      program: Program | undefined,
      rootFileNames: string[],
      newOptions: CompilerOptions,
@@ -619,7 +757,7 @@ index b44a155f01..adc7b6f074 100644
      fileExists: (fileName: string) => boolean,
      hasInvalidatedResolutions: HasInvalidatedResolutions,
      hasInvalidatedLibResolutions: HasInvalidatedLibResolutions,
-@@ -1274,7 +1279,7 @@ export function isProgramUptoDate(
+@@ -1274,7 +1284,7 @@ export function isProgramUptoDate(
      }
  
      function sourceFileVersionUptoDate(sourceFile: SourceFile) {
@@ -628,7 +766,19 @@ index b44a155f01..adc7b6f074 100644
      }
  
      function projectReferenceUptoDate(oldRef: ProjectReference, newRef: ProjectReference, index: number) {
-@@ -1528,6 +1533,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
+@@ -1467,8 +1477,10 @@ const plainJSErrors = new Set<number>([
+ 
+ /**
+  * Determine if source file needs to be re-created even if its text hasn't changed
++ *
++ * @internal
+  */
+-function shouldProgramCreateNewSourceFiles(program: Program | undefined, newOptions: CompilerOptions): boolean {
++export function shouldProgramCreateNewSourceFiles(program: Program | undefined, newOptions: CompilerOptions): boolean {
+     if (!program) return false;
+     // If any compiler options change, we can't reuse old source file even if version match
+     // The change in options like these could result in change in syntax tree or `sourceFile.bindDiagnostics`.
+@@ -1528,6 +1540,15 @@ export function createProgram(_rootNamesOrOptions: readonly string[] | CreatePro
          }
      }
  
@@ -644,7 +794,7 @@ index b44a155f01..adc7b6f074 100644
      const reportInvalidIgnoreDeprecations = memoize(() => createOptionValueDiagnostic("ignoreDeprecations", Diagnostics.Invalid_value_for_ignoreDeprecations));
  
      let processingDefaultLibFiles: SourceFile[] | undefined;
-@@ -5074,6 +5088,9 @@ export function handleNoEmitOptions<T extends BuilderProgram>(
+@@ -5074,6 +5095,9 @@ export function handleNoEmitOptions<T extends BuilderProgram>(
      // get any preEmit diagnostics, not just the ones
      if (!options.noEmitOnError) return undefined;
      let diagnostics: readonly Diagnostic[] = [
@@ -655,7 +805,7 @@ index b44a155f01..adc7b6f074 100644
          ...program.getSyntacticDiagnostics(sourceFile, cancellationToken),
          ...program.getGlobalDiagnostics(cancellationToken),
 diff --git a/src/compiler/resolutionCache.ts b/src/compiler/resolutionCache.ts
-index da7c2f2889..82243fb299 100644
+index da7c2f2889..d097d00bee 100644
 --- a/src/compiler/resolutionCache.ts
 +++ b/src/compiler/resolutionCache.ts
 @@ -72,6 +72,7 @@ import {
@@ -666,7 +816,16 @@ index da7c2f2889..82243fb299 100644
      trace,
      updateResolutionField,
      usesWildcardTypes,
-@@ -786,7 +787,13 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
+@@ -189,6 +190,8 @@ export interface ResolutionCacheHost extends MinimalResolutionCacheHost {
+     watchDirectoryOfFailedLookupLocation(directory: string, cb: DirectoryWatcherCallback, flags: WatchDirectoryFlags): FileWatcher;
+     watchAffectingFileLocation(file: string, cb: FileWatcherCallback): FileWatcher;
+     onInvalidatedResolution(): void;
++    /** TNB: TnbLookupWatch.takeEvents of a host with a tsgo-backed program, which has its resolutions in Go. */
++    tnbTakeLookupEvents?(): boolean;
+     watchTypeRootsDirectory(directory: string, cb: DirectoryWatcherCallback, flags: WatchDirectoryFlags): FileWatcher;
+     onChangedAutomaticTypeDirectiveNames(): void;
+     scheduleInvalidateResolutionsOfFailedLookupLocations(): void;
+@@ -786,7 +789,13 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
          allModuleAndTypeResolutionsAreInvalidated = false;
          watchFailedLookupLocationOfNonRelativeModuleResolutions();
          // Update file watches
@@ -681,8 +840,45 @@ index da7c2f2889..82243fb299 100644
              cleanupLibResolutionWatching(newProgram);
              newProgram?.getSourceFiles().forEach(newFile => {
                  const expected = newFile.packageJsonLocations?.length ?? 0;
+@@ -1567,6 +1576,7 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
+     }
+ 
+     function invalidateResolutionsOfFailedLookupLocations() {
++        let invalidated = !!resolutionHost.tnbTakeLookupEvents?.();
+         if (allModuleAndTypeResolutionsAreInvalidated) {
+             affectingPathChecksForFile = undefined;
+             invalidatePackageJsonMap();
+@@ -1579,7 +1589,6 @@ export function createResolutionCache(resolutionHost: ResolutionCacheHost, rootD
+             affectingPathChecks = undefined;
+             return true;
+         }
+-        let invalidated = false;
+         if (affectingPathChecksForFile) {
+             resolutionHost.getCurrentProgram()?.getSourceFiles().forEach(f => {
+                 if (some(f.packageJsonLocations, location => affectingPathChecksForFile!.has(location))) {
+diff --git a/src/compiler/sys.ts b/src/compiler/sys.ts
+index c8f1766030..207629ef6c 100644
+--- a/src/compiler/sys.ts
++++ b/src/compiler/sys.ts
+@@ -46,6 +46,7 @@ import {
+     WatchOptions,
+     writeFileEnsuringDirectories,
+ } from "./_namespaces/ts.js";
++import { tnbReadsDisk } from "./tsgoHostReads.js";
+ 
+ declare function setTimeout(handler: (...args: any[]) => void, timeout: number): any;
+ declare function clearTimeout(handle: any): void;
+@@ -1533,7 +1534,7 @@ export let sys: System = (() => {
+             writeOutputIsTTY() {
+                 return process.stdout.isTTY;
+             },
+-            readFile,
++            readFile: tnbReadsDisk(readFile),
+             writeFile,
+             watchFile,
+             watchDirectory,
 diff --git a/src/compiler/tsbuildPublic.ts b/src/compiler/tsbuildPublic.ts
-index 04ca4db0fd..4d7764647f 100644
+index 04ca4db0fd..e3383ed594 100644
 --- a/src/compiler/tsbuildPublic.ts
 +++ b/src/compiler/tsbuildPublic.ts
 @@ -40,10 +40,12 @@ import {
@@ -731,7 +927,7 @@ index 04ca4db0fd..4d7764647f 100644
      PollingInterval,
      Program,
      ProgramHost,
-@@ -112,6 +119,11 @@ import {
+@@ -112,6 +119,12 @@ import {
      Status,
      sys,
      System,
@@ -740,10 +936,11 @@ index 04ca4db0fd..4d7764647f 100644
 +    tnbNoteExternalFileChange,
 +    tnbNoteFileCameOrWent,
 +    tnbOwnModuleResolver,
++    tnbReadsThrough,
      toPath as ts_toPath,
      TypeReferenceDirectiveResolutionCache,
      unorderedRemoveItem,
-@@ -342,7 +354,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
+@@ -342,7 +355,7 @@ export function createSolutionBuilder<T extends BuilderProgram>(host: SolutionBu
  }
  
  export function createSolutionBuilderWithWatch<T extends BuilderProgram>(host: SolutionBuilderWithWatchHost<T>, rootNames: readonly string[], defaultOptions: BuildOptions, baseWatchOptions?: WatchOptions): SolutionBuilder<T> {
@@ -752,7 +949,7 @@ index 04ca4db0fd..4d7764647f 100644
  }
  
  type ConfigFileCacheEntry = ParsedCommandLine | Diagnostic;
-@@ -354,6 +366,8 @@ interface SolutionBuilderStateCache {
+@@ -354,6 +367,8 @@ interface SolutionBuilderStateCache {
      originalWriteFile: CompilerHost["writeFile"] | undefined;
      originalReadFileWithCache: CompilerHost["readFile"];
      originalGetSourceFile: CompilerHost["getSourceFile"];
@@ -761,16 +958,16 @@ index 04ca4db0fd..4d7764647f 100644
  }
  
  interface FileWatcherWithModifiedTime {
-@@ -434,6 +448,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+@@ -434,6 +449,8 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
      const baseCompilerOptions = getCompilerOptionsOfBuildOptions(options);
      const compilerHost = createCompilerHostFromProgramHost(host, () => state.projectCompilerOptions) as CompilerHost & ReadBuildProgramHost;
      setGetSourceFileAsHashVersioned(compilerHost);
 +    // tsgo emits what its build info says is pending, a forced build everything.
-+    (compilerHost as CompilerHost & { tnbForceBuild?: boolean; }).tnbForceBuild = !!options.force;
++    (compilerHost as TnbBuildHost).tnbForceBuild = !!options.force;
      compilerHost.getParsedCommandLine = fileName => parseConfigFile(state, fileName as ResolvedConfigFileName, toResolvedConfigFilePath(state, fileName as ResolvedConfigFileName));
      compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
      compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
-@@ -455,6 +471,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
+@@ -455,6 +472,7 @@ function createSolutionBuilderState<T extends BuilderProgram>(watch: boolean, ho
                  moduleResolutionCache,
                  createModuleResolutionLoader,
              );
@@ -778,7 +975,34 @@ index 04ca4db0fd..4d7764647f 100644
          compilerHost.getModuleResolutionCache = () => moduleResolutionCache;
      }
      if (!compilerHost.resolveTypeReferenceDirectiveReferences && !compilerHost.resolveTypeReferenceDirectives) {
-@@ -772,6 +789,7 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
+@@ -738,6 +756,13 @@ function getBuildOrderFor<T extends BuilderProgram>(state: SolutionBuilderState<
+     return onlyReferences ? buildOrder.slice(0, buildOrder.length - 1) : buildOrder;
+ }
+ 
++/** What the programs of a solution builder read of their host, besides stock's. */
++interface TnbBuildHost {
++    tnbForceBuild?: boolean;
++    /** Another object each time that the caches are enabled, and none while there are no caches (LastProject). */
++    tnbRun?: object;
++}
++
+ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
+     if (state.cache) {
+         disableCache(state);
+@@ -759,10 +784,11 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
+     } = changeCompilerHostLikeToUseCache(
+         host,
+         fileName => toPath(state, fileName),
+-        (...args) => originalGetSourceFile.call(compilerHost, ...args),
++        tnbReadsThrough((...args) => originalGetSourceFile.call(compilerHost, ...args), () => originalGetSourceFile),
+     );
+     state.readFileWithCache = readFileWithCache;
+     compilerHost.getSourceFile = getSourceFileWithCache!;
++    (compilerHost as TnbBuildHost).tnbRun = {};
+ 
+     state.cache = {
+         originalReadFile,
+@@ -772,6 +798,7 @@ function enableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>) {
          originalWriteFile,
          originalReadFileWithCache,
          originalGetSourceFile,
@@ -786,7 +1010,15 @@ index 04ca4db0fd..4d7764647f 100644
      };
  }
  
-@@ -1094,6 +1112,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+@@ -786,6 +813,7 @@ function disableCache<T extends BuilderProgram>(state: SolutionBuilderState<T>)
+     host.createDirectory = cache.originalCreateDirectory;
+     host.writeFile = cache.originalWriteFile;
+     compilerHost.getSourceFile = cache.originalGetSourceFile;
++    (compilerHost as TnbBuildHost).tnbRun = undefined;
+     state.readFileWithCache = cache.originalReadFileWithCache;
+     extendedConfigCache.clear();
+     moduleResolutionCache?.clear();
+@@ -1094,6 +1122,7 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
              (name, text, writeByteOrderMark, onError, sourceFiles, data) => {
                  const path = toPath(state, name);
                  emittedOutputs.set(toPath(state, name), name);
@@ -794,7 +1026,7 @@ index 04ca4db0fd..4d7764647f 100644
                  if (data?.buildInfo) {
                      // Update buildInfo cache
                      now ||= getCurrentTime(state.host);
-@@ -1155,6 +1174,8 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
+@@ -1155,6 +1184,8 @@ function createBuildOrUpdateInvalidedProject<T extends BuilderProgram>(
              buildResult |= BuildResultFlags.AnyErrors;
          }
          afterProgramDone(state, program);
@@ -803,7 +1035,7 @@ index 04ca4db0fd..4d7764647f 100644
          step = BuildStep.QueueReferencingProjects;
          return emitResult;
      }
-@@ -1372,8 +1393,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
+@@ -1372,8 +1403,7 @@ function isFileWatcherWithModifiedTime(value: FileWatcherWithModifiedTime | Date
      return !!(value as FileWatcherWithModifiedTime).watcher;
  }
  
@@ -813,7 +1045,7 @@ index 04ca4db0fd..4d7764647f 100644
      const existing = state.filesWatched.get(path);
      if (state.watch && !!existing) {
          if (!isFileWatcherWithModifiedTime(existing)) return existing;
-@@ -1382,11 +1402,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
+@@ -1382,11 +1412,14 @@ function getModifiedTime<T extends BuilderProgram>(state: SolutionBuilderState<T
      // In watch mode we store the modified times in the cache
      // This is either Date | FileWatcherWithModifiedTime because we query modified times first and
      // then after complete compilation of the project, watch the files so we dont want to loose these modified times.
@@ -829,7 +1061,7 @@ index 04ca4db0fd..4d7764647f 100644
      return result;
  }
  
-@@ -1537,17 +1560,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1537,17 +1570,27 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
          };
      }
      const incrementalBuildInfo = isIncremental && isIncrementalBuildInfo(buildInfo) ? buildInfo : undefined;
@@ -861,7 +1093,7 @@ index 04ca4db0fd..4d7764647f 100644
      ) {
          return {
              type: UpToDateStatusType.OutOfDateBuildInfoWithErrors,
-@@ -1639,7 +1672,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1639,7 +1682,7 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
                  const resolvedInputPath = buildInfoVersionMap.roots.get(inputPath);
                  version = buildInfoVersionMap.fileInfos.get(resolvedInputPath ?? inputPath);
                  const text = version ? state.readFileWithCache(resolvedInputPath ?? inputFile) : undefined;
@@ -870,7 +1102,7 @@ index 04ca4db0fd..4d7764647f 100644
                  if (version && version === currentVersion) pseudoInputUpToDate = true;
              }
  
-@@ -1777,6 +1810,26 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1777,6 +1820,26 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
      );
      if (dependentPackageFileStatus) return dependentPackageFileStatus;
  
@@ -897,7 +1129,7 @@ index 04ca4db0fd..4d7764647f 100644
      // Up to date
      return {
          type: pseudoUpToDate ?
-@@ -1790,6 +1843,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
+@@ -1790,6 +1853,42 @@ function getUpToDateStatusWorker<T extends BuilderProgram>(state: SolutionBuilde
      };
  }
  
@@ -940,7 +1172,7 @@ index 04ca4db0fd..4d7764647f 100644
  function hasSameBuildInfo<T extends BuilderProgram>(state: SolutionBuilderState<T>, buildInfoCacheEntry: BuildInfoCacheEntry, resolvedRefPath: ResolvedConfigFilePath) {
      const refBuildInfo = state.buildInfoCache.get(resolvedRefPath)!;
      return refBuildInfo.path === buildInfoCacheEntry.path;
-@@ -2167,6 +2256,8 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+@@ -2167,6 +2266,8 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
                          })
                      ) return;
  
@@ -949,7 +1181,7 @@ index 04ca4db0fd..4d7764647f 100644
                      invalidateProjectAndScheduleBuilds(state, resolvedPath, ProgramUpdateLevel.RootNamesAndUpdate);
                  },
                  flags,
-@@ -2179,23 +2270,48 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
+@@ -2179,23 +2280,48 @@ function watchWildCardDirectories<T extends BuilderProgram>(state: SolutionBuild
  
  function watchInputFiles<T extends BuilderProgram>(state: SolutionBuilderState<T>, resolved: ResolvedConfigFileName, resolvedPath: ResolvedConfigFilePath, parsed: ParsedCommandLine) {
      if (!state.watch) return;
@@ -1101,10 +1333,19 @@ index 07242439c3..9a9393cda4 100644
          case ScriptTarget.ES2024:
          case ScriptTarget.ES2023:
 diff --git a/src/compiler/watch.ts b/src/compiler/watch.ts
-index 0bb26dedff..c752cceb90 100644
+index 0bb26dedff..7eac1a0d02 100644
 --- a/src/compiler/watch.ts
 +++ b/src/compiler/watch.ts
-@@ -351,7 +351,7 @@ function listFiles<T extends BuilderProgram>(program: Program | T, write: (s: st
+@@ -97,6 +97,8 @@ import {
+     sourceMapCommentRegExpDontCareLineStart,
+     sys,
+     System,
++    tnbIsAsking,
++    tnbReadsThrough,
+     usesWildcardTypes,
+     WatchCompilerHost,
+     WatchCompilerHostOfConfigFile,
+@@ -351,7 +353,7 @@ function listFiles<T extends BuilderProgram>(program: Program | T, write: (s: st
  export function explainFiles(program: Program, write: (s: string) => void): void {
      const reasons = program.getFileIncludeReasons();
      const relativeFileName = (fileName: string) => convertToRelativePath(fileName, program.getCurrentDirectory(), program.getCanonicalFileName);
@@ -1113,7 +1354,7 @@ index 0bb26dedff..c752cceb90 100644
          write(`${toFileName(file, relativeFileName)}`);
          reasons.get(file.path)?.forEach(reason => write(`  ${fileIncludeReasonToDiagnostics(program, reason, relativeFileName).messageText}`));
          explainIfFileIsRedirectAndImpliedFormat(file, program.getCompilerOptionsForFile(file), relativeFileName)?.forEach(d => write(`  ${d.messageText}`));
-@@ -447,7 +447,7 @@ export function fileIncludeReasonToDiagnostics(program: Program, reason: FileInc
+@@ -447,7 +449,7 @@ export function fileIncludeReasonToDiagnostics(program: Program, reason: FileInc
      const options = program.getCompilerOptions();
      if (isReferencedFile(reason)) {
          const referenceLocation = getReferencedFileLocation(program, reason);
@@ -1122,8 +1363,52 @@ index 0bb26dedff..c752cceb90 100644
          let message: DiagnosticMessage;
          Debug.assert(isReferenceFileLocation(referenceLocation) || reason.kind === FileIncludeKind.Import, "Only synthetic references are imports");
          switch (reason.kind) {
+@@ -755,7 +757,7 @@ export function createCompilerHostFromProgramHost(host: ProgramHost<any>, getCom
+     const useCaseSensitiveFileNames = host.useCaseSensitiveFileNames();
+     const compilerHost: CompilerHost = {
+         getSourceFile: createGetSourceFile(
+-            (fileName, encoding) => !encoding ? compilerHost.readFile(fileName) : host.readFile(fileName, encoding),
++            tnbReadsThrough((fileName: string, encoding?: string) => !encoding ? compilerHost.readFile(fileName) : host.readFile(fileName, encoding), () => compilerHost.readFile),
+             /*setParentNodes*/ undefined,
+         ),
+         getDefaultLibLocation: maybeBind(host, host.getDefaultLibLocation),
+@@ -770,7 +772,7 @@ export function createCompilerHostFromProgramHost(host: ProgramHost<any>, getCom
+         getCanonicalFileName: createGetCanonicalFileName(useCaseSensitiveFileNames),
+         getNewLine: () => getNewLineCharacter(getCompilerOptions()),
+         fileExists: f => host.fileExists(f),
+-        readFile: f => host.readFile(f),
++        readFile: tnbReadsThrough(f => host.readFile(f), () => host.readFile),
+         trace: maybeBind(host, host.trace),
+         directoryExists: maybeBind(directoryStructureHost, directoryStructureHost.directoryExists),
+         getDirectories: maybeBind(directoryStructureHost, directoryStructureHost.getDirectories),
+@@ -826,13 +828,13 @@ export function getSourceFileVersionAsHashFromText(host: Pick<CompilerHost, "cre
+ /** @internal */
+ export function setGetSourceFileAsHashVersioned(compilerHost: CompilerHost): void {
+     const originalGetSourceFile = compilerHost.getSourceFile;
+-    compilerHost.getSourceFile = (...args) => {
++    compilerHost.getSourceFile = tnbReadsThrough((...args) => {
+         const result = originalGetSourceFile.call(compilerHost, ...args);
+-        if (result) {
++        if (result && !tnbIsAsking()) {
+             result.version = getSourceFileVersionAsHashFromText(compilerHost, result.text);
+         }
+         return result;
+-    };
++    }, () => originalGetSourceFile);
+ }
+ 
+ /**
+@@ -849,7 +851,7 @@ export function createProgramHost<T extends BuilderProgram = EmitAndSemanticDiag
+         getDefaultLibLocation,
+         getDefaultLibFileName: options => combinePaths(getDefaultLibLocation(), getDefaultLibFileName(options)),
+         fileExists: path => system.fileExists(path),
+-        readFile: (path, encoding) => system.readFile(path, encoding),
++        readFile: tnbReadsThrough((path, encoding) => system.readFile(path, encoding), () => system.readFile),
+         directoryExists: path => system.directoryExists(path),
+         getDirectories: path => system.getDirectories(path),
+         readDirectory: (path, extensions, exclude, include, depth) => system.readDirectory(path, extensions, exclude, include, depth),
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..7b011723e8 100644
+index 4bcedabb7e..88c30605cc 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -1142,19 +1427,34 @@ index 4bcedabb7e..7b011723e8 100644
      ProgramUpdateLevel,
      ProjectReference,
      ResolutionCache,
-@@ -82,6 +84,11 @@ import {
+@@ -82,6 +84,14 @@ import {
      StringLiteralLike,
      sys,
      System,
 +    TnbLookupWatch,
++    tnbGetTextVersion,
 +    tnbNoteExternalFileChange,
 +    tnbNoteFileCameOrWent,
++    tnbNoteFileEvent,
 +    tnbOwnModuleResolver,
-+    tnbSessionHoldsText,
++    tnbBuildInfoWasRead,
++    tnbReadsThrough,
      toPath,
      toPath as ts_toPath,
      updateErrorForNoInputFiles,
-@@ -448,6 +455,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -116,7 +126,10 @@ export function readBuilderProgram(compilerOptions: CompilerOptions, host: ReadB
+         if (!content) return undefined;
+         buildInfo = getBuildInfo(buildInfoPath, content);
+     }
+-    if (!buildInfo || buildInfo.version !== version || !isIncrementalBuildInfo(buildInfo)) return undefined;
++    if (!buildInfo || buildInfo.version !== version || !isIncrementalBuildInfo(buildInfo)) {
++        if (buildInfo && isIncrementalBuildInfo(buildInfo)) tnbBuildInfoWasRead(compilerOptions, buildInfo);
++        return undefined;
++    }
+     return createBuilderProgramUsingIncrementalBuildInfo(buildInfo, buildInfoPath, host);
+ }
+ 
+@@ -448,6 +461,27 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      let reportFileChangeDetectedOnCreateProgram = false; // True if synchronizeProgram should report "File change detected..." when a new program is created
  
      const sourceFilesCache = new Map<string, HostFileInfo>(); // Cache that stores the source file and version info
@@ -1182,7 +1482,22 @@ index 4bcedabb7e..7b011723e8 100644
      let missingFilePathsRequestedForRelease: Path[] | undefined; // These paths are held temporarily so that we can remove the entry from source file cache if the file is not tracked by missing files
      let hasChangedCompilerOptions = false; // True if the compiler options have changed between compilations
  
-@@ -516,6 +544,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -494,7 +528,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     setGetSourceFileAsHashVersioned(compilerHost);
+     // Members for CompilerHost
+     const getNewSourceFile = compilerHost.getSourceFile;
+-    compilerHost.getSourceFile = (fileName, ...args) => getVersionedSourceFileByPath(fileName, toPath(fileName), ...args);
++    compilerHost.getSourceFile = tnbReadsThrough((fileName, ...args) => getVersionedSourceFileByPath(fileName, toPath(fileName), ...args), () => getNewSourceFile);
+     compilerHost.getSourceFileByPath = getVersionedSourceFileByPath;
+     compilerHost.getNewLine = () => newLine;
+     compilerHost.fileExists = fileExists;
+@@ -511,11 +545,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     compilerHost.getCachedDirectoryStructureHost = () => cachedDirectoryStructureHost;
+     compilerHost.scheduleInvalidateResolutionsOfFailedLookupLocations = scheduleInvalidateResolutionsOfFailedLookupLocations;
+     compilerHost.onInvalidatedResolution = scheduleProgramUpdate;
++    compilerHost.tnbTakeLookupEvents = () => !!tnbLookupWatch?.takeEvents();
+     compilerHost.onChangedAutomaticTypeDirectiveNames = scheduleProgramUpdate;
+     compilerHost.fileIsOpen = returnFalse;
      compilerHost.getCurrentProgram = getCurrentProgram;
      compilerHost.writeLog = writeLog;
      compilerHost.getParsedCommandLine = getParsedCommandLine;
@@ -1192,7 +1507,7 @@ index 4bcedabb7e..7b011723e8 100644
  
      // Cache for the module resolution
      const resolutionCache = createResolutionCache(
-@@ -529,7 +560,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -529,7 +567,7 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      compilerHost.resolveModuleNameLiterals = maybeBind(host, host.resolveModuleNameLiterals);
      compilerHost.resolveModuleNames = maybeBind(host, host.resolveModuleNames);
      if (!compilerHost.resolveModuleNameLiterals && !compilerHost.resolveModuleNames) {
@@ -1201,7 +1516,7 @@ index 4bcedabb7e..7b011723e8 100644
      }
      compilerHost.resolveTypeReferenceDirectiveReferences = maybeBind(host, host.resolveTypeReferenceDirectiveReferences);
      compilerHost.resolveTypeReferenceDirectives = maybeBind(host, host.resolveTypeReferenceDirectives);
-@@ -562,6 +593,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -562,6 +600,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      function close() {
          clearInvalidateResolutionsOfFailedLookupLocations();
          resolutionCache.clear();
@@ -1210,7 +1525,7 @@ index 4bcedabb7e..7b011723e8 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +739,42 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +746,47 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -1219,16 +1534,17 @@ index 4bcedabb7e..7b011723e8 100644
 +        // `tsc -w` watching no source file: register every program file up
 +        // front (stock watches each file getSourceFile returns) and release
 +        // the ones that left the program (stock's onReleaseOldSourceFile).
-+        const tnbFileNames = (builderProgram.getProgram() as Program & { getSourceFileNames?: () => readonly string[]; }).getSourceFileNames?.();
++        // As in stock also those of the other copies of a package, which the program does not list.
++        const tnbFilesByPath = (builderProgram.getProgram() as Program & { __tnbFilesByPath?: () => ReadonlyMap<string, string>; }).__tnbFilesByPath?.();
 +        tnbProgramFiles = undefined;
-+        if (tnbFileNames) {
++        if (tnbFilesByPath) {
 +            tnbProgramFiles = new Map();
 +            for (const { resolvedPath, fileName, version } of builderProgram.getProgram().getSourceFiles()) tnbProgramFiles.set(resolvedPath, { fileName, version });
 +            const live = new Set<Path>();
-+            for (const fileName of tnbFileNames) {
++            tnbFilesByPath.forEach(fileName => {
 +                live.add(toPath(fileName));
 +                tnbWatchSourceFile(fileName);
-+            }
++            });
 +            tnbSourceFileWatchers.forEach((watcher, path) => {
 +                if (live.has(path)) return;
 +                watcher.close();
@@ -1243,37 +1559,44 @@ index 4bcedabb7e..7b011723e8 100644
 +                watchDirectoryOfFailedLookupLocation: compilerHost.watchDirectoryOfFailedLookupLocation!,
 +                watchAffectingFileLocation: compilerHost.watchAffectingFileLocation!,
 +                watchesProgramFile: returnTrue,
++                // Without timers there is no pause: the next getProgram() takes them.
++                scheduleInvalidateResolutionsOfFailedLookupLocations: () => {
++                    if (host.setTimeout && host.clearTimeout) scheduleInvalidateResolutionsOfFailedLookupLocations();
++                },
 +                onLookupChange: (fileOrDirectory, fileOrDirectoryPath) => {
 +                    cachedDirectoryStructureHost?.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
 +                    tnbProgramFiles?.clear();
-+                    scheduleProgramUpdate();
 +                },
-+            })).update(compilerOptions!.configFilePath as string);
++                onInvalidatedResolution: scheduleProgramUpdate,
++            })).update(builderProgram.getProgram());
 +        }
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -798,6 +867,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +879,10 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function nextSourceFileVersion(path: Path) {
 +        const tnbFile = tnbProgramFiles?.get(path);
 +        if (tnbFile) tnbFile.changed = true;
++        // isProgramUptoDate does not ask for the other copy of a package's file.
++        else if (tnbSourceFileWatchers.has(path)) tnbProgramFiles?.clear();
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +882,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +896,19 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
 +        if (tnbProgramFiles) {
 +            // The thin program's version is Go's content hash, not the host
 +            // text hash stock compares: a marked file is unchanged when its
-+            // text is still the one Go holds for this config's program.
++            // text is still the one of this program. What Go was told since says
++            // nothing: another program may have asked first.
 +            const file = tnbProgramFiles.get(path);
 +            if (file?.changed) {
 +                const text = readFileWithCache(file.fileName);
-+                if (text === undefined || !tnbSessionHoldsText(compilerOptions!.configFilePath!, file.fileName, text)) return undefined;
++                if (text === undefined || tnbGetTextVersion(text) !== file.version) return undefined;
 +                file.changed = undefined;
 +            }
 +            return file?.version;
@@ -1281,7 +1604,7 @@ index 4bcedabb7e..7b011723e8 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1136,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1151,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -1295,21 +1618,17 @@ index 4bcedabb7e..7b011723e8 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1061,6 +1151,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
-             resolutionCache.invalidateResolutionOfFile(path);
+@@ -1070,6 +1175,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+         if (cachedDirectoryStructureHost) {
+             cachedDirectoryStructureHost.addOrDeleteFile(fileName, path, eventKind);
          }
-         nextSourceFileVersion(path);
-+        // #87: the watch host's own version event — stock's next program
-+        // re-reads this file through host.readFile, the tsgo thin program
-+        // does not, so the event is the bridge's change signal (as a
-+        // ScriptInfo reload is for tsserver). A host serving in-memory text
-+        // (typescript-estree fires Changed when the linted buffer changes)
-+        // moves no disk stamp; without this Go keeps the text it last read.
-+        tnbNoteExternalFileChange(fileName);
++        // Go has read the file too: a source file, the config of a referenced project, one that a config extends. The text may
++        // also be the host's own (typescript-estree gives this event for the text that it lints).
++        tnbNoteFileEvent(fileName, eventKind);
+     }
  
-         // Update the program
-         scheduleProgramUpdate();
-@@ -1123,6 +1220,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+     function watchMissingFilePath(missingFilePath: Path, missingFileName: string) {
+@@ -1123,6 +1231,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
@@ -1325,7 +1644,7 @@ index 4bcedabb7e..7b011723e8 100644
  
                  if (
                      isIgnoredFileFromWildCardWatching({
-@@ -1239,6 +1345,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1239,6 +1356,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                              })
                          ) return;
  
@@ -1335,10 +1654,26 @@ index 4bcedabb7e..7b011723e8 100644
                          if (config.updateLevel !== ProgramUpdateLevel.Full) {
                              config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..efa4a3a3b8 100644
+index aa578c7ed0..97e0b3b449 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
-@@ -121,6 +121,11 @@ import {
+@@ -2,6 +2,7 @@ import {
+     addToSeen,
+     arrayFrom,
+     AssertionLevel,
++    binarySearch,
+     CachedDirectoryStructureHost,
+     canWatchDirectoryOrFilePath,
+     cleanExtendedConfigCache,
+@@ -10,6 +11,7 @@ import {
+     closeFileWatcherOf,
+     combinePaths,
+     CommandLineOption,
++    compareStringsCaseSensitive,
+     CompilerOptions,
+     CompletionInfo,
+     contains,
+@@ -121,6 +123,12 @@ import {
      startsWith,
      Ternary,
      TextChange,
@@ -1346,59 +1681,21 @@ index aa578c7ed0..efa4a3a3b8 100644
 +    tnbIncludeTakes,
 +    tnbNoteExternalFileChange,
 +    tnbNoteFileCameOrWent,
++    tnbNoteFileEvent,
 +    tnbOpenRootFiles,
      toFileNameLowerCase,
      toPath,
      tracing,
-@@ -1847,7 +1852,7 @@ export class ProjectService {
- 
-     private doEnsureDefaultProjectForFile(fileNameOrScriptInfo: NormalizedPath | ScriptInfo): Project {
-         this.ensureProjectStructuresUptoDate();
--        const scriptInfo = isString(fileNameOrScriptInfo) ? this.getScriptInfoForNormalizedPath(fileNameOrScriptInfo) : fileNameOrScriptInfo;
-+        const scriptInfo = isString(fileNameOrScriptInfo) ? this.getScriptInfoOfProgramFile(fileNameOrScriptInfo) : fileNameOrScriptInfo;
-         return scriptInfo ?
-             scriptInfo.getDefaultProject() :
-             (this.logErrorForScriptInfoNotFound(isString(fileNameOrScriptInfo) ? fileNameOrScriptInfo : fileNameOrScriptInfo.fileName), Errors.ThrowNoProject());
-@@ -1855,7 +1860,37 @@ export class ProjectService {
- 
-     getScriptInfoEnsuringProjectsUptoDate(uncheckedFileName: string): ScriptInfo | undefined {
-         this.ensureProjectStructuresUptoDate();
--        return this.getScriptInfo(uncheckedFileName);
-+        return this.getScriptInfoOfProgramFile(toNormalizedPath(uncheckedFileName));
-+    }
-+
-+    /**
-+     * The ScriptInfo of a file a request or an open names, in the state stock's
-+     * program build leaves every program file in: attached to each project
-+     * whose program holds the file, its text read (the project's
-+     * getScriptSnapshot, the call stock's build makes per file). A tsgo-backed
-+     * program never host-reads the files Go loads, so a node_modules .d.ts no
-+     * client opened and no earlier request touched has no ScriptInfo, or one
-+     * no project holds (a source-map probe creates it unattached): a request
-+     * failed with "No Project", and an open handed the orphan to an inferred
-+     * project, whose program lacks the importers (highlights and file
-+     * references inside the opened .d.ts lost every other file). The text read
-+     * is part of that state: an opened ScriptInfo with no snapshot taken while
-+     * closed answers positions through the ScriptVersionCache instead of the
-+     * line map (a span ending at end of file read 3:34 where stock reads 4:1). Doing
-+     * this on demand keeps project load free of a ScriptInfo and a watcher per
-+     * program file.
-+     *
-+     * @internal
-+     */
-+    getScriptInfoOfProgramFile(fileName: NormalizedPath): ScriptInfo | undefined {
-+        const info = this.getScriptInfoForNormalizedPath(fileName);
-+        if (info?.isScriptOpen()) return info;
-+        const path = normalizedPathToPath(fileName, this.currentDirectory, this.toCanonicalFileName);
-+        this.forEachEnabledProject(project => {
-+            if (project.getCurrentProgram()?.getSourceFileByPath(path)?.resolvedPath === path) project.getScriptSnapshot(fileName);
-+            else if (info) project.attachProgramFile(info);
-+        });
-+        return this.getScriptInfoForNormalizedPath(fileName);
-     }
- 
+@@ -1294,6 +1302,8 @@ export class ProjectService {
+      * @internal
+      */
+     readonly filenameToScriptInfo: Map<Path, ScriptInfo> = new Map();
++    /** @internal The keys of filenameToScriptInfo in order, and some that it had. Undefined from a new key until something asks. */
++    private sortedScriptInfoPaths: readonly Path[] | undefined;
+     private readonly nodeModulesWatchers = new Map<Path, NodeModulesWatcher>();
      /**
-@@ -1900,6 +1935,9 @@ export class ProjectService {
+      * Contains all the deleted script info's version information so that
+@@ -1900,6 +1910,9 @@ export class ProjectService {
  
      private onSourceFileChanged(info: ScriptInfo, eventKind: FileWatcherEventKind) {
          Debug.assert(!info.isScriptOpen());
@@ -1408,7 +1705,7 @@ index aa578c7ed0..efa4a3a3b8 100644
          if (eventKind === FileWatcherEventKind.Deleted) {
              this.handleDeletedFile(info, /*deferredDelete*/ true);
          }
-@@ -2042,6 +2080,8 @@ export class ProjectService {
+@@ -2042,6 +2055,8 @@ export class ProjectService {
              })
          ) return;
  
@@ -1417,7 +1714,15 @@ index aa578c7ed0..efa4a3a3b8 100644
          // Reload is pending, do the reload
          if (config.updateLevel !== ProgramUpdateLevel.Full) config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
          config.projects.forEach((watchWildcardDirectories, projectCanonicalPath) => {
-@@ -2191,7 +2231,28 @@ export class ProjectService {
+@@ -2137,6 +2152,7 @@ export class ProjectService {
+     }
+ 
+     private onConfigFileChanged(configFileName: NormalizedPath, canonicalConfigFilePath: NormalizedPath, eventKind: FileWatcherEventKind) {
++        tnbNoteFileEvent(configFileName, eventKind);
+         const configFileExistenceInfo = this.configFileExistenceInfoCache.get(canonicalConfigFilePath)!;
+         const project = this.getConfiguredProjectByCanonicalConfigFilePath(canonicalConfigFilePath);
+         const wasDefferedClose = project?.deferredClose;
+@@ -2191,7 +2207,28 @@ export class ProjectService {
          this.logger.info("`remove Project::");
          project.print(/*writeProjectFileNames*/ true, /*writeFileExplaination*/ true, /*writeFileVersionAndText*/ false);
  
@@ -1446,7 +1751,7 @@ index aa578c7ed0..efa4a3a3b8 100644
          if (Debug.shouldAssert(AssertionLevel.Normal)) {
              this.filenameToScriptInfo.forEach(info =>
                  Debug.assert(
-@@ -2219,22 +2280,6 @@ export class ProjectService {
+@@ -2219,22 +2256,6 @@ export class ProjectService {
                  )
              );
          }
@@ -1469,7 +1774,16 @@ index aa578c7ed0..efa4a3a3b8 100644
      }
  
      /** @internal */
-@@ -2718,6 +2763,11 @@ export class ProjectService {
+@@ -2385,6 +2406,8 @@ export class ProjectService {
+ 
+     private deleteScriptInfo(info: ScriptInfo) {
+         Debug.assert(!info.isScriptOpen());
++        // Projects that keep no file alive can still have it: that of the auto-imports.
++        info.containingProjects.forEach(project => project.onFileAddedOrRemoved(info.isSymlink()));
+         this.filenameToScriptInfo.delete(info.path);
+         this.filenameToScriptInfoVersion.set(info.path, info.textStorage.version);
+         this.stopWatchingScriptInfo(info);
+@@ -2718,6 +2741,11 @@ export class ProjectService {
      }
  
      private printProjects() {
@@ -1481,7 +1795,88 @@ index aa578c7ed0..efa4a3a3b8 100644
          if (!this.logger.hasLevel(LogLevel.normal)) {
              return;
          }
-@@ -4072,6 +4122,8 @@ export class ProjectService {
+@@ -3041,7 +3069,8 @@ export class ProjectService {
+             (extendedConfigFileName, extendedConfigFilePath) =>
+                 this.watchFactory.watchFile(
+                     extendedConfigFileName,
+-                    () => {
++                    (_fileName, eventKind) => {
++                        tnbNoteFileEvent(extendedConfigFileName, eventKind);
+                         // Update extended config cache
+                         cleanExtendedConfigCache(this.extendedConfigCache, extendedConfigFilePath, fileName => this.toPath(fileName));
+                         // Update projects
+@@ -3638,14 +3667,28 @@ export class ProjectService {
+     }
+ 
+     private refreshScriptInfosInDirectory(dir: Path) {
+-        dir = dir + directorySeparator as Path;
+-        this.filenameToScriptInfo.forEach(info => {
+-            if (isScriptInfoWatchedFromNodeModules(info) && startsWith(info.path, dir)) {
++        this.forEachScriptInfoStartingWith(dir + directorySeparator as Path, info => {
++            if (isScriptInfoWatchedFromNodeModules(info)) {
+                 this.refreshScriptInfo(info);
+             }
+         });
+     }
+ 
++    /**
++     * TNB: every file of a program has an entry, and an install tells of every file and folder: to go through all entries for each
++     * event grows with the square of the files.
++     *
++     * @internal
++     */
++    private forEachScriptInfoStartingWith(start: Path, action: (info: ScriptInfo) => void) {
++        const paths = this.sortedScriptInfoPaths ??= arrayFrom(this.filenameToScriptInfo.keys()).sort(compareStringsCaseSensitive);
++        const index = binarySearch(paths, start, identity, compareStringsCaseSensitive);
++        for (let i = index < 0 ? ~index : index; i < paths.length && startsWith(paths[i], start); i++) {
++            const info = this.filenameToScriptInfo.get(paths[i]);
++            if (info) action(info);
++        }
++    }
++
+     private stopWatchingScriptInfo(info: ScriptInfo) {
+         if (info.fileWatcher) {
+             info.fileWatcher.close();
+@@ -3730,6 +3773,7 @@ export class ProjectService {
+             }
+             info = new ScriptInfo(this.host, fileName, scriptKind!, hasMixedContent, path, this.filenameToScriptInfoVersion.get(path));
+             this.filenameToScriptInfo.set(info.path, info);
++            this.sortedScriptInfoPaths = undefined;
+             this.filenameToScriptInfoVersion.delete(info.path);
+             if (!openedByClient) {
+                 this.watchClosedScriptInfo(info);
+@@ -4032,7 +4076,7 @@ export class ProjectService {
+     }
+ 
+     private sendSourceFileChange(inPath: Path | undefined) {
+-        this.filenameToScriptInfo.forEach(info => {
++        const send = (info: ScriptInfo) => {
+             if (this.openFiles.has(info.path)) return; // Skip open files
+             if (!info.fileWatcher) return; // not watched file
+             const eventKind = memoize(() =>
+@@ -4043,8 +4087,8 @@ export class ProjectService {
+                     FileWatcherEventKind.Deleted
+             );
+             if (inPath) {
+-                // Skip node modules and files that are not in path
+-                if (isScriptInfoWatchedFromNodeModules(info) || !info.path.startsWith(inPath)) return;
++                // Skip node modules
++                if (isScriptInfoWatchedFromNodeModules(info)) return;
+                 // If we are sending delete event and its already deleted, ignore
+                 if (eventKind() === FileWatcherEventKind.Deleted && info.deferredDelete) return;
+                 // In change cases, its hard to know if this is marked correctly across files and projects, so just send the event
+@@ -4056,7 +4100,9 @@ export class ProjectService {
+                 info,
+                 eventKind(),
+             );
+-        });
++        };
++        if (inPath) this.forEachScriptInfoStartingWith(inPath, send);
++        else this.filenameToScriptInfo.forEach(send);
+     }
+ 
+     /**
+@@ -4072,6 +4118,8 @@ export class ProjectService {
  
          // Reload script infos
          this.sendSourceFileChange(/*inPath*/ undefined);
@@ -1490,7 +1885,7 @@ index aa578c7ed0..efa4a3a3b8 100644
          // Cancel all project updates since we will be updating them now
          this.pendingProjectUpdates.forEach((_project, projectName) => {
              this.throttledOperations.cancel(projectName);
-@@ -4331,6 +4383,10 @@ export class ProjectService {
+@@ -4331,6 +4379,10 @@ export class ProjectService {
          const project = this.findExternalProjectContainingOpenScriptInfo(info);
          let retainProjects: ConfigureProjectToLoadKind | undefined;
          let sentConfigDiag: Set<ConfiguredProject> | undefined;
@@ -1501,17 +1896,7 @@ index aa578c7ed0..efa4a3a3b8 100644
          if (!project && this.serverMode === LanguageServiceMode.Semantic) { // Checking semantic mode is an optimization
              const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
                  info,
-@@ -4346,6 +4402,9 @@ export class ProjectService {
-             }
-         }
- 
-+        // Also a program that needed no update can have the file, by an import
-+        this.forEachEnabledProject(project => project.attachProgramFile(info));
-+
-         // Project we have at this point is going to be updated since its either found through
-         // - external project search, which updates the project before checking if info is present in it
-         // - configured project - either created or updated to ensure we know correct status of info
-@@ -4495,6 +4554,8 @@ export class ProjectService {
+@@ -4495,6 +4547,8 @@ export class ProjectService {
      ) {
          // If info is root of the file
          if (config.fileNames.some(rootName => this.toPath(rootName) === info.path)) return true;
@@ -1520,22 +1905,6 @@ index aa578c7ed0..efa4a3a3b8 100644
  
          if (
              isSupportedSourceFileName(
-@@ -4864,6 +4925,7 @@ export class ProjectService {
-     }
- 
-     openClientFileWithNormalizedPath(fileName: NormalizedPath, fileContent?: string, scriptKind?: ScriptKind, hasMixedContent?: boolean, projectRootPath?: NormalizedPath): OpenConfiguredProjectResult {
-+        this.getScriptInfoOfProgramFile(fileName);
-         const existing = this.getScriptInfoForPath(normalizedPathToPath(
-             fileName,
-             projectRootPath ? this.getNormalizedAbsolutePath(projectRootPath) : this.currentDirectory,
-@@ -5092,6 +5154,7 @@ export class ProjectService {
-         let assignOrphanScriptInfosToInferredProject = false;
-         if (openFiles) {
-             for (const file of openFiles) {
-+                this.getScriptInfoOfProgramFile(toNormalizedPath(file.fileName));
-                 (existingOpenScriptInfos ??= []).push(this.getScriptInfoForPath(normalizedPathToPath(
-                     toNormalizedPath(file.fileName),
-                     file.projectRootPath ? this.getNormalizedAbsolutePath(file.projectRootPath) : this.currentDirectory,
 diff --git a/src/server/protocol.ts b/src/server/protocol.ts
 index dbcbfb3e17..8d680588b5 100644
 --- a/src/server/protocol.ts
@@ -1554,96 +1923,105 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..ac32ddd873 100644
+index 8635d543cd..ccc99ae4c7 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
-@@ -34,6 +34,8 @@ import {
+@@ -25,6 +25,7 @@ import {
+     IScriptSnapshot,
+     isString,
+     LineInfo,
++    mapDefined,
+     missingFileModifiedTime,
+     orderedRemoveItem,
+     Path,
+@@ -34,6 +35,7 @@ import {
      SourceFile,
      SourceFileLike,
      TextSpan,
 +    tnbNoteExternalFileChange,
-+    tnbNoteHostEdit,
  } from "./_namespaces/ts.js";
  import {
      AbsolutePositionAndLineText,
-@@ -170,6 +172,35 @@ export class TextStorage {
+@@ -170,6 +172,13 @@ export class TextStorage {
          return false;
      }
  
-+    /**
-+     * reload() for a client open. tsgo-backed programs do not parse (and
-+     * thereby snapshot-load) every project file at creation, so a disk-backed
-+     * ScriptInfo commonly reaches its first open() with no content ever
-+     * loaded; reload would then report a change (undefined !== newText) and
-+     * dirty every containing project even when newText is byte-identical to
-+     * the disk file the project already sees. For that never-loaded state,
-+     * compare against the disk file itself: adopting the same content without
-+     * a version bump is the stock outcome once the initial parse has loaded
-+     * it, and keeps synchronizeHostData's projectVersion early return alive
-+     * for openClientFile-driven hosts (typescript-eslint projectService).
-+     */
-+    public reloadForOpen(newText: string): boolean {
-+        if (this.text === undefined && !this.svc && !this.pendingReloadFromDisk && !this.info.isDynamicOrHasMixedContent()) {
-+            const diskText = this.host.readFile(this.info.fileName);
-+            if (diskText !== undefined && diskText === newText) {
-+                this.text = newText;
-+                this.ownFileText = true;
-+                return false;
-+            }
-+        }
-+        const reloaded = this.reload(newText);
-+        // #49: the client opened this file with content differing from what
-+        // the project sees — an external rewrite the bridge's frozen disk
-+        // view misses unless the next overlay collect re-compares it.
-+        if (reloaded) tnbNoteExternalFileChange(this.info.fileName);
-+        return reloaded;
++    /** Sets the contents, where nobody has read them yet, to the text on disk that a program has read. */
++    public startFromTextOfDisk(text: string): void {
++        if (this.text !== undefined || this.svc || this.pendingReloadFromDisk) return;
++        this.useText(text);
++        this.ownFileText = true;
 +    }
 +
      /**
       * Reads the contents from tempFile(if supplied) or own file and sets it as contents
       * returns true if text changed
-@@ -179,6 +210,11 @@ export class TextStorage {
+@@ -179,6 +188,11 @@ export class TextStorage {
              this.getFileTextAndSize(tempFileName) :
              { text: "", fileSize: undefined };
          const reloaded = this.reload(newText);
 +        // #74: tsserver `reload` of an open file (the client re-read it from
-+        // disk after an external rewrite) — same signal as reloadForOpen.
++        // disk after an external rewrite) — same signal as open.
 +        // The first read of a file signals too: Go read it earlier, when it
 +        // built the program, and the file may have been written since.
 +        if (reloaded) tnbNoteExternalFileChange(this.info.fileName);
          this.fileSize = fileSize; // NB: after reload since reload clears it
          this.ownFileText = !tempFileName || tempFileName === this.info.fileName;
          // In case we update this text before mTime gets updated to present file modified time
-@@ -202,6 +238,19 @@ export class TextStorage {
+@@ -202,6 +216,19 @@ export class TextStorage {
              false;
      }
  
 +    /**
-+     * A closed file has the text on disk. Nobody watches an open file, so one
-+     * that was opened with that text is compared with the disk again, and a
-+     * change is told to tsgo like an event.
++     * A closed file has the text on disk. Nobody watches an open file, so one that was opened with that text is compared with the
++     * disk again. TypeScript 7 reads the file again when tsserver does.
 +     */
 +    public scheduleReloadOnClose(): boolean {
 +        if (this.ownFileText && !this.pendingReloadFromDisk && !this.info.isDynamicOrHasMixedContent() && getSnapshotText(this.getSnapshot()) !== this.host.readFile(this.info.fileName)) {
 +            this.ownFileText = false;
-+            tnbNoteExternalFileChange(this.info.fileName);
 +        }
-+        return this.scheduleReloadIfNeeded();
++        const reloads = this.scheduleReloadIfNeeded();
++        if (reloads) tnbNoteExternalFileChange(this.info.fileName);
++        return reloads;
 +    }
 +
      public delayReloadFromFileIntoText(): void {
          this.pendingReloadFromDisk = true;
      }
-@@ -440,7 +489,7 @@ export class ScriptInfo {
+@@ -220,7 +247,9 @@ export class TextStorage {
+             ? this.text.length // Could be wrong if this.pendingReloadFromDisk
+             : !!this.svc
+             ? this.svc.getSnapshot().getLength() // Could be wrong if this.pendingReloadFromDisk
+-            : this.getSnapshot().getLength(); // Should be strictly correct
++            // TypeScript 7 has read the files of a project, and nobody needs all their texts here as well. Every project that
++            // has the file asks.
++            : (this.fileSize = this.host.getFileSize?.(this.info.fileName)) ?? this.getSnapshot().getLength();
+     }
+ 
+     public getSnapshot(): IScriptSnapshot {
+@@ -437,11 +466,20 @@ export class ScriptInfo {
+     }
+ 
+     public open(newText: string | undefined): void {
++        // Stock has read the files of its programs, and what the editor gives is a change when it is another text. Here TypeScript 7
++        // has read them, each program at its own time, and the file may have been written since without an event.
++        const isRead = this.containingProjects.length && !this.isScriptOpen();
++        const read = isRead ? mapDefined(this.containingProjects, project => project.tnbTextFromDisk(this.path)) : [];
++        if (newText !== undefined && read.length) this.textStorage.startFromTextOfDisk(read[0]);
++        // The first positions in an open file come from the text that it had before.
++        if (isRead) this.getSnapshot();
          this.textStorage.isOpen = true;
          if (
              newText !== undefined &&
 -            this.textStorage.reload(newText)
-+            this.textStorage.reloadForOpen(newText)
++                this.textStorage.reload(newText) ||
++            read.length && read.some(text => text !== (newText ??= getSnapshotText(this.getSnapshot())))
          ) {
++            tnbNoteExternalFileChange(this.fileName);
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
-@@ -449,7 +498,7 @@ export class ScriptInfo {
+         }
+@@ -449,7 +487,7 @@ export class ScriptInfo {
  
      public close(fileExists = true): void {
          this.textStorage.isOpen = false;
@@ -1652,53 +2030,63 @@ index 8635d543cd..ac32ddd873 100644
              this.markContainingProjectsAsDirty();
          }
      }
-@@ -675,6 +724,13 @@ export class ScriptInfo {
+@@ -675,6 +713,9 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);
-+        // Forward the delta to the tsgo overlay sync — the bridge then receives
-+        // `{edits, baseVersion}` for this file instead of its full text on the
-+        // next updateSnapshot. O(1) append; the sync decides delta vs full.
-+        tnbNoteHostEdit(this.fileName, start, end, newText);
 +        // #49: the host's view of this file now diverges from whatever the
 +        // bridge last saw on disk — the next collect re-compares it.
 +        tnbNoteExternalFileChange(this.fileName);
          this.markContainingProjectsAsDirty();
      }
  
-diff --git a/src/server/session.ts b/src/server/session.ts
-index 56331182c0..2a978c35cb 100644
---- a/src/server/session.ts
-+++ b/src/server/session.ts
-@@ -2139,7 +2139,7 @@ export class Session<TMessage = string> implements EventSender {
-         else {
-             const scriptInfo = getScriptInfoEnsuringProjectsUptoDate ?
-                 this.projectService.getScriptInfoEnsuringProjectsUptoDate(args.file) :
--                this.projectService.getScriptInfo(args.file);
-+                this.projectService.getScriptInfoOfProgramFile(toNormalizedPath(args.file));
-             if (!scriptInfo) {
-                 if (ignoreNoProjectError) return emptyArray;
-                 this.projectService.logErrorForScriptInfoNotFound(args.file);
-@@ -2308,7 +2308,7 @@ export class Session<TMessage = string> implements EventSender {
-     }
+diff --git a/src/services/codefixes/fixUnusedIdentifier.ts b/src/services/codefixes/fixUnusedIdentifier.ts
+index 9d6c3be78c..847975b2e6 100644
+--- a/src/services/codefixes/fixUnusedIdentifier.ts
++++ b/src/services/codefixes/fixUnusedIdentifier.ts
+@@ -49,6 +49,7 @@ import {
+     isSuperKeyword,
+     isVariableDeclaration,
+     isVariableDeclarationList,
++    isWriteOnlyAccess,
+     length,
+     map,
+     Node,
+@@ -400,14 +401,14 @@ function mayDeleteParameter(checker: TypeChecker, sourceFile: SourceFile, parame
+             return true;
+         case SyntaxKind.FunctionDeclaration: {
+             if (parent.name && isCallbackLike(checker, sourceFile, parent.name)) {
+-                return isLastParameter(parent, parameter, isFixAll);
++                return isLastParameter(checker, sourceFile, parent, parameter, isFixAll);
+             }
+             return true;
+         }
+         case SyntaxKind.FunctionExpression:
+         case SyntaxKind.ArrowFunction:
+             // Can't remove a non-last parameter in a callback. Can remove a parameter in code-fix-all if future parameters are also unused.
+-            return isLastParameter(parent, parameter, isFixAll);
++            return isLastParameter(checker, sourceFile, parent, parameter, isFixAll);
  
-     private getPositionInFile(args: protocol.Location & { position?: number; }, file: NormalizedPath): number {
--        const scriptInfo = this.projectService.getScriptInfoForNormalizedPath(file)!;
-+        const scriptInfo = this.projectService.getScriptInfoOfProgramFile(file)!;
-         return this.getPosition(args, scriptInfo);
-     }
+         case SyntaxKind.SetAccessor:
+             // Setter must have a parameter
+@@ -426,12 +427,13 @@ function isCallbackLike(checker: TypeChecker, sourceFile: SourceFile, name: Iden
+     return !!FindAllReferences.Core.eachSymbolReferenceInFile(name, checker, sourceFile, reference => isIdentifier(reference) && isCallExpression(reference.parent) && reference.parent.arguments.includes(reference));
+ }
  
-@@ -3324,7 +3324,7 @@ export class Session<TMessage = string> implements EventSender {
+-function isLastParameter(func: FunctionLikeDeclaration, parameter: ParameterDeclaration, isFixAll: boolean): boolean {
++function isLastParameter(checker: TypeChecker, sourceFile: SourceFile, func: FunctionLikeDeclaration, parameter: ParameterDeclaration, isFixAll: boolean): boolean {
+     const parameters = func.parameters;
+     const index = parameters.indexOf(parameter);
+     Debug.assert(index !== -1, "The parameter should already be in the list");
+     return isFixAll ?
+-        parameters.slice(index + 1).every(p => isIdentifier(p.name) && !p.symbol.isReferenced) :
++        // tsgo: Go's checker keeps which symbols are read (`symbol.isReferenced`).
++        parameters.slice(index + 1).every(p => isIdentifier(p.name) && !FindAllReferences.Core.eachSymbolReferenceInFile(p.name, checker, sourceFile, token => !isWriteOnlyAccess(token), func)) :
+         index === parameters.length - 1;
+ }
  
-     private getScriptInfoFromProjectService(file: string) {
-         const normalizedFile = toNormalizedPath(file);
--        const scriptInfo = this.projectService.getScriptInfoForNormalizedPath(normalizedFile);
-+        const scriptInfo = this.projectService.getScriptInfoOfProgramFile(normalizedFile);
-         if (!scriptInfo) {
-             this.projectService.logErrorForScriptInfoNotFound(normalizedFile);
-             return Errors.ThrowNoProject();
 diff --git a/src/services/codefixes/importFixes.ts b/src/services/codefixes/importFixes.ts
-index 6034c9dfc3..3526d99708 100644
+index 6034c9dfc3..57d12b9d0b 100644
 --- a/src/services/codefixes/importFixes.ts
 +++ b/src/services/codefixes/importFixes.ts
 @@ -35,6 +35,7 @@ import {
@@ -1733,7 +2121,7 @@ index 6034c9dfc3..3526d99708 100644
      TypeChecker,
      TypeOnlyAliasDeclaration,
      UserPreferences,
-@@ -962,6 +966,20 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
+@@ -962,6 +966,21 @@ function getAllExportInfoForSymbol(importingFile: SourceFile | FutureSourceFile,
      const mergedModuleSymbol = program.getTypeChecker().getMergedSymbol(moduleSymbol);
      const moduleSourceFile = isFileExcluded && mergedModuleSymbol.declarations && getDeclarationOfKind(mergedModuleSymbol, SyntaxKind.SourceFile);
      const moduleSymbolExcluded = moduleSourceFile && isFileExcluded(moduleSourceFile as SourceFile);
@@ -1741,20 +2129,21 @@ index 6034c9dfc3..3526d99708 100644
 +        // TypeScript 7 finds the modules that export one symbol; an export map would list every export of the program for it.
 +        const checker = program.getTypeChecker();
 +        const infos = mapDefined((checker as any).getModulesExportingSymbol(symbol, symbolName), ({ moduleSymbol: module, moduleFileName, symbol: exported, exportKind }: SymbolExportInfo) => {
-+            const files = moduleFileName ? [program.getSourceFile(moduleFileName)!] : mapDefined(module.declarations, getSourceFileOfNode);
-+            if (isFileExcluded && every(files, isFileExcluded)) return undefined;
++            // Only the name of the file: once the host has read a declaration file, its symbols are others for the rest of the request.
++            const files = () => moduleFileName ? [{ fileName: moduleFileName, path: toPath(moduleFileName, program.getCurrentDirectory(), hostGetCanonicalFileName(host)) } as SourceFile] : mapDefined(module.declarations, getSourceFileOfNode);
++            if (isFileExcluded && every(files(), isFileExcluded)) return undefined;
 +            const named = exportKind === ExportKind.Default && getLocalSymbolForExportDefault(exported) || exported;
 +            if (exportKind !== ExportKind.Named && forEachNameOfDefaultExport(named, checker, /*scriptTarget*/ undefined, name => name) !== symbolName) return undefined;
 +            return { symbol: exported, moduleSymbol: module, moduleFileName, exportKind, targetFlags: symbol.flags, isFromPackageJson: false };
 +        });
 +        // An export map has one entry for all files and one for each ambient module. `moduleSymbol` can be the namespace of an `export =`.
-+        const own = find(infos, i => !!moduleSymbolExcluded || i.moduleSymbol === moduleSymbol || i.symbol.parent === moduleSymbol);
++        const own = find(infos, i => !!moduleSymbolExcluded || i.moduleSymbol === mergedModuleSymbol || !!i.symbol.parent && checker.getMergedSymbol(i.symbol.parent) === mergedModuleSymbol);
 +        return own && infos.filter(i => own.moduleFileName ? !!i.moduleFileName : i.moduleSymbol === own.moduleSymbol);
 +    }
      return getExportInfoMap(importingFile, host, program, preferences, cancellationToken)
          .search(importingFile.path, preferCapitalized, name => name === symbolName, info => {
              const checker = getChecker(info[0].isFromPackageJson);
-@@ -1257,13 +1275,14 @@ function getNewImportFixes(
+@@ -1257,13 +1276,14 @@ function getNewImportFixes(
  ): { computedWithoutCacheCount: number; fixes: readonly (FixAddNewImport | FixAddJsdocTypeImport)[]; } {
      const isJs = hasJSFileExtension(sourceFile.fileName);
      const compilerOptions = program.getCompilerOptions();
@@ -1772,7 +2161,7 @@ index 6034c9dfc3..3526d99708 100644
  
      let computedWithoutCacheCount = 0;
      const fixes = flatMap(exportInfo, (exportInfo, i) => {
-@@ -1371,7 +1390,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
+@@ -1371,7 +1391,7 @@ function getFixInfos(context: CodeFixContextBase, errorCode: number, pos: number
          return fix && [{ fix, symbolName, errorIdentifierText: symbolToken.text }];
      }
      else {
@@ -1781,7 +2170,7 @@ index 6034c9dfc3..3526d99708 100644
      }
  
      const packageJsonImportFilter = createPackageJsonImportFilter(context.sourceFile, context.preferences, context.host);
-@@ -1387,11 +1406,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
+@@ -1387,11 +1407,35 @@ function sortFixInfo(fixes: readonly (FixInfo & { fix: ImportFixWithModuleSpecif
  }
  
  function getFixInfosWithoutDiagnostic(context: CodeFixContextBase, symbolToken: Identifier, useAutoImportProvider: boolean): readonly FixInfo[] | undefined {
@@ -1817,6 +2206,20 @@ index 6034c9dfc3..3526d99708 100644
  function getBestFix(fixes: readonly ImportFixWithModuleSpecifier[], sourceFile: SourceFile | FutureSourceFile, program: Program, packageJsonImportFilter: PackageJsonImportFilter, host: LanguageServiceHost, preferences: UserPreferences): ImportFixWithModuleSpecifier | undefined {
      if (!some(fixes)) return;
      // These will always be placed first if available, and are better than other kinds
+diff --git a/src/services/codefixes/inferFromUsage.ts b/src/services/codefixes/inferFromUsage.ts
+index 620542686a..d8747ad6c7 100644
+--- a/src/services/codefixes/inferFromUsage.ts
++++ b/src/services/codefixes/inferFromUsage.ts
+@@ -236,7 +236,8 @@ function doChange(changes: textChanges.ChangeTracker, sourceFile: SourceFile, to
+                 importAdder.writeFixes(changes);
+                 return parent;
+             }
+-            if (isPropertyAccessExpression(parent)) {
++            // TypeScript 7 reports it also at `exports.b` in `exports.a = exports.b = undefined`, where no statement of its own can take the tag.
++            if (isPropertyAccessExpression(parent) && isExpressionStatement(parent.parent.parent)) {
+                 const type = inferTypeForVariableFromUsage(parent.name, program, cancellationToken);
+                 const typeNode = getTypeNodeIfAccessible(type, parent, program, host);
+                 if (typeNode) {
 diff --git a/src/services/completions.ts b/src/services/completions.ts
 index 28d29136da..fa520bedd7 100644
 --- a/src/services/completions.ts
@@ -2185,6 +2588,38 @@ index 0a45cc3e3e..a25ff3b71e 100644
  /** @internal */
  export function getDefinitionAndBoundSpan(program: Program, sourceFile: SourceFile, position: number): DefinitionInfoAndBoundSpan | undefined {
      const definitions = getDefinitionAtPosition(program, sourceFile, position);
+diff --git a/src/services/importTracker.ts b/src/services/importTracker.ts
+index 316d3874fb..13d454f1e0 100644
+--- a/src/services/importTracker.ts
++++ b/src/services/importTracker.ts
+@@ -19,6 +19,7 @@ import {
+     getAssignmentDeclarationKind,
+     getFirstIdentifier,
+     getNameOfAccessExpression,
++    getPropertySymbolFromBindingElement,
+     getSourceFileOfNode,
+     getSymbolId,
+     hasSyntacticModifier,
+@@ -50,6 +51,7 @@ import {
+     isModuleExportsAccessExpression,
+     isNamedExports,
+     isNamespaceExport,
++    isObjectBindingElementWithoutPropertyName,
+     isPrivateIdentifier,
+     isPropertyAccessExpression,
+     isShorthandPropertyAssignment,
+@@ -667,7 +669,10 @@ export function getImportOrExportSymbol(node: Node, symbol: Symbol, checker: Typ
+         if (!isImport) return undefined;
+ 
+         // A symbol being imported is always an alias. So get what that aliases to find the local symbol.
+-        let importedSymbol = checker.getImmediateAliasedSymbol(symbol);
++        // tsgo: but `const { a } = require("./a").b` declares a variable; TypeScript 7 asks for the property here too.
++        let importedSymbol = symbol.flags & SymbolFlags.Alias ? checker.getImmediateAliasedSymbol(symbol)
++            : isObjectBindingElementWithoutPropertyName(node.parent) ? getPropertySymbolFromBindingElement(checker, node.parent)
++            : undefined;
+         if (!importedSymbol) return undefined;
+ 
+         // Search on the local symbol in the exporting module, not the exported symbol.
 diff --git a/src/services/refactors/moveToFile.ts b/src/services/refactors/moveToFile.ts
 index 603f049a0d..aa14636b47 100644
 --- a/src/services/refactors/moveToFile.ts
@@ -2211,7 +2646,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..1f8a48bd65 100644
+index 9885093ed6..5d1a09e0f3 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -2295,7 +2730,7 @@ index 9885093ed6..1f8a48bd65 100644
              projectReferences,
          };
          program = createProgram(options);
-+        (options.oldProgram as any)?.__tnbServiceReleased?.();
++        (options.oldProgram as any)?.__tnbServiceReleased?.(program);
  
          // 'getOrCreateSourceFile' depends on caching but should be used past this point.
          // After this point, the cache needs to be cleared to allow all collected snapshots to be released
@@ -2333,7 +2768,7 @@ index 9885093ed6..1f8a48bd65 100644
 +                const key = documentRegistry.getKeyForCompilationSettings(program.getCompilerOptions());
 +                forEach(program.getSourceFiles(), f => documentRegistry.releaseDocumentWithKey(f.resolvedPath, key, f.scriptKind, f.impliedNodeFormat));
 +            }
-+            (program as any).__tnbServiceClosed?.();
++            (program as any).__tnbServiceReleased?.();
              program = undefined!; // TODO: GH#18217
          }
      }

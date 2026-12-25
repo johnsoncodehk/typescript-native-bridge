@@ -1,13 +1,8 @@
 package api
 
 import (
-	"context"
-	"strings"
 	"testing"
 
-	"github.com/microsoft/TypeScript/tsc/internal/bundled"
-	"github.com/microsoft/TypeScript/tsc/internal/json"
-	"github.com/microsoft/TypeScript/tsc/internal/testutil/projecttestutil"
 	"gotest.tools/v3/assert"
 )
 
@@ -16,28 +11,16 @@ import (
 // its own default, and `.` in the path of an import accepted the first entry.
 func TestCompletionsSayWhichCharactersAcceptThem(t *testing.T) {
 	t.Parallel()
-	if !bundled.Embedded {
-		t.Skip("bundled files are not embedded")
-	}
-	const fileName = "/home/projects/p/main.ts"
-	const text = `import "./other";
+	client := newProgramInputClient(t, map[string]any{
+		"/p/other.ts": "export {};",
+		"/p/main.ts": `import "./other";
 type Mode = "on" | "off";
 const mode: Mode = "on";
 mode.length;
-`
-	projectSession, _ := projecttestutil.Setup(map[string]any{
-		"/home/projects/p/tsconfig.json": `{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "target": "esnext" } }`,
-		"/home/projects/p/other.ts":      "export {};",
-		fileName:                         text,
+`,
 	})
-	defer projectSession.Close()
-	session := NewLSPSession(projectSession, nil)
-	defer session.Close()
-	parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(`{"changes":{"openProjects":["/home/projects/p/tsconfig.json"]}}`))
+	response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/main.ts","/p/other.ts"],"compilerOptions":{"module":99,"moduleResolution":100,"target":99}}]}`)
 	assert.NilError(t, err)
-	resp, err := session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
-	assert.NilError(t, err)
-	assert.Equal(t, len(resp.Projects), 1)
 
 	for _, cell := range []struct {
 		before, entry, kindModifiers string
@@ -48,9 +31,7 @@ mode.length;
 		{before: `const mode: Mode = "`, entry: "off", commitCharacters: []string{".", ",", ";"}},
 		{before: `mode.`, entry: "charAt", kindModifiers: "declare", commitCharacters: []string{".", ",", ";"}},
 	} {
-		position := strings.Index(text, cell.before) + len(cell.before)
-		completions, err := session.handleGetCompletionsAtPosition(t.Context(), &GetCompletionsAtPositionParams{Snapshot: resp.Snapshot, Project: resp.Projects[0].Handle, File: DocumentIdentifier{FileName: fileName}, Position: uint32(position)})
-		assert.NilError(t, err)
+		completions := client.completions(response, "/p/main.ts", cell.before)
 		assert.DeepEqual(t, completions.DefaultCommitCharacters, cell.commitCharacters)
 		assert.Equal(t, completions.IsNewIdentifierLocation, cell.isNewIdentifierLocation, cell.before)
 		found := false

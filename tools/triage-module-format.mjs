@@ -21,6 +21,10 @@
  * program (`getBuilderFileGraph`): it resolves every import and hashes every
  * file, and an editor reads neither. It was asked for on every edit.
  *
+ * New package.json. It counts only where it gives files their format: with `nodenext`, and
+ * in node_modules. A language service looks for it only there, so files are moved across
+ * that line: by the options, and into node_modules.
+ *
  * Program. A language service still takes a new program when a file is deleted
  * or added, and when its host says that a resolution is no longer valid.
  *
@@ -191,12 +195,58 @@ try {
 			host.edit(file, ' '.repeat(i) + files['src/a.ts']);
 			assert.ok(hover());
 		}
-		assert.strictEqual(graphRequests() - before, 0, 'requests for the graph of the program in three edits of a language service');
-		// The log is what the count reads: a request has to be in it.
 		assert.ok(languageService.getProgram().getSourceFiles().every(source => source.version));
-		assert.strictEqual(graphRequests() - before, 1, 'the versions of the files ask for the graph, once');
+		assert.strictEqual(graphRequests() - before, 0, 'requests for the graph of the program in three edits of a language service, and for the versions of its files');
+		// The log is what the count reads: a request has to be in it.
+		ts.createSemanticDiagnosticsBuilderProgram(languageService.getProgram(), {});
+		assert.strictEqual(graphRequests() - before, 1, 'a builder program asks for the graph, once');
 	}
 	console.log('an edit and a hover do not ask for the graph of the program');
+
+	// A package.json that appears where there was none counts only where it gives files their format: with `nodenext`, and
+	// in node_modules. A language service looks for no other, so each step moves files across that line.
+	const appearing = ts => {
+		const dir = project({ module: 'esnext', moduleResolution: 'bundler' }), config = configOf(ts, dir), at = name => ts.sys.resolvePath(path.join(dir, name));
+		const write = (name, text) => (fs.mkdirSync(path.dirname(at(name)), { recursive: true }), fs.writeFileSync(at(name), text));
+		for (const name of ['one', 'two', 'three', 'moved']) write(`src/${name}/${name}.ts`, `export const ${name} = 1;\n`);
+		write('node_modules/bare/index.d.ts', 'export declare const bare: number;\n');
+		const { host, languageService } = service(ts, dir, config), main = at('src/main.ts');
+		host.fileNames = [main, ...['a', 'one/one', 'two/two', 'three/three'].map(name => at(`src/${name}.ts`))];
+		let edits = 0, options = config.options;
+		host.getCompilationSettings = () => options;
+		const answers = {}, look = (step, imports = '"./moved/moved.js"') => {
+			host.edit(main, `import {} from "bare";\nimport {} from ${imports};\nexport const main = ${edits++};\n`);
+			answers[step] = formats(languageService.getProgram(), dir);
+		};
+		const { bundler, nodenext } = { bundler: options, nodenext: { ...options, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext } };
+		look('at first');
+		write('src/one/package.json', '{ "type": "module" }');
+		look('bundler, src/one/package.json is new');
+		options = nodenext;
+		look('nodenext');
+		write('src/two/package.json', '{ "type": "module" }');
+		look('nodenext, src/two/package.json is new');
+		options = { ...bundler, moduleDetection: ts.ModuleDetectionKind.Force };
+		write('src/three/package.json', '{ "type": "module" }');
+		look('bundler, moduleDetection force, src/three/package.json is new');
+		options = { ...nodenext, moduleDetection: ts.ModuleDetectionKind.Force };
+		look('nodenext, moduleDetection force');
+		options = bundler;
+		look('bundler again');
+		write('node_modules/bare/package.json', '{ "name": "bare", "type": "module" }');
+		look('bundler, node_modules/bare/package.json is new');
+		fs.renameSync(at('src/moved'), at('node_modules/moved'));
+		look('bundler, src/moved is in node_modules now', '"moved/moved.js"');
+		write('node_modules/moved/package.json', '{ "name": "moved", "type": "module" }');
+		look('bundler, node_modules/moved/package.json is new', '"moved/moved.js"');
+		return answers;
+	};
+	const expected = appearing(sides.stock), formatOf = (step, name) => expected[step][name]?.[0];
+	assert.deepStrictEqual(
+		[formatOf('bundler, src/one/package.json is new', 'src/one/one.ts'), formatOf('nodenext', 'src/one/one.ts'), formatOf('nodenext', 'src/two/two.ts'), formatOf('nodenext, src/two/package.json is new', 'src/two/two.ts'), formatOf('nodenext, moduleDetection force', 'src/three/three.ts'), formatOf('bundler again', 'node_modules/bare/index.d.ts'), formatOf('bundler, node_modules/bare/package.json is new', 'node_modules/bare/index.d.ts'), formatOf('bundler, src/moved is in node_modules now', 'node_modules/moved/moved.ts'), formatOf('bundler, node_modules/moved/package.json is new', 'node_modules/moved/moved.ts')],
+		[undefined, 99, 1, 99, 99, 1, 99, 1, 99], 'what stock says about the steps');
+	assert.deepStrictEqual(appearing(ts), expected, 'the formats in a language service when a package.json appears');
+	console.log(`a package.json that appears gives files another format where it does in stock: ${Object.keys(expected).length} steps`);
 
 	const programs = ts => {
 		const dir = project({ module: 'nodenext' }), config = configOf(ts, dir), { host, languageService } = service(ts, dir, config);

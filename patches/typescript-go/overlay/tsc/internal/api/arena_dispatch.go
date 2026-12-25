@@ -74,7 +74,6 @@ func arenaCapable(method string) bool {
 		MethodGetTypeAtPosition, MethodGetModuleSymbolForSourceFile,
 		MethodGetAccessibleSymbolChain, MethodGetCandidateSignaturesForStringLiteralCompletions,
 		MethodTryGetThisTypeAt,
-		MethodGetSymbolsDeclarations, MethodGetAmbientModuleIndex,
 		MethodGetCompletionsAtPosition, MethodSignatureHelp,
 		MethodGetRenameInfo, MethodGetEditsForRename:
 		return true
@@ -388,16 +387,6 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	// handle @16 + includeGlobalThis u8 @32 + container handle @36 (zero record = none)
 	case MethodTryGetThisTypeAt:
 		return s.handleTryGetThisTypeAt(ctx, &TryGetThisTypeAtParams{Snapshot: snap, Project: proj, Location: loc(16), IncludeGlobalThis: r.u32(32) != 0, Container: loc(36)})
-	// symbol reference record array (ptr,count) @16
-	case MethodGetSymbolsDeclarations:
-		refs, err := r.symbolReferences(16)
-		if err != nil {
-			return nil, err
-		}
-		return s.handleGetSymbolsDeclarations(ctx, &GetSymbolsDeclarationsParams{Symbols: refs})
-	// head only
-	case MethodGetAmbientModuleIndex:
-		return s.handleGetAmbientModuleIndex(ctx, &GetAmbientModulesParams{Snapshot: snap, Project: proj})
 	// file str @16, position u32 @24, triggerReason str @28
 	case MethodSignatureHelp:
 		var reason *string
@@ -512,12 +501,6 @@ func (a *arena) encodeResult(res any) {
 		a.records(len(v), jsdocTagRecordSize, func(i int) { a.encodeJSDocTag(v[i]) })
 	case [][]*SymbolResponse:
 		a.encodeExpandedParameters(v)
-	case *AmbientModulesResponse:
-		if v == nil {
-			a.finish(arenaKindNull)
-			return
-		}
-		a.records(1, ambientModulesRecordSize, func(int) { a.encodeAmbientModulesResponse(v) })
 	case *CompletionInfoResponse:
 		if v == nil {
 			a.finish(arenaKindNull)
