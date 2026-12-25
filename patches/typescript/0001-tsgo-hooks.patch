@@ -1923,7 +1923,7 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..2b305be2c4 100644
+index 8635d543cd..ccc99ae4c7 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
 @@ -25,6 +25,7 @@ import {
@@ -1999,14 +1999,17 @@ index 8635d543cd..2b305be2c4 100644
      }
  
      public getSnapshot(): IScriptSnapshot {
-@@ -437,11 +466,17 @@ export class ScriptInfo {
+@@ -437,11 +466,20 @@ export class ScriptInfo {
      }
  
      public open(newText: string | undefined): void {
 +        // Stock has read the files of its programs, and what the editor gives is a change when it is another text. Here TypeScript 7
 +        // has read them, each program at its own time, and the file may have been written since without an event.
-+        const read = this.isScriptOpen() ? [] : mapDefined(this.containingProjects, project => project.tnbTextFromDisk(this.path));
++        const isRead = this.containingProjects.length && !this.isScriptOpen();
++        const read = isRead ? mapDefined(this.containingProjects, project => project.tnbTextFromDisk(this.path)) : [];
 +        if (newText !== undefined && read.length) this.textStorage.startFromTextOfDisk(read[0]);
++        // The first positions in an open file come from the text that it had before.
++        if (isRead) this.getSnapshot();
          this.textStorage.isOpen = true;
          if (
              newText !== undefined &&
@@ -2018,7 +2021,7 @@ index 8635d543cd..2b305be2c4 100644
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
          }
-@@ -449,7 +484,7 @@ export class ScriptInfo {
+@@ -449,7 +487,7 @@ export class ScriptInfo {
  
      public close(fileExists = true): void {
          this.textStorage.isOpen = false;
@@ -2027,7 +2030,7 @@ index 8635d543cd..2b305be2c4 100644
              this.markContainingProjectsAsDirty();
          }
      }
-@@ -675,6 +710,9 @@ export class ScriptInfo {
+@@ -675,6 +713,9 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);
