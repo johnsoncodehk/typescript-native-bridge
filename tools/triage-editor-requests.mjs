@@ -132,6 +132,24 @@ exports.first = exports.second = exports.third = undefined;
 exports.first = 1;
 `,
 
+	// ── an import that says `type`, of a module that is there and of one that is not ──
+	'promoted.ts': `export default class {}
+export class NamedKnown {}
+`,
+	'promote.ts': `import type DefaultKnown from './promoted';
+import { type NamedKnown } from './promoted';
+import type * as AllKnown from './promoted';
+import type DefaultUnknown from './nowhere';
+import { type NamedUnknown } from './nowhere';
+import type * as AllUnknown from './nowhere';
+DefaultKnown;
+NamedKnown;
+AllKnown;
+DefaultUnknown;
+NamedUnknown;
+AllUnknown;
+`,
+
 	// ── a new name in places that keep the old one ──
 	'renamed.ts': `declare function state<T>(value: T): [T, (value: T) => void];
 export const [count, setCount] = state(0);
@@ -303,6 +321,19 @@ export default nameMe;
 `,
 	'equals/use.ts': `export {};
 me`,
+	'whole/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "lib": ["es5"], "module": "esnext", "moduleResolution": "bundler", "esModuleInterop": true, "noEmit": true, "types": [] } }',
+	'whole/node_modules/one/package.json': '{ "name": "one", "version": "1.0.0", "types": "index.d.ts" }',
+	'whole/node_modules/one/index.d.ts': `declare function one(): void;
+export = one;
+`,
+	'whole/node_modules/two/package.json': '{ "name": "two", "version": "1.0.0", "types": "index.d.ts" }',
+	'whole/node_modules/two/index.d.ts': `declare class Two {}
+export = Two;
+`,
+	'whole/use.ts': `import one from 'one';
+one();
+import('two');
+`,
 	'again/tsconfig.json': '{ "compilerOptions": { "target": "es2022", "lib": ["es5"], "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "types": [] } }',
 	'again/origin.ts': `export const offered = 1;
 `,
@@ -434,7 +465,7 @@ for (const [name, text] of Object.entries(files)) {
 
 // The files at the top are open, one of the second project, and the second copy of a package.
 const secondCopy = 'lib/node_modules/twice/index.d.ts';
-const open = Object.keys(files).filter(f => f === secondCopy || /^((other|equals|again)\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
+const open = Object.keys(files).filter(f => f === secondCopy || /^((other|equals|again|whole)\/)?[^/]*(?<!\.d)\.(ts|tsx|cjs|vue)$/.test(f));
 
 // What VS Code sends.
 const vscode = { allowRenameOfImportPath: true, providePrefixAndSuffixTextForRename: true };
@@ -661,6 +692,8 @@ const table = [
 	{ at: ['use.ts', 'new Ma|de'], ...references, expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'a class exported by `export { }`' },
 	{ at: ['use.ts', 'new Ma|de'], ask: 'implementation', expect: '"file":"/made.ts"', why: 'the same' },
 	{ at: ['use.ts', 'new Ma|de'], ask: 'rename', expect: ['"file":"/made.ts"', '"file":"/use.ts"'], why: 'the same' },
+	{ at: ['whole/use.ts', "'o|ne'"], ask: 'implementation', expect: '"start":{"line":2,"offset":1}', why: 'the name of a module with an `export =`: the word `export` is one of its places' },
+	{ at: ['whole/use.ts', "import('t|wo')"], ask: 'implementation', expect: '"start":{"line":2,"offset":1}', why: 'the same' },
 	{ at: ['made.ts', '// T|he first'], ask: 'implementation', expect: "Cannot read properties of undefined (reading 'kind')", why: 'a comment: TypeScript 6 fails, and TNB in the same way' },
 
 	...[`{ '&': '&amp;', '"|':`, `escapes['"|']`, `"'|": '&#39;'`, `escapes["'|"]`].flatMap(place => [
@@ -704,6 +737,8 @@ const table = [
 	{ at: ['arrow.ts', 'const |identity'], ...fix(2322), expect: '"fixName":"returnValueCorrect"', why: 'and its fix' },
 
 	// ── completion ──
+	...[['Known', './promoted'], ['Unknown', './nowhere']].flatMap(([known, from]) => [['Default', 'import declaration'], ['Named', `import of 'Named${known}'`], ['All', 'import declaration']].map(([form, what]) => (
+		{ at: ['promote.ts', `\n${form}|${known};`], ask: 'completionEntryDetails', args: { entryNames: [{ name: form + known, source: 'TypeOnlyAlias/' }] }, expect: `Remove 'type' from ${what} from \\"${from}\\"`, why: 'the import says `type` itself, whether the module is found or not' }))),
 	{ at: ['types.ts', "shape.|area()"], ...completion, expect: ['"isMemberCompletion":true', '"name":"area"'], why: 'members' },
 	{ at: ['types.ts', "Shape = { |name: 'lit"], ...completion, expect: '"name":"name"', why: 'the properties that an object literal can have' },
 	{ at: ['types.ts', "Pick<|Square"], ...completion, expect: '"name":"Square"', why: 'a type argument' },
