@@ -76,6 +76,8 @@ const install = files => at => {
 const remove = name => at => fs.rmSync(at(name), { recursive: true });
 /** A package of the workspace, by a link. */
 const tools = { 'tools/package.json': JSON.stringify({ name: 'tools', version: '1.0.0', types: 'src/i.ts' }), 'tools/tsconfig.json': config({ noEmit: true }), 'tools/src/i.ts': 'export * from "./util";\n', 'tools/src/util.ts': 'export const uniqUtil = 1;\n' };
+/** What a tab has, and what the disk has then. */
+const tab = { ...files, 'a/src/main.ts': main('./x'), 'a/src/x.ts': 'export const v = 1;\n' }, newTab = { 'a/src/x.ts': 'export const v = "", uniqDisk = 1;\n' };
 const linkTools = at => {
 	fs.mkdirSync(at('node_modules'), { recursive: true });
 	fs.symlinkSync(at('tools'), at('node_modules/tools'), 'junction');
@@ -222,17 +224,49 @@ const cases = {
 		deep: true,
 	},
 	// A second later tsserver's own watchers tell of `a/src`, and TypeScript 7 compares every file of a folder that it is told of with the disk.
-	'an open tab that nobody has edited: its file changes while a folder beside it goes': {
+	// Nobody names the file itself: this near to the root (`/tmp/x`) the folders that a program looked into have no watcher.
+	'a tab that nobody has edited: its file changes while a folder beside it goes': {
 		files: offering({ ...lone('1.0.0', 'uniqOld'), 'a/src/main.ts': `import { k } from "./sub/k"; ${main('./x')}uniq\n`, 'a/src/x.ts': 'export const v = 1;\n', 'a/src/sub/k.ts': 'export const k = 1;\n' }),
 		open: 'a/src/x.ts',
 		change: async at => {
 			remove('a/src/sub')(at);
-			write({ 'a/src/x.ts': 'export const v = "";\n' })(at);
+			write(newTab)(at);
 			await new Promise(resolve => setTimeout(resolve, 2500));
 		},
 		offers: [['uniqOld<lone']],
 		heard: true,
 	},
+	'a tab that nobody has edited: its file changes, and the folder of the package that it is in is listed for types': {
+		files: { ...tab, 'a/tsconfig.json': config({ noEmit: true, types: ['*'], typeRoots: ['src/types'] }), 'a/src/main.ts': main('./types/x/index'), 'a/src/x.ts': undefined, 'a/src/types/x/index.d.ts': v('number') },
+		open: 'a/src/types/x/index.d.ts',
+		change: write({ 'a/src/types/x/index.d.ts': v('string'), 'a/src/types/y/index.d.ts': 'declare const y: number;\n' }),
+		stays: true,
+	},
+	'a tab that nobody has edited: its file changes, and the config too': {
+		files: tab,
+		open: 'a/src/x.ts',
+		change: write({ ...newTab, 'a/tsconfig.json': config({ noEmit: true, noUnusedLocals: true, noImplicitOverride: true }) }),
+		stays: true,
+	},
+	'a tab that nobody has edited: its file changes, and the config of a referenced project lists it': {
+		files: { ...references, 'a/tsconfig.json': config({ composite: true, outDir: 'out' }, { include: ['src/main.ts'] }) },
+		open: 'a/src/x.ts',
+		change: at => {
+			write({ 'a/src/x.ts': newTab['a/src/x.ts'] })(at);
+			referenced({}, {})(at);
+		},
+		heard: true,
+	},
+	'a tab that nobody has edited: its file changes, and another file imports what is not there': {
+		files: { ...tab, 'a/src/main.ts': `${main('./x')}\n` },
+		open: 'a/src/x.ts',
+		change: (at, server) => {
+			write(newTab)(at);
+			server.send('change', { file: at('a/src/main.ts'), line: 3, offset: 1, endLine: 3, endOffset: 1, insertString: 'import "./later/one";\n' });
+		},
+		heard: true,
+	},
+	'reload: a tab that nobody has edited, and its file changed': { files: tab, open: 'a/src/x.ts', change: write(newTab), silent: true, stays: true, reload: true },
 	'auto-imports: a file outside of the config that the project imports is changed': {
 		files: offering({ 'a/src/main.ts': `${main('../../shared/x')}uniq\n`, 'shared/x.ts': 'export const v = 1;\nexport const uniqOld = 1;\n' }),
 		change: write({ 'shared/x.ts': 'export const v = "";\nexport const uniqNew = 1;\n' }),
@@ -395,7 +429,13 @@ async function run(tsserverPath, editor, { files: own = files, prepare, unsaved 
 		server = start(tsserverPath, root, editor);
 		const files = asked.map(at);
 		if (offers) server.send('configure', { preferences: { includeCompletionsForModuleExports: true, includePackageJsonAutoImports: 'on' } });
-		for (const file of [...files, ...open ? [at(open)] : []]) server.send('open', { file });
+		for (const file of files) server.send('open', { file });
+		if (open) {
+			// The projects are there, and take in the tab with the next edit.
+			for (const file of files) await server.request('semanticDiagnosticsSync', { file });
+			server.send('open', { file: at(open), fileContent: fs.readFileSync(at(open), 'utf8') });
+			for (const file of files) server.send('change', { file, line: 1, offset: 1, endLine: 1, endOffset: 1, insertString: ' ' });
+		}
 		for (const [name, text] of Object.entries(unsaved)) {
 			server.send('open', { file: at(name) });
 			server.send('change', { file: at(name), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: text });

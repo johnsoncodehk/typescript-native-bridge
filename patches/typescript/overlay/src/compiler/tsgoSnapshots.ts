@@ -543,21 +543,24 @@ export class GoProgram {
     }
 }
 
+/** The files that the configs of the references have only `before`, and only `now`. */
+export function listedOtherwise(before: FilesOfReferences, now: FilesOfReferences): { before: string[]; now: string[]; } {
+    const listed = { before: [] as string[], now: [] as string[] };
+    now.forEach((files, config) => {
+        const earlier = before.get(config);
+        if (!earlier || earlier === files || ts.arrayIsEqualTo(earlier, files)) return;
+        const had = new Set(earlier), has = new Set(files);
+        listed.now.push(...files.filter(f => !had.has(f)));
+        listed.before.push(...earlier.filter(f => !has.has(f)));
+    });
+    return listed;
+}
 /**
  * Tells of the files that have come, and of those that the configs of the references have more or fewer of than `before`. A file
  * that a config leaves out now, and that the host still has, is not gone: TypeScript 7 compares the config itself.
  */
 function notificationsOf(came: readonly string[] = [], before: FilesOfReferences, now: FilesOfReferences, fileExists: FileChanges["fileExists"]): TsgoSync.CreateSnapshotParams["fileNotifications"] {
-    const created = [...came], deleted: string[] = [];
-    if (now !== before) {
-        now.forEach((files, config) => {
-            const earlier = before.get(config);
-            if (!earlier || ts.arrayIsEqualTo(earlier, files)) return;
-            const had = new Set(earlier), has = new Set(files);
-            created.push(...files.filter(f => !had.has(f)));
-            deleted.push(...earlier.filter(f => !has.has(f) && !fileExists(f)));
-        });
-    }
+    const listed = listedOtherwise(before, now), created = [...came, ...listed.now], deleted = listed.before.filter(f => !fileExists(f));
     return created.length + deleted.length ? { created, deleted } : undefined;
 }
 
@@ -673,18 +676,19 @@ export interface NewFileSignals {
     readonly any: boolean;
     readonly last: number;
     isChanged(fileName: string): boolean;
-    /** The file may have changed, or a folder that it is in, and TypeScript 7 compares every file of that with the disk. */
+    /** Something was said of the file or of a folder that it is in, and TypeScript 7 compares it with the disk. */
     isCompared(fileName: string): boolean;
 }
 export function fileSignalsSince(seen: number): NewFileSignals {
     const { last, changed, created, everyFile } = sessionRecord().signals, any = everyFile > seen;
     const newer = (signals: ReadonlyMap<string, number>) => last === seen ? [] : [...signals].filter(([, number]) => number > seen).map(([fileName]) => fileName);
-    const isNamed = (name: string) => (changed.get(name) ?? 0) > seen, folders = new Map<string, boolean>();
+    const isNewer = (signals: ReadonlyMap<string, number>, name: string) => (signals.get(name) ?? 0) > seen;
+    const isNamed = (name: string) => isNewer(changed, name) || isNewer(created, name), folders = new Map<string, boolean>();
     const isInNamed = (name: string): boolean => {
         const folder = ts.getDirectoryPath(name);
         let is = folders.get(folder);
         if (is === undefined) folders.set(folder, is = isNamed(folder) || folder !== name && isInNamed(folder));
         return is;
     };
-    return { changed: newer(changed), created: newer(created), any, last, isChanged: fileName => any || isNamed(fileName), isCompared: fileName => any || last > seen && (isNamed(fileName) || isInNamed(fileName)) };
+    return { changed: newer(changed), created: newer(created), any, last, isChanged: fileName => any || isNewer(changed, fileName), isCompared: fileName => any || last > seen && (isNamed(fileName) || isInNamed(fileName)) };
 }
