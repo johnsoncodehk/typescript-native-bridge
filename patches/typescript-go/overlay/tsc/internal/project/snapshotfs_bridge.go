@@ -4,6 +4,7 @@ package project
 // carries only edits to upstream code.
 
 import (
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
+	"github.com/microsoft/TypeScript/tsc/internal/project/dirty"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs/cachedvfs"
@@ -377,6 +379,36 @@ func (fs *sourceFS) noteMissingDirectory(path tspath.PathKey, directory tspath.R
 	if string(path) != directory.AsString() {
 		fs.lookups.missingSpellings.LoadOrStore(path, directory)
 	}
+}
+
+// withoutDeleted leaves out of the names that a directory has from the cached files
+// those that no cached file stands for any more. The cached directories follow the
+// files only when the snapshot is made (Finalize), after its programs: until then a
+// file or a folder that is gone was listed, as a folder. Ledger(tsgo-listing-of-deleted).
+func (s *snapshotFSBuilder) withoutDeleted(names dirty.CloneableMap[tspath.PathKey, string]) dirty.CloneableMap[tspath.PathKey, string] {
+	names = names.Clone()
+	maps.DeleteFunc(names, func(path tspath.PathKey, _ string) bool { return !s.hasCached(path) })
+	return names
+}
+
+// hasCached reports whether the cache answers for the file, or for one below the
+// directory, without asking the disk.
+func (s *snapshotFSBuilder) hasCached(path tspath.PathKey) (found bool) {
+	if file, ok := s.cacheFiles.LoadClean(path); ok {
+		return file != nil && file.MatchesDiskText()
+	}
+	if entry, ok := s.cacheFiles.Load(path); ok {
+		entry.Locked(func(e dirty.Value[*cachedFile]) { found = e.Value() != nil && e.Value().MatchesDiskText() })
+		return found
+	}
+	if directory, ok := s.cacheDirectories.Get(path); ok {
+		for child := range directory.Value() {
+			if s.hasCached(child) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (fs *sourceFS) noteListing(directory tspath.RootedDirectoryPath, entries vfs.Entries) vfs.Entries {
