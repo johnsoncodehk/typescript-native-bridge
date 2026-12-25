@@ -155,8 +155,6 @@ export class ProgramTexts {
     private states: ReadonlyMap<string, FileState> | undefined;
     /** The files with another state since, undefined until somebody asks. */
     private movedStates = new Map<string, FileState | undefined>();
-    /** Whether to know the states of all files at the first question for one. */
-    knowsStates = true;
     /** Texts that were read from TypeScript 7, and that nobody has taken yet. */
     private readonly read = new Map<string, string>();
     private lastRead = -1;
@@ -272,7 +270,7 @@ export class ProgramTexts {
     private stateOf(fileName: string): FileState | undefined {
         const hasMoved = this.movedStates.has(fileName);
         const state = hasMoved ? this.movedStates.get(fileName) : this.states?.get(fileName);
-        if (state || !this.knowsStates) return state;
+        if (state) return state;
         if (!this.states) {
             const { names } = this.names!, states = this.fetchStates();
             if (!states) return undefined;

@@ -36,7 +36,7 @@ func (p *Program) LooksUpOtherwise(changed []tspath.PathKey, fileSystem vfs.FS) 
 			return true
 		}
 	}
-	host := p.projectReferenceFileMapper.resolutionHost(&otherFileSystemHost{fileSystem, p.BaseDirectory()})
+	host := p.projectReferenceFileMapper.resolutionHost(withoutUnfoundFiles(&otherFileSystemHost{fileSystem, p.BaseDirectory()}, p.CommandLine()))
 	automatic := module.GetAutomaticTypeDirectiveNames(p.Options(), p.BaseDirectory(), host.FS())
 	automaticPath := p.caseSensitivity.PathKey(p.BaseDirectory().ResolveFile(module.InferredTypesContainingFile).AsPath())
 	resolved := p.typeResolutionsInFile[automaticPath]
@@ -93,4 +93,31 @@ type otherFileSystemHost struct {
 func (h *otherFileSystemHost) FS() vfs.FS { return h.fileSystem }
 func (h *otherFileSystemHost) GetCurrentDirectory() tspath.RootedDirectoryPath {
 	return h.currentDirectory
+}
+
+// withoutUnfoundFiles is the host for a program whose client has files that no import
+// leads to. For a module resolution they do not exist; as root files they are read.
+// Ledger(tsgo-files-that-no-import-finds).
+func withoutUnfoundFiles(host module.ResolutionHost, config *tsoptions.ParsedCommandLine) module.ResolutionHost {
+	unfound := config.UnfoundFiles()
+	if len(unfound) == 0 {
+		return host
+	}
+	fileSystem := &fileSystemWithoutFiles{FS: host.FS(), files: make(map[tspath.PathKey]struct{}, len(unfound))}
+	for _, file := range unfound {
+		fileSystem.files[fileSystem.CaseSensitivity().PathKey(file.AsPath())] = struct{}{}
+	}
+	return &otherFileSystemHost{fileSystem, host.GetCurrentDirectory()}
+}
+
+type fileSystemWithoutFiles struct {
+	vfs.FS
+	files map[tspath.PathKey]struct{}
+}
+
+func (fs *fileSystemWithoutFiles) FileExists(path tspath.RootedFilePath) bool {
+	if _, ok := fs.files[fs.CaseSensitivity().PathKey(path.AsPath())]; ok {
+		return false
+	}
+	return fs.FS.FileExists(path)
 }

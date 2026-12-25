@@ -155,6 +155,20 @@ func (p *ParsedCommandLine) WithHostExtensions(hostExtensions []string, rootExte
 	return result
 }
 
+// UnfoundFiles are files that no import leads to, whatever its name is.
+func (p *ParsedCommandLine) UnfoundFiles() []tspath.RootedFilePath {
+	return p.unfoundFiles
+}
+
+// WithUnfoundFiles returns a copy of this command line for a host whose module
+// resolution does not find these files (see UnfoundFiles).
+// Ledger(tsgo-files-that-no-import-finds).
+func (p *ParsedCommandLine) WithUnfoundFiles(files []tspath.RootedFilePath) *ParsedCommandLine {
+	result := p.WithFileNames(p.FileNames())
+	result.unfoundFiles = files
+	return result
+}
+
 // WithConfigFile returns a copy of this command line that knows the config file
 // its options and root files came from. The file decides neither: it is where
 // errors about an option point to, what the reason of a root file names, and

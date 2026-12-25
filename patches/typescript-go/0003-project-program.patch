@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/compiler/fileloader.go b/tsc/internal/compiler/fileloader.go
-index e8f37a30ae..3d6d8b8761 100644
+index e8f37a30ae..d1621e7ebd 100644
 --- a/tsc/internal/compiler/fileloader.go
 +++ b/tsc/internal/compiler/fileloader.go
 @@ -125,6 +125,7 @@ type processedFiles struct {
@@ -27,6 +27,15 @@ index e8f37a30ae..3d6d8b8761 100644
  	}
  	if opts.CreateModuleResolver != nil {
  		loader.resolver = opts.CreateModuleResolver(resolverOptions)
+@@ -363,7 +365,7 @@ func (p *fileLoader) addProjectReferenceTasks(ctx context.Context, singleThreade
+ 			config:                      p.opts.Config,
+ 			useSourceOfProjectReference: p.opts.canUseProjectReferenceSource(),
+ 		},
+-		host: &compilerResolutionHost{host: p.host, baseDirectory: p.opts.Config.BaseDirectory()},
++		host: withoutUnfoundFiles(&compilerResolutionHost{host: p.host, baseDirectory: p.opts.Config.BaseDirectory()}, p.opts.Config), // Ledger(tsgo-files-that-no-import-finds)
+ 	}
+ 	projectReferences := p.opts.Config.ResolvedProjectReferencePaths()
+ 	if len(projectReferences) == 0 {
 @@ -726,11 +728,11 @@ func (p *fileLoader) getSourceFileFromReference(
  
  	if fileName.HasExtension() {
@@ -1601,10 +1610,10 @@ index 30123e2715..8f52489877 100644
  		fs:           tr.fs,
  		checkerIndex: checkerIndex,
 diff --git a/tsc/internal/tsoptions/parsedcommandline.go b/tsc/internal/tsoptions/parsedcommandline.go
-index 8a116bf3fc..a58ce850f7 100644
+index 8a116bf3fc..1208f08fe8 100644
 --- a/tsc/internal/tsoptions/parsedcommandline.go
 +++ b/tsc/internal/tsoptions/parsedcommandline.go
-@@ -69,6 +69,11 @@ type ParsedCommandLine struct {
+@@ -69,6 +69,12 @@ type ParsedCommandLine struct {
  
  	literalFileNamesLen         int
  	rootFileNamesForDiagnostics []string
@@ -1613,20 +1622,22 @@ index 8a116bf3fc..a58ce850f7 100644
 +	extraFileExtensions []FileExtensionInfo
 +	hostExtensions      []string
 +	rootExtensions      []string
++	unfoundFiles        []tspath.RootedFilePath // Ledger(tsgo-files-that-no-import-finds)
  	filePaths                   *collections.Set[tspath.PathKey]
  	filePathsOnce               sync.Once
  
-@@ -115,6 +120,9 @@ func (p *ParsedCommandLine) WithFileNames(fileNames []tspath.RootedFilePath) *Pa
+@@ -115,6 +121,10 @@ func (p *ParsedCommandLine) WithFileNames(fileNames []tspath.RootedFilePath) *Pa
  		includeGlobs:                p.includeGlobs,
  		literalFileNamesLen:         p.literalFileNamesLen,
  		rootFileNamesForDiagnostics: p.rootFileNamesForDiagnostics,
 +		extraFileExtensions:         p.extraFileExtensions, // Ledger(tsgo-extra-file-extensions)
 +		hostExtensions:              p.hostExtensions,
 +		rootExtensions:              p.rootExtensions,
++		unfoundFiles:                p.unfoundFiles,
  	}
  }
  
-@@ -569,7 +577,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -569,7 +579,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		p.BaseDirectory(),
  		p.CompilerOptions(),
  		fs,
@@ -1635,7 +1646,7 @@ index 8a116bf3fc..a58ce850f7 100644
  		p.ContentMapperFileMatcher(),
  	)
  	parsedConfig.FileNames = fileNames
-@@ -586,6 +594,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
+@@ -586,6 +596,7 @@ func (p *ParsedCommandLine) ReloadFileNamesOfParsedCommandLine(fs vfs.FS) *Parse
  		includeGlobs:                p.includeGlobs,
  		literalFileNamesLen:         literalFileNamesLen,
  		rootFileNamesForDiagnostics: p.rootFileNamesForDiagnostics,
