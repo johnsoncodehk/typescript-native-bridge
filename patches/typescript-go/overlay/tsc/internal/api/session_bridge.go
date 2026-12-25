@@ -2129,6 +2129,16 @@ func (s *Session) handleRequiresAddingImplicitUndefined(ctx context.Context, par
 	return setup.checker.RequiresAddingImplicitUndefined(node), nil
 }
 
+// resolveAliasHandle resolves the symbol of a request that only an alias has an answer to. For another symbol TypeScript 6
+// throws, and so does the client; the checker's assertion ends the process.
+func (setup checkerSetup) resolveAliasHandle(ref SymbolReference) (*ast.Symbol, error) {
+	symbol, err := setup.resolveSymbolHandle(ref)
+	if err == nil && symbol.Flags()&ast.SymbolFlagsAlias == 0 {
+		return nil, fmt.Errorf("%w: should only get an alias here, not %s", ErrClientError, symbol.Name())
+	}
+	return symbol, err
+}
+
 // handleGetTypeOnlyAliasDeclaration returns the type-only alias declaration for a symbol.
 func (s *Session) handleGetTypeOnlyAliasDeclaration(ctx context.Context, params *CheckerSymbolParams) (NodeHandle, error) {
 	setup, err := s.setupChecker(ctx, params.Snapshot, params.Project)
