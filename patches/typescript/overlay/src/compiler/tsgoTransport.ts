@@ -147,7 +147,7 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
     ["getSymbolAtLocation", ["node", "symbol"]],
     ["getResolvedSignature", ["node", "signature"]],
     ["getContextualType", ["contextual", "type"]],
-    ["getContextualTypeForArgumentAtIndex", ["contextualArg", "type"]],
+    ["getContextualTypeForArgument", ["contextualArg", "type"]],
     ["getApparentType", ["type", "type"]],
     ["getBaseTypeOfLiteralType", ["type", "type"]],
     ["getNonNullableType", ["type", "type"]],
@@ -359,7 +359,7 @@ class ArenaClient {
                 break;
             case "contextualArg":
                 putHandle(params.location, 16);
-                v.setInt32(32, params.argIndex ?? 0, true);
+                v.setInt32(32, params.index ?? 0, true);
                 break;
             case "type":
                 v.setUint32(16, typeId >>> 0, true);
