@@ -100,6 +100,9 @@ func TestClosedProgramKeepsItsAnswersInAFewBytes(t *testing.T) {
 	assert.Equal(t, len(errors), 4)
 	client.release(response, true)
 	client.write(map[string]string{"/p/late.ts": `export {};`, "/p/dir/late.ts": `export {};`, "/p/node_modules/late/index.d.ts": `export {};`, "/p/node_modules/linked.d.ts": `export declare const linked: string;`})
+	// Another program has one of them: its text tells whether the file is there.
+	_, err = client.create(`{"createPrograms":[{"rootFiles":["/p/late.ts"],` + lookupOptions + `}}]}`)
+	assert.NilError(t, err)
 	handle, err := json.Marshal(response.Snapshot)
 	assert.NilError(t, err)
 	again, err := client.create(`{"filesOf":` + string(handle) + `,` + program + `}`)

@@ -23,7 +23,8 @@
  * They used to be the host's present list for a language service: the list
  * never differed from the program's, so a file added to it was missing until
  * another change made a new program, and an earlier program named files that it
- * does not have.
+ * does not have. Nor does an earlier program find a file that it has looked for,
+ * when that came later and a later program has it.
  *
  * Requests. A service has no program until something synchronizes it with its
  * host, and an outdated one after the host changed. Every method that answers
@@ -213,12 +214,12 @@ function checkRootNames() {
         fs.mkdirSync(path.join(root, 'src'));
         const configFilePath = path.join(root, 'tsconfig.json');
         fs.writeFileSync(configFilePath, JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'] }, include: ['src'] }));
-        fs.writeFileSync(path.join(root, 'src/main.ts'), 'addedLater;\n');
+        fs.writeFileSync(path.join(root, 'src/main.ts'), "import './late';\naddedLater;\n");
         fs.writeFileSync(path.join(root, 'added.d.ts'), 'declare const addedLater: 1;\n');
         const { options } = ts.getParsedCommandLineOfConfigFile(configFilePath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
         const state = { names: [], nameOf: f => f };
         const programOf = create({ root, options, state });
-        const [main, added] = ['src/main.ts', 'added.d.ts'].map(f => state.nameOf(path.join(root, f)));
+        const [main, late, added] = ['src/main.ts', 'src/late.ts', 'added.d.ts'].map(f => state.nameOf(path.join(root, f)));
         const expect = (what, actual, expected) => {
             if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`${name}, ${what}: ${JSON.stringify(actual)} instead of ${JSON.stringify(expected)}`);
         };
@@ -226,13 +227,15 @@ function checkRootNames() {
 
         state.names = [main];
         const earlier = programOf();
-        expect('errors before', errors(earlier), [2304]);
-        state.names = [main, added];
+        expect('errors before', errors(earlier), [2882, 2304]);
+        fs.writeFileSync(path.join(root, 'src/late.ts'), 'export {};\n');
+        state.names = [main, late, added];
         expect('names of the program after the host added a file', earlier.getRootFileNames(), [main]);
         const later = programOf(earlier);
         expect('errors after', errors(later), []);
-        expect('names of the later program', later.getRootFileNames(), [main, added]);
+        expect('names of the later program', later.getRootFileNames(), [main, late, added]);
         expect('names of the earlier program', earlier.getRootFileNames(), [main]);
+        expect('errors of the earlier program', errors(earlier), [2882, 2304]);
         expect('reasons for the added file', later.getFileIncludeReasons().get(later.getSourceFile(added)?.resolvedPath)?.length, 1);
     }
     if (failures.length) throw new Error(`the root names are not the program's own:\n  ${failures.join('\n  ')}`);
