@@ -3571,7 +3571,7 @@ export function createTsgoProgram(
     });
     if (kind !== "service" && previous) releaseFiles(host, previous.options, givenBefore, go);
     if (go === base) go.isShared = true;
-    else base?.close();
+    else base?.close(go);
     go.files = new WeakRef(files);
     if (kind === "build") session.build = { program: go, files };
     if (kind === "direct") session.directPrograms.set(configPath, new WeakRef(go));

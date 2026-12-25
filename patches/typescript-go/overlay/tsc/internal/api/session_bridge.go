@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"slices"
@@ -1636,6 +1637,10 @@ func (s *Session) handleGetSourceFileStates(ctx context.Context, params *GetSour
 	if len(params.Files) > 0 {
 		files = core.Map(params.Files, program.GetSourceFile)
 	}
+	return statesOf(program, files), nil
+}
+
+func statesOf(program *compiler.Program, files []*ast.SourceFile) *SourceFileStates {
 	states := &SourceFileStates{Versions: make([]string, len(files))}
 	formats := make([]int32, len(files))
 	for i, file := range files {
@@ -1648,7 +1653,15 @@ func (s *Session) handleGetSourceFileStates(ctx context.Context, params *GetSour
 			states.Formats = formats
 		}
 	}
-	return states, nil
+	return states
+}
+
+func statesOfChanges(program *compiler.Program, changes *ProjectFileChanges) *SourceFileStates {
+	paths := slices.Concat(changes.ChangedFiles, changes.AddedFiles)
+	if len(paths) == 0 {
+		return nil
+	}
+	return statesOf(program, core.Map(paths, program.GetSourceFileByPath))
 }
 
 // addDiskChanges adds to fileChanges what the disk has otherwise than snapshot, an
@@ -1715,9 +1728,12 @@ func (s *Session) releaseFileTable(handle SnapshotID) bool {
 	return ok
 }
 
-// handleGetFileTexts returns the texts that a snapshot has of files, null for a
-// file that it has none of. The snapshot may be closed (ReleaseParams.KeepFiles).
-func (s *Session) handleGetFileTexts(ctx context.Context, params *GetFileTextsParams) ([]*string, error) {
+// handleGetFileTexts returns the texts that a snapshot has of files: for each
+// file the length of its text in bytes (int32), -1 for one that the snapshot has
+// not read, and then the texts. Not JSON: a client that reads every file of a
+// program takes many megabytes.
+// @gen-proto-result: SourceFileResponse
+func (s *Session) handleGetFileTexts(ctx context.Context, params *GetFileTextsParams) (any, error) {
 	var files *project.SnapshotFS
 	if table, ok := s.fileTable(params.Snapshot); ok {
 		files = table.files
@@ -1726,12 +1742,16 @@ func (s *Session) handleGetFileTexts(ctx context.Context, params *GetFileTextsPa
 	} else {
 		return nil, err
 	}
-	return core.Map(params.Files, func(fileName tspath.RootedFilePath) *string {
+	data := make([]byte, 4*len(params.Files))
+	for i, fileName := range params.Files {
+		length := int32(-1)
 		if file := files.GetFile(fileName); file != nil {
-			return new(file.Content())
+			length = int32(len(file.Content()))
+			data = append(data, file.Content()...)
 		}
-		return nil
-	}), nil
+		binary.LittleEndian.PutUint32(data[4*i:], uint32(length))
+	}
+	return RawBinary(data), nil
 }
 
 // handleGetMissingFilePaths returns the paths referenced during program
