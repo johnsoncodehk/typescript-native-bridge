@@ -224,6 +224,8 @@ func TestAutoImportsFollowWhatChangesWhileTheyArePrepared(t *testing.T) {
 func TestAutoImportsFollowWhatChangesBeforeTheClientWatches(t *testing.T) {
 	t.Parallel()
 	c := newAutoImportClient(t, map[string]any{
+		// The program reads only the nearest package.json.
+		"/w/app/package.json":                     `{}`,
 		"/w/package.json":                         `{"dependencies":{"lone":"1","other":"1"}}`,
 		"/w/node_modules/lone/package.json":       `{"name":"lone","types":"index.d.ts"}`,
 		"/w/node_modules/lone/index.d.ts":         `export * from "./deep/file";`,
@@ -234,7 +236,7 @@ func TestAutoImportsFollowWhatChangesBeforeTheClientWatches(t *testing.T) {
 		"/w/node_modules/unlisted/package.json":   `{"name":"unlisted","types":"index.d.ts"}`,
 		"/w/node_modules/unlisted/index.d.ts":     `export declare const uniqUnlisted: number;`,
 		"/w/node_modules/.vite/deps/package.json": `{}`,
-	}, "/w/main.ts", "")
+	}, "/w/app/main.ts", "")
 	published := time.Date(1985, 10, 26, 8, 15, 0, 0, time.UTC)
 	install := func(files map[string]string) {
 		t.Helper()
