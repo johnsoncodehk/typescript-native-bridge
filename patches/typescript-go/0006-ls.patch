@@ -41,10 +41,10 @@ index 123e0d4c22..9129021669 100644
  	// The file where the export was found.
  	Path tspath.PathKey
 diff --git a/tsc/internal/ls/autoimport/extract.go b/tsc/internal/ls/autoimport/extract.go
-index a3377f2d9c..216be47a25 100644
+index a3377f2d9c..fef011e14c 100644
 --- a/tsc/internal/ls/autoimport/extract.go
 +++ b/tsc/internal/ls/autoimport/extract.go
-@@ -312,8 +312,15 @@ func (e *symbolExtractor) createExport(symbol *ast.Symbol, moduleID ModuleID, mo
+@@ -312,8 +312,21 @@ func (e *symbolExtractor) createExport(symbol *ast.Symbol, moduleID ModuleID, mo
  				export.Flags = targetSymbol.Flags()
  				export.IsTypeOnly = core.Some(symbol.Declarations(), ast.IsPartOfTypeOnlyImportOrExportDeclaration)
  			}
@@ -56,13 +56,19 @@ index a3377f2d9c..216be47a25 100644
 +			// kindModifiers. The modifier SET keeps the alias union for the
 +			// view merge; the TEXT is stock's ordered join (ambient re-export
 +			// declarations read "declare,export", not "export,declare").
++			// `export = f` has no name of its own, and stock presents `f`.
++			shown := symbol
 +			export.ScriptElementKind = lsutil.ScriptElementKindAlias
-+			export.ScriptElementKindModifiers = lsutil.GetSymbolModifiers(checkerLease.TryChecker(), symbol)
-+			export.ScriptElementKindModifiersText = lsutil.GetSymbolModifiersText(checkerLease.TryChecker(), symbol)
++			if symbol.Name() == ast.InternalSymbolNameExportEquals {
++				shown = targetSymbol
++				export.ScriptElementKind = lsutil.GetSymbolKind(checkerLease.TryChecker(), targetSymbol, decl)
++			}
++			export.ScriptElementKindModifiers = lsutil.GetSymbolModifiers(checkerLease.TryChecker(), shown)
++			export.ScriptElementKindModifiersText = lsutil.GetSymbolModifiersText(checkerLease.TryChecker(), shown)
  			targetModuleID := fileModuleID(ast.GetSourceFileOfNode(decl).PathKey())
  			if parent != nil && parent.IsExternalModule() {
  				if id, ok := e.getModuleIDForSymbol(parent); ok {
-@@ -328,6 +335,7 @@ func (e *symbolExtractor) createExport(symbol *ast.Symbol, moduleID ModuleID, mo
+@@ -328,6 +341,7 @@ func (e *symbolExtractor) createExport(symbol *ast.Symbol, moduleID ModuleID, mo
  	} else {
  		export.ScriptElementKind = lsutil.GetSymbolKind(checkerLease.TryChecker(), symbol, symbol.Declarations()[0])
  		export.ScriptElementKindModifiers = lsutil.GetSymbolModifiers(checkerLease.TryChecker(), symbol)

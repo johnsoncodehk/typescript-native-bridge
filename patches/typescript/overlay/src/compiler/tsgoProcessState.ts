@@ -92,6 +92,15 @@ export type TnbBridgeProcessState = {
      * next one opens — keeping the tsgo session's open project/file set O(1)
      * instead of O(#projects built so far). */
     buildModeRef?: { active?: TnbActiveBuildProject };
+    /** The programs that the language services of this process hold now: a project of Go is closed with
+     * the last one of its config (closeProject). Held weakly: a service can go without a `dispose`. */
+    servicePrograms?: Set<{ deref(): TnbServiceProgram | undefined; }>;
+};
+
+export type TnbServiceProgram = {
+    overlayHostCtx: { configFilePath: string; };
+    /** Files whose text the service's host gave. */
+    ownTextFiles: ReadonlySet<string>;
 };
 
 /** One solution-build project currently open in the tsgo session. */
@@ -99,8 +108,6 @@ export type TnbActiveBuildProject = {
     configFilePath: string;
     /** Files opened (with or without content) in tsgo for this project. */
     openedFiles: Set<string>;
-    /** Snapshots created while this project was active — released on close. */
-    snapshots: TsgoSync.Snapshot[];
 };
 
 export function tnbBridgeProcessState(): TnbBridgeProcessState {

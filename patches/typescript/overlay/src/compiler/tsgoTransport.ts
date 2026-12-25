@@ -128,11 +128,13 @@ export class BridgeClient {
 // arenaRespOffset. Only the measured hot scalar/record query classes ride it
 // (the table below mirrors the Go dispatcher's); document payloads keep the
 // JSON path. Arena memory is V8-owned — sandbox-legal by construction.
+// A session starts with this size; an answer that does not fit makes it larger.
 const ARENA_SIZE = 4 * 1024 * 1024;
 const ARENA_RESP_OFFSET = 1 << 20;
 const ARENA_KIND_NULL = 0;
 const ARENA_KIND_RECORD = 1;
 const ARENA_KIND_ERROR = 4;
+const ARENA_KIND_TOO_SMALL = 5;
 
 type ArenaMethodKind = "node" | "type" | "typeKind" | "typeStr" | "symbol" | "symbolNode" | "filePos" | "filePosHover" | "signature" | "signatureExpand" | "contextual" | "contextualArg" | "intrinsic" | "typeName" | "literalStr" | "literalBigInt" | "literalNum" | "symbolChain" | "twoHandles" | "thisAt" | "symbolArray" | "completions" | "filePosReason" | "filePosRename";
 type ArenaResultKind = "type" | "types" | "symbol" | "symbols" | "signature" | "signatures" | "string" | "bool" | "quickinfo" | "referencedSymbols" | "definitionAndBoundSpan" | "jsdocTags" | "expandedParams" | "ambientModules" | "completionInfo" | "signatureHelpItems" | "renameInfo" | "renameLocations";
@@ -271,16 +273,20 @@ const ARENA_METHODS: ReadonlyMap<string, [ArenaMethodKind, ArenaResultKind]> = n
 ]);
 
 class ArenaClient {
-    private readonly buf: Buffer;
-    private readonly view: DataView;
+    private buf!: Buffer;
+    private view!: DataView;
     // A string starts where Go says; U+FEFF at its start is a character of it.
     private readonly dec = new TextDecoder("utf-8", { ignoreBOM: true });
     private readonly strTab: string[] = [""]; // id 0 = absent
 
     constructor(private readonly handle: number, private readonly fns: any, private readonly unpackSourceFileDescriptor: (packed: string) => any) {
-        this.buf = Buffer.alloc(ARENA_SIZE);
-        this.fns.BridgeSetArena(handle, this.buf);
+        this.setBuffer(ARENA_SIZE);
+    }
+
+    private setBuffer(size: number): void {
+        this.buf = Buffer.alloc(size);
         this.view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
+        this.fns.BridgeSetArena(this.handle, this.buf);
     }
 
     apiRequest(method: string, params: any): any {
@@ -475,10 +481,9 @@ class ArenaClient {
             default:
                 throw new Error(`arena: method not arena-capable: ${method}`);
         }
-        const escape = this.fns.BridgeCallArena(this.handle, method);
-        // Oversize responses that don't fit the arena cross out-of-band as the
-        // JSON doc the JSON transport would have produced.
-        if (typeof escape === "string") return JSON.parse(escape);
+        this.fns.BridgeCallArena(this.handle, method);
+        // Go writes an answer that did not fit when it gets a larger buffer.
+        if (v.getUint8(ARENA_RESP_OFFSET) === ARENA_KIND_TOO_SMALL) this.setBuffer(Math.max(v.getUint32(ARENA_RESP_OFFSET + 16, true), 2 * b.length));
         return this.response(method);
     }
 
@@ -788,24 +793,21 @@ class ArenaClient {
             if (ambientModuleName !== undefined) data.ambientModuleName = ambientModuleName;
             if (flags & 128) {
                 const fixOff = v.getUint32(off + 88, true);
-                const fixFlags = v.getUint32(fixOff + 32, true);
+                const fixFlags = v.getUint32(fixOff + 28, true);
                 const autoImport: any = {
-                    importKind: v.getUint32(fixOff + 8, true),
-                    addAsTypeOnly: v.getUint32(fixOff + 12, true),
-                    importIndex: v.getUint32(fixOff + 16, true),
+                    importKind: v.getUint32(fixOff + 4, true),
+                    addAsTypeOnly: v.getUint32(fixOff + 8, true),
+                    importIndex: v.getUint32(fixOff + 12, true),
                 };
                 const kind = v.getUint32(fixOff + 0, true);
                 if (kind) autoImport.kind = kind;
-                const fixName = str(v.getUint32(fixOff + 4, true));
-                if (fixName) autoImport.name = fixName;
                 if (fixFlags & 1) autoImport.useRequire = true;
-                if (moduleSpecifier) autoImport.moduleSpecifier = moduleSpecifier;
-                const namespacePrefix = str(v.getUint32(fixOff + 20, true));
+                const namespacePrefix = str(v.getUint32(fixOff + 16, true));
                 if (namespacePrefix) autoImport.namespacePrefix = namespacePrefix;
                 if (fixFlags & 2) {
                     autoImport.usagePosition = {
-                        line: v.getUint32(fixOff + 24, true),
-                        character: v.getUint32(fixOff + 28, true),
+                        line: v.getUint32(fixOff + 20, true),
+                        character: v.getUint32(fixOff + 24, true),
                     };
                 }
                 data.tnbCompletionData = { autoImport };
