@@ -74,7 +74,7 @@ func withHostExtensions(contentMapperExtensions []string, options *core.Compiler
 // extraFileExtensions (stock's parameter of the same name, which tsgo's
 // signature dropped): the config's include specs match them too, and the
 // command line carries them to the program.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func ParseJsonSourceFileConfigFileContentWithExtraFileExtensions(
 	sourceFile *TsConfigSourceFile,
 	host ParseConfigHost,
@@ -114,38 +114,10 @@ func (p *ParsedCommandLine) WithCompilerOptions(options *core.CompilerOptions) *
 	return result
 }
 
-// WithClientOptions returns a copy of this command line with the compiler
-// options, the project references and the extensions that an API client gives.
-// The config was read with the extensions of every client program so far: a
-// file with one that this program does not have is not its input.
-func (p *ParsedCommandLine) WithClientOptions(
-	options *core.CompilerOptions,
-	projectReferences []*core.ProjectReference,
-	extraFileExtensions []FileExtensionInfo,
-	hostExtensions []string,
-	rootExtensions []string,
-) *ParsedCommandLine {
-	var foreign []string
-	for _, x := range p.extraFileExtensions {
-		if !slices.ContainsFunc(extraFileExtensions, func(own FileExtensionInfo) bool { return own.Extension == x.Extension }) {
-			foreign = append(foreign, x.Extension)
-		}
-	}
-	result := p.WithFileNames(core.Filter(p.FileNames(), func(fileName tspath.RootedFilePath) bool {
-		return !fileName.ExtensionIsOneOf(foreign)
-	}))
-	result.ParsedConfig.CompilerOptions = options
-	result.ParsedConfig.ProjectReferences = projectReferences
-	result.extraFileExtensions = extraFileExtensions
-	result.hostExtensions = hostExtensions
-	result.rootExtensions = rootExtensions
-	return result
-}
-
 // GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions is
 // GetParsedCommandLineOfConfigFilePath for a host that registers
 // extraFileExtensions.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions(
 	configFileName tspath.RootedFilePath,
 	path tspath.PathKey,
@@ -165,7 +137,7 @@ func GetParsedCommandLineOfConfigFilePathWithExtraFileExtensions(
 
 // WithExtraFileExtensions returns a copy of this command line for a host that
 // registers extraFileExtensions.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func (p *ParsedCommandLine) WithExtraFileExtensions(extraFileExtensions []FileExtensionInfo) *ParsedCommandLine {
 	result := p.WithFileNames(p.FileNames())
 	result.extraFileExtensions = extraFileExtensions
@@ -175,7 +147,7 @@ func (p *ParsedCommandLine) WithExtraFileExtensions(extraFileExtensions []FileEx
 // WithHostExtensions returns a copy of this command line for a host whose
 // module resolution knows hostExtensions and whose compiler has rootExtensions
 // for its own (see HostExtensions and SupportedRootExtensions).
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func (p *ParsedCommandLine) WithHostExtensions(hostExtensions []string, rootExtensions []string) *ParsedCommandLine {
 	result := p.WithFileNames(p.FileNames())
 	result.hostExtensions = hostExtensions

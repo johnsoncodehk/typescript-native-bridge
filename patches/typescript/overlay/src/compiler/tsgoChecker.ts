@@ -300,7 +300,7 @@ function isTsgoBridgeSymbol(symbol: any): boolean {
 // Module-level session pool — one NAPI bridge client + tsgo API per process,
 // shared across all Programs. Projects are cached per tsconfig path.
 let _client: BridgeClient;
-let _api: TsgoSync.API<true>;
+let _api: TsgoSync.API;
 
 // The adapter's reaches past the client's types, each in one place:
 /** The client's per-project object registry: the adapter wraps its prototype
@@ -474,7 +474,7 @@ function ensureBridgeSession(): void {
     // The client's own API over the bridge client: snapshots, projects and
     // their registries, and the source-file cache that shares a decoded file
     // across snapshots by its exact AST (descriptor), are upstream's.
-    _api = new _sync.API<true>({ client: _client });
+    _api = new _sync.API({ client: _client });
     proc.client = _client;
     proc.api = _api;
     proc.useCaseSensitive = _tsgoUseCaseSensitive;
@@ -942,6 +942,8 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         changed: any ? undefined : [...new Set([...changed, ...onDisk])].filter(f => !texts.has(f) && (!base.texts.held.has(f) || released.includes(f))),
         created,
         any,
+        // Stock reads each of them again for a new program, and a language service has no watchers.
+        packages: ctx.kind === "service" && !ctx.lsHost.projectService,
         seen,
     }, { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, texts) }) : GoProgram.create(_api, request, { texts, seen }, prefetchDiagnostics);
     for (let listed = base?.names.nameSet;;) {

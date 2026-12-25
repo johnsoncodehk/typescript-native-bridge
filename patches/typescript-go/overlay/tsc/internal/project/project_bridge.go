@@ -6,14 +6,11 @@ package project
 import (
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
-	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
-	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/zeebo/xxh3"
 )
@@ -34,6 +31,8 @@ type LookupLocations struct {
 	// Read are the files whose text the build took, by their full names.
 	Read    []string
 	Folders []*LookupFolder
+	// missingPackages are the package.json files that the build did not find.
+	missingPackages []tspath.RootedFilePath
 }
 
 // LookupFolder has the names that were looked up in a directory, spelled as
@@ -101,6 +100,9 @@ func (p *Project) LookupLocations() *LookupLocations {
 		folder := folderOf(path, fileName.AsPath())
 		if lookups.missingFiles.Has(path) {
 			folder.MissingFiles = append(folder.MissingFiles, fileName.BaseName())
+			if fileName.BaseName() == "package.json" {
+				locations.missingPackages = append(locations.missingPackages, fileName)
+			}
 			hash += xxh3.HashStringSeed(fileName.AsString(), 3)
 		} else {
 			folder.FoundFiles = append(folder.FoundFiles, fileName.BaseName())
@@ -169,70 +171,4 @@ func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPa
 		return true
 	})
 	return changed, created
-}
-
-// APIProjectOptions is what an API client gives for a project it opens, in
-// place of what the project's config on disk says (see api.OpenProjectParams).
-type APIProjectOptions struct {
-	CompilerOptions     *core.CompilerOptions
-	ProjectReferences   []*core.ProjectReference
-	ExtraFileExtensions []tsoptions.FileExtensionInfo
-	HostExtensions      []string
-	RootExtensions      []string
-	TypingsLocation     tspath.RootedDirectoryPath
-	// References are the projects that this one references, directly or through another one, whose
-	// options are not what the config says.
-	References map[tspath.PathKey]*APIReference
-}
-
-// apiOptionsWrapMemo keys a ParsedCommandLine.WithClientOptions result by
-// the exact (registry command line, client options) pointer pair it was
-// built from. Both pointers are stable while their sources are unchanged:
-// the registry reparses on tsconfig change, and HandleAPIRequest dedups the
-// client options by value.
-type apiOptionsWrapMemo struct {
-	source  *tsoptions.ParsedCommandLine
-	options *APIProjectOptions
-	wrapped *tsoptions.ParsedCommandLine
-}
-
-// APIReference puts the options that an API client gives for a referenced
-// project in place of those that the registry read from disk. The programs of
-// a session share it, and each asks for it more than once and compares the
-// answers.
-type APIReference struct {
-	Options *core.CompilerOptions
-	mu      sync.Mutex
-	source  *tsoptions.ParsedCommandLine
-	wrapped *tsoptions.ParsedCommandLine
-}
-
-func (r *APIReference) commandLineOf(source *tsoptions.ParsedCommandLine) *tsoptions.ParsedCommandLine {
-	if r == nil || source == nil {
-		return source
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.source != source {
-		r.source, r.wrapped = source, source.WithCompilerOptions(r.Options)
-	}
-	return r.wrapped
-}
-
-func (m apiOptionsWrapMemo) references() map[tspath.PathKey]*APIReference {
-	if m.options == nil {
-		return nil
-	}
-	return m.options.References
-}
-
-// setAPIRootFiles replaces the API-added root file set and invalidates the
-// memoized augmented command line so the next program update rebuilds with the
-// new roots. Must be called within a dirty entry Change().
-func (p *Project) setAPIRootFiles(fileNames []tspath.RootedFilePath) {
-	p.apiRootFiles = fileNames
-	p.commandLineWithTypingsFiles = nil
-	p.commandLineWithTypingsFilesOnce = sync.Once{}
-	p.dirty = true
-	p.dirtyFilePath = ""
 }

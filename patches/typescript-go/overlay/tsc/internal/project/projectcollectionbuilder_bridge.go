@@ -4,110 +4,16 @@ package project
 // carries only edits to upstream code.
 
 import (
+	"maps"
+	"reflect"
 	"slices"
+	"sync"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/project/dirty"
-	"github.com/microsoft/TypeScript/tsc/internal/project/logging"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
-
-// loadAPIRequestProjects builds the programs of the projects the request opens,
-// then the extra roots of every API-opened project: which files are extra, and
-// the files that come with a project, are found in its program. The search for
-// the project of a file starts at the nearest tsconfig.json, so it does not
-// reach a config of another name or directory (`tsc -p tsconfig.app.json`), or
-// loads a second project that has the file too.
-func (b *ProjectCollectionBuilder) loadAPIRequestProjects(apiRequest *APISnapshotRequest, logger *logging.LogTree) {
-	for configFileName := range apiRequest.OpenProjects.Keys() {
-		if entry, ok := b.configuredProjects.Load(ConfiguredProjectIDFromPathKey(b.toPathKey(configFileName))); ok {
-			b.updateProgram(entry, logger)
-		}
-	}
-	b.updateAPIRootFiles(logger)
-}
-
-// updateAPIRootFiles computes, for each API-opened configured project, the set
-// of API-opened files that should be added as extra program roots because the
-// tsconfig's file list misses them, and rebuilds programs whose set changed.
-// A file qualifies when its nearest config file is an API-opened project with a
-// non-empty root set (solution-style configs are skipped) and the project's
-// program does not already contain it. Previously added roots are kept while
-// the file stays API-open so the set is stable across snapshots; closing the
-// file removes it.
-func (b *ProjectCollectionBuilder) updateAPIRootFiles(logger *logging.LogTree) {
-	desired := make(map[tspath.PathKey][]tspath.RootedFilePath)
-	// API-supplied extra roots (additionalFiles): host-computed root files the
-	// tsconfig expansion misses (e.g. LanguageService getScriptFileNames shim
-	// d.ts). Added regardless of the default-project search's node_modules
-	// boundary, and also where the config lists no file of its own — the client
-	// asserted them as program roots explicitly.
-	for configPath, files := range b.apiState.additionalFiles {
-		if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
-			continue
-		}
-		entry, ok := b.configuredProjects.Load(ConfiguredProjectIDFromPathKey(configPath))
-		if !ok || entry.Value() == nil {
-			continue
-		}
-		project := entry.Value()
-		if project.CommandLine == nil {
-			continue
-		}
-		for _, f := range files {
-			// Keep while API-open: a file already added as an extra root must
-			// stay in desired or the setAPIRootFiles replacement below drops it
-			// on the very next snapshot (svelte2tsx shim d.ts, #5847). Skip
-			// only when the program covers the file without an extra root
-			// (tsconfig expansion or a normal dependency edge).
-			if project.containsFile(b.toPathKey(f)) && !slices.Contains(project.apiRootFiles, f) {
-				continue
-			}
-			desired[configPath] = append(desired[configPath], f)
-		}
-	}
-	if len(b.apiState.openProjects) > 0 {
-		for path, file := range b.apiState.openFiles {
-			configFileName := b.configFileRegistryBuilder.getConfigFileNameForFile(file.fileName, path, logger)
-			if configFileName == "" {
-				continue
-			}
-			configPath := b.toPathKey(configFileName)
-			if _, isAPIOpen := b.apiState.openProjects[configPath]; !isAPIOpen {
-				continue
-			}
-			entry, ok := b.configuredProjects.Load(ConfiguredProjectIDFromPathKey(configPath))
-			if !ok || entry.Value() == nil {
-				continue
-			}
-			project := entry.Value()
-			if project.CommandLine == nil || len(project.CommandLine.FileNames()) == 0 {
-				continue
-			}
-			if slices.Contains(project.apiRootFiles, file.fileName) || !project.containsFile(path) {
-				desired[configPath] = append(desired[configPath], file.fileName)
-			}
-		}
-	}
-	b.configuredProjects.Range(func(entry *dirty.SyncMapEntry[ConfiguredProjectID, *Project]) bool {
-		want := desired[entry.Key().PathKey()]
-		// A host's root file that is open too is one root.
-		slices.Sort(want)
-		want = slices.Compact(want)
-		if slices.Equal(entry.Value().apiRootFiles, want) {
-			return true
-		}
-		if logger != nil {
-			logger.Logf("Updating API root files for project %s: %v", entry.Key(), want)
-		}
-		entry.Change(func(p *Project) {
-			p.setAPIRootFiles(want)
-		})
-		b.updateProgram(entry, logger)
-		return true
-	})
-}
 
 // APIConfigFile is the config file a client took the options of a program from.
 type APIConfigFile struct {
@@ -120,27 +26,67 @@ type APIConfigFile struct {
 type APIProgramHost struct {
 	// ConfigFile is the config file the client took the options from, if any.
 	ConfigFile *APIConfigFile
-	// ImportedExtensions and RootExtensions: see APIProjectOptions'
-	// HostExtensions and RootExtensions.
+	// ImportedExtensions are the extensions beyond TypeScript's that the client's module
+	// resolution resolves imports to.
 	ImportedExtensions []string
-	RootExtensions     []string
-	TypingsLocation    tspath.RootedDirectoryPath
-	References         map[tspath.PathKey]*APIReference
+	// RootExtensions are the extensions that the client's compiler has for its own: a root
+	// file or a reference may have one without allowNonTsExtensions.
+	RootExtensions []string
+	// TypingsLocation is where the client's typings installer puts the types it installs.
+	TypingsLocation tspath.RootedDirectoryPath
+	// References are the projects that this one references, directly or through another one,
+	// whose options are not what their configs say.
+	References map[tspath.PathKey]*APIReference
+}
+
+func (h *APIProgramHost) equals(other *APIProgramHost) bool {
+	if h == nil || other == nil {
+		return h == other
+	}
+	return reflect.DeepEqual(h.ConfigFile, other.ConfigFile) &&
+		slices.Equal(h.ImportedExtensions, other.ImportedExtensions) &&
+		slices.Equal(h.RootExtensions, other.RootExtensions) &&
+		h.TypingsLocation == other.TypingsLocation &&
+		maps.EqualFunc(h.References, other.References, func(a, b *APIReference) bool {
+			return reflect.DeepEqual(a.Options, b.Options)
+		})
+}
+
+// APIReference puts the options that an API client gives for a referenced
+// project in place of those that the registry read from disk. The program asks
+// for it more than once and compares the answers.
+type APIReference struct {
+	Options *core.CompilerOptions
+	mu      sync.Mutex
+	source  *tsoptions.ParsedCommandLine
+	wrapped *tsoptions.ParsedCommandLine
+}
+
+func (r *APIReference) commandLineOf(source *tsoptions.ParsedCommandLine) *tsoptions.ParsedCommandLine {
+	if r == nil || source == nil {
+		return source
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.source != source {
+		r.source, r.wrapped = source, source.WithCompilerOptions(r.Options)
+	}
+	return r.wrapped
 }
 
 // references are the options that an API client gives for the projects that this one references.
 func (p *Project) references() map[tspath.PathKey]*APIReference {
-	if p.apiHost != nil {
-		return p.apiHost.References
+	if p.apiHost == nil {
+		return nil
 	}
-	return p.apiOptionsWrap.references()
+	return p.apiHost.References
 }
 
 // withHostInput completes the command line of a program the client describes
 // with what stock takes from the host. The extensions the host registered apply
 // to the configs of its project references too (configFileRegistryBuilder), so
 // they belong to the snapshot, not to the program.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func (b *ProjectCollectionBuilder) withHostInput(commandLine *tsoptions.ParsedCommandLine, host *APIProgramHost) *tsoptions.ParsedCommandLine {
 	if host != nil {
 		if host.ConfigFile != nil {

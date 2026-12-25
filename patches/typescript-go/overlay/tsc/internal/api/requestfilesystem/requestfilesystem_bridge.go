@@ -42,7 +42,7 @@ func (r *RequestFileSystem) withEdits(base vfs.FS, currentDirectory tspath.Roote
 		if !ok {
 			return nil, fmt.Errorf("request filesystem has an edit for %q, but no text that it is of", fileName)
 		}
-		text, err := SpliceUTF16(file.content, edit.Start, edit.Length, edit.NewText)
+		text, err := spliceUTF16(file.content, edit.Start, edit.Length, edit.NewText)
 		if err != nil {
 			return nil, fmt.Errorf("request filesystem edit of %q: %w", fileName, err)
 		}
@@ -74,10 +74,10 @@ func (s *requestFileSystem) setScriptKinds(scriptKinds map[string]core.ScriptKin
 	return nil
 }
 
-// SpliceUTF16 applies one edit in UTF-16 code units (stock ScriptInfo's
+// spliceUTF16 applies one edit in UTF-16 code units (stock ScriptInfo's
 // native domain) to a Go string. Byte offsets are resolved with a single
 // rune walk per boundary — astral characters count as two units.
-func SpliceUTF16(text string, start, deleteLength int, insert string) (string, error) {
+func spliceUTF16(text string, start, deleteLength int, insert string) (string, error) {
 	if start < 0 || deleteLength < 0 {
 		return "", fmt.Errorf("negative start/deleteLength (%d/%d)", start, deleteLength)
 	}

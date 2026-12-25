@@ -8,25 +8,21 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/api/encoder"
-	"github.com/microsoft/TypeScript/tsc/internal/api/requestfilesystem"
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/checker"
-	"github.com/microsoft/TypeScript/tsc/internal/collections"
 	"github.com/microsoft/TypeScript/tsc/internal/compiler"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/execute/incremental"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsutil"
-	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/nodebuilder"
 	"github.com/microsoft/TypeScript/tsc/internal/printer"
 	"github.com/microsoft/TypeScript/tsc/internal/project"
@@ -181,41 +177,6 @@ func (setup checkerSetup) resolveTypeHandles(ids []TypeID) ([]*checker.Type, err
 		out[i] = t
 	}
 	return out, nil
-}
-
-// applyOverlayEdits splices a delta push's edits into the session's stored
-// overlay text and returns the resulting full content. baseVersion must equal
-// the session's count of delta pushes already applied to the file — a
-// mismatch means the client and the bridge disagree on the base text, and
-// splicing forward would corrupt it silently, so it is an error.
-func (s *Session) applyOverlayEdits(path tspath.PathKey, fileName string, f OpenFileWithContent) (string, error) {
-	if f.BaseVersion == nil {
-		return "", fmt.Errorf("%w: openFilesWithContent edits for %s missing baseVersion", ErrClientError, fileName)
-	}
-	if s.overlayVersions == nil {
-		s.overlayVersions = make(map[tspath.PathKey]int)
-	}
-	version, ok := s.overlayVersions[path]
-	if !ok {
-		return "", fmt.Errorf("%w: openFilesWithContent edits for %s have no overlay base (full content never sent)", ErrClientError, fileName)
-	}
-	if *f.BaseVersion != version {
-		return "", fmt.Errorf("%w: openFilesWithContent edits for %s baseVersion %d, session holds %d (host/bridge overlay desync)", ErrClientError, fileName, *f.BaseVersion, version)
-	}
-	base, ok := s.projectSession.OverlayContent(path)
-	if !ok {
-		return "", fmt.Errorf("%w: openFilesWithContent edits for %s have no overlay base (full content never sent)", ErrClientError, fileName)
-	}
-	text := base
-	for _, e := range f.Edits {
-		var err error
-		text, err = requestfilesystem.SpliceUTF16(text, e.Start, e.DeleteLength, e.InsertText)
-		if err != nil {
-			return "", fmt.Errorf("%w: openFilesWithContent edit for %s out of range: %v", ErrClientError, fileName, err)
-		}
-	}
-	s.overlayVersions[path] = version + 1
-	return text, nil
 }
 
 // IsDiskStableDeclarationFileName reports whether fileName names a
@@ -1438,31 +1399,6 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 	}, nil
 }
 
-// scriptKindToLanguageKind decodes an openFilesWithContent entry's script
-// kind (a core.ScriptKind value) to the overlay's LanguageKind. When the host
-// sends virtual TS for a .vue path the kind must be honoured — the file
-// extension alone is not enough. Unknown (0) leaves the kind to the file
-// name. No host serves content as 7 (stock's Deferred, reserved by
-// TypeScript 7.1) or External: those and any other value are an error.
-func scriptKindToLanguageKind(fileName string, scriptKind int) (lsproto.LanguageKind, error) {
-	switch core.ScriptKind(scriptKind) {
-	case core.ScriptKindUnknown:
-		return "", nil
-	case core.ScriptKindTS:
-		return lsproto.LanguageKindTypeScript, nil
-	case core.ScriptKindJS:
-		return lsproto.LanguageKindJavaScript, nil
-	case core.ScriptKindJSX:
-		return lsproto.LanguageKindJavaScriptReact, nil
-	case core.ScriptKindTSX:
-		return lsproto.LanguageKindTypeScriptReact, nil
-	case core.ScriptKindJSON:
-		return lsproto.LanguageKindJSON, nil
-	default:
-		return "", fmt.Errorf("%w: openFilesWithContent %s: unsupported script kind %d", ErrClientError, fileName, scriptKind)
-	}
-}
-
 // scriptKindDeferredWire is stock's ScriptKind.Deferred, the kind Volar
 // registers its extensions with. TypeScript 7.1 removed the kind and keeps
 // the value reserved; the bridge serves such files as TS.
@@ -1498,227 +1434,24 @@ func (s *Session) apiReferences(params []ReferencedProjectParams) (map[tspath.Pa
 	if len(params) == 0 {
 		return nil, nil
 	}
-	s.referenceOptionsMu.Lock()
-	defer s.referenceOptionsMu.Unlock()
-	if s.referenceOptions == nil {
-		s.referenceOptions = make(map[tspath.PathKey]*project.APIReference)
-	}
 	references := make(map[tspath.PathKey]*project.APIReference, len(params))
 	for _, p := range params {
 		fileName := p.File.ToFileName(s.currentDirectory())
-		path := s.pathKey(fileName)
-		held := s.referenceOptions[path]
-		if p.CompilerOptions != nil {
-			p.CompilerOptions.ConfigFilePath = fileName
-			// The same options stay the same reference: another one rebuilds the programs.
-			if held == nil || !reflect.DeepEqual(held.Options, p.CompilerOptions) {
-				held = &project.APIReference{Options: p.CompilerOptions}
-				s.referenceOptions[path] = held
-			}
-		} else if held == nil {
-			return nil, fmt.Errorf("%w: referencedProjects: no options were given for %s", ErrClientError, fileName)
+		if p.CompilerOptions == nil {
+			return nil, fmt.Errorf("%w: referencedProjects: no options for %s", ErrClientError, fileName)
 		}
-		references[path] = held
+		p.CompilerOptions.ConfigFilePath = fileName
+		references[s.pathKey(fileName)] = &project.APIReference{Options: p.CompilerOptions}
 	}
 	return references, nil
 }
 
-// addBridgeSnapshotRequest adds what the bridge's requests carry beyond
-// upstream's: the client's effective compiler options and references per project, and
-// host-computed root files for every project this request keeps open (new
-// ref or already held).
-func (s *Session) addBridgeSnapshotRequest(changes *SnapshotRequestChangesParams, apiRequest *project.APISnapshotRequest) error {
-	for _, p := range changes.ProjectOptions {
-		if p.CompilerOptions == nil {
-			continue
-		}
-		extras, err := decodeExtraFileExtensions(p.ExtraFileExtensions)
-		if err != nil {
-			return err
-		}
-		if apiRequest.ProjectOptions == nil {
-			apiRequest.ProjectOptions = make(map[tspath.RootedFilePath]*project.APIProjectOptions, len(changes.ProjectOptions))
-		}
-		references, err := s.apiReferences(p.ReferencedProjects)
-		if err != nil {
-			return err
-		}
-		apiRequest.ProjectOptions[p.File.ToFileName(s.currentDirectory())] = &project.APIProjectOptions{
-			CompilerOptions:     p.CompilerOptions,
-			ProjectReferences:   p.ProjectReferences,
-			ExtraFileExtensions: extras,
-			HostExtensions:      p.ImportedExtensions,
-			RootExtensions:      p.RootExtensions,
-			TypingsLocation:     tspath.RootedDirectoryPath(p.TypingsLocation),
-			References:          references,
-		}
-	}
-	if changes.AdditionalFiles != nil && len(changes.OpenProjects) > 0 {
-		files := make([]tspath.RootedFilePath, 0, len(changes.AdditionalFiles))
-		for _, f := range changes.AdditionalFiles {
-			files = append(files, f.ToFileName(s.currentDirectory()))
-		}
-		apiRequest.AdditionalFiles = make(map[tspath.RootedFilePath][]tspath.RootedFilePath, len(changes.OpenProjects))
-		for _, p := range changes.OpenProjects {
-			apiRequest.AdditionalFiles[p.ToFileName(s.currentDirectory())] = files
-		}
-	}
-	return nil
-}
-
-// applyLanguageServerBridgeChanges applies the session-state part of a
-// language-server snapshot request before the update builds the snapshot:
-// the host's extension registration, and host-fed file content as overlays
-// enqueued on the project session, so the update flushes them all at once
-// and builds ONE snapshot (not one per DidOpenFile). This makes the client
-// host the single source of truth for file content (no disk double-read, and
-// Volar's virtual TS for .vue/.mdx can be injected). ContentOverride replaces
-// on-disk content for files the tsconfig already lists instead of treating
-// them as separate LSP opens. Runs under languageServerUpdateMu, after the
-// request's opens and closes were reconciled with the session's.
-func (s *Session) applyLanguageServerBridgeChanges(changes *GetCurrentLanguageServerSnapshotParams, update *languageServerSnapshotUpdate) error {
-	if len(changes.ExtraFileExtensions) > 0 {
-		extras, err := decodeExtraFileExtensions(changes.ExtraFileExtensions)
-		if err != nil {
-			return err
-		}
-		s.projectSession.SetAPIExtraFileExtensions(extras)
-	}
-
-	apiRequest := update.request
-	apiRequest.UserPreferences = changes.UserPreferences
-	apiRequest.CompareDisk = changes.CompareDisk
-	// A file this session fed content for that the request closes: enqueue an
-	// LSP-style close so the overlay goes with this snapshot.
-	var closeChanges []project.FileChange
-	for path := range apiRequest.CloseFiles.Keys() {
-		if uri, ok := s.overlayOpenFiles[path]; ok {
-			closeChanges = append(closeChanges, project.FileChange{Kind: project.FileChangeKindClose, URI: uri})
-			delete(s.overlayOpenFiles, path)
-			delete(s.overlayVersions, path)
-		}
-	}
-
-	var openChanges []project.FileChange
-	for _, f := range changes.OpenFilesWithContent {
-		// The overlay is filed under its URI's file name, and a URI spells a
-		// drive letter in lower case: key the request by that same name, or on a
-		// case-sensitive host "D:/x.ts" is opened while the overlay is "d:/x.ts".
-		uri := lsconv.FileNameToDocumentURI(tspath.ToRootedFilePath(f.FileName, s.currentDirectory()))
-		fileName := uri.FileName()
-		path := s.pathKey(fileName)
-		languageKind, err := scriptKindToLanguageKind(f.FileName, f.ScriptKind)
-		if err != nil {
-			return err
-		}
-		content := f.Content
-		if len(f.Edits) > 0 {
-			content, err = s.applyOverlayEdits(path, string(fileName), f)
-			if err != nil {
-				return err
-			}
-		} else {
-			if s.overlayVersions == nil {
-				s.overlayVersions = make(map[tspath.PathKey]int)
-			}
-			s.overlayVersions[path] = 0
-		}
-		// API-open the file so it is assigned to a configured project (as
-		// textDocument/didOpen does): an overlay alone does not add root
-		// files such as .vue that tsconfig discovery skips.
-		if !update.openState.openFiles.Has(path) {
-			if apiRequest.OpenFiles == nil {
-				apiRequest.OpenFiles = make(map[tspath.PathKey]tspath.RootedFilePath, len(changes.OpenFilesWithContent))
-				apiRequest.EnsureFiles = make(map[tspath.PathKey]tspath.RootedFilePath, len(changes.OpenFilesWithContent))
-			}
-			apiRequest.OpenFiles[path] = fileName
-			apiRequest.EnsureFiles[path] = fileName
-			update.openState.openFiles.Add(path)
-		}
-		openChanges = append(openChanges, project.FileChange{
-			Kind:            project.FileChangeKindOpen,
-			URI:             uri,
-			Version:         1,
-			Content:         content,
-			ContentOverride: s.FS().FileExists(fileName),
-			LanguageKind:    languageKind,
-		})
-		if s.overlayOpenFiles == nil {
-			s.overlayOpenFiles = make(map[tspath.PathKey]lsproto.DocumentUri)
-		}
-		s.overlayOpenFiles[path] = uri
-	}
-	// Closes first: a file closed (previous project) and reopened (current
-	// project) in the same request must be processed close-then-open.
-	s.projectSession.EnqueueOpenFiles(closeChanges)
-	s.projectSession.EnqueueOpenFiles(openChanges)
-	return nil
-}
-
-// prefetchDiagnostics starts, for a build-mode client (prefetchDiagnostics),
-// the whole-program semantic pass of the affected projects in the
-// background, so it overlaps with the client's work between this response
-// and its getDiagnosticsBatch RPC (which then joins the in-flight pass via
-// fullSemanticPass's singleflight). Non-incremental projects only:
-// incremental ones are served through the buildinfo-backed wrapper, which is
-// not safe to run concurrently.
-//
-// A project qualifies when this request opened it, or when its program was
-// rebuilt since the base snapshot: a host that learns new file membership
-// from the first snapshot's own responses (TNB's tsc -b overlay discovering
-// node_modules .vue files via getSourceFileNames) pushes a follow-up edit
-// snapshot before the first diagnostics producer arrives — prefetching only
-// on project-open would leave that pass to run synchronously inside
-// getDiagnosticsBatch.
-//
-// The previous language-server snapshot's program is dead once this one
-// supersedes it: its in-flight prefetches are cancelled so they stop holding
-// checker slots (an orphaned prefetch stretched elk's live build pass
-// ~1.3s -> ~2.1s). Runs under languageServerUpdateMu.
-func (s *Session) prefetchDiagnostics(ctx context.Context, changes *GetCurrentLanguageServerSnapshotParams, update *languageServerSnapshotUpdate, snapshot *project.Snapshot, base *project.Snapshot) {
-	handle := snapshotHandle(snapshot)
-	s.snapshotsMu.Lock()
-	if prev := s.snapshots[s.languageServerSnapshot]; prev != nil && s.languageServerSnapshot != handle {
-		prev.cancelPrefetches()
-	}
-	sd := s.snapshots[handle]
-	s.snapshotsMu.Unlock()
-	s.languageServerSnapshot = handle
-	if !changes.PrefetchDiagnostics || sd == nil {
-		return
-	}
-
-	opened := collections.NewSetWithSizeHint[tspath.PathKey](update.request.OpenProjects.Len())
-	for configFileName := range update.request.OpenProjects.Keys() {
-		opened.Add(s.pathKey(configFileName))
-	}
-	for _, proj := range snapshot.ProjectCollection.Projects() {
-		// Only configured projects have a config path; the collection holds
-		// inferred ones whenever open files fell outside every configured
-		// project.
-		if proj.Kind != project.KindConfigured {
-			continue
-		}
-		program := proj.GetProgram()
-		if program == nil || program.Options().IsIncremental() {
-			continue
-		}
-		configPath := proj.ConfigFilePath()
-		if !opened.Has(configPath) {
-			if base == nil {
-				continue
-			}
-			if prevProj := base.ProjectCollection.ConfiguredProject(configPath); prevProj != nil && prevProj.GetProgram() == program {
-				continue
-			}
-		}
-		s.prefetchProgram(ctx, sd, program)
-	}
-}
-
-// prefetchPrograms is prefetchDiagnostics for an independent snapshot: the pass
-// starts for every program the request created or rebuilt. Nothing supersedes
-// such a snapshot but its client's release, which cancels the pass.
+// prefetchPrograms starts, for a client that asks for all errors next, the
+// whole-program semantic pass of every program that the request created or rebuilt
+// in the background: it overlaps with the client's work before its
+// getDiagnosticsBatch, which then joins the pass (fullSemanticPass). Not for
+// incremental programs, which are served through the buildinfo-backed wrapper: that
+// one is not safe to run concurrently. The release of the snapshot cancels the pass.
 func (s *Session) prefetchPrograms(ctx context.Context, sd *snapshotData, base *project.Snapshot) {
 	for _, proj := range sd.snapshot.ProjectCollection.SyntheticProjects() {
 		program := proj.GetProgram()
@@ -1852,38 +1585,15 @@ func (s *Session) handleGetBuilderFileGraph(ctx context.Context, params *GetBuil
 	return response, nil
 }
 
-// handleGetFilesChangedOnDisk lists those of the files that the disk does not
-// have as the language server read them.
-func (s *Session) handleGetFilesChangedOnDisk(ctx context.Context, params *GetFilesChangedOnDiskParams) ([]string, error) {
-	if s.projectSession == nil {
-		return nil, fmt.Errorf("%w: getFilesChangedOnDisk requires an LSP-connected API session", ErrClientError)
-	}
-	cwd := s.GetCurrentDirectory()
-	fileNames := core.Map(params.Files, func(file DocumentIdentifier) tspath.RootedFilePath { return file.ToFileName(cwd) })
-	var changed []string
-	for i, matches := range s.projectSession.MatchDisk(fileNames) {
-		if !matches {
-			changed = append(changed, params.Files[i].String())
-		}
-	}
-	return changed, nil
-}
-
 // handleStartTracing starts the trace of `tsc --generateTrace`, for the programs
 // created after it.
 func (s *Session) handleStartTracing(params *StartTracingParams) (any, error) {
-	if s.projectSession == nil {
-		return nil, fmt.Errorf("%w: startTracing requires an LSP-connected API session", ErrClientError)
-	}
 	traceDir := tspath.ToRootedDirectoryPath(params.TraceDir, s.GetCurrentDirectory())
-	return nil, s.projectSession.StartAPITracing(traceDir, params.Name, params.ConfigFilePath)
+	return nil, s.snapshotHost.StartAPITracing(traceDir, params.Name, params.ConfigFilePath)
 }
 
 func (s *Session) handleStopTracing() (any, error) {
-	if s.projectSession == nil {
-		return nil, fmt.Errorf("%w: stopTracing requires an LSP-connected API session", ErrClientError)
-	}
-	return nil, s.projectSession.StopAPITracing()
+	return nil, s.snapshotHost.StopAPITracing()
 }
 
 // handleGetSourceFileStates returns what tells one text of a program's file from
@@ -1924,7 +1634,7 @@ func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, 
 	if fileSystem == nil {
 		fileSystem = s.FS()
 	}
-	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, core.Map(changes.CompareFiles, s.toFileName), fileChanges)
+	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, changes.ComparePackages, core.Map(changes.CompareFiles, s.toFileName), fileChanges)
 }
 
 // fileTable is what is left of a snapshot that the client has closed: the files
@@ -2991,8 +2701,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 	switch method {
 	case string(MethodGetBuilderFileGraph):
 		return s.handleGetBuilderFileGraph(ctx, parsed.(*GetBuilderFileGraphParams))
-	case string(MethodGetFilesChangedOnDisk):
-		return s.handleGetFilesChangedOnDisk(ctx, parsed.(*GetFilesChangedOnDiskParams))
 	case string(MethodStartTracing):
 		return s.handleStartTracing(parsed.(*StartTracingParams))
 	case string(MethodStopTracing):
@@ -3284,10 +2992,9 @@ func (s *Session) toAPIProgramHost(options *CreateProgramOptions) (*project.APIP
 	return host, nil
 }
 
-// preparedAutoImports is what a snapshot keeps of the auto-import registry its
-// requests prepared. A language server session adopts a prepared snapshot; an
-// independent one has no session, so without this every completion would build
-// the registry again.
+// preparedAutoImports is what a snapshot keeps of the auto-import registry that
+// its requests prepared. The language server's session adopts a prepared snapshot;
+// without this, a snapshot of a client would build the registry for each completion.
 type preparedAutoImports struct {
 	// preparing is held while one is prepared. Who asks for the same meanwhile
 	// waits for it, instead of doing the work a second time.
@@ -3351,7 +3058,7 @@ func (s *Session) retainPrepared(sd *snapshotData) (*project.Snapshot, map[tspat
 // prepareAutoImports derives from the snapshot (retainPrepared) one with the
 // file's auto-imports ready in the project, and keeps it for the next request. The
 // caller releases the result.
-// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
+// Ledger(tsgo-autoimport-requested-project).
 func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, fileName tspath.RootedFilePath, projectID project.ID, preferences *lsutil.UserPreferences) *project.Snapshot {
 	sd.autoImports.preparing.Lock()
 	defer sd.autoImports.preparing.Unlock()
@@ -3367,9 +3074,6 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, file
 	importingFiles[s.pathKey(fileName)] = fileName
 
 	prepared := s.snapshotHost.CloneSnapshotWithAutoImportsForProject(ctx, base, lsconv.FileNameToDocumentURI(fileName), projectID, preferences, importingFiles, nil)
-	if s.projectSession != nil {
-		s.projectSession.TryAdoptSnapshotInBackground(base, prepared)
-	}
 	if ctx.Err() == nil {
 		s.snapshotHost.RetainSnapshot(prepared)
 		sd.autoImports.replace(prepared, importingFiles)
@@ -3381,13 +3085,13 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, file
 // the completion that may follow. Work that the next edit throws away is not worth
 // starting while the user types, so it waits for a pause; the release of the
 // snapshot ends it.
-// Ledger(tsgo-autoimport-after-pause) — README behavior table row.
+// Ledger(tsgo-autoimport-after-pause).
 func (s *Session) warmAutoImports(ctx context.Context, sd *snapshotData, params *WarmAutoImportsParams) {
 	if params == nil {
 		return
 	}
 	preferences := sd.snapshot.UserPreferences()
-	// Ledger(tsgo-autoimport-request-preferences) — README behavior table row.
+	// Ledger(tsgo-autoimport-request-preferences).
 	if params.UserPreferences != nil {
 		preferences = *params.UserPreferences
 	}

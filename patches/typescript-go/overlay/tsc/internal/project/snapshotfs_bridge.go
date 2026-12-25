@@ -138,36 +138,6 @@ func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot t
 
 const diskCompareChunk = 64
 
-// compareWithDisk adds to changes every cached disk file whose text is not that of
-// the disk, and those that are gone. A project that is opened then reads what is
-// there now, and one that has the same file already is told of the change.
-func (s *SnapshotFS) compareWithDisk(fs vfs.FS, bundledLibRoot tspath.RootedDirectoryPath, changes *FileChangeSummary) {
-	var changed, deleted collections.SyncSet[lsproto.DocumentUri]
-	wg := core.NewWorkGroup(0)
-	for _, cached := range s.cacheFiles {
-		if cached == nil || cached.needsReload || strings.HasPrefix(cached.FileName().AsString(), string(bundledLibRoot)) {
-			continue
-		}
-		wg.Queue(func() {
-			uri := lsconv.FileNameToDocumentURI(cached.FileName())
-			if content, ok := fs.ReadFile(cached.FileName()); !ok {
-				deleted.Add(uri)
-			} else if content != cached.Content() {
-				changed.Add(uri)
-			}
-		})
-	}
-	wg.RunAndWait()
-	for uri := range changed.Keys() {
-		changes.Changed.Add(uri)
-		changes.IncludesWatchChangeOutsideNodeModules = true
-	}
-	for uri := range deleted.Keys() {
-		changes.Deleted.Add(uri)
-		changes.IncludesWatchChangeOutsideNodeModules = true
-	}
-}
-
 // uncached is what the snapshot looks names up in, the client's files over the
 // disk, without the answers that it keeps.
 func (s *SnapshotFS) uncached() LayeredFileSystem {

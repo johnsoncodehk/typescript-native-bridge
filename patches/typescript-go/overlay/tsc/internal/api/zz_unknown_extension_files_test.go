@@ -1,12 +1,8 @@
 package api
 
 import (
-	"context"
 	"testing"
 
-	"github.com/microsoft/TypeScript/tsc/internal/bundled"
-	"github.com/microsoft/TypeScript/tsc/internal/json"
-	"github.com/microsoft/TypeScript/tsc/internal/testutil/projecttestutil"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"gotest.tools/v3/assert"
 )
@@ -16,13 +12,8 @@ import (
 // extension, the program has the files, and a text of one that nothing imports any more is no error.
 func TestUnknownExtensionFiles(t *testing.T) {
 	t.Parallel()
-	if !bundled.Embedded {
-		t.Skip("bundled files are not embedded")
-	}
-	const dir = "/home/projects/w/"
-	const configFileName = dir + "tsconfig.json"
-	projectSession, _ := projecttestutil.Setup(map[string]any{
-		configFileName:                          `{ "include": ["**/*"] }`,
+	const dir = "/w/"
+	client := newProgramInputClient(t, map[string]any{
 		dir + "main.ts":                         "import './app.service';\nimport './missing.vue';\nimport './Declared.vue';\nimport 'pkg';\n",
 		dir + "other.ts":                        "import './App.vue';\nimport './style.css';\n",
 		dir + "app.service.ts":                  "export {};\n",
@@ -35,41 +26,37 @@ func TestUnknownExtensionFiles(t *testing.T) {
 		dir + "node_modules/pkg/src/Button.vue": "<template></template>\n",
 		dir + "node_modules/pkg/src/unused.tsx": "export {};\n",
 	})
-	defer projectSession.Close()
-	session := NewLSPSession(projectSession, nil)
-	defer session.Close()
-
-	send := func(options string, more string) *ProjectResponse {
-		t.Helper()
-		parsed, err := unmarshalPayload(string(MethodGetCurrentLanguageServerSnapshot), json.Value(`{"changes":{"openProjects":["`+configFileName+`"],`+
-			`"projectOptions":[{"file":"`+configFileName+`","compilerOptions":{"noEmit":true,"module":99,"moduleResolution":100,"allowArbitraryExtensions":true}`+options+`}]}`+more+`}`))
-		assert.NilError(t, err)
-		result, err := session.handleGetCurrentLanguageServerSnapshot(context.Background(), parsed.(*GetCurrentLanguageServerSnapshotParams))
-		assert.NilError(t, err)
-		projects := result.Projects
-		assert.Equal(t, len(projects), 1)
-		return projects[0]
+	program := func(options string) string {
+		return `"rootFiles":["` + dir + `main.ts","` + dir + `other.ts"],"compilerOptions":{"noEmit":true,"module":99,"moduleResolution":100,"allowArbitraryExtensions":true},"options":{` + options + `}`
 	}
-	has := func(name tspath.RootedFilePath) bool {
-		return projectSession.Snapshot().ProjectCollection.ConfiguredProjects()[0].GetProgram().GetSourceFile(dir+name) != nil
+	has := func(response *CreateSnapshotResponse, name tspath.RootedFilePath) bool {
+		return client.program(response).GetSourceFile(dir+name) != nil
+	}
+	unknown := func(response *CreateSnapshotResponse) []tspath.RootedFilePath {
+		assert.Equal(t, len(response.Projects), 1)
+		return response.Projects[0].UnknownExtensionFiles
 	}
 
-	project := send("", "")
-	assert.DeepEqual(t, project.UnknownExtensionFiles, []tspath.RootedFilePath{dir + "node_modules/pkg/src/Button.vue", dir + "style.css"})
-	assert.Assert(t, !has("App.vue"))
-	assert.Assert(t, has("Declared.d.vue.ts"))
+	response, err := client.create(`{"createPrograms":[{` + program(``) + `}]}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, unknown(response), []tspath.RootedFilePath{dir + "node_modules/pkg/src/Button.vue", dir + "style.css"})
+	assert.Assert(t, !has(response, "App.vue"))
+	assert.Assert(t, has(response, "Declared.d.vue.ts"))
 
-	project = send(`,"importedExtensions":[".vue"]`, "")
-	assert.DeepEqual(t, project.UnknownExtensionFiles, []tspath.RootedFilePath{dir + "style.css"})
-	assert.Assert(t, has("App.vue"))
-	assert.Assert(t, has("node_modules/pkg/src/Button.vue"))
-	assert.Assert(t, has("Declared.d.vue.ts") && !has("Declared.vue"))
-	assert.Assert(t, !has("Unused.vue"), "the extension of an import brings no root files")
+	response, err = client.update(response, `{"reconfigurePrograms":[{"id":"`+string(client.project(response).ID())+`",`+program(`"importedExtensions":[".vue"]`)+`}]}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, unknown(response), []tspath.RootedFilePath{dir + "style.css"})
+	assert.Assert(t, has(response, "App.vue"))
+	assert.Assert(t, has(response, "node_modules/pkg/src/Button.vue"))
+	assert.Assert(t, has(response, "Declared.d.vue.ts") && !has(response, "Declared.vue"))
+	assert.Assert(t, !has(response, "Unused.vue"), "the extension of an import brings no root files")
 
-	send(`,"importedExtensions":[".vue"]`, `,"openFilesWithContent":[{"fileName":"`+dir+`App.vue","content":"export {};\n","scriptKind":3}]`)
-	assert.Assert(t, has("App.vue"))
-	project = send(`,"importedExtensions":[".vue"]`, `,"openFilesWithContent":[{"fileName":"`+dir+`other.ts","content":"export {};\n","scriptKind":3},`+
-		`{"fileName":"`+dir+`App.vue","content":"export const x = 1;\n","scriptKind":3}]`)
-	assert.Assert(t, !has("App.vue"))
-	assert.Equal(t, len(project.UnknownExtensionFiles), 0)
+	const layer, changed = `{"fileSystem":{"kind":"layer","files":{"` + dir + `App.vue":"export {};\n"`, `"fileNotifications":{"changed":["` + dir + `App.vue","` + dir + `other.ts"]}}`
+	response, err = client.update(response, layer+`}},`+changed)
+	assert.NilError(t, err)
+	assert.Assert(t, has(response, "App.vue"))
+	response, err = client.update(response, layer+`,"`+dir+`other.ts":"export {};\n"}},`+changed)
+	assert.NilError(t, err)
+	assert.Assert(t, !has(response, "App.vue"))
+	assert.Equal(t, len(unknown(response)), 0)
 }

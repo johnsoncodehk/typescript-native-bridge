@@ -55,7 +55,7 @@ index ab3630c486..1c1d189469
                          transformAsyncSource(source, fileName, /*attachGenerators*/ true),
                      ].join("\n")
 diff --git a/packages/typescript/src/api/async/api.ts b/packages/typescript/src/api/async/api.ts
-index ace52ce7ef..3cb5d2237a 100644
+index ace52ce7ef..99332388e5 100644
 --- a/packages/typescript/src/api/async/api.ts
 +++ b/packages/typescript/src/api/async/api.ts
 @@ -48,6 +48,7 @@ import {
@@ -66,7 +66,7 @@ index ace52ce7ef..3cb5d2237a 100644
  } from "../../ast/index.ts";
  import { assertNever } from "../../internal/utils.ts";
  import {
-@@ -85,7 +86,20 @@ import {
+@@ -85,7 +86,19 @@ import {
      type PrintNodeOptions,
  } from "../printer.ts";
  import type {
@@ -78,7 +78,6 @@ index ace52ce7ef..3cb5d2237a 100644
 +    FileIncludeReasonsForFileWire,
 +    ResolutionsWire,
 +    SourceFileDescriptor,
-+    GetCurrentLanguageServerSnapshotParams,
 +    IndexInfoResponse,
 +    LightSymbolResponse,
 +    LookupFolder,
@@ -87,7 +86,7 @@ index ace52ce7ef..3cb5d2237a 100644
      CleanBuildResponse,
      CompactSymbolReference,
      CompilerOptions,
-@@ -128,6 +142,7 @@ import type {
+@@ -128,6 +141,7 @@ import type {
      ResolveTypeReferenceDirectiveResult,
      SignaturePropertyMethod,
      SignatureResponse,
@@ -95,7 +94,7 @@ index ace52ce7ef..3cb5d2237a 100644
      SourceFileMetadata,
      StaticModuleResolution,
      SymbolPropertyMethod,
-@@ -380,10 +395,32 @@ export interface TranspileOutput {
+@@ -380,10 +394,22 @@ export interface TranspileOutput {
  // import {executeRequestGenerators, type ExecutedGeneratorsResults, type AnyAPIRequestGenerator} from "./generatorSupport.ts";
  // @sync-only-end
  
@@ -112,16 +111,6 @@ index ace52ce7ef..3cb5d2237a 100644
 +// }
 +// @sync-only-end
 +
-+/** Session state typescript-native-bridge sends with a language server snapshot request. */
-+export interface BridgeSnapshotState {
-+    readonly openFilesWithContent?: GetCurrentLanguageServerSnapshotParams["openFilesWithContent"];
-+    readonly extraFileExtensions?: GetCurrentLanguageServerSnapshotParams["extraFileExtensions"];
-+    readonly prefetchDiagnostics?: GetCurrentLanguageServerSnapshotParams["prefetchDiagnostics"];
-+    readonly fileChanges?: GetCurrentLanguageServerSnapshotParams["fileChanges"];
-+    readonly userPreferences?: GetCurrentLanguageServerSnapshotParams["userPreferences"];
-+    readonly compareDisk?: GetCurrentLanguageServerSnapshotParams["compareDisk"];
-+}
-+
  export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHost {
      /** @internal */
      readonly client: Client;
@@ -129,7 +118,7 @@ index ace52ce7ef..3cb5d2237a 100644
      readonly sourceFileCache: SourceFileCache<Symbol>;
      private toPath: ((fileName: string, basePath?: string) => PathKey) | undefined;
      private readonly decoder = new Wtf8Decoder();
-@@ -391,14 +428,23 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -391,14 +417,23 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
      private caseSensitivity: CaseSensitivity | undefined;
      private initialized: boolean = false;
      private initializing: Promise<void> | undefined;
@@ -156,7 +145,7 @@ index ace52ce7ef..3cb5d2237a 100644
          this.sourceFileCache = new SourceFileCache<Symbol>();
          this.printer = Printer.create(this.client);
          this.debug = DebugHandlers.create(this.client, () => this.ensureInitialized()); // @sync: this.debug = DebugHandlers.create(this.client, this.ensureInitialized);
-@@ -702,21 +748,54 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -702,21 +737,54 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
              data,
              this.toPath!,
              this,
@@ -217,7 +206,7 @@ index ace52ce7ef..3cb5d2237a 100644
              throw new Error("Cannot update an inactive snapshot");
          }
  
-@@ -733,14 +812,11 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -733,14 +801,11 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
              data,
              this.toPath!,
              this,
@@ -234,7 +223,7 @@ index ace52ce7ef..3cb5d2237a 100644
          return snapshot;
      }
  
-@@ -748,7 +824,7 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -748,7 +813,7 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
          params ??= {};
          if (params.fileSystem?.kind === "snapshot") {
              const sourceId = params.fileSystem.snapshot;
@@ -243,32 +232,16 @@ index ace52ce7ef..3cb5d2237a 100644
              if (!source || source.isDisposed()) {
                  throw new Error("Cannot use an inactive snapshot filesystem");
              }
-@@ -800,19 +876,21 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
-             : [changes: never, baseSnapshot?: never]
-     ): Promise<SnapshotForOperationResults<CreatePrograms, OpenFiles>>;
-     getCurrentLanguageServerSnapshot(
--        ...args: FromLSP extends true ? [changes?: LanguageServerSnapshotChanges, baseSnapshot?: Snapshot] : [changes: never, baseSnapshot?: never]
-+        ...args: FromLSP extends true ? [changes?: LanguageServerSnapshotChanges, baseSnapshot?: Snapshot, bridgeState?: BridgeSnapshotState] : [changes: never, baseSnapshot?: never, bridgeState?: never]
-     ): Promise<Snapshot>;
-     async getCurrentLanguageServerSnapshot(
--        ...args: FromLSP extends true ? [changes?: LanguageServerSnapshotChanges, baseSnapshot?: Snapshot] : [changes: never, baseSnapshot?: never]
-+        ...args: FromLSP extends true ? [changes?: LanguageServerSnapshotChanges, baseSnapshot?: Snapshot, bridgeState?: BridgeSnapshotState] : [changes: never, baseSnapshot?: never, bridgeState?: never]
-     ): Promise<Snapshot> {
-         await this.ensureInitialized();
+@@ -809,7 +874,7 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
  
          const changes = args[0];
          const baseSnapshot = args[1];
 -        if (baseSnapshot && (this.activeSnapshots.get(baseSnapshot.id) !== baseSnapshot || baseSnapshot.isDisposed())) {
-+        const bridgeState = args[2];
 +        if (baseSnapshot && !this.isActive(baseSnapshot)) {
              throw new Error("Cannot use an inactive snapshot as a response base");
          }
          const data = await this.client.apiRequest("getCurrentLanguageServerSnapshot", {
-+            ...bridgeState,
-             baseSnapshot: baseSnapshot?.id,
-             changes: this.prepareLanguageServerSnapshotChanges(changes),
-         });
-@@ -823,17 +901,34 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -823,17 +888,28 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
              data,
              this.toPath!,
              this,
@@ -285,12 +258,6 @@ index ace52ce7ef..3cb5d2237a 100644
          return snapshot;
      }
  
-+    /** The files that the disk does not have as the language server read them, and those it holds no text for. */
-+    async getFilesChangedOnDisk(files: readonly string[]): Promise<readonly string[]> {
-+        await this.ensureInitialized();
-+        return await this.client.apiRequest("getFilesChangedOnDisk", { files }) ?? [];
-+    }
-+
 +    /**
 +     * Records the programs that are created from now on, until `stopTracing` (`--generateTrace`). `name` is a part of
 +     * the names of the files, for one of several projects that write to the directory.
@@ -308,7 +275,7 @@ index ace52ce7ef..3cb5d2237a 100644
      async [globalThis.Symbol.asyncDispose](): Promise<void> { // @sync: [globalThis.Symbol.dispose](): void {
          await this.close(); // @sync: this.close();
      }
-@@ -859,9 +954,13 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -859,9 +935,13 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
                  for (const orchestrator of [...this.activeBuildOrchestrators]) {
                      await orchestrator.dispose();
                  }
@@ -324,7 +291,7 @@ index ace52ce7ef..3cb5d2237a 100644
                  this.sourceFileCache.clear();
              }
              finally {
-@@ -873,7 +972,7 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -873,7 +953,7 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
      async createModuleResolver(compilerOptions: RawCompilerOptions, options?: ModuleResolverOptions): Promise<ModuleResolver> {
          await this.ensureInitialized();
          const callback = options?.resolveModuleName
@@ -333,7 +300,7 @@ index ace52ce7ef..3cb5d2237a 100644
              : undefined;
          try {
              const id = await this.client.apiRequest("createModuleResolver", {
-@@ -896,7 +995,7 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
+@@ -896,7 +976,7 @@ export class API<FromLSP extends boolean = false> implements FormatDiagnosticsHo
      async runWithTemporaryFileUpdate(baseSnapshot: Snapshot, file: DocumentIdentifier, newText: string, cb: (newSnapshot: Snapshot) => void | Promise<void>): Promise<void> {
          await this.ensureInitialized();
  
@@ -342,7 +309,7 @@ index ace52ce7ef..3cb5d2237a 100644
              throw new Error("Cannot run a temporary file update on an inactive snapshot");
          }
          const snapshot = await baseSnapshot.update({
-@@ -1137,6 +1236,8 @@ export type SnapshotForOperation<Params extends CreateSnapshotParams> = Snapshot
+@@ -1137,6 +1217,8 @@ export type SnapshotForOperation<Params extends CreateSnapshotParams> = Snapshot
  export class Snapshot {
      readonly id: number;
      readonly operation: SnapshotOperation;
@@ -351,7 +318,7 @@ index ace52ce7ef..3cb5d2237a 100644
      private projectMap: Map<ProjectId, Project>;
      private toPath: (fileName: string, basePath?: string) => PathKey;
      private readonly api: API<boolean>;
-@@ -1146,6 +1247,12 @@ export class Snapshot {
+@@ -1146,6 +1228,12 @@ export class Snapshot {
      private snapshotRegistry: SnapshotObjectRegistry;
      private projectDataMap: Map<ProjectId, ProjectResponse>;
      private updateSnapshot: SnapshotUpdater;
@@ -364,7 +331,7 @@ index ace52ce7ef..3cb5d2237a 100644
  
      private get client(): Client {
          return this.api.client;
-@@ -1158,6 +1265,7 @@ export class Snapshot {
+@@ -1158,6 +1246,7 @@ export class Snapshot {
  
      private constructor(data: CreateSnapshotResponse, toPath: (fileName: string, basePath?: string) => PathKey, api: API<boolean>, onDispose: () => void, updateSnapshot: SnapshotUpdater, baseSnapshot?: Snapshot) {
          this.id = data.snapshot;
@@ -372,7 +339,7 @@ index ace52ce7ef..3cb5d2237a 100644
          this.api = api;
          this.toPath = toPath;
          this.onDispose = onDispose;
-@@ -1171,7 +1279,7 @@ export class Snapshot {
+@@ -1171,7 +1260,7 @@ export class Snapshot {
              projectDataMap.set(projectData.id, projectData);
          }
          this.projectDataMap = new Map([...projectDataMap].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
@@ -381,7 +348,7 @@ index ace52ce7ef..3cb5d2237a 100644
  
          for (const projData of this.projectDataMap.values()) {
              const project = Project.create(projData, this.id, toPath, api, this.snapshotRegistry);
-@@ -1220,6 +1328,15 @@ export class Snapshot {
+@@ -1220,6 +1309,15 @@ export class Snapshot {
          return this.updateSnapshot(params);
      }
  
@@ -397,7 +364,7 @@ index ace52ce7ef..3cb5d2237a 100644
      /**
       * Gets the default project for a given file from the configured projects and
       * inferred project already loaded in the snapshot. Synthetic projects are not
-@@ -1252,7 +1369,7 @@ export class Snapshot {
+@@ -1252,7 +1350,7 @@ export class Snapshot {
          this.projectMap.clear();
          this.snapshotRegistry.clear();
          try {
@@ -406,7 +373,7 @@ index ace52ce7ef..3cb5d2237a 100644
          }
          finally {
              this.onDispose();
-@@ -1278,6 +1395,35 @@ export class Snapshot {
+@@ -1278,6 +1376,35 @@ export class Snapshot {
      }
  }
  
@@ -442,7 +409,7 @@ index ace52ce7ef..3cb5d2237a 100644
  export class ModuleResolver {
      readonly id: number;
      private readonly client: Client;
-@@ -1357,18 +1503,61 @@ class SnapshotObjectRegistry {
+@@ -1357,18 +1484,61 @@ class SnapshotObjectRegistry {
      private readonly symbols: Map<number, Symbol> = new Map();
      private readonly nodeHandles: Map<string, NodeHandle> = new Map();
      private readonly projectRegistries: Map<number, ProjectObjectRegistry> = new Map();
@@ -506,7 +473,7 @@ index ace52ce7ef..3cb5d2237a 100644
          const reference = data.reference;
          if (reference.kind !== SymbolOwnerKind.Snapshot) throw new Error(`Symbol ${reference.id} is not snapshot-owned`);
          let symbol = this.symbols.get(reference.id);
-@@ -1378,7 +1567,7 @@ class SnapshotObjectRegistry {
+@@ -1378,7 +1548,7 @@ class SnapshotObjectRegistry {
              }
              const registry = this.projectRegistries.get(reference.project);
              if (!registry) throw new Error(`Symbol ${reference.id} references unknown project '${reference.project}'`);
@@ -515,7 +482,7 @@ index ace52ce7ef..3cb5d2237a 100644
              this.symbols.set(reference.id, symbol);
          }
          return symbol;
-@@ -1401,6 +1590,8 @@ class SnapshotObjectRegistry {
+@@ -1401,6 +1571,8 @@ class SnapshotObjectRegistry {
          this.disposed = true;
          this.symbols.clear();
          this.nodeHandles.clear();
@@ -524,7 +491,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  }
  
-@@ -1429,18 +1620,37 @@ class ProjectObjectRegistry {
+@@ -1429,18 +1601,37 @@ class ProjectObjectRegistry {
      }
  
      getOrCreateSymbol(data: ProtocolSymbolResponse): Symbol {
@@ -564,7 +531,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      /** Find an already-interned symbol and retain its file record for this registry. */
-@@ -1705,10 +1915,13 @@ export class Project<Id extends ProjectId = ProjectId> {
+@@ -1705,10 +1896,13 @@ export class Project<Id extends ProjectId = ProjectId> {
      readonly currentDirectory: RootedDirectoryPath;
      readonly dirty: boolean;
      readonly parsedCommandLine: ParsedCommandLine;
@@ -578,7 +545,7 @@ index ace52ce7ef..3cb5d2237a 100644
  
      /** @internal */
      static create<Id extends ProjectId>(data: ProjectResponse, snapshotId: number, toPath: (fileName: string, basePath?: string) => PathKey, api: API<boolean>, snapshotRegistry: SnapshotObjectRegistry): Project<Id> {
-@@ -1718,6 +1931,7 @@ export class Project<Id extends ProjectId = ProjectId> {
+@@ -1718,6 +1912,7 @@ export class Project<Id extends ProjectId = ProjectId> {
      private constructor(data: ProjectResponse, snapshotId: number, toPath: (fileName: string, basePath?: string) => PathKey, api: API<boolean>, snapshotRegistry: SnapshotObjectRegistry) {
          this.id = data.id as Id;
          this.handle = data.handle;
@@ -586,7 +553,7 @@ index ace52ce7ef..3cb5d2237a 100644
          this.api = api;
          this.configFileName = data.configFileName;
          this.currentDirectory = data.currentDirectory;
-@@ -1726,6 +1940,7 @@ export class Project<Id extends ProjectId = ProjectId> {
+@@ -1726,6 +1921,7 @@ export class Project<Id extends ProjectId = ProjectId> {
              throw new Error(`Project '${data.configFileName}' has no parsed command line`);
          }
          this.parsedCommandLine = data.parsedCommandLine;
@@ -594,7 +561,7 @@ index ace52ce7ef..3cb5d2237a 100644
          this.program = Program.create(snapshotId, this, toPath);
          const objectRegistry = new ProjectObjectRegistry(snapshotId, this, snapshotRegistry);
          this.checker = Checker.create(snapshotId, this, objectRegistry);
-@@ -1735,8 +1950,21 @@ export class Project<Id extends ProjectId = ProjectId> {
+@@ -1735,8 +1931,21 @@ export class Project<Id extends ProjectId = ProjectId> {
      dispose(): void {
          this.checker.dispose();
      }
@@ -616,7 +583,7 @@ index ace52ce7ef..3cb5d2237a 100644
  export class LanguageService {
      private snapshotId: number;
      private project: Project;
-@@ -1839,7 +2067,7 @@ export class LanguageService {
+@@ -1839,7 +2048,7 @@ export class LanguageService {
          });
          if (!data) return undefined;
          return {
@@ -625,7 +592,7 @@ index ace52ce7ef..3cb5d2237a 100644
              entries: data.entries.map(e => ({
                  ...e,
                  symbol: e.symbol ? this.objectRegistry.getOrCreateSymbol(e.symbol) : undefined,
-@@ -2335,6 +2563,239 @@ export class Program<Id extends ProjectId = ProjectId> implements FormatDiagnost
+@@ -2335,6 +2544,239 @@ export class Program<Id extends ProjectId = ProjectId> implements FormatDiagnost
      getProject(): Project<Id> {
          return this.project;
      }
@@ -865,7 +832,7 @@ index ace52ce7ef..3cb5d2237a 100644
  }
  
  export interface BuildOrchestratorOptions {
-@@ -2825,11 +3286,12 @@ export class Checker {
+@@ -2825,11 +3267,12 @@ export class Checker {
          return this.resolveName(text, SymbolFlags.Value | SymbolFlags.ExportValue, node);
      }
  
@@ -879,7 +846,7 @@ index ace52ce7ef..3cb5d2237a 100644
          });
          return data ? this.objectRegistry.getOrCreateType(data) : undefined;
      }
-@@ -3630,37 +4092,900 @@ export class Checker {
+@@ -3630,49 +4073,914 @@ export class Checker {
          });
          return data ? data.map(d => this.objectRegistry.getOrCreateType(d)) : [];
      }
@@ -922,6 +889,10 @@ index ace52ce7ef..3cb5d2237a 100644
  
 -    async printFile(sourceFile: SourceFile, options: PrintNodeOptions = {}): Promise<string> {
 -        return this.printNode(sourceFile, options);
+-    }
+-
+-    createEmitContext(): EmitContext {
+-        return createEmitContext();
 +    /** Ambient module names and their light module symbols (no checker pass on the server). */
 +    async getAmbientModuleIndex(): Promise<{ modules: readonly { moduleName: string; moduleSymbol: Symbol; }[]; }> {
 +        const data = await this.client.apiRequest("getAmbientModuleIndex", {
@@ -934,12 +905,13 @@ index ace52ce7ef..3cb5d2237a 100644
 +            ),
 +        };
      }
- 
--    createEmitContext(): EmitContext {
--        return createEmitContext();
--    }
 -}
-+    /**
+ 
+-export class NodeHandle<out T extends Node = Node> {
+     /**
+-     * The project where this handle was first materialized, used as the default for {@link resolve}.
+-     * Node handles are only meaningful within a project's program, so the producing project
+-     * is remembered so callers don't have to pass it explicitly.
 +     * getSymbolsInScope for repeated calls in one snapshot: scope results are
 +     * dominated by globals identical at every location, so the server sends a
 +     * symbol's payload once per snapshot and its bare id afterwards.
@@ -1801,10 +1773,15 @@ index ace52ce7ef..3cb5d2237a 100644
 +export function setNodeHandleKindRemap(remap: ((rawKind: number) => number) | undefined): void {
 +    _nodeHandleKindRemap = remap;
 +}
- 
- export class NodeHandle<out T extends Node = Node> {
-     /**
-@@ -3673,6 +4998,8 @@ export class NodeHandle<out T extends Node = Node> {
++
++export class NodeHandle<out T extends Node = Node> {
++    /**
++     * The project where this handle was first materialized, used as the default for {@link resolve}.
++     * Node handles are only meaningful within a project's program, so the producing project
++     * is remembered so callers don't have to pass it explicitly.
+      */
+     private readonly canonicalProject: Project | undefined;
+     /** The owning source file of a file-owned symbol's declaration. */
      private readonly fileOwner: SourceFileOwner | undefined;
      readonly index: number;
      readonly kind: SyntaxKind;
@@ -1813,7 +1790,7 @@ index ace52ce7ef..3cb5d2237a 100644
      /** Identity of the exact parsed source file, shared across programs that reuse that AST. */
      readonly sourceFileId: string;
      /** Retrieval metadata; never used to substitute a different source-file AST. */
-@@ -3686,7 +5013,8 @@ export class NodeHandle<out T extends Node = Node> {
+@@ -3686,7 +4994,8 @@ export class NodeHandle<out T extends Node = Node> {
      private constructor(handle: string, canonicalProject: Project | undefined, fileOwner?: SourceFileOwner) {
          const parsed = parseNodeHandleFromCompiler(handle);
          this.index = parsed.index;
@@ -1823,7 +1800,7 @@ index ace52ce7ef..3cb5d2237a 100644
          this.sourceFileId = parsed.sourceFileId;
          this.path = parsed.path;
          this.canonicalProject = canonicalProject;
-@@ -3718,7 +5046,7 @@ export class NodeHandle<out T extends Node = Node> {
+@@ -3718,7 +5027,7 @@ export class NodeHandle<out T extends Node = Node> {
              throw new Error(`Node handle source file is not part of the requested program`);
          }
          const node = sourceFile.getOrCreateNodeAtIndex(this.index);
@@ -1832,7 +1809,7 @@ index ace52ce7ef..3cb5d2237a 100644
              throw new Error("Node handle does not identify a node of the expected kind");
          }
          return node as T;
-@@ -3777,21 +5105,26 @@ export class Symbol {
+@@ -3777,21 +5086,26 @@ export class Symbol {
      /** @internal */
      readonly reference: SymbolReference;
      // Declaration handles are kept in their wire form until first accessed.
@@ -1866,7 +1843,7 @@ index ace52ce7ef..3cb5d2237a 100644
          if (data.reference.kind !== storage.kind) throw new Error(`Symbol ${data.reference.id} has mismatched ownership and storage`);
          this.storage = storage;
          this.reference = data.reference;
-@@ -3804,16 +5137,31 @@ export class Symbol {
+@@ -3804,16 +5118,31 @@ export class Symbol {
          this.valueDeclarationHandle = data.valueDeclaration;
          this.declarationsCache = undefined;
          this.valueDeclarationCache = undefined;
@@ -1903,7 +1880,7 @@ index ace52ce7ef..3cb5d2237a 100644
          if (this.valueDeclarationCache === undefined && this.valueDeclarationHandle) {
              this.valueDeclarationCache = this.createDeclarationHandle(this.valueDeclarationHandle);
          }
-@@ -3828,8 +5176,47 @@ export class Symbol {
+@@ -3828,8 +5157,47 @@ export class Symbol {
      }
  
      async getParent(): Promise<Symbol | undefined> {
@@ -1953,7 +1930,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      /**
-@@ -3858,8 +5245,8 @@ export class Symbol {
+@@ -3858,8 +5226,8 @@ export class Symbol {
      }
  
      async getExportSymbol(): Promise<Symbol> {
@@ -1964,7 +1941,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      async getJsDocTags(checker: Checker): Promise<readonly JSDocTagInfo[]> {
-@@ -3932,59 +5319,59 @@ class TypeObject implements Type {
+@@ -3932,59 +5300,59 @@ class TypeObject implements Type {
      readonly id: number;
      readonly flags: TypeFlags;
      readonly objectFlags!: ObjectFlags;
@@ -2061,7 +2038,7 @@ index ace52ce7ef..3cb5d2237a 100644
  
      constructor(data: TypeResponse, objectRegistry: ProjectObjectRegistry) {
          this.objectRegistry = objectRegistry;
-@@ -3992,7 +5379,7 @@ class TypeObject implements Type {
+@@ -3992,7 +5360,7 @@ class TypeObject implements Type {
          this.id = data.id;
          this.flags = data.flags;
          this.objectFlags = data.objectFlags ?? 0;
@@ -2070,7 +2047,7 @@ index ace52ce7ef..3cb5d2237a 100644
          const typeValue = data.value;
          if (typeValue != undefined) {
              // BigInt literal values are serialized as decimal strings (e.g. "-123") because
-@@ -4020,17 +5407,17 @@ class TypeObject implements Type {
+@@ -4020,17 +5388,17 @@ class TypeObject implements Type {
          if (data.intrinsicName !== undefined) this.intrinsicName = data.intrinsicName;
          if (data.escapedName !== undefined) this.escapedName = data.escapedName as __String;
          this.isThisType = data.isThisType ?? false;
@@ -2098,7 +2075,7 @@ index ace52ce7ef..3cb5d2237a 100644
          if (data.fixedLength !== undefined) {
              this.elementFlags = data.elementFlags ?? [];
              this.fixedLength = data.fixedLength;
-@@ -4040,45 +5427,72 @@ class TypeObject implements Type {
+@@ -4040,45 +5408,72 @@ class TypeObject implements Type {
              this.labeledElementDeclarations = data.labeledElementDeclarations.map(handle => handle ? objectRegistry.createNodeHandle<NamedTupleMember | ParameterDeclaration>(handle) : undefined);
          }
          if (data.texts !== undefined) this.texts = data.texts;
@@ -2203,7 +2180,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      getProperty(propertyName: string): Promise<Symbol | undefined> {
-@@ -4086,37 +5500,37 @@ class TypeObject implements Type {
+@@ -4086,37 +5481,37 @@ class TypeObject implements Type {
      }
  
      async getApparentProperties(): Promise<readonly Symbol[]> {
@@ -2255,7 +2232,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      private async getStringIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4125,10 +5539,10 @@ class TypeObject implements Type {
+@@ -4125,10 +5520,10 @@ class TypeObject implements Type {
      }
  
      async getNumberIndexType(): Promise<Type | undefined> {
@@ -2269,7 +2246,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      private async getNumberIndexTypeWorker(): Promise<Type | undefined> {
-@@ -4137,42 +5551,42 @@ class TypeObject implements Type {
+@@ -4137,42 +5532,42 @@ class TypeObject implements Type {
      }
  
      async getApparentType(): Promise<Type> {
@@ -2324,7 +2301,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      async getTypes(): Promise<readonly Type[] | undefined> {
-@@ -4182,54 +5596,54 @@ class TypeObject implements Type {
+@@ -4182,54 +5577,54 @@ class TypeObject implements Type {
          if (!(this.flags & (TypeFlags.UnionOrIntersection | TypeFlags.TemplateLiteral))) {
              return undefined;
          }
@@ -2393,7 +2370,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      async getRoot(): Promise<ConditionalTypeRoot> {
-@@ -4238,43 +5652,43 @@ class TypeObject implements Type {
+@@ -4238,43 +5633,43 @@ class TypeObject implements Type {
      }
  
      async getCheckType(): Promise<Type> {
@@ -2449,7 +2426,7 @@ index ace52ce7ef..3cb5d2237a 100644
          return result;
      }
  
-@@ -4286,10 +5700,10 @@ class TypeObject implements Type {
+@@ -4286,10 +5681,10 @@ class TypeObject implements Type {
          if (!this.isClassOrInterface()) {
              return undefined;
          }
@@ -2463,7 +2440,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      isClassOrInterface(): this is InterfaceType {
-@@ -4487,10 +5901,10 @@ export class Signature {
+@@ -4487,10 +5882,10 @@ export class Signature {
      private readonly project: Project;
      private readonly declarationHandle: string | undefined;
      private declarationCache: NodeHandle<Declaration> | undefined;
@@ -2478,7 +2455,7 @@ index ace52ce7ef..3cb5d2237a 100644
      private returnType: number | false;
      private typeArguments: readonly number[] | false;
  
-@@ -4506,14 +5920,23 @@ export class Signature {
+@@ -4506,14 +5901,23 @@ export class Signature {
          this.project = project;
          this.declarationHandle = data.declaration;
          this.declarationCache = undefined;
@@ -2506,7 +2483,7 @@ index ace52ce7ef..3cb5d2237a 100644
      get declaration(): NodeHandle<Declaration> | undefined {
          if (this.declarationCache === undefined && this.declarationHandle) {
              this.declarationCache = this.objectRegistry.createNodeHandle<Declaration>(this.declarationHandle);
-@@ -4522,7 +5945,7 @@ export class Signature {
+@@ -4522,7 +5926,7 @@ export class Signature {
      }
  
      async getTypeParameters(): Promise<readonly TypeParameter[]> {
@@ -2515,7 +2492,7 @@ index ace52ce7ef..3cb5d2237a 100644
      }
  
      /** Get inferred or explicit type arguments; empty when this signature has no instantiation. */
-@@ -4533,15 +5956,15 @@ export class Signature {
+@@ -4533,15 +5937,15 @@ export class Signature {
      }
  
      async getParameters(): Promise<readonly Symbol[]> {

@@ -14,7 +14,7 @@ export type TnbBridgeProcessState = {
     sync?: typeof TsgoSync;
     bridgeFns?: any;
     client?: BridgeClient;
-    api?: TsgoSync.API<true>;
+    api?: TsgoSync.API;
     useCaseSensitive?: boolean;
     version?: string;
     debugAnnounced?: boolean;

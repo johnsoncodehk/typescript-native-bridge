@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,78 @@ func TestCompareDiskFindsWhatNobodyToldOf(t *testing.T) {
 	gone, err := client.update(preferred, `{"compareDisk":true}`)
 	assert.NilError(t, err)
 	assert.DeepEqual(t, client.semanticErrors(gone), []string{})
+}
+
+// A language service hears of its host's files only, and TypeScript reads each package.json
+// again for a new program: an edit of any file is what brings another `"type"`.
+func TestComparePackagesSeesAnotherModuleFormat(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/package.json": `{"name":"p"}`,
+		"/p/index.ts":     `import { v } from "./sub/other.js"; export const text: string = v;`,
+		"/p/sub/other.ts": `export const v = "";`,
+	})
+	response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/index.ts"],"compilerOptions":{"noLib":true,"module":199}}]}`)
+	assert.NilError(t, err)
+	formats := func(response *CreateSnapshotResponse) []int32 {
+		return client.statesOf(response, "/p/index.ts", "/p/sub/other.ts").Formats
+	}
+	assert.DeepEqual(t, formats(response), []int32{1, 1})
+	same, err := client.update(response, `{"comparePackages":true}`)
+	assert.NilError(t, err)
+	assert.Equal(t, same.Snapshot, response.Snapshot)
+
+	client.write(map[string]string{"/p/package.json": `{"name":"p","type":"module"}`})
+	module, err := client.update(response, `{"comparePackages":true}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, formats(module), []int32{99, 99})
+	client.write(map[string]string{"/p/sub/package.json": `{}`})
+	nested, err := client.update(module, `{"comparePackages":true}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, formats(nested), []int32{99, 1})
+}
+
+// Nobody tells of a file while no program has it. Before, a program that got one
+// back took the text of the first time, and the options of a reference likewise.
+// Ledger(tsgo-forget-dropped-files).
+func TestWhatAProgramGetsBackIsReadAgain(t *testing.T) {
+	t.Parallel()
+	const config = `{"compilerOptions":{"composite":true,"noLib":true,"strict":false}}`
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts":        `import { near } from "./near"; export const text: string = near;`,
+		"/p/near.ts":         `export const near = 1;`,
+		"/lib/tsconfig.json": `{"extends":"./base.json"}`,
+		"/lib/base.json":     config,
+		"/lib/index.ts":      `export {};`,
+	})
+	const program, reference = `"rootFiles":["/p/index.ts"],"compilerOptions":{"noLib":true}`, `,"options":{"projectReferences":[{"path":"/lib/tsconfig.json"}]}`
+	reconfigure := func(response *CreateSnapshotResponse, index string, options string) *CreateSnapshotResponse {
+		t.Helper()
+		updated, err := client.update(response, `{"reconfigurePrograms":[{"id":"`+string(client.project(response).ID())+`",`+program+options+`}],"fileSystem":{"kind":"layer","files":{"/p/index.ts":"`+index+`"}},"fileNotifications":{"changed":["/p/index.ts"]}}`)
+		assert.NilError(t, err)
+		return updated
+	}
+	isStrict := func(response *CreateSnapshotResponse) bool {
+		return client.program(response).GetResolvedProjectReferences()[0].CompilerOptions().Strict.IsTrue()
+	}
+	first, err := client.create(`{"createPrograms":[{` + program + reference + `}]}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(first), []string{"Type 'number' is not assignable to type 'string'."})
+	assert.Assert(t, !isStrict(first))
+
+	without := reconfigure(first, `export {};`, ``)
+	assert.Equal(t, client.textOf(without, "/p/near.ts"), "<none>")
+	strict := strings.Replace(config, "false", "true", 1)
+	client.write(map[string]string{"/p/near.ts": `export const near = '';`, "/lib/base.json": strict})
+	again := reconfigure(without, `import { near } from './near'; export const text: string = near;`, reference)
+	assert.DeepEqual(t, client.semanticErrors(again), []string{})
+	assert.Assert(t, isStrict(again))
+
+	// While a program references it, the disk is compared with what was read of the config.
+	client.write(map[string]string{"/lib/base.json": config})
+	compared, err := client.update(again, `{"compareDisk":true}`)
+	assert.NilError(t, err)
+	assert.Assert(t, !isStrict(compared))
 }
 
 func TestCompareFilesOnlyCountsWhatDiffers(t *testing.T) {

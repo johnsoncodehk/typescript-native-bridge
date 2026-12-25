@@ -77,6 +77,8 @@ export interface FileChanges {
     readonly created?: readonly string[];
     /** Nobody has watched: any file may have changed. */
     readonly any?: boolean;
+    /** The host tells of its source files only: a package.json may have changed. */
+    readonly packages?: boolean;
     /** The last signal that this takes in (FileSignals). */
     readonly seen: number;
 }
@@ -281,7 +283,7 @@ export class GoProgram {
     files: WeakRef<TnbProgramFiles> | undefined;
 
     private constructor(
-        private readonly api: TsgoSync.API<true>,
+        private readonly api: TsgoSync.API,
         readonly request: GoProgramRequest,
         readonly texts: ProgramTexts,
         /** The last signal that it has taken in (FileSignals). */
@@ -292,7 +294,7 @@ export class GoProgram {
         this.open(snapshot);
     }
 
-    static create(api: TsgoSync.API<true>, request: GoProgramRequest, { texts, seen }: FileChanges, prefetchDiagnostics?: boolean): GoProgram {
+    static create(api: TsgoSync.API, request: GoProgramRequest, { texts, seen }: FileChanges, prefetchDiagnostics?: boolean): GoProgram {
         const snapshot = api.createSnapshot({
             createPrograms: [request.program],
             extraFileExtensions: request.extraFileExtensions,
@@ -304,7 +306,7 @@ export class GoProgram {
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: { prefetchDiagnostics?: boolean; warmAutoImports?: TsgoSync.CreateSnapshotParams["warmAutoImports"]; }): GoProgram {
-        const { texts, edits, released = [], changed, created, any, seen } = changes;
+        const { texts, edits, released = [], changed, created, any, packages, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const snapshot = base.update({
@@ -314,6 +316,7 @@ export class GoProgram {
             fileSystem: texts?.size || released.length ? layerOf(texts ?? new Map(), edits, released) : undefined,
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
+            comparePackages: packages,
             fileNotifications: created?.length ? { created: created as string[] } : undefined,
             ...options,
         });

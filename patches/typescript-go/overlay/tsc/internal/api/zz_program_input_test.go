@@ -31,14 +31,18 @@ type programInputClient struct {
 
 func newProgramInputClient(t *testing.T, files map[string]any) *programInputClient {
 	t.Helper()
+	return newProgramInputClientWithOptions(t, files, nil)
+}
+
+func newProgramInputClientWithOptions(t *testing.T, files map[string]any, options *project.SessionOptions) *programInputClient {
+	t.Helper()
 	if !bundled.Embedded {
 		t.Skip("bundled files are not embedded")
 	}
-	projectSession, utils := projecttestutil.Setup(files)
-	t.Cleanup(projectSession.Close)
-	session := NewLSPSession(projectSession, nil)
+	init, _ := projecttestutil.GetSessionInitOptions(files, options, &projecttestutil.TypingsInstallerOptions{})
+	session := NewStandaloneSession(init, nil)
 	t.Cleanup(session.Close)
-	return &programInputClient{t: t, session: session, fs: utils.FS()}
+	return &programInputClient{t: t, session: session, fs: init.FS}
 }
 
 func (c *programInputClient) create(changes string) (*CreateSnapshotResponse, error) {
@@ -78,6 +82,17 @@ func (c *programInputClient) program(response *CreateSnapshotResponse) *compiler
 	return c.project(response).GetProgram()
 }
 
+// completions asks for the completions at the end of text, the first time it is in the file.
+func (c *programInputClient) completions(response *CreateSnapshotResponse, fileName tspath.RootedFilePath, text string) *CompletionInfoResponse {
+	c.t.Helper()
+	sourceFile := c.program(response).GetSourceFile(fileName)
+	position := strings.Index(sourceFile.Text(), text)
+	assert.Assert(c.t, position >= 0, text)
+	completions, err := c.session.handleGetCompletionsAtPosition(c.t.Context(), &GetCompletionsAtPositionParams{Snapshot: response.Snapshot, Project: c.project(response).Handle(), File: DocumentIdentifier{FileName: string(fileName)}, Position: uint32(position + len(text))})
+	assert.NilError(c.t, err)
+	return completions
+}
+
 func (c *programInputClient) semanticErrors(response *CreateSnapshotResponse) []string {
 	c.t.Helper()
 	diagnostics, err := c.session.handleGetSemanticDiagnostics(c.t.Context(), &GetDiagnosticsParams{Snapshot: response.Snapshot, Project: c.project(response).Handle()})
@@ -91,7 +106,7 @@ func (c *programInputClient) semanticErrors(response *CreateSnapshotResponse) []
 
 // Before, a program without a config file had no such extensions: the import of
 // a `.vue` file failed to resolve and a `.vue` root file was not in the program.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func TestCreatedProgramTakesExtraFileExtensions(t *testing.T) {
 	t.Parallel()
 	const extensions = `"extraFileExtensions":[{"extension":"vue","isMixedContent":true,"scriptKind":4}]`
@@ -136,7 +151,7 @@ func TestCreatedProgramTakesExtraFileExtensions(t *testing.T) {
 }
 
 // The config of a referenced project is read with the host's extensions too.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func TestExtraFileExtensionsApplyToProjectReferences(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{
@@ -161,7 +176,7 @@ func TestExtraFileExtensionsApplyToProjectReferences(t *testing.T) {
 // What a host's own module resolution and its solution builder decide: the
 // extension of a file that is only imported, the types that were installed for
 // a JavaScript package, the options of a referenced project.
-// Ledger(tsgo-extra-file-extensions) — README behavior table row.
+// Ledger(tsgo-extra-file-extensions).
 func TestCreatedProgramTakesWhatItsHostResolves(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{
@@ -262,7 +277,7 @@ func TestRequestFileTakesTheScriptKindOfItsHost(t *testing.T) {
 // Before, a completion in a program of an independent snapshot looked for the
 // file's own config, loaded that project beside the client's, and threw the
 // registry away with the answer: the next completion built everything again.
-// Ledger(tsgo-autoimport-requested-project) — README behavior table row.
+// Ledger(tsgo-autoimport-requested-project).
 func TestIndependentSnapshotKeepsAutoImports(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{
@@ -279,10 +294,8 @@ func TestIndependentSnapshotKeepsAutoImports(t *testing.T) {
 
 	complete := func(response *CreateSnapshotResponse) {
 		t.Helper()
-		completions, err := client.session.handleGetCompletionsAtPosition(t.Context(), &GetCompletionsAtPositionParams{Snapshot: response.Snapshot, Project: client.project(response).Handle(), File: DocumentIdentifier{FileName: "/p/index.ts"}, Position: 5})
-		assert.NilError(t, err)
 		names := map[string]bool{}
-		for _, entry := range completions.Entries {
+		for _, entry := range client.completions(response, "/p/index.ts", "someV").Entries {
 			names[entry.Name] = true
 		}
 		assert.Assert(t, names["someValue"], "no auto-import from the program")

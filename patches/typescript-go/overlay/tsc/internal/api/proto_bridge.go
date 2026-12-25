@@ -15,66 +15,16 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
 
-// OpenProjectParams pairs a tsconfig with the client's effective compiler
-// options and project references (a snapshot request's projectOptions).
-//
-// CompilerOptions is the client host's merged CLI + tsconfig + extends parse
-// (stock parseCommandLine result). CLI-only flags never appear in the on-disk
-// tsconfig, so a Go program built from the disk parse alone silently diverges
-// from the client's (`tsc --strict` against a `"strict": false` tsconfig
-// reported nothing). When present, the wire options REPLACE the disk-parsed
-// options for this project (file expansion still comes from the disk config),
-// and so do the references: a client that gives none has none, as in stock's
-// createProgram, whatever the tsconfig says. A project without an entry keeps
-// the disk parse.
-type OpenProjectParams struct {
-	File            DocumentIdentifier    `json:"file"`
-	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
-	// ProjectReferences has the shape of createPrograms' projectReferences.
-	ProjectReferences []*core.ProjectReference `json:"projectReferences,omitempty"`
-	// ExtraFileExtensions are the extensions beyond TypeScript's that the client's root files have. The
-	// field of the same name beside the changes is for the configs of the whole session.
-	ExtraFileExtensions []ExtraFileExtensionWire `json:"extraFileExtensions,omitempty"`
-	// ImportedExtensions are the extensions beyond TypeScript's that the client's module resolution resolves imports to.
-	ImportedExtensions []string `json:"importedExtensions,omitempty"`
-	// RootExtensions are the extensions that the client's compiler has for its own: a root file or a
-	// reference may have one without allowNonTsExtensions.
-	RootExtensions []string `json:"rootExtensions,omitempty"`
-	// TypingsLocation is where the client's typings installer puts the types it installs.
-	TypingsLocation string `json:"typingsLocation,omitempty"`
-	// ReferencedProjects are those of the projects that this one references, directly or through another one, whose
-	// options in the client's host are not what their configs say: `tsc -b` puts its flags over each. Without options,
-	// they are those that an earlier request gave for the file: many projects reference the same one.
-	ReferencedProjects []ReferencedProjectParams `json:"referencedProjects,omitempty"`
-}
-
+// ReferencedProjectParams is an entry of CreateProgramOptions.ReferencedProjects.
 type ReferencedProjectParams struct {
 	File            DocumentIdentifier    `json:"file"`
-	CompilerOptions *core.CompilerOptions `json:"compilerOptions,omitempty"`
+	CompilerOptions *core.CompilerOptions `json:"compilerOptions"`
 }
 
-// ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo for updateSnapshot.
+// ExtraFileExtensionWire is the JSON form of tsoptions.FileExtensionInfo.
 type ExtraFileExtensionWire struct {
 	Extension  string `json:"extension"`
 	ScriptKind int    `json:"scriptKind"`
-}
-
-// OpenFileWithContent pairs a file name with its content and script kind for
-// host-fed overlays (mirrors LSP textDocument/didOpen with content).
-type OpenFileWithContent struct {
-	FileName   string `json:"fileName"`
-	Content    string `json:"content"`
-	ScriptKind int    `json:"scriptKind"` // core.ScriptKind: 0 (infer from the name), JS, JSX, TS, TSX or JSON; any other value is rejected
-	// Edits carries an incremental update to the overlay the session already
-	// holds: instead of re-sending full content per host edit, the client
-	// forwards the tsserver change deltas (UTF-16 code units, stock
-	// ScriptInfo.editContent's native domain). Content is empty when Edits
-	// is set; the session splices them into its stored overlay text.
-	Edits []TextEditWire `json:"edits,omitempty"`
-	// BaseVersion is the client-side count of delta pushes already applied to
-	// this file's overlay (0 right after a full-content push). The session
-	// rejects a mismatch loudly: a silent gap would corrupt every later text.
-	BaseVersion *int `json:"baseVersion,omitempty"`
 }
 
 // LightSymbolResponse is a symbol wire shape without declarations (cheap to
@@ -135,10 +85,10 @@ type WarmAutoImportsParams struct {
 // onlyCompares reports whether the request asks for nothing but what the disk has
 // otherwise than base. A program that an earlier update left out of date is made.
 func (p CreateSnapshotParams) onlyCompares(base *project.Snapshot) bool {
-	if p.CompareFiles == nil && !p.CompareDisk || slices.ContainsFunc(base.ProjectCollection.Projects(), (*project.Project).IsDirty) {
+	if p.CompareFiles == nil && !p.CompareDisk && !p.ComparePackages || slices.ContainsFunc(base.ProjectCollection.Projects(), (*project.Project).IsDirty) {
 		return false
 	}
-	p.CompareFiles, p.CompareDisk, p.EnsurePrograms, p.PrefetchDiagnostics = nil, false, nil, false
+	p.CompareFiles, p.CompareDisk, p.ComparePackages, p.EnsurePrograms, p.PrefetchDiagnostics = nil, false, false, nil, false
 	return reflect.DeepEqual(p, CreateSnapshotParams{})
 }
 
@@ -164,11 +114,6 @@ type SourceFileStates struct {
 type GetFileTextsParams struct {
 	Snapshot SnapshotID              `json:"snapshot"`
 	Files    []tspath.RootedFilePath `json:"files"`
-}
-
-// GetFilesChangedOnDiskParams are parameters for the getFilesChangedOnDisk method.
-type GetFilesChangedOnDiskParams struct {
-	Files []DocumentIdentifier `json:"files"`
 }
 
 // StartTracingParams are parameters for the startTracing method: the directory,
@@ -715,7 +660,6 @@ type TnbCompletionDataResponse struct {
 // implements under the same name, live in proto.go.
 const (
 	MethodGetBuilderFileGraph                                 Method = "getBuilderFileGraph"
-	MethodGetFilesChangedOnDisk                               Method = "getFilesChangedOnDisk"
 	MethodStartTracing                                        Method = "startTracing"
 	MethodStopTracing                                         Method = "stopTracing"
 	MethodGetFileTexts                                        Method = "getFileTexts"
@@ -828,7 +772,6 @@ const (
 func init() {
 	for method, unmarshal := range map[Method]func([]byte) (any, error){
 		MethodGetBuilderFileGraph:                                 unmarshallerFor[GetBuilderFileGraphParams],
-		MethodGetFilesChangedOnDisk:                               unmarshallerFor[GetFilesChangedOnDiskParams],
 		MethodStartTracing:                                        unmarshallerFor[StartTracingParams],
 		MethodStopTracing:                                         noParams,
 		MethodGetFileTexts:                                        unmarshallerFor[GetFileTextsParams],
