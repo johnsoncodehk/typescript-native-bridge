@@ -35,6 +35,8 @@ not do it either, please [open an issue](https://github.com/johnsoncodehk/typesc
   names only in its `exports`. With the second setting, such an import can then be an error (TS2307), and it
   shows no type before you accept it.
 - The properties of an `export =` value are not offered. For `export = box` you see `box`, but not what is in it.
+- From a package, you are offered what is in the files that you can import. The names in its other files are not
+  offered, nor are those of a `declare module` there: with Astro, `getSecret` of `astro:env/server`.
 
 ### The quick fix that adds a missing import
 <!-- Ledger: ts7-import-fix-list -->
