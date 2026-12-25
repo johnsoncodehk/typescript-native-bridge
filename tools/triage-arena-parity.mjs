@@ -218,18 +218,6 @@ function arenaCall(method, params) {
 			putStr(params.preferences ? JSON.stringify(params.preferences) : '', 40, w);
 			break;
 		}
-		case 'getSymbolsDeclarations': {
-			// (ptr,count) of reference records; descriptor strings after them.
-			const refs = params.symbols ?? [];
-			view.setUint32(20, refs.length, true);
-			if (refs.length) {
-				const records = w.off;
-				view.setUint32(16, records, true);
-				w.off += 40 * refs.length;
-				refs.forEach((ref, i) => putSymbolReference(ref, records + 40 * i, w));
-			} else view.setUint32(16, 0, true);
-			break;
-		}
 		case 'getReturnTypeOfSignature': case 'getParametersOfSignature':
 		case 'getRestTypeOfSignature': case 'getTypeArgumentsForResolvedSignature':
 		case 'getTargetOfSignature': case 'getThisParameterOfSignature':
@@ -423,22 +411,6 @@ function arenaCall(method, params) {
 		const text = str(view.getUint32(off + 4, true));
 		if (text !== undefined) d.text = text;
 		return d;
-	};
-	const readLightSymbol = off => {
-		if (view.getBigUint64(off, true) === 0n) return null;
-		const d = { reference: reference(off, off + 48, off + 40, off + 8, off + 32), name: strz(view.getUint32(off + 12, true)), flags: view.getUint32(off + 16, true), checkFlags: view.getUint32(off + 20, true) };
-		const parent = compactRef(off + 24, off + 36); if (parent !== undefined) d.parent = parent;
-		return d;
-	};
-	const readAmbientModules = off => {
-		const count = view.getUint32(off + 4, true);
-		let p = view.getUint32(off, true);
-		const modules = new Array(count);
-		for (let i = 0; i < count; i++) {
-			modules[i] = { moduleName: strz(view.getUint32(p, true)), moduleSymbol: readLightSymbol(p + 8) };
-			p += 64;
-		}
-		return { modules };
 	};
 	const readExpandedParams = off => {
 		const count = view.getUint32(off + 4, true);
@@ -636,19 +608,19 @@ function arenaCall(method, params) {
 	if (resKind === 'expandedParams') return readExpandedParams(ARENA_RESP_OFFSET + 16);
 	const count = view.getUint32(ARENA_RESP_OFFSET + 16, true);
 	let off = ARENA_RESP_OFFSET + 20;
-	const recKind = resKind === 'type' || resKind === 'types' ? 'type' : resKind === 'symbol' || resKind === 'symbols' ? 'symbol' : resKind === 'quickinfo' || resKind === 'referencedSymbols' || resKind === 'definitionAndBoundSpan' || resKind === 'jsdocTags' || resKind === 'expandedParams' || resKind === 'ambientModules' || resKind === 'completionInfo' || resKind === 'signatureHelpItems' || resKind === 'renameInfo' || resKind === 'renameLocations' ? resKind : 'signature';
-	const read = recKind === 'type' ? readType : recKind === 'symbol' ? readSymbol : recKind === 'quickinfo' ? readQuickinfo : recKind === 'referencedSymbols' ? readReferencedSymbol : recKind === 'definitionAndBoundSpan' ? readDabs : recKind === 'jsdocTags' ? readJsDocTag : recKind === 'expandedParams' ? readExpandedParams : recKind === 'ambientModules' ? readAmbientModules : recKind === 'completionInfo' ? readCompletions : recKind === 'signatureHelpItems' ? readSignatureHelpItems : recKind === 'renameInfo' ? readRenameInfo : recKind === 'renameLocations' ? readRenameLocation : readSignature;
+	const recKind = resKind === 'type' || resKind === 'types' ? 'type' : resKind === 'symbol' || resKind === 'symbols' ? 'symbol' : resKind === 'quickinfo' || resKind === 'referencedSymbols' || resKind === 'definitionAndBoundSpan' || resKind === 'jsdocTags' || resKind === 'expandedParams' || resKind === 'completionInfo' || resKind === 'signatureHelpItems' || resKind === 'renameInfo' || resKind === 'renameLocations' ? resKind : 'signature';
+	const read = recKind === 'type' ? readType : recKind === 'symbol' ? readSymbol : recKind === 'quickinfo' ? readQuickinfo : recKind === 'referencedSymbols' ? readReferencedSymbol : recKind === 'definitionAndBoundSpan' ? readDabs : recKind === 'jsdocTags' ? readJsDocTag : recKind === 'expandedParams' ? readExpandedParams : recKind === 'completionInfo' ? readCompletions : recKind === 'signatureHelpItems' ? readSignatureHelpItems : recKind === 'renameInfo' ? readRenameInfo : recKind === 'renameLocations' ? readRenameLocation : readSignature;
 	// Record strides — the parity mirror of arena.go's record-size consts
 	// (typeRecordSize, symbolRecordSize, signatureRecordSize,
 	// quickinfoRecordSize, referencedSymbolRecordSize, dabsRecordSize,
-	// jsdocTagRecordSize, expandedParamsRecordSize, ambientModulesRecordSize,
+	// jsdocTagRecordSize, expandedParamsRecordSize,
 	// completionInfoRecordSize, signatureHelpTopRecordSize,
 	// renameInfoRecordSize, renameLocationRecordSize) and tsgoChecker.ts's
 	// arenaReaders table. A size change must land in all three places.
-	const stride = recKind === 'type' ? 200 : recKind === 'symbol' ? 96 : recKind === 'quickinfo' ? 48 : recKind === 'referencedSymbols' ? 56 : recKind === 'definitionAndBoundSpan' ? 16 : recKind === 'jsdocTags' ? 8 : recKind === 'expandedParams' ? 8 : recKind === 'ambientModules' ? 8 : recKind === 'completionInfo' ? 32 : recKind === 'signatureHelpItems' ? 28 : recKind === 'renameInfo' ? 36 : recKind === 'renameLocations' ? 32 : 64;
+	const stride = recKind === 'type' ? 200 : recKind === 'symbol' ? 96 : recKind === 'quickinfo' ? 48 : recKind === 'referencedSymbols' ? 56 : recKind === 'definitionAndBoundSpan' ? 16 : recKind === 'jsdocTags' ? 8 : recKind === 'expandedParams' ? 8 : recKind === 'completionInfo' ? 32 : recKind === 'signatureHelpItems' ? 28 : recKind === 'renameInfo' ? 36 : recKind === 'renameLocations' ? 32 : 64;
 	const out = [];
 	for (let i = 0; i < count; i++) { out.push(read(off)); off += stride; }
-	const singular = resKind === 'type' || resKind === 'symbol' || resKind === 'signature' || resKind === 'quickinfo' || resKind === 'definitionAndBoundSpan' || resKind === 'expandedParams' || resKind === 'ambientModules' || resKind === 'completionInfo' || resKind === 'signatureHelpItems' || resKind === 'renameInfo';
+	const singular = resKind === 'type' || resKind === 'symbol' || resKind === 'signature' || resKind === 'quickinfo' || resKind === 'definitionAndBoundSpan' || resKind === 'expandedParams' || resKind === 'completionInfo' || resKind === 'signatureHelpItems' || resKind === 'renameInfo';
 	return singular ? out[0] : out;
 }
 
@@ -965,9 +937,6 @@ query('tryGetThisTypeAt', P({ location: undefined, includeGlobalThis: false }), 
 query('tryGetThisTypeAt', P({ location: req(symAdd.valueDeclaration), includeGlobalThis: true }));
 
 // batch symbol-declarations (holes decode as null) + ambient modules
-query('getSymbolsDeclarations', P({ symbols: [symAdd.reference, symModel.reference] }), '(2 valid)');
-query('getSymbolsDeclarations', P({ symbols: [symAdd.reference, { ...symAdd.reference, id: 999999 }] }), '(unknown id: error on both)');
-query('getAmbientModuleIndex', P({}), '(no ambient modules in fixture)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('callResult = add') }), '(mid-expression)');
 query('getCompletionsAtPosition', P({ file: aTs, position: aSrc.length }), '(eof)');
 query('getCompletionsAtPosition', P({ file: aTs, position: pos('model: Model'), includeSymbol: true }), '(includeSymbol)');

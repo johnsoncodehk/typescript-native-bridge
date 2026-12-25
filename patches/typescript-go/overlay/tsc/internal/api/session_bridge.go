@@ -440,38 +440,6 @@ func (s *Session) handleGetGlobalExportsOfSymbol(ctx context.Context, params *Ge
 	})
 }
 
-// handleGetSymbolDeclarations resolves a symbol by id and returns its full
-// response (id/name/flags PLUS declarations + valueDeclaration). This is the
-// lazy-upgrade path for "light" symbols (ambient-module and scope
-// payloads), which omit declarations to keep the wire small. The symbol is
-// already registered in the snapshot registry (newLightSymbolResponse called
-// registerSymbol), so no checker/project acquisition is required.
-func (s *Session) handleGetSymbolDeclarations(_ context.Context, params *GetSymbolPropertyParams) (*SymbolResponse, error) {
-	symbol, sd, projectHandle, release, err := s.resolveSymbolReference(params.Symbol)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if sd == nil {
-		return newFileSymbolResponse(symbol), nil
-	}
-	return sd.newSymbolResponse(symbol, projectHandle), nil
-}
-
-// handleGetSymbolsDeclarations batch-resolves declaration payloads for light
-// prefetch symbols. Same registry-only path as handleGetSymbolDeclarations.
-func (s *Session) handleGetSymbolsDeclarations(ctx context.Context, params *GetSymbolsDeclarationsParams) ([]*SymbolResponse, error) {
-	results := make([]*SymbolResponse, len(params.Symbols))
-	for i, ref := range params.Symbols {
-		response, err := s.handleGetSymbolDeclarations(ctx, &GetSymbolPropertyParams{Symbol: ref})
-		if err != nil {
-			return nil, err
-		}
-		results[i] = response
-	}
-	return results, nil
-}
-
 // handleGetNonOptionalType returns the type with the optional-type marker removed
 // (stock checker getNonOptionalType / removeOptionalTypeMarker).
 func (s *Session) handleGetNonOptionalType(ctx context.Context, params *GetNonOptionalTypeParams) (*TypeResponse, error) {
@@ -1540,31 +1508,6 @@ func (sd *snapshotData) seedFromSemanticDiagMemo(incrementalProgram *incremental
 	}
 }
 
-// newLightSymbolResponse returns a symbol's reference, name and flags only (no
-// declarations). Ownership is classified exactly as newSymbolResponse does: a
-// snapshot-owned symbol is registered on the snapshot, a file-owned one is
-// resolved through its file.
-func (sd *snapshotData) newLightSymbolResponse(symbol *ast.Symbol, canonicalProject project.Handle) *LightSymbolResponse {
-	if symbol == nil {
-		return nil
-	}
-	var reference SymbolReference
-	if file := symbolOwnerFile(symbol); file != nil {
-		descriptor := newSourceFileDescriptor(file)
-		reference = SymbolReference{Id: SymbolHandle(symbol), Kind: SymbolOwnerKindFile, File: &descriptor}
-	} else {
-		id, project := sd.registerSymbol(symbol, canonicalProject)
-		reference = SymbolReference{Id: id, Kind: SymbolOwnerKindSnapshot, Snapshot: sd.handle, Project: project}
-	}
-	return &LightSymbolResponse{
-		Reference:  reference,
-		Name:       ast.EscapeSymbolName(symbol.Name()),
-		Flags:      uint32(symbol.Flags()),
-		CheckFlags: uint32(symbol.CheckFlags()),
-		Parent:     newSymbolReference(symbol.Parent()),
-	}
-}
-
 // handleGetBuilderFileGraph returns builder-state metadata for every program
 // file in one batch: content-hash version, referenced-file edges, global-scope
 // effect and implied module format. The JS-side BuilderProgram (tsslint layer-2
@@ -1944,22 +1887,6 @@ func (s *Session) handleGetUsesUriStyleNodeCoreModules(ctx context.Context, para
 	default:
 		return nil, nil
 	}
-}
-
-// handleGetAmbientModules returns only ambient module names and light symbols.
-// It creates no type checker.
-func (s *Session) handleGetAmbientModuleIndex(ctx context.Context, params *GetAmbientModulesParams) (*AmbientModulesResponse, error) {
-	sd, err := s.getSnapshotData(params.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-
-	program, err := sd.getProgram(params.Project)
-	if err != nil {
-		return nil, err
-	}
-
-	return computeAmbientModules(program, sd, params.Project)
 }
 
 func resolutionModeResponse(mode core.ResolutionMode) *ResolutionModeResponse {
@@ -2846,10 +2773,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetContextualTypeForObjectLiteralElement(ctx, parsed.(*GetContextualTypeForObjectLiteralElementParams))
 	case string(MethodGetGlobalExportsOfSymbol):
 		return s.handleGetGlobalExportsOfSymbol(ctx, parsed.(*GetSymbolPropertyParams))
-	case string(MethodGetSymbolDeclarations):
-		return s.handleGetSymbolDeclarations(ctx, parsed.(*GetSymbolPropertyParams))
-	case string(MethodGetSymbolsDeclarations):
-		return s.handleGetSymbolsDeclarations(ctx, parsed.(*GetSymbolsDeclarationsParams))
 	case string(MethodGetNonOptionalType):
 		return s.handleGetNonOptionalType(ctx, parsed.(*GetNonOptionalTypeParams))
 	case string(MethodGetUnionType):
@@ -3004,8 +2927,6 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetIntrinsicType(ctx, parsed.(*GetIntrinsicTypeParams), (*checker.Checker).GetOptionalType)
 	case string(MethodEmitToHost):
 		return s.handleEmitToHost(ctx, parsed.(*EmitToHostParams))
-	case string(MethodGetAmbientModuleIndex):
-		return s.handleGetAmbientModuleIndex(ctx, parsed.(*GetAmbientModulesParams))
 	case string(MethodGetModeForUsageLocationAtPosition):
 		return s.handleGetModeForUsageLocationAtPosition(ctx, parsed.(*GetModeForUsageLocationAtPositionParams))
 	case string(MethodGetSymbolsInScopeDedup):

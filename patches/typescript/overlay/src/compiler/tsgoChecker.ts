@@ -5038,10 +5038,6 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         refinedSymBySym: new WeakMap<any, any>(),
         /** getSymbolsInScope memo, by location and meaning; see adapter. */
         symbolsInScopeCache: new WeakMap<any, Map<number, any[]>>(),
-        // Light ambient-module batch for builder referenced-files (module names +
-        // declaration merge only) via Checker.getAmbientModules. null = fetched
-        // and empty; undefined = not fetched.
-        ambientModuleBatchCache: undefined as any,
         /** Host→tsgo resolution memo (see rpc()). */
         rpcSymbolCache: new Map<any, any>(),
         mergedSymbolCache: new Map<any, any>(),
@@ -5091,8 +5087,6 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         peekMissSyms: new Map<string, any[]>(),
     });
     let gen = newSnapshotCaches();
-    // tsserver's programs answer getAmbientModules from the checker, the ones of a builder from the light list.
-    const isProjectServiceProgram = programCtx.kind === "project";
     /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration is a node. */
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
         fixupType(info.valueType);
@@ -5126,12 +5120,6 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         gen = newSnapshotCaches();
         // The tables of a symbol are memoized on the symbol, which outlives gen.
         _session.symbolTableEpoch++;
-    }
-
-    function getAmbientModuleBatch(): any {
-        if (gen.ambientModuleBatchCache !== undefined) return gen.ambientModuleBatchCache ?? undefined;
-        gen.ambientModuleBatchCache = project.checker.getAmbientModuleIndex() ?? null;
-        return gen.ambientModuleBatchCache ?? undefined;
     }
 
     function getTsgoSourceFile(fileName: string): any {
@@ -6880,10 +6868,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         },
         getAmbientModules(): readonly any[] {
             ensureProject();
-            // A builder only reads which files declare a module; that list needs no type checker.
-            return isProjectServiceProgram
-                ? project.checker.getAmbientModules()
-                : (getAmbientModuleBatch()?.modules ?? []).map((m: any) => m.moduleSymbol);
+            return project.checker.getAmbientModules();
         },
         tryFindAmbientModule(moduleName: string): any {
             return adapter.resolveName(`"${moduleName}"`, /*location*/ undefined, SymbolFlags.ValueModule, /*excludeGlobals*/ false);
