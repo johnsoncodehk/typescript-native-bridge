@@ -39,7 +39,7 @@ const references = {
 	'b/src/main.ts': main('../../a/src/x'),
 };
 
-/** `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are. */
+/** `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers. */
 const cases = {
 	'only the types change': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')) },
 	'the types and the version change': {
@@ -56,6 +56,18 @@ const cases = {
 			fs.writeFileSync(at('node_modules/dep/package.json'), pkg('2.0.0'));
 			fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string'));
 		},
+	},
+	// Shows only in a project that is two folders below the root, as with `/tmp` for the temporary folder.
+	'the last package is deleted and comes back': {
+		change: [
+			at => fs.rmSync(at('node_modules/dep'), { recursive: true }),
+			at => {
+				fs.mkdirSync(at('node_modules/dep'));
+				fs.writeFileSync(at('node_modules/dep/package.json'), pkg('1.0.0'));
+				fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('number'));
+			},
+		],
+		editorOnly: true,
 	},
 	'a file with an older time': {
 		change: at => {
@@ -131,14 +143,15 @@ function start(tsserverPath, cwd, editor) {
 			send(command, args);
 			waiting.set(seq, resolve);
 		}),
-		/** What VS Code sends after a change on disk: a file that was replaced is an updated one, and a watcher can ask to leave those out. */
+		/** What VS Code sends after a change on disk: a file that was replaced is an updated one, and a watcher can ask to leave those out. Of a deleted folder it tells, not of the files in it. */
 		tell(before, after) {
+			const deleted = new Set([...before.keys()].filter(f => !after.has(f)).map(f => fs.existsSync(path.dirname(f)) ? f : path.dirname(f)));
 			const events = [...watchers.values()].map(({ id, path: watched, recursive, ignoreUpdate }) => {
-				const hit = files => files.filter(f => f === watched || recursive !== undefined && f.startsWith(watched.replace(/\/?$/, '/')));
+				const hit = files => files.filter(f => f === watched || (recursive ? f.startsWith(watched.replace(/\/?$/, '/')) : recursive === false && path.dirname(f) === watched));
 				return {
 					id,
 					created: hit([...after.keys()].filter(f => !before.has(f))),
-					deleted: hit([...before.keys()].filter(f => !after.has(f))),
+					deleted: hit([...deleted]),
 					updated: ignoreUpdate ? [] : hit([...after.keys()].filter(f => before.has(f) && before.get(f) !== after.get(f))),
 				};
 			}).filter(e => e.created.length + e.deleted.length + e.updated.length);
@@ -205,7 +218,7 @@ let ran = 0, failed = 0;
 for (const [name, session] of Object.entries(cases)) {
 	if (!name.includes(filter)) continue;
 	// Without an event there is nothing that tsserver's own watchers could not have seen.
-	for (const editor of session.silent ? [true] : [true, false]) {
+	for (const editor of session.silent || session.editorOnly ? [true] : [true, false]) {
 		ran++;
 		const label = `${name}, ${editor ? 'the editor watches' : 'tsserver watches'}`;
 		const [expected, actual] = await Promise.all([stock, tnb].map(tsserver => run(tsserver, editor, session)));
