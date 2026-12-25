@@ -9,6 +9,10 @@
  * file" left out imports, and @typescript-eslint/no-unnecessary-qualifier never
  * reported.
  *
+ * Completions are asked with and without auto-imports: with both the symbols and
+ * the auto-imports the request threw. Of an auto-import only the name and the
+ * module are compared, for TypeScript 7 gives it no symbol.
+ *
  * The program has every kind of declaration, merged ones across files, an
  * augmentation, `declare global` and JavaScript; one file exists only in the
  * editor. One is a declaration file that nobody opened, so its nodes are not
@@ -201,9 +205,13 @@ function child(tsPath, dir) {
 			}
 			for (const m of sf.text.matchAll(/\w\.(?=\w)|;(?=\n)/g)) {
 				const at = m.index + m[0].length;
-				const completions = service.getCompletionsAtPosition(file, at, { includeSymbol: true });
-				for (const { name, symbol } of completions?.entries ?? []) {
-					if (symbol?.declarations?.some(inProgram)) say(`${f}:${at} completion ${name}`, () => symbol);
+				for (const includeCompletionsForModuleExports of [false, true]) {
+					const completions = service.getCompletionsAtPosition(file, at, { includeSymbol: true, includeCompletionsForModuleExports });
+					const way = `${f}:${at} completion${includeCompletionsForModuleExports ? ' beside auto-imports' : ''}`;
+					for (const { name, symbol, source } of completions?.entries ?? []) {
+						if (source) ways[`${way} ${name} of ${source}`] = 'offered';
+						else if (symbol?.declarations?.some(inProgram)) say(`${way} ${name}`, () => symbol);
+					}
 				}
 			}
 		}
