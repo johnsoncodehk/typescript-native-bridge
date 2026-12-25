@@ -628,9 +628,7 @@ jobs:
         timeout-minutes: 3
         run: |
           Copy-Item -Recurse staging/lib, staging/vendor .
-          mkdir stock
-          npm pack typescript@6.0.3 --silent
-          tar -xzf typescript-6.0.3.tgz -C stock
+          # unpacked by "tsserver ends with the editor"
           $env:STOCK_TSSERVER_PATH = "$PWD/stock/package/lib/tsserver.js"
           node tools/triage-names-of-open-files.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
