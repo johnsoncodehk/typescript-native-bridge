@@ -4911,7 +4911,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         const specifier = argument.literal.text;
         const module = adapter.tryFindAmbientModule(specifier)
             ?? adapter.getModuleSymbolForSourceFile(resolveImportFrom(file, specifier, attributes && ts.getResolutionModeOverride(attributes)));
-        return module && adapter.tryGetMemberInModuleExports(name, module);
+        return module && publicSymbolsOf(adapter.tryGetMemberInModuleExports(name, module));
     }
     /** The file that an import of `specifier` in `file` would be of. */
     function resolveImportFrom(file: any, specifier: string, mode: any): { fileName: string; } | undefined {
