@@ -1519,7 +1519,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..aafe2dfcdf 100644
+index e51e9c79c8..36b9721ff2 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1596,7 +1596,7 @@ index e51e9c79c8..aafe2dfcdf 100644
  	CreatePrograms      []*APICreateProgramRequest
  	ReconfigurePrograms []*APIReconfigureProgramRequest
  	RemovePrograms      *collections.Set[SyntheticProjectID]
-@@ -354,6 +379,14 @@ type APISnapshotRequest struct {
+@@ -354,6 +379,15 @@ type APISnapshotRequest struct {
  	EnsureAllPrograms   bool
  	EnsureFiles         map[tspath.PathKey]tspath.RootedFilePath
  	FileSystem          vfs.FS
@@ -1605,13 +1605,14 @@ index e51e9c79c8..aafe2dfcdf 100644
 +	ExtraFileExtensions []tsoptions.FileExtensionInfo
 +	// AutoImportFiles: see ResourceRequest.AutoImportFiles. Fork-added.
 +	AutoImportFiles map[tspath.PathKey]tspath.RootedFilePath
-+	// OfFileTable tells that the snapshot starts from the files of a closed one
-+	// (NewSnapshotOfFiles). Fork-added.
-+	OfFileTable bool
++	// DiskCompared tells that the file changes have what the disk has otherwise
++	// (Snapshot.AddDiskChanges), or that nobody wants to know: a snapshot made of the
++	// files of a closed one (NewSnapshotOfFiles). Fork-added.
++	DiskCompared bool
  	// ReplaceFileSystem indicates a total filesystem replacement. Layers use
  	// per-path file changes instead of invalidating all inherited state.
  	ReplaceFileSystem bool
-@@ -397,6 +430,20 @@ type ResourceRequest struct {
+@@ -397,6 +431,20 @@ type ResourceRequest struct {
  	ProjectTree *ProjectTreeRequest
  	// AutoImports is the document URI for which auto imports should be prepared.
  	AutoImports lsproto.DocumentUri
@@ -1632,7 +1633,7 @@ index e51e9c79c8..aafe2dfcdf 100644
  }
  
  type SnapshotChange struct {
-@@ -476,7 +523,7 @@ func (s *Snapshot) Clone(
+@@ -476,7 +524,7 @@ func (s *Snapshot) Clone(
  		}
  		switch change.reason {
  		case UpdateReasonDidOpenFile:
@@ -1641,19 +1642,17 @@ index e51e9c79c8..aafe2dfcdf 100644
  		case UpdateReasonDidCloseFile:
  			logger.Logf("Reason: DidCloseFile - %v", change.fileChanges.Closed)
  		case UpdateReasonDidChangeCompilerOptionsForInferredProjects:
-@@ -520,6 +567,22 @@ func (s *Snapshot) Clone(
+@@ -520,6 +568,20 @@ func (s *Snapshot) Clone(
  	layeredFS := layerOverlayFileSystem(baseFS, overlays, store.options.PositionEncoding)
  	overlays = layeredFS.Overlays()
  	fs := newSnapshotFSBuilderFromSource(layeredFS, s.fs.cacheFiles, s.fs.cacheDirectories, s.fs.nodeModulesRealpathAliases)
-+	// Disk staleness probe: fold on-disk content changes that produced no host
-+	// event into the change feed (see SnapshotFS.detectStaleDiskFiles). A closed
-+	// program that is made again keeps the files that it was made of.
++	// Fold what the disk has otherwise into the change feed, also where nobody told of
++	// it (see SnapshotFS.addDiskChanges). A closed program that is made again keeps the
++	// files that it was made of.
 +	if change.apiRequest != nil && change.apiRequest.CompareDisk {
 +		s.fs.compareWithDisk(baseFS, bundled.LibPath(), &change.fileChanges)
-+	} else if change.apiRequest == nil || !change.apiRequest.OfFileTable {
-+		for _, fileName := range s.fs.detectStaleDiskFiles(baseFS, &store.diskTexts, bundled.LibPath()) {
-+			change.fileChanges.Changed.Add(lsconv.FileNameToDocumentURI(fileName))
-+		}
++	} else if change.apiRequest == nil || !change.apiRequest.DiskCompared {
++		s.fs.addDiskChanges(baseFS, &store.diskTexts, bundled.LibPath(), false, nil, &change.fileChanges)
 +	}
 +	extraFileExtensions := s.extraFileExtensions
 +	if change.apiRequest != nil && change.apiRequest.ExtraFileExtensions != nil {
@@ -1664,7 +1663,7 @@ index e51e9c79c8..aafe2dfcdf 100644
  	change.fileChanges = s.processFileChanges(fs, change.fileChanges, logger, change.contentMapperContributions, s.overlays(), overlays)
  
  	compilerOptionsForInferredProjects := s.compilerOptionsForInferredProjects
-@@ -547,18 +610,23 @@ func (s *Snapshot) Clone(
+@@ -547,18 +609,23 @@ func (s *Snapshot) Clone(
  		inferredContentMapperExtensions,
  		store.options,
  		customConfigFileName,
@@ -1688,7 +1687,7 @@ index e51e9c79c8..aafe2dfcdf 100644
  	if change.compilerOptionsForInferredProjects != nil && projectCollectionBuilder.inferredProject.Value() != nil {
  		projectCollectionBuilder.updateInferredProject(
  			projectCollectionBuilder.inferredProject.Value().CommandLine.FileNames(),
-@@ -615,17 +683,20 @@ func (s *Snapshot) Clone(
+@@ -615,17 +682,20 @@ func (s *Snapshot) Clone(
  		}
  	}
  
@@ -1713,7 +1712,7 @@ index e51e9c79c8..aafe2dfcdf 100644
  			cleanFilesStart := time.Now()
  			removedFiles := 0
  			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
-@@ -658,26 +729,36 @@ func (s *Snapshot) Clone(
+@@ -658,26 +728,36 @@ func (s *Snapshot) Clone(
  	for path, overlay := range overlays {
  		openFiles[path] = overlay.FileName()
  	}
@@ -1751,7 +1750,7 @@ index e51e9c79c8..aafe2dfcdf 100644
  	}, autoImportHost, store.options.CurrentDirectory, logger.Fork("UpdateAutoImports"))
  	if err == nil {
  		autoImportsWatch = s.autoImportsWatch.Clone(autoImports.NodeModulesDirectories())
-@@ -702,6 +783,7 @@ func (s *Snapshot) Clone(
+@@ -702,6 +782,7 @@ func (s *Snapshot) Clone(
  	newSnapshot.apiError = apiError
  	newSnapshot.fileSystemOverride = change.fileSystemOverride
  	newSnapshot.createdPrograms = projectCollectionBuilder.createdPrograms
@@ -1985,7 +1984,7 @@ index 6553749c90..a689d99e8e 100644
  
  // ReadFile implements vfs.FS.
 diff --git a/tsc/internal/project/snapshothost.go b/tsc/internal/project/snapshothost.go
-index 7ca6e02444..af231c343c 100644
+index 7ca6e02444..61c99ff36c 100644
 --- a/tsc/internal/project/snapshothost.go
 +++ b/tsc/internal/project/snapshothost.go
 @@ -12,6 +12,7 @@ import (
@@ -2009,7 +2008,7 @@ index 7ca6e02444..af231c343c 100644
 +	apiExtraFileExtensions atomic.Pointer[[]tsoptions.FileExtensionInfo]
 +	// apiTracing records the programs created from now on (session_bridge.go).
 +	apiTracing apiTracing
-+	// diskTexts is what detectStaleDiskFiles knows of the disk (snapshotfs_bridge.go).
++	// diskTexts is what addDiskChanges knows of the disk (snapshotfs_bridge.go).
 +	diskTexts diskTexts
  }
  

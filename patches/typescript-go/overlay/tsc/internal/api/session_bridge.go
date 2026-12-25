@@ -1918,10 +1918,9 @@ func (s *Session) handleStopTracing() (any, error) {
 	return nil, s.projectSession.StopAPITracing()
 }
 
-// handleGetSourceFileVersions returns the content hash of every file of a
-// program, in the order of getSourceFileNames. Two projects have the same text
-// for a file where the hashes are the same.
-func (s *Session) handleGetSourceFileVersions(ctx context.Context, params *GetProgramInfoParams) ([]string, error) {
+// handleGetSourceFileStates returns what tells one text of a program's file from
+// another, and the module format that the file has in this program.
+func (s *Session) handleGetSourceFileStates(ctx context.Context, params *GetSourceFileStatesParams) (*SourceFileStates, error) {
 	sd, err := s.getSnapshotData(params.Snapshot)
 	if err != nil {
 		return nil, err
@@ -1932,7 +1931,32 @@ func (s *Session) handleGetSourceFileVersions(ctx context.Context, params *GetPr
 		return nil, err
 	}
 
-	return core.Map(program.GetSourceFiles(), encoder.SourceFileHash), nil
+	files := program.GetSourceFiles()
+	if len(params.Files) > 0 {
+		files = core.Map(params.Files, program.GetSourceFile)
+	}
+	states := &SourceFileStates{Versions: make([]string, len(files))}
+	formats := make([]int32, len(files))
+	for i, file := range files {
+		if file == nil {
+			continue
+		}
+		states.Versions[i] = encoder.SourceFileHash(file)
+		formats[i] = int32(program.GetSourceFileMetaData(file.PathKey()).ImpliedNodeFormat)
+		if formats[i] != 0 {
+			states.Formats = formats
+		}
+	}
+	return states, nil
+}
+
+// addDiskChanges adds to fileChanges what the disk has otherwise than snapshot, an
+// updated one, in the files that the client asks about and in its own ones.
+func (s *Session) addDiskChanges(snapshot *project.Snapshot, fileSystem vfs.FS, changes *CreateSnapshotParams, fileChanges *project.FileChangeSummary) {
+	if fileSystem == nil {
+		fileSystem = s.FS()
+	}
+	snapshot.AddDiskChanges(fileSystem, changes.CompareDisk, core.Map(changes.CompareFiles, s.toFileName), fileChanges)
 }
 
 // fileTable is what is left of a snapshot that the client has closed: the files
@@ -3007,8 +3031,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleStopTracing()
 	case string(MethodGetFileTexts):
 		return s.handleGetFileTexts(ctx, parsed.(*GetFileTextsParams))
-	case string(MethodGetSourceFileVersions):
-		return s.handleGetSourceFileVersions(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetSourceFileStates):
+		return s.handleGetSourceFileStates(ctx, parsed.(*GetSourceFileStatesParams))
 	case string(MethodGetMissingFilePaths):
 		return s.handleGetMissingFilePaths(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetDuplicatePackageFiles):

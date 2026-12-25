@@ -4,6 +4,7 @@ package project
 // carries only edits to upstream code.
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -20,74 +21,120 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-// diskTexts keeps for each file that detectStaleDiskFiles has read the time and
-// the hash of the text that the disk had then. All chains of snapshots share it:
-// what one of them has learned of the disk says nothing about which text
-// another holds, so each compares the hash with its own.
+// diskTexts keeps for each file what the disk had when it was last compared with
+// a snapshot. All chains of snapshots share it: what one of them has learned of
+// the disk says nothing about which text another holds, so each compares the
+// hash with its own.
 type diskTexts struct {
-	mu    sync.Mutex
-	known map[tspath.PathKey]diskText
+	known collections.SyncMap[tspath.PathKey, diskText]
 }
 
 type diskText struct {
-	modified time.Time
-	hash     xxh3.Uint128
+	info vfs.FileInfo
+	// readAt is a time before the text was read.
+	readAt time.Time
+	hash   xxh3.Uint128
 }
 
-// detectStaleDiskFiles returns cached disk files whose on-disk content
-// changed since the cached read (mtime pre-filter, xxh3 hash confirm). A disk
-// write that never surfaces as a host event — a plain fs write from a CLI
-// tool or an editor outside the session — leaves no Changed entry behind, so
-// without this probe the cached read and everything built on it (the
-// auto-import registry above all) stays stale forever (volar #5847).
-// node_modules and the bundled lib are skipped: both are stable on disk. So is
-// a text that the client gave. An entry already marked for reload is re-read on
-// its next use anyway.
-func (s *SnapshotFS) detectStaleDiskFiles(fs vfs.FS, disk *diskTexts, bundledLibRoot tspath.RootedDirectoryPath) []tspath.RootedFilePath {
-	var stale []tspath.RootedFilePath
-	disk.mu.Lock()
-	defer disk.mu.Unlock()
-	if disk.known == nil {
-		disk.known = make(map[tspath.PathKey]diskText)
+// isStill reports whether the disk has this text as long as it says info of the
+// file. The time alone does not tell: a package manager gives its files any time,
+// and a copy may keep the old one. Nor does it for a file that was written shortly
+// before it was read, since a later write can have the same time: the clock of a
+// file system ticks every few milliseconds, and some keep whole seconds or every
+// second one only.
+func (t diskText) isStill(info vfs.FileInfo) bool {
+	modified, tick := t.info.ModTime(), 50*time.Millisecond
+	if modified.Nanosecond() == 0 {
+		tick = 2 * time.Second
 	}
-	for path, cached := range s.cacheFiles {
-		if cached == nil || cached.needsReload {
-			continue
-		}
-		fileName := cached.FileName()
-		if strings.Contains(string(path), "/node_modules/") || strings.HasPrefix(fileName.AsString(), string(bundledLibRoot)) {
-			continue
-		}
-		info := fs.Stat(fileName.AsPath())
-		if info == nil {
-			// Vanished from disk: feed it into Changed so consumers re-resolve
-			// (the change feed has no Deleted path for this probe).
-			stale = append(stale, fileName)
-			continue
-		}
-		modified := info.ModTime()
-		if modified.IsZero() {
-			continue
-		}
-		text, ok := disk.known[path]
-		if !ok || !modified.Equal(text.modified) {
-			content, ok := fs.ReadFile(fileName)
-			if !ok {
-				stale = append(stale, fileName)
-				continue
-			}
-			text = diskText{modified: modified, hash: xxh3.HashString128(content)}
-			disk.known[path] = text
-		}
-		if text.hash != cached.Hash() {
-			stale = append(stale, fileName)
-		}
-	}
-	return stale
+	return info.Size() == t.info.Size() && info.ModTime().Equal(modified) && modified.Before(t.readAt.Add(-tick)) && os.SameFile(info, t.info)
 }
+
+// hashOf returns the hash of the text that the disk has for a file now. isLayer
+// tells of a text that the client gave, which has no time and is not the disk's.
+func (d *diskTexts) hashOf(fs vfs.FS, path tspath.PathKey, fileName tspath.RootedFilePath) (hash xxh3.Uint128, exists bool, isLayer bool) {
+	info := fs.Stat(fileName.AsPath())
+	if info == nil {
+		return hash, false, false
+	}
+	if info.ModTime().IsZero() {
+		return hash, true, true
+	}
+	if text, ok := d.known.Load(path); ok && text.isStill(info) {
+		return text.hash, true, false
+	}
+	text := diskText{info: info, readAt: time.Now()}
+	content, ok := fs.ReadFile(fileName)
+	if !ok {
+		return hash, false, false
+	}
+	// Windows finds out which file it is on the first question, and by the name.
+	os.SameFile(info, info)
+	text.hash = xxh3.HashString128(content)
+	d.known.Store(path, text)
+	return text.hash, true, false
+}
+
+// addDiskChanges adds to changes the files whose text on disk is not the one that
+// the snapshot has read. A write that nobody tells of, one of a command line tool
+// or of an editor outside of the session, would stay unseen otherwise, with
+// everything built on the text (volar #5847). Files of packages are left out: they
+// have watchers, or a client that names what may have changed (names), or one that
+// makes a new program and wants what is there now (all). An entry already marked
+// for reload is read on its next use anyway.
+func (s *SnapshotFS) addDiskChanges(fs vfs.FS, disk *diskTexts, bundledLibRoot tspath.RootedDirectoryPath, all bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
+	var mu sync.Mutex
+	add := func(set *collections.Set[lsproto.DocumentUri], fileName tspath.RootedFilePath) {
+		mu.Lock()
+		defer mu.Unlock()
+		set.Add(lsconv.FileNameToDocumentURI(fileName))
+		changes.IncludesWatchChangeOutsideNodeModules = true
+	}
+	compare := func(held *cachedFile) {
+		fileName := held.FileName()
+		hash, exists, isLayer := disk.hashOf(fs, s.caseSensitivity.PathKey(fileName.AsPath()), fileName)
+		if !exists {
+			add(&changes.Deleted, fileName)
+		} else if !isLayer && hash != held.Hash() {
+			add(&changes.Changed, fileName)
+		}
+	}
+	wg := core.NewWorkGroup(0)
+	for chunk := range slices.Chunk(names, diskCompareChunk) {
+		wg.Queue(func() {
+			for _, fileName := range chunk {
+				if cached := s.cacheFiles[s.caseSensitivity.PathKey(fileName.AsPath())]; cached != nil && !cached.needsReload {
+					compare(cached)
+				} else if fs.FileExists(fileName) {
+					// A lookup may have missed it.
+					add(&changes.Changed, fileName)
+				} else {
+					add(&changes.Deleted, fileName)
+				}
+			}
+		})
+	}
+	files := make([]*cachedFile, 0, len(s.cacheFiles))
+	for path, cached := range s.cacheFiles {
+		if cached == nil || cached.needsReload || strings.HasPrefix(cached.FileName().AsString(), string(bundledLibRoot)) || !all && strings.Contains(string(path), "/node_modules/") {
+			continue
+		}
+		files = append(files, cached)
+	}
+	for chunk := range slices.Chunk(files, diskCompareChunk) {
+		wg.Queue(func() {
+			for _, cached := range chunk {
+				compare(cached)
+			}
+		})
+	}
+	wg.RunAndWait()
+}
+
+const diskCompareChunk = 64
 
 // compareWithDisk adds to changes every cached disk file whose text is not that of
-// the disk, and those that are gone. detectStaleDiskFiles goes by time and leaves
+// the disk, and those that are gone. addDiskChanges goes by time and leaves
 // node_modules to the client's watchers; here nobody has watched, and a package
 // manager gives its files any time. A project that is opened then reads what is
 // there now, and one that has the same file already is told of the change.

@@ -3773,7 +3773,7 @@ class ConfigFileSource implements TnbFileSource {
     private readonly packageJsons = ts.createModuleResolutionCache("", canonicalSourceFilePath).getPackageJsonInfoCache();
     constructor(private readonly record: ProgramRecord, private readonly lsHost: any, private readonly options: ts.CompilerOptions) {
         const project = liveProjectOf(record), { names } = tsgoSourceFileNames(record, project);
-        this.versions = new Map(isBuiltOnce(options) ? [] : project.program.getSourceFileVersions().map((version, i) => [names[i], version]));
+        this.versions = new Map(isBuiltOnce(options) ? [] : project.program.getSourceFileStates().versions.map((version, i) => [names[i], version]));
     }
     textOf(hostFileName: string): string | undefined {
         const sent = this.record.texts.content.get(hostFileName);

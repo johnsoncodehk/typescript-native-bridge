@@ -6,10 +6,13 @@ package project
 import (
 	"sync/atomic"
 
+	"github.com/microsoft/TypeScript/tsc/internal/bundled"
 	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/tracing"
 	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
 // OverlayContent returns the session's current overlay text for path —
@@ -74,6 +77,29 @@ func (h *SnapshotHost) hostFileExtensions(requested []tsoptions.FileExtensionInf
 // it got to its lookups. It outlives the snapshot, and holds none of its programs.
 func (s *Snapshot) Files() *SnapshotFS {
 	return s.fs
+}
+
+// AddDiskChanges adds to changes what the disk has now where the snapshot has read
+// something else: names, and the files that are not of a package. With all, nobody
+// has told of anything since the snapshot was made: the files of packages count
+// too, and the lookups of the programs that end otherwise now.
+func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
+	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), all, names, changes)
+	if !all {
+		return
+	}
+	for _, p := range s.ProjectCollection.Projects() {
+		changed, created := s.ChangedLookups(p, nil)
+		for _, name := range changed {
+			changes.Changed.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
+		}
+		for _, name := range created {
+			changes.Created.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
+		}
+		if len(changed)+len(created) > 0 {
+			changes.IncludesWatchChangeOutsideNodeModules = true
+		}
+	}
 }
 
 // NewSnapshotOfFiles creates an independent root snapshot that has read these files.

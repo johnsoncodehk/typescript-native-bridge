@@ -38,21 +38,29 @@ func TestDiskStalenessProbeStatScanCost(t *testing.T) {
 
 	// First pass: full validation (re-read every file once).
 	start := time.Now()
-	stale := sfs.detectStaleDiskFiles(fs, disk, "/nonexistent-bundled-root")
+	compare := func() int {
+		var changes FileChangeSummary
+		sfs.addDiskChanges(fs, disk, "/nonexistent-bundled-root", true, nil, &changes)
+		return changes.Changed.Len() + changes.Deleted.Len()
+	}
+	stale := compare()
 	first := time.Since(start)
-	if len(stale) != 0 {
-		t.Fatalf("unexpected stale files: %d", len(stale))
+	if stale != 0 {
+		t.Fatalf("unexpected stale files: %d", stale)
 	}
 
-	// Steady state: pure mtime scan.
+	// Steady state: pure mtime scan, once the last write is old enough to be told
+	// from the next by its time.
+	time.Sleep(60 * time.Millisecond)
+	compare()
 	const rounds = 20
 	start = time.Now()
 	for i := 0; i < rounds; i++ {
-		stale = sfs.detectStaleDiskFiles(fs, disk, "/nonexistent-bundled-root")
+		stale = compare()
 	}
 	steady := time.Since(start) / rounds
-	if len(stale) != 0 {
-		t.Fatalf("unexpected stale files on steady pass: %d", len(stale))
+	if stale != 0 {
+		t.Fatalf("unexpected stale files on steady pass: %d", stale)
 	}
 	t.Logf("probe cost: first-pass(full validation)=%v, steady-state(mtime scan)=%v over %d files", first, steady, n)
 }

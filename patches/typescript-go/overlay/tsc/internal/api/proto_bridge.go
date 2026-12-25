@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"reflect"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
@@ -111,6 +112,31 @@ type BuilderFileGraphEntry struct {
 type GetProgramInfoParams struct {
 	Snapshot SnapshotID     `json:"snapshot"`
 	Project  project.Handle `json:"project"`
+}
+
+// onlyCompares reports whether the request asks for nothing but what the disk has
+// otherwise. Every program of an updated snapshot is there already.
+func (p CreateSnapshotParams) onlyCompares() bool {
+	p.CompareFiles, p.CompareDisk, p.EnsurePrograms, p.PrefetchDiagnostics = nil, false, nil, false
+	return reflect.DeepEqual(p, CreateSnapshotParams{})
+}
+
+// GetSourceFileStatesParams are parameters for the getSourceFileStates method.
+type GetSourceFileStatesParams struct {
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	// Files are those to tell of: all files of the program, in the order of
+	// getSourceFileNames, if there is none.
+	Files []tspath.RootedFilePath `json:"files,omitempty"`
+}
+
+// SourceFileStates is the getSourceFileStates payload.
+type SourceFileStates struct {
+	// Versions are the hashes of the texts, "" for a file that the program does not
+	// have. Two programs have the same text for a file where the hashes are the same.
+	Versions []string `json:"versions" nonnil:"true"`
+	// Formats are the implied node formats, left out where no file has one.
+	Formats []int32 `json:"formats,omitempty"`
 }
 
 // GetFileTextsParams are parameters for the getFileTexts method.
@@ -670,7 +696,7 @@ const (
 	MethodStartTracing                                        Method = "startTracing"
 	MethodStopTracing                                         Method = "stopTracing"
 	MethodGetFileTexts                                        Method = "getFileTexts"
-	MethodGetSourceFileVersions                               Method = "getSourceFileVersions"
+	MethodGetSourceFileStates                                 Method = "getSourceFileStates"
 	MethodGetMissingFilePaths                                 Method = "getMissingFilePaths"
 	MethodGetDuplicatePackageFiles                            Method = "getDuplicatePackageFiles"
 	MethodGetLookupLocations                                  Method = "getLookupLocations"
@@ -783,7 +809,7 @@ func init() {
 		MethodStartTracing:                                        unmarshallerFor[StartTracingParams],
 		MethodStopTracing:                                         noParams,
 		MethodGetFileTexts:                                        unmarshallerFor[GetFileTextsParams],
-		MethodGetSourceFileVersions:                               unmarshallerFor[GetProgramInfoParams],
+		MethodGetSourceFileStates:                                 unmarshallerFor[GetSourceFileStatesParams],
 		MethodGetMissingFilePaths:                                 unmarshallerFor[GetProgramInfoParams],
 		MethodGetDuplicatePackageFiles:                            unmarshallerFor[GetProgramInfoParams],
 		MethodGetLookupLocations:                                  unmarshallerFor[GetLookupLocationsParams],

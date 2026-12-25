@@ -120,8 +120,8 @@ func (p *Project) LookupLocations() *LookupLocations {
 	return locations
 }
 
-// ChangedLookups looks up again the names in the given directories that the
-// build of the program of the snapshot's project p looked up, and returns those
+// ChangedLookups looks up again the names in the given directories (in all, if nil)
+// that the build of the program of the snapshot's project p looked up, and returns those
 // that end otherwise now: files as changed, directories that were missing, or
 // that have other names now where all names were the lookup, as created. It does
 // not compare the text of a file.
@@ -131,18 +131,19 @@ func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPa
 	}
 	fs, lookups, now := p.host.sourceFS, p.host.sourceFS.lookups, s.fs.uncached()
 	lookups.settle(fs.seenFiles, p.containsFile)
-	in := collections.NewSetWithSizeHint[tspath.PathKey](len(folders))
+	asked := collections.NewSetWithSizeHint[tspath.PathKey](len(folders))
 	for _, folder := range folders {
-		in.Add(fs.caseSensitivity.PathKey(folder.AsPath()))
+		asked.Add(fs.caseSensitivity.PathKey(folder.AsPath()))
 	}
+	in := func(folder tspath.PathKey) bool { return folders == nil || asked.Has(folder) }
 	fs.seenFiles.Range(func(path tspath.PathKey, fileName tspath.RootedFilePath) bool {
 		if entries, ok := lookups.listed.Load(path); ok {
-			if in.Has(path) && !slices.Equal(listedNames(entries), listedNames(now.GetAccessibleEntries(tspath.RootedDirectoryPath(fileName)))) {
+			if in(path) && !slices.Equal(listedNames(entries), listedNames(now.GetAccessibleEntries(tspath.RootedDirectoryPath(fileName)))) {
 				created = append(created, fileName.AsString())
 			}
 			return true
 		}
-		if !in.Has(path.Parent()) || p.containsFile(path) {
+		if !in(path.Parent()) || p.containsFile(path) {
 			return true
 		}
 		if now.FileExists(fileName) == lookups.missingFiles.Has(path) {
@@ -153,7 +154,7 @@ func (s *Snapshot) ChangedLookups(p *Project, folders []tspath.RootedDirectoryPa
 		return true
 	})
 	fs.missingDirectories.Range(func(path tspath.PathKey) bool {
-		if name := fs.missingSpelling(path); in.Has(path.Parent()) && now.DirectoryExists(tspath.RootedDirectoryPath(name)) {
+		if name := fs.missingSpelling(path); in(path.Parent()) && now.DirectoryExists(tspath.RootedDirectoryPath(name)) {
 			created = append(created, name)
 		}
 		return true
