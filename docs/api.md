@@ -54,9 +54,10 @@ takes its place in the list from then on. In TypeScript 6 they are the same.
 
 - **Build information.** `tsc -b` writes the `.tsbuildinfo` file of TypeScript 7. `tsc -p` and the builder programs of
   the API (`createIncrementalProgram`, `createWatchProgram`) write that of TypeScript 6, and cannot read the other.
-  The first one that comes after `tsc -b` checks and writes the whole project once more, and then leaves its own file,
-  which `tsc -b` accepts. The answers are the same. You meet this when one step runs `tsc -b`, and another runs
-  `tsc -p` or a plugin of a bundler that checks types with a builder program, on the same `.tsbuildinfo` file.
+  The first one that comes after `tsc -b` does not check the project again, but writes all of its output once more, and
+  then leaves its own file, which `tsc -b` accepts. The answers are the same. You meet this when one step runs
+  `tsc -b`, and another runs `tsc -p` or a plugin of a bundler that checks types with a builder program, on the same
+  `.tsbuildinfo` file.
 - **`program.emit()` without a builder** writes no `.tsbuildinfo`, also with `incremental` or `composite`. TypeScript 6
   writes one that has only its version in it, and then `tsc -b` calls the project up to date even when it has errors.
   The builder programs above write the whole file. With `createAbstractBuilder` only a solution builder writes it.
