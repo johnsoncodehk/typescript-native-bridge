@@ -631,13 +631,6 @@ type EmitBuildInfoParams struct {
 	NotWritten []DocumentIdentifier `json:"notWritten,omitempty"`
 }
 
-// TextEditWire is one host edit delta in UTF-16 code units.
-type TextEditWire struct {
-	Start        int    `json:"start"`
-	DeleteLength int    `json:"deleteLength"`
-	InsertText   string `json:"insertText"`
-}
-
 // withClientCapabilities gives a completion request the capabilities its client
 // states in it; the completion code reads them from the context.
 func (p *GetCompletionsAtPositionParams) withClientCapabilities(ctx context.Context) context.Context {

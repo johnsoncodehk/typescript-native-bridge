@@ -1022,7 +1022,7 @@ index a279197edb..a3cb46427d 100644
  	existing, loaded := c.entries.LoadOrStore(key, entry)
  	if loaded {
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..1991641206 100644
+index e51e9c79c8..d31275faa2 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -23,6 +23,7 @@ import (
@@ -1167,8 +1167,8 @@ index e51e9c79c8..1991641206 100644
  						return true
  					}
  				}
-+				// Its text is what the registry has read, to compare the disk with.
-+				if _, isConfig := configFileRegistry.configs[entry.Key()]; isConfig {
++				// Its text is what the registry has read: a client asks to compare the disk with it.
++				if _, isConfig := configFileRegistry.configs[entry.Key()]; isConfig && change.apiRequest != nil {
 +					return true
 +				}
  				entry.Delete()
