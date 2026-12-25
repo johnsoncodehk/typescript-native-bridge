@@ -412,7 +412,7 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 	case MethodGetEditsForRename:
 		return s.handleGetEditsForRename(ctx, &EditsForRenameParams{Snapshot: snap, Project: proj, File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24), FindInStrings: r.u8(28) != 0, FindInComments: r.u8(29) != 0, ProvidePrefixAndSuffixTextForRename: triBool(r.u8(30)), QuotePreference: r.str(32)})
 	// file str @16, position u32 @24, triggerCharacter str @28, includeSymbol u8 @36,
-	// snippetText u8 @37, labelDetails u8 @38, preferences str @40 (their JSON, "" = absent)
+	// snippetText u8 @37, labelDetails u8 @38, programModulesOnly u8 @39, preferences str @40 (their JSON, "" = absent)
 	case MethodGetCompletionsAtPosition:
 		var trigger *string
 		if t := r.str(28); t != "" {
@@ -428,11 +428,12 @@ func (s *Session) handleArenaRequest(method string) (any, error) {
 		return s.handleGetCompletionsAtPosition(ctx, &GetCompletionsAtPositionParams{
 			Snapshot: snap, Project: proj,
 			File: DocumentIdentifier{FileName: r.str(16)}, Position: r.u32(24),
-			TriggerCharacter: trigger,
-			IncludeSymbol:    r.u8(36) != 0,
-			SnippetText:      r.u8(37) != 0,
-			LabelDetails:     r.u8(38) != 0,
-			Preferences:      preferences,
+			TriggerCharacter:   trigger,
+			IncludeSymbol:      r.u8(36) != 0,
+			SnippetText:        r.u8(37) != 0,
+			LabelDetails:       r.u8(38) != 0,
+			ProgramModulesOnly: r.u8(39) != 0,
+			Preferences:        preferences,
 		})
 	}
 	return nil, fmt.Errorf("arena: unhandled capable method %q", method)
