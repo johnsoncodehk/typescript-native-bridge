@@ -100,6 +100,8 @@ function declarations(ts, program) {
 			`root ${top === file}`, `a child of its parent ${child}`,
 			`parameter ${node.parent?.parameters?.indexOf(node)}`, `library ${program.isSourceFileDefaultLibrary(file)}`,
 			`tags ${ts.getJSDocTags(node).map(t => t.tagName.text)}`,
+			// Where the library is decides its format.
+			`format ${program.isSourceFileDefaultLibrary(file) || `${file.impliedNodeFormat} of ${file.packageJsonScope?.contents.packageJsonContent.name}`}, ${path.basename(file.resolvedPath)}, ${path.basename(file.originalFileName)}`,
 			`local ${local && `${local.escapedName} ${local.flags}, exported as ${local.exportSymbol.escapedName}, that of the node ${local.exportSymbol === node.symbol}`}`,
 		].join(' | '));
 	};
