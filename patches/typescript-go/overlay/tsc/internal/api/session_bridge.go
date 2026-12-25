@@ -3233,7 +3233,8 @@ func (s *Session) prepareAutoImports(ctx context.Context, sd *snapshotData, file
 // warmAutoImports prepares the auto-imports of the file that the user works on, for
 // the completion that may follow. Work that the next edit throws away is not worth
 // starting while the user types, so it waits for a pause; the release of the
-// snapshot ends it.
+// snapshot ends it. The user works on one file at a time: a file of another project
+// that is opened in the meantime takes its place.
 // Ledger(tsgo-autoimport-after-pause).
 func (s *Session) warmAutoImports(ctx context.Context, sd *snapshotData, params *WarmAutoImportsParams) {
 	if params == nil {
@@ -3259,12 +3260,19 @@ func (s *Session) warmAutoImports(ctx context.Context, sd *snapshotData, params 
 		return
 	}
 	sd.prefetchCancels = append(sd.prefetchCancels, cancel)
+	s.warmingFile = params.File
 	sd.autoImports.isWarming.Store(true)
 	go func() {
 		defer sd.autoImports.isWarming.Store(false)
 		select {
 		case <-time.After(s.snapshotHost.DebounceDelay()):
 		case <-warmCtx.Done():
+			return
+		}
+		s.snapshotsMu.RLock()
+		isLast := s.warmingFile == params.File
+		s.snapshotsMu.RUnlock()
+		if !isLast {
 			return
 		}
 		if held, err := s.retainSnapshotData(sd.handle); err != nil || held != sd {

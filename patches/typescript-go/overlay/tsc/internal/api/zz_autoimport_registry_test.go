@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -136,5 +137,17 @@ func TestClientSnapshotPreparesAutoImportsAfterAPause(t *testing.T) {
 		time.Sleep(time.Second)
 		assert.Assert(t, prepared(preferences("one")), "not prepared after the first program")
 		assert.Assert(t, !isPreparing())
+
+		// The user opens a file of a project, and soon after a file of another one.
+		response, err = client.create(`{"createPrograms":[{"rootFiles":["/p/main.ts"],` + options + `}]` + warm + `}`)
+		assert.NilError(t, err)
+		passed := response
+		time.Sleep(300 * time.Millisecond)
+		response, err = client.create(`{"createPrograms":[{"rootFiles":["/p/main.ts","/p/exporter.ts"],` + options + `}]` + strings.Replace(warm, "main.ts", "exporter.ts", 1) + `}`)
+		assert.NilError(t, err)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Assert(t, client.data(response).autoImports.prepared != nil, "not prepared for the file that was opened last")
+		assert.Assert(t, client.data(passed).autoImports.prepared == nil, "prepared for a file that the user has only passed")
 	})
 }
