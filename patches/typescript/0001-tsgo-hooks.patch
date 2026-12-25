@@ -1307,7 +1307,7 @@ index 4bcedabb7e..7b011723e8 100644
                          if (config.updateLevel !== ProgramUpdateLevel.Full) {
                              config.updateLevel = ProgramUpdateLevel.RootNamesAndUpdate;
 diff --git a/src/server/editorServices.ts b/src/server/editorServices.ts
-index aa578c7ed0..4ac732ff43 100644
+index aa578c7ed0..efa4a3a3b8 100644
 --- a/src/server/editorServices.ts
 +++ b/src/server/editorServices.ts
 @@ -121,6 +121,11 @@ import {
@@ -1500,25 +1500,7 @@ index aa578c7ed0..4ac732ff43 100644
          const existing = this.getScriptInfoForPath(normalizedPathToPath(
              fileName,
              projectRootPath ? this.getNormalizedAbsolutePath(projectRootPath) : this.currentDirectory,
-@@ -4920,6 +4982,17 @@ export class ProjectService {
-             const info = this.getScriptInfoForPath(path)!;
-             // Part of external project
-             if (find(info.containingProjects, isExternalProject)) return;
-+            // TNB (issue #7): the fork assigns open files to configured projects
-+            // through its own path for extensions stock doesn't support in
-+            // configured projects (e.g. .vue) — the default-project probe below
-+            // returns NONE for them, so a live project would be orphan-cleaned
-+            // out from under its open files. Retain directly from
-+            // containingProjects first; a superset of the probe's retainment,
-+            // so stock-observable behavior is unchanged.
-+            for (const containingProject of info.containingProjects) {
-+                if (isConfiguredProject(containingProject)) retainConfiguredProject(containingProject);
-+            }
-+            if (!toRemoveConfiguredProjects.size) return toRemoveConfiguredProjects;
-             // We want to retain the projects for open file if they are pending updates so deferredClosed projects are ok
-             const result = this.tryFindDefaultConfiguredProjectAndLoadAncestorsForOpenScriptInfo(
-                 info,
-@@ -5092,6 +5165,7 @@ export class ProjectService {
+@@ -5092,6 +5154,7 @@ export class ProjectService {
          let assignOrphanScriptInfosToInferredProject = false;
          if (openFiles) {
              for (const file of openFiles) {
@@ -1544,7 +1526,7 @@ index dbcbfb3e17..8d680588b5 100644
  
  {
 diff --git a/src/server/scriptInfo.ts b/src/server/scriptInfo.ts
-index 8635d543cd..89e9ce2b6b 100644
+index 8635d543cd..ac32ddd873 100644
 --- a/src/server/scriptInfo.ts
 +++ b/src/server/scriptInfo.ts
 @@ -34,6 +34,8 @@ import {
@@ -1604,7 +1586,27 @@ index 8635d543cd..89e9ce2b6b 100644
          this.fileSize = fileSize; // NB: after reload since reload clears it
          this.ownFileText = !tempFileName || tempFileName === this.info.fileName;
          // In case we update this text before mTime gets updated to present file modified time
-@@ -440,7 +476,7 @@ export class ScriptInfo {
+@@ -202,6 +238,19 @@ export class TextStorage {
+             false;
+     }
+ 
++    /**
++     * A closed file has the text on disk. Nobody watches an open file, so one
++     * that was opened with that text is compared with the disk again, and a
++     * change is told to tsgo like an event.
++     */
++    public scheduleReloadOnClose(): boolean {
++        if (this.ownFileText && !this.pendingReloadFromDisk && !this.info.isDynamicOrHasMixedContent() && getSnapshotText(this.getSnapshot()) !== this.host.readFile(this.info.fileName)) {
++            this.ownFileText = false;
++            tnbNoteExternalFileChange(this.info.fileName);
++        }
++        return this.scheduleReloadIfNeeded();
++    }
++
+     public delayReloadFromFileIntoText(): void {
+         this.pendingReloadFromDisk = true;
+     }
+@@ -440,7 +489,7 @@ export class ScriptInfo {
          this.textStorage.isOpen = true;
          if (
              newText !== undefined &&
@@ -1613,7 +1615,16 @@ index 8635d543cd..89e9ce2b6b 100644
          ) {
              // reload new contents only if the existing contents changed
              this.markContainingProjectsAsDirty();
-@@ -675,6 +711,13 @@ export class ScriptInfo {
+@@ -449,7 +498,7 @@ export class ScriptInfo {
+ 
+     public close(fileExists = true): void {
+         this.textStorage.isOpen = false;
+-        if (fileExists && this.textStorage.scheduleReloadIfNeeded()) {
++        if (fileExists && this.textStorage.scheduleReloadOnClose()) {
+             this.markContainingProjectsAsDirty();
+         }
+     }
+@@ -675,6 +724,13 @@ export class ScriptInfo {
  
      editContent(start: number, end: number, newText: string): void {
          this.textStorage.edit(start, end, newText);
