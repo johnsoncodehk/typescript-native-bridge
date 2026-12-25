@@ -43,6 +43,13 @@ const GROUPS = [
 		'triage-f2r6-samevue',
 		'triage-extra-extension-dts',
 	],
+	[
+		'triage-disk-changes',
+		'triage-names-of-open-files',
+		'triage-build-memory',
+		'triage-watch-rewritten-files',
+		'triage-every-autoimport-details',
+	],
 ];
 
 // They measure and do not fail; run by hand.

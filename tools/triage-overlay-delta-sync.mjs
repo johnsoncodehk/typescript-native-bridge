@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 /**
  * Edit witness: a tsserver `change` sequence must reach the bridge as edits of
- * the text that the program has, once it has one of the editor, and
- * Go's text after the sequence must equal the host text — proven by
+ * the text that the program was made with, and Go's text after the sequence must equal the host text — proven by
  * resolving identifiers inserted mid-sequence. Covers multi-file,
  * interleaved edits, an astral (surrogate-pair) boundary before an edit, and
  * an open buffer emptied to "" (real content, not "no host content").
  *
- * The trace (TNB_TRACE_RPC) tells what was sent: the text of a file once, at its
- * first edit, and from then on only edits.
+ * The trace (TNB_TRACE_RPC) tells what was sent: the text of a file goes with the
+ * program, and from then on only edits.
  *
  * Then which file it is makes no difference: a file named like a default
  * library (`lib.ts`, `lib.d.ts`, `lib.test.ts`), one of an installed package, a
@@ -87,11 +86,11 @@ await withTsserver(
 			return r?.body?.displayString ?? `<unsuccessful:${r?.message}>`;
 		};
 
-		// Round 1: the text of the file.
+		// Round 1: one edit.
 		await edit(send, mainTs, mainV0.length, 0, 'const deltaBase = 1;\n');
 		const d1 = await qiAt(mainTs, 'deltaBase', 'round1');
 		if (!d1.includes('deltaBase') || !d1.includes('1')) fail(`round1 deltaBase: ${JSON.stringify(d1)}`);
-		else console.log(`ok round1 (the text): ${d1}`);
+		else console.log(`ok round1: ${d1}`);
 
 		// Round 2 (edits): append a marker, then replace an initializer.
 		await edit(send, mainTs, hostText.get(mainTs).length, 0, 'const deltaMarker = 42;\n');
@@ -129,7 +128,7 @@ await withTsserver(
 const events = fs.readFileSync(traceFile, 'utf8').split('\n').map(l => l.match(/program\.update texts=(\d+) edits=(\d+)/)).filter(Boolean).map(([, texts, edits]) => [+texts, +edits]).filter(([texts]) => texts);
 console.log(`texts and edits among them, by request: ${JSON.stringify(events)}`);
 const whole = events.reduce((sum, [texts, edits]) => sum + texts - edits, 0);
-if (whole !== 2) fail(`the text of a file is sent once: 2 files, ${whole} texts`);
+if (whole) fail(`only edits are sent after the program was made: ${whole} whole texts`);
 if (!events.some(([, edits]) => edits)) fail('no edit was sent');
 
 // ── Which file is edited ────────────────────────────────────────────────────

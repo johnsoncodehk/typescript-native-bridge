@@ -419,8 +419,7 @@ export class GoProgram {
         const { texts, edits, released, buildInfo, filesOfReferences, fileExists, changed, created, any, lookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
-        const snapshot = base.update({
-            ensurePrograms: true,
+        const news: Parameters<TsgoSync.Snapshot["update"]>[0] = {
             reconfigurePrograms: isSameRequest ? undefined : [{ id: this.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...request.program }],
             extraFileExtensions: sameJson(request.extraFileExtensions, this.request.extraFileExtensions) ? undefined : request.extraFileExtensions ?? [],
             fileSystem: layerOf(changes, this.buildInfo),
@@ -428,8 +427,9 @@ export class GoProgram {
             compareDisk: any,
             compareLookups: lookups,
             fileNotifications: notificationsOf(created, this.filesOfReferences, filesOfReferences, fileExists),
-            ...options,
-        });
+        };
+        // There is none when only the disk's text of an open file has changed.
+        const snapshot = ts.some(Object.values(news), Boolean) ? base.update({ ensurePrograms: true, ...news, ...options }) : base;
         rpcTraceEvent("program.update", `texts=${texts?.size ?? 0} edits=${edits?.size ?? 0} ${snapshot === base ? "same" : "new"}`);
         let { held } = this.texts;
         if (texts?.size || released?.size) {
