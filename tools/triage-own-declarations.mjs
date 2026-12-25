@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Witness: lib/typescript.d.ts is that of TypeScript 6. TNB's own functions are `@internal`: a declaration that is
+ * Witness: lib/typescript.d.ts declares what that of TypeScript 6 does. TNB's own functions are `@internal`: a declaration that is
  * not was offered as an auto-import to everyone with `typescript` in the dependencies, and one of them named types
  * that the file does not have, an error in every project without `skipLibCheck`.
  *
@@ -20,7 +20,9 @@ const stockLib = path.dirname(path.resolve(process.env.STOCK_TSSERVER_PATH));
 const NEW = ['ES2026 = "es2026",', 'ES2026 = 13,'];
 const CHANGED = { 'LatestStandard = "es2025",': 'LatestStandard = "es2026",', 'LatestStandard = 12,': 'LatestStandard = 13,' };
 
-const lines = folder => fs.readFileSync(path.join(folder, 'typescript.d.ts'), 'utf8').split(/\r?\n/).map(l => l.trim());
+// All of `declare namespace ts` is exported, with the keyword or without. The bundler writes it when an internal
+// function has a type that is not exported.
+const lines = folder => fs.readFileSync(path.join(folder, 'typescript.d.ts'), 'utf8').split(/\r?\n/).map(l => l.trim().replace(/^export (?!=)/, ''));
 const count = list => list.reduce((map, l) => map.set(l, (map.get(l) ?? 0) + 1), new Map());
 const expected = count([...lines(stockLib).map(l => CHANGED[l] ?? l), ...NEW]), actual = count(lines(lib));
 const only = (a, b) => [...a].filter(([l, n]) => n > (b.get(l) ?? 0)).map(([l]) => l);
