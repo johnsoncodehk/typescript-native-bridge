@@ -1445,7 +1445,7 @@ index e4b4917e42..039b3dfc98 100644
  
  		// If cancelled during clone, discard the incomplete result.
 diff --git a/tsc/internal/project/snapshot.go b/tsc/internal/project/snapshot.go
-index e51e9c79c8..4eae21572c 100644
+index e51e9c79c8..bc63597f33 100644
 --- a/tsc/internal/project/snapshot.go
 +++ b/tsc/internal/project/snapshot.go
 @@ -10,6 +10,7 @@ import (
@@ -1551,22 +1551,26 @@ index e51e9c79c8..4eae21572c 100644
  
  	if len(change.ataChanges) != 0 {
  		projectCollectionBuilder.DidUpdateATAState(change.ataChanges, logger.Fork("DidUpdateATAState"))
-@@ -608,24 +649,27 @@ func (s *Snapshot) Clone(
+@@ -608,24 +649,31 @@ func (s *Snapshot) Clone(
  
  	projectCollection, configFileRegistry := projectCollectionBuilder.Finalize(logger)
  
 -	projectsWithNewProgramStructure := make(map[autoimport.ProjectID]bool)
 +	projectsWithNewProgramStructure := make(map[autoimport.ProjectID]struct{})
++	// Fork-added: the client watches the files that its projects have. One that no project
++	// has any more, because the client closed the project or the project lost the file, is
++	// read again when a project gets it, and is no file of its folder until then.
++	cleanFileCache := change.cleanFileCache || change.apiRequest != nil && change.apiRequest.CloseProjects.Len() > 0
  	for _, project := range projectCollection.Projects() {
  		if project.ProgramLastUpdate == newSnapshotID && project.ProgramUpdateKind != ProgramUpdateKindCloned {
 -			projectsWithNewProgramStructure[project.ID()] = project.ProgramUpdateKind == ProgramUpdateKindNewFiles
 +			projectsWithNewProgramStructure[project.ID()] = struct{}{}
++			if old := s.ProjectCollection.GetProject(project.ID()); old != nil && old.Program != nil {
++				cleanFileCache = true
++			}
  		}
  	}
  
-+	// Fork-added: nobody watches the files of a project that the client closed. It has
-+	// what is on disk when it is opened again.
-+	cleanFileCache := change.cleanFileCache || change.apiRequest != nil && change.apiRequest.CloseProjects.Len() > 0
  	// Clean cached files not touched by any open project on file open, close, delete,
  	// or when explicitly requested (e.g. by an idle timer).
 -	shouldCleanFileCache := change.cleanFileCache ||
@@ -1585,7 +1589,7 @@ index e51e9c79c8..4eae21572c 100644
  			cleanFilesStart := time.Now()
  			removedFiles := 0
  			fs.cacheFiles.Range(func(entry *dirty.SyncMapEntry[tspath.PathKey, *cachedFile]) bool {
-@@ -660,24 +704,33 @@ func (s *Snapshot) Clone(
+@@ -660,24 +708,33 @@ func (s *Snapshot) Clone(
  	}
  	var prepareAutoImports tspath.PathKey
  	var prepareAutoImportsFileName tspath.RootedFilePath
