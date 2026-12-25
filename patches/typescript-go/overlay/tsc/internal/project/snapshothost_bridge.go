@@ -23,8 +23,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 )
 
-// Files is what the snapshot has read of the file system, and the answers that
-// it got to its lookups. It outlives the snapshot, and holds none of its programs.
+// Files is what the snapshot has read of the file system.
 func (s *Snapshot) Files() *SnapshotFS {
 	return s.fs
 }
@@ -34,8 +33,12 @@ func (s *Snapshot) Files() *SnapshotFS {
 // of the programs. lookups is for a client that tells of the programs' own files
 // only, at each edit: it compares the other files that were read, and looks at
 // all if one of those changed, or if a program has another answer where TypeScript 6
-// looks again too. For a program that is made anew, see IsMadeAnew.
-func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tspath.RootedFilePath, changes *FileChangeSummary) {
+// looks again too.
+//
+// A program that reconfigured gives other files or options is made anew, and looks
+// everything up itself: a snapshot keeps the answers for its own programs only. What
+// it takes over from the snapshot is the texts and the configs of its references.
+func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tspath.RootedFilePath, reconfigured []*APIReconfigureProgramRequest, changes *FileChangeSummary) {
 	projects := s.ProjectCollection.Projects()
 	isOwn := func(path tspath.PathKey) bool {
 		return slices.ContainsFunc(projects, func(p *Project) bool { return p.containsFile(path) })
@@ -43,7 +46,8 @@ func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tsp
 	s.fs.addDiskChanges(fs, &s.host.diskTexts, bundled.LibPath(), func(path tspath.PathKey) bool {
 		return all || lookups && !isOwn(path)
 	}, names, s.lookedUp, changes)
-	if lookups && !all {
+	goOn := core.Filter(projects, func(p *Project) bool { return !slices.ContainsFunc(reconfigured, p.isMadeAnewBy) })
+	if lookups && !all && len(goOn) > 0 {
 		paths := func(uris collections.Set[lsproto.DocumentUri]) []tspath.PathKey {
 			paths := make([]tspath.PathKey, 0, uris.Len())
 			for uri := range uris.Keys() {
@@ -53,10 +57,61 @@ func (s *Snapshot) AddDiskChanges(fs vfs.FS, all bool, lookups bool, names []tsp
 		}
 		changed := paths(changes.Changed)
 		all = changes.Created.Len()+changes.Deleted.Len() > 0 || !core.Every(changed, isOwn) ||
-			slices.ContainsFunc(projects, func(p *Project) bool { return p.looksUpOtherwise(changed, fs) })
+			slices.ContainsFunc(goOn, func(p *Project) bool { return p.looksUpOtherwise(changed, fs) })
 	}
 	if all {
-		s.AddChangedLookups(changes)
+		for _, p := range goOn {
+			changed, created := s.ChangedLookups(p, nil, nil)
+			for _, name := range changed {
+				changes.Changed.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
+			}
+			for _, name := range created {
+				changes.Created.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
+			}
+		}
+	}
+	if all || lookups {
+		s.addConfigChanges(fs, changes)
+	}
+	if changes.Changed.Len()+changes.Created.Len() > 0 {
+		changes.IncludesWatchChangeOutsideNodeModules = true
+	}
+}
+
+// isMadeAnewBy reports whether the request gives the project a command line that
+// makes a program without the structure of the one that it has.
+func (p *Project) isMadeAnewBy(request *APIReconfigureProgramRequest) bool {
+	return p.ID() == request.ProgramID.AsID() && p.CommandLine != nil &&
+		(!slices.Equal(p.CommandLine.FileNames(), request.RootFileNames) || request.CompilerOptions != nil && !p.CommandLine.CompilerOptions().Equals(request.CompilerOptions))
+}
+
+// addConfigChanges adds to changes the configs of project references, which a new
+// program takes from the snapshot, where the disk makes something else of them now: a
+// config, or one that it extends, was missing, or it includes other files. TypeScript 6
+// parses these configs for each program. The texts that were read are compared with all
+// others.
+func (s *Snapshot) addConfigChanges(fs vfs.FS, changes *FileChangeSummary) {
+	for path, config := range s.ConfigFileRegistry.configs {
+		if s.fs.cacheFiles[path] == nil {
+			if fs.FileExists(config.fileName) {
+				changes.Created.Add(lsconv.FileNameToDocumentURI(config.fileName))
+			}
+		} else if config.commandLine != nil {
+			before, now := config.commandLine.FileNames(), config.commandLine.ReloadFileNamesOfParsedCommandLine(fs).FileNames()
+			if slices.Equal(before, now) {
+				continue
+			}
+			addOthers := func(files, others []tspath.RootedFilePath, to *collections.Set[lsproto.DocumentUri]) {
+				known := collections.NewSetFromItems(others...)
+				for _, fileName := range files {
+					if !known.Has(fileName) {
+						to.Add(lsconv.FileNameToDocumentURI(fileName))
+					}
+				}
+			}
+			addOthers(now, before, &changes.Created)
+			addOthers(before, now, &changes.Deleted)
+		}
 	}
 }
 
@@ -76,32 +131,6 @@ func (p *Project) looksUpOtherwise(changed []tspath.PathKey, fileSystem vfs.FS) 
 		return !found
 	})
 	return found || p.Program.LooksUpOtherwise(changed, fileSystem)
-}
-
-// IsMadeAnew reports whether the snapshot was made with a program that does not go
-// on with the structure of the one before. Its lookups took the answers over that
-// the snapshots before got.
-func (s *Snapshot) IsMadeAnew() bool {
-	return slices.ContainsFunc(s.ProjectCollection.Projects(), func(p *Project) bool {
-		return p.ProgramLastUpdate == s.id && p.ProgramUpdateKind != ProgramUpdateKindCloned
-	})
-}
-
-// AddChangedLookups adds to changes the lookups of the programs of the snapshot
-// that would end otherwise now.
-func (s *Snapshot) AddChangedLookups(changes *FileChangeSummary) {
-	for _, p := range s.ProjectCollection.Projects() {
-		changed, created := s.ChangedLookups(p, nil, nil)
-		for _, name := range changed {
-			changes.Changed.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
-		}
-		for _, name := range created {
-			changes.Created.Add(lsconv.FileNameToDocumentURI(tspath.RootedFilePath(name)))
-		}
-		if len(changed)+len(created) > 0 {
-			changes.IncludesWatchChangeOutsideNodeModules = true
-		}
-	}
 }
 
 // textsRead returns the files that the configs of the registry were parsed from: a

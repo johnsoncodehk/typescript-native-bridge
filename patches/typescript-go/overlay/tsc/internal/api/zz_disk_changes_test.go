@@ -4,11 +4,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/json"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs"
 	"gotest.tools/v3/assert"
 )
 
@@ -347,4 +349,80 @@ func TestSourceFileStates(t *testing.T) {
 	payload, err := json.Marshal(all)
 	assert.NilError(t, err)
 	assert.Assert(t, len(payload) > 0)
+}
+
+// countingFS counts how often a file was asked for.
+type countingFS struct {
+	vfs.FS
+	mu    sync.Mutex
+	asked map[tspath.RootedFilePath]int
+}
+
+func (fs *countingFS) FileExists(fileName tspath.RootedFilePath) bool {
+	fs.mu.Lock()
+	fs.asked[fileName]++
+	fs.mu.Unlock()
+	return fs.FS.FileExists(fileName)
+}
+
+// A program with one more root file is made anew, and asks the disk for every name.
+// Before, all names were asked for two times more: before that program was made, and
+// after it. A client that adds one root file after the other (ts-loader) waited twice as long.
+func TestAProgramMadeAnewAsksTheDiskOnce(t *testing.T) {
+	t.Parallel()
+	disk := &countingFS{asked: map[tspath.RootedFilePath]int{}}
+	client := newProgramInputClientOf(t, map[string]any{
+		"/p/a.ts": `import { missing } from "./missing"; missing;`,
+		"/p/b.ts": `export {};`,
+		"/p/c.ts": `export {};`,
+	}, nil, func(fs vfs.FS) vfs.FS {
+		disk.FS = fs
+		return disk
+	})
+	response, err := client.create(`{"createPrograms":[{"rootFiles":["/p/a.ts"],` + lookupOptions + `}}]}`)
+	assert.NilError(t, err)
+	for _, roots := range []string{`"/p/a.ts","/p/b.ts"`, `"/p/a.ts","/p/b.ts","/p/c.ts"`} {
+		clear(disk.asked)
+		response, err = client.update(response, `{"compareLookups":true,"fileNotifications":{"created":["/p/b.ts","/p/c.ts"]},"reconfigurePrograms":[{"id":"`+string(client.project(response).ID())+`","rootFiles":[`+roots+`],`+lookupOptions+`}}]}`)
+		assert.NilError(t, err)
+		assert.Equal(t, disk.asked["/p/missing.ts"], 1)
+		assert.Equal(t, disk.asked["/p/missing.d.ts"], 1)
+	}
+
+	// What is there now is found, without a word from the client.
+	client.write(map[string]string{"/p/missing.ts": `export const missing = 1;`})
+	response, err = client.update(response, `{"compareLookups":true,"reconfigurePrograms":[{"id":"`+string(client.project(response).ID())+`","rootFiles":["/p/a.ts"],`+lookupOptions+`}}]}`)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, client.semanticErrors(response), []string{})
+}
+
+// The configs of project references go over from one program to the next. Before, one
+// that had been missing stayed so, and the files that one includes stayed those of the
+// first time: an import of a new file led to its source, and not to the output.
+func TestTheConfigsOfReferencesAreAsTheDiskHasThem(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{
+		"/p/index.ts":     `import { v } from "../lib/src/v"; export const text: string = v;`,
+		"/lib/src/v.ts":   `export const v = 1;`,
+		"/lib/out/v.d.ts": `export declare const v: string;`,
+	})
+	const program = `"rootFiles":["/p/index.ts"],"options":{"projectReferences":[{"path":"/lib/tsconfig.json"}]},` + lookupOptions + `}}]}`
+	response, err := client.create(`{"createPrograms":[{` + program)
+	assert.NilError(t, err)
+	has := func(file tspath.RootedFilePath) bool { return client.program(response).GetSourceFile(file) != nil }
+	assert.Assert(t, has("/lib/src/v.ts"))
+	write := func(files map[string]string, index string) {
+		t.Helper()
+		client.write(files)
+		response, err = client.update(response, `{"compareLookups":true,"fileSystem":{"kind":"layer","files":{"/p/index.ts":`+strconv.Quote(index)+`}},"fileNotifications":{"changed":["/p/index.ts"]}}`)
+		assert.NilError(t, err)
+	}
+	const index = `import { v } from "../lib/src/v"; export const text: string = v;`
+	write(map[string]string{"/lib/tsconfig.json": `{"extends":"./base.json","include":["src"]}`}, index+`export const other = 1;`)
+	assert.DeepEqual(t, client.semanticErrors(response), []string{"Output file '/lib/src/v.d.ts' has not been built from source file '/lib/src/v.ts'."})
+	write(map[string]string{"/lib/base.json": `{"compilerOptions":{"composite":true,"noLib":true,"outDir":"./out","rootDir":"./src"}}`}, index+`export const other = 2;`)
+	assert.Assert(t, has("/lib/out/v.d.ts") && !has("/lib/src/v.ts"))
+	write(map[string]string{"/lib/src/new.ts": `export const n = 1;`, "/lib/out/new.d.ts": `export declare const n: string;`}, index+`import { n } from "../lib/src/new"; export const other: string = n;`)
+	assert.Assert(t, has("/lib/out/new.d.ts") && !has("/lib/src/new.ts"))
+	assert.DeepEqual(t, client.semanticErrors(response), []string{})
 }
