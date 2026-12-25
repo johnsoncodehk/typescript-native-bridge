@@ -383,7 +383,7 @@ let _lastLanguageServerSnapshot: TsgoSync.Snapshot | undefined;
  * diagnostics prefetch — rides beside the changes.
  */
 function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncDelta): TsgoSync.Snapshot {
-    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, fileChanges, closeFiles, closeProjects, prefetchDiagnostics, compareDisk } = params;
+    const { openProject, extraFileExtensions, additionalFiles, openFilesWithContent, userPreferences, fileChanges, closeFiles, closeProjects, prefetchDiagnostics, compareDisk } = params;
     const { fileName: file, referencedProjects, ...projectOptions } = openProject ?? {};
     // Go reads these now.
     const now = Date.now();
@@ -403,7 +403,7 @@ function requestLanguageServerSnapshot(params: Partial<SteadySyncParams> & SyncD
     };
     const base = _lastLanguageServerSnapshot && !_lastLanguageServerSnapshot.isDisposed() ? _lastLanguageServerSnapshot : undefined;
     const snapshot = _api.getCurrentLanguageServerSnapshot(changes, base, {
-        ...(openFilesWithContent?.length ? { openFilesWithContent } : {}),
+        ...(openFilesWithContent?.length ? { openFilesWithContent, userPreferences } : {}),
         ...(extraFileExtensions?.length ? { extraFileExtensions } : {}),
         ...(fileChanges ? { fileChanges } : {}),
         ...(prefetchDiagnostics ? { prefetchDiagnostics: true } : {}),
@@ -1016,6 +1016,7 @@ type SteadySyncParams = {
 type DiskFileChanges = { changed?: string[]; created?: string[]; deleted?: string[] };
 type SyncDelta = {
     openFilesWithContent?: any[];
+    userPreferences?: TsgoSync.UserPreferences;
     fileChanges?: DiskFileChanges;
     closeFiles?: string[];
     closeProjects?: string[];
@@ -1772,6 +1773,8 @@ function hostTextMayDiffer(host: any, fileName: string, info: any, signalled: bo
 /** What an updateSnapshot tells Go about the host's files. */
 interface HostFilePlan {
 	openFilesWithContent: any[];
+	/** Those of the editor in the file of openFilesWithContent (editorPreferences). */
+	userPreferences: TsgoSync.UserPreferences | undefined;
 	closeFiles: string[];
 	fileChanges: DiskFileChanges | undefined;
 	/** The texts of openFilesWithContent. */
@@ -1828,7 +1831,19 @@ function planHostFiles(ctx: TnbProgramContext, files: Iterable<string>, signals:
 		if (!states) _diskTextStatesByHost.set(host, states = new Map());
 		states.set(f, state);
 	}
-	return { openFilesWithContent, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
+	const userPreferences = openFilesWithContent.length ? editorPreferences(ctx, openFilesWithContent[0].fileName) : undefined;
+	return { openFilesWithContent, userPreferences, closeFiles, fileChanges: diskFileChanges(readAgain, signals.created), sentTexts };
+}
+
+/**
+ * The preferences that the editor asks with in a file. Go prepares auto-imports
+ * after an edit, for the completion that may follow. tsserver knows them before
+ * a request comes; the host of another language service does not say, and a
+ * program without a language service has no editor.
+ */
+function editorPreferences({ lsHost, diskStampPass }: TnbProgramContext, fileName: string): TsgoSync.UserPreferences | undefined {
+	if (lsHost?.projectService) return toTsgoUserPreferences(lsHost.projectService.getPreferences(fileName), undefined);
+	return diskStampPass && toTsgoUserPreferences(undefined, undefined);
 }
 
 /** overlay.sync trace line for a send batch (witness + perf A/B read this). */
@@ -1865,7 +1880,7 @@ function syncSnapshot(configFilePath: string, steady: SteadySyncParams, delta: S
 	keepDoubtfulTexts(configFilePath, content);
 	const snapshot = requestLanguageServerSnapshot({
 		...steady,
-		...(content.length > 0 ? { openFilesWithContent: content } : {}),
+		...(content.length > 0 ? { openFilesWithContent: content, userPreferences: delta.userPreferences } : {}),
 		...(delta.fileChanges ? { fileChanges: delta.fileChanges } : {}),
 		...(delta.closeFiles?.length ? { closeFiles: delta.closeFiles } : {}),
 		...(delta.closeProjects?.length ? { closeProjects: delta.closeProjects } : {}),
