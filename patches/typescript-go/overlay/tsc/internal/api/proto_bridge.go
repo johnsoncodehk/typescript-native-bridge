@@ -632,6 +632,10 @@ type EmitBuildInfoParams struct {
 	Build bool `json:"build,omitempty"`
 	// NotWritten are the emitted files with an output the host could not write.
 	NotWritten []DocumentIdentifier `json:"notWritten,omitempty"`
+	// EmitErrors is set by a builder whose files have errors that only their emit
+	// finds, those of declaration files. The build info of a project without
+	// `incremental` has no more of errors than that there are some.
+	EmitErrors bool `json:"emitErrors,omitempty"`
 }
 
 // withClientCapabilities gives a completion request the capabilities its client

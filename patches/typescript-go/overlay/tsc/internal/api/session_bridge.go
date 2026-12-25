@@ -1347,6 +1347,7 @@ func (s *Session) handleEmitBuildInfo(ctx context.Context, params *EmitBuildInfo
 		// Files left uncached would be encoded as check-pending in the buildinfo
 		// and defeat up-to-date detection.
 		sd.seedFromSemanticDiagMemo(incrementalProgram, program)
+		incrementalProgram.SetHasEmitDiagnostics(params.EmitErrors)
 	}
 	incrementalProgram.GetSemanticDiagnostics(ctx, nil)
 	if ctx.Err() != nil {

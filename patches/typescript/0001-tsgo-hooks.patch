@@ -35,7 +35,7 @@ index 5980b113e7..535719f306 100644
                  !(getCombinedModifierFlags(node) & ModifierFlags.Export)
              ) {
 diff --git a/src/compiler/builder.ts b/src/compiler/builder.ts
-index 34adf6e49b..141ae30e14 100644
+index 34adf6e49b..60f787ff03 100644
 --- a/src/compiler/builder.ts
 +++ b/src/compiler/builder.ts
 @@ -260,6 +260,32 @@ export interface BuilderProgramState extends BuilderState, ReusableBuilderProgra
@@ -147,7 +147,15 @@ index 34adf6e49b..141ae30e14 100644
          // First fileId as is
          if (!root.length) return root.push(fileId);
          const last = root[root.length - 1];
-@@ -2222,6 +2273,7 @@ function addToAffectedFilesPendingEmit(
+@@ -1684,6 +1735,7 @@ export function createBuilderProgram(
+ 
+     const state = createBuilderProgramState(newProgram, oldState);
+     newProgram.getBuildInfo = () => getBuildInfo(toBuilderProgramStateWithDefinedProgram(state));
++    (newProgram as Program & { tnbHasEmitErrors?: () => boolean; }).tnbHasEmitErrors = () => !!state.emitDiagnosticsPerFile && some(arrayFrom(state.emitDiagnosticsPerFile.values()), d => !!d.length);
+ 
+     // To ensure that we arent storing any references to old program or new program without state
+     newProgram = undefined!;
+@@ -2222,6 +2274,7 @@ function addToAffectedFilesPendingEmit(
  ) {
      const existingKind = state.affectedFilesPendingEmit?.get(affectedFilePendingEmit) || BuilderFileEmit.None;
      (state.affectedFilesPendingEmit ??= new Map()).set(affectedFilePendingEmit, existingKind | kind);
@@ -633,7 +641,7 @@ index 68133ac5f1..3effa07d2c 100644
      return fn === undefined ? undefined : fn(node, cbNode, cbNodes);
  }
 diff --git a/src/compiler/program.ts b/src/compiler/program.ts
-index b44a155f01..b26189e11c 100644
+index b44a155f01..bf7ba60551 100644
 --- a/src/compiler/program.ts
 +++ b/src/compiler/program.ts
 @@ -48,6 +48,7 @@ import {
@@ -786,6 +794,16 @@ index b44a155f01..b26189e11c 100644
      const reportInvalidIgnoreDeprecations = memoize(() => createOptionValueDiagnostic("ignoreDeprecations", Diagnostics.Invalid_value_for_ignoreDeprecations));
  
      let processingDefaultLibFiles: SourceFile[] | undefined;
+@@ -5074,6 +5095,9 @@ export function handleNoEmitOptions<T extends BuilderProgram>(
+     // get any preEmit diagnostics, not just the ones
+     if (!options.noEmitOnError) return undefined;
+     let diagnostics: readonly Diagnostic[] = [
++        // tsgo emits nothing with one of these either. A builder has to know that before it asks for a file, or it takes the file for
++        // emitted and the error for one of the file.
++        ...program.getConfigFileParsingDiagnostics(),
+         ...program.getOptionsDiagnostics(cancellationToken),
+         ...program.getSyntacticDiagnostics(sourceFile, cancellationToken),
+         ...program.getGlobalDiagnostics(cancellationToken),
 diff --git a/src/compiler/resolutionCache.ts b/src/compiler/resolutionCache.ts
 index da7c2f2889..d097d00bee 100644
 --- a/src/compiler/resolutionCache.ts
