@@ -411,14 +411,6 @@ type GetAccessibleSymbolChainParams struct {
 	UseOnlyExternalAliasing bool            `json:"useOnlyExternalAliasing"`
 }
 
-// GetContextualTypeForArgumentAtIndexParams are parameters for getContextualTypeForArgumentAtIndex.
-type GetContextualTypeForArgumentAtIndexParams struct {
-	Snapshot SnapshotID     `json:"snapshot"`
-	Project  project.Handle `json:"project"`
-	Location NodeHandle     `json:"location"`
-	ArgIndex int32          `json:"argIndex"`
-}
-
 // AreValidPropertyAccessesParams are parameters for areValidPropertyAccesses:
 // one verdict per property name, in order.
 type AreValidPropertyAccessesParams struct {
@@ -699,7 +691,6 @@ const (
 	MethodGetExportsAndPropertiesOfModule                     Method = "getExportsAndPropertiesOfModule"
 	MethodIsPropertyAccessible                                Method = "isPropertyAccessible"
 	MethodGetAccessibleSymbolChain                            Method = "getAccessibleSymbolChain"
-	MethodGetContextualTypeForArgumentAtIndex                 Method = "getContextualTypeForArgumentAtIndex"
 	MethodGetContextualTypeForJsxAttribute                    Method = "getContextualTypeForJsxAttribute"
 	MethodAreValidPropertyAccesses                            Method = "areValidPropertyAccesses"
 	MethodGetCandidateSignaturesForStringLiteralCompletions   Method = "getCandidateSignaturesForStringLiteralCompletions"
@@ -810,7 +801,6 @@ func init() {
 		MethodGetExportsAndPropertiesOfModule:                     unmarshallerFor[CheckerSymbolParams],
 		MethodIsPropertyAccessible:                                unmarshallerFor[IsPropertyAccessibleParams],
 		MethodGetAccessibleSymbolChain:                            unmarshallerFor[GetAccessibleSymbolChainParams],
-		MethodGetContextualTypeForArgumentAtIndex:                 unmarshallerFor[GetContextualTypeForArgumentAtIndexParams],
 		MethodGetContextualTypeForJsxAttribute:                    unmarshallerFor[CheckerNodeParams],
 		MethodAreValidPropertyAccesses:                            unmarshallerFor[AreValidPropertyAccessesParams],
 		MethodGetCandidateSignaturesForStringLiteralCompletions:   unmarshallerFor[GetCandidateSignaturesForStringLiteralCompletionsParams],
