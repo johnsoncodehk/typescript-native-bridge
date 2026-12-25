@@ -86,31 +86,13 @@ func (p *Project) isMadeAnewBy(request *APIReconfigureProgramRequest) bool {
 }
 
 // addConfigChanges adds to changes the configs of project references, which a new
-// program takes from the snapshot, where the disk makes something else of them now: a
-// config, or one that it extends, was missing, or it includes other files. TypeScript 6
-// parses these configs for each program. The texts that were read are compared with all
-// others.
+// program takes from the snapshot, that were missing and are there now, or that extend
+// one that is. TypeScript 6 parses these configs for each program. The texts that were
+// read are compared with all others, and the client tells which files a config includes.
 func (s *Snapshot) addConfigChanges(fs vfs.FS, changes *FileChangeSummary) {
 	for path, config := range s.ConfigFileRegistry.configs {
-		if s.fs.cacheFiles[path] == nil {
-			if fs.FileExists(config.fileName) {
-				changes.Created.Add(lsconv.FileNameToDocumentURI(config.fileName))
-			}
-		} else if config.commandLine != nil {
-			before, now := config.commandLine.FileNames(), config.commandLine.ReloadFileNamesOfParsedCommandLine(fs).FileNames()
-			if slices.Equal(before, now) {
-				continue
-			}
-			addOthers := func(files, others []tspath.RootedFilePath, to *collections.Set[lsproto.DocumentUri]) {
-				known := collections.NewSetFromItems(others...)
-				for _, fileName := range files {
-					if !known.Has(fileName) {
-						to.Add(lsconv.FileNameToDocumentURI(fileName))
-					}
-				}
-			}
-			addOthers(now, before, &changes.Created)
-			addOthers(before, now, &changes.Deleted)
+		if s.fs.cacheFiles[path] == nil && fs.FileExists(config.fileName) {
+			changes.Created.Add(lsconv.FileNameToDocumentURI(config.fileName))
 		}
 	}
 }

@@ -85,6 +85,7 @@ export interface FileChanges {
     readonly released?: readonly string[];
     /** Undefined where it is the disk's: TypeScript 7 reads that. */
     readonly buildInfo?: HostBuildInfo;
+    readonly filesOfReferences: FilesOfReferences;
     /** Files that may have changed on disk. TypeScript 7 compares, and only one with another text is a change. */
     readonly changed?: readonly string[];
     /** Paths that have come into being. */
@@ -96,6 +97,9 @@ export interface FileChanges {
     /** The last signal that this takes in (FileSignals). */
     readonly seen: number;
 }
+
+/** The files of the config of each project reference, as the host lists them for this program. TypeScript 7 lists them once, and again when a file has come or gone. */
+export type FilesOfReferences = ReadonlyMap<string, readonly string[]>;
 
 /** Program file names: the list, and what it is looked up by. */
 export interface TnbProgramNames {
@@ -334,6 +338,7 @@ export class GoProgram {
         readonly texts: ProgramTexts,
         /** The one that TypeScript 7 was given. */
         private buildInfo: HostBuildInfo | undefined,
+        private filesOfReferences: FilesOfReferences,
         /** The last signal that it has taken in (FileSignals). */
         public seen: number,
         snapshot: TsgoSync.Snapshot,
@@ -348,20 +353,20 @@ export class GoProgram {
      * `tsc -b` in the process, which goes by the build info that is there now, and TypeScript 7 would give it the same program with what
      * that has emitted.
      */
-    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
+    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, filesOfReferences, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
         const { program, extraFileExtensions = [] } = request;
         if (last?.request.program.options!.configFile!.fileName === program.options!.configFile!.fileName) last = undefined;
         const released = last?.snapshot ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
         const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, last?.snapshot && last.buildInfo), ...options };
         const snapshot = last?.snapshot
-            ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], compareDisk: true })
+            ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], compareDisk: true, fileNotifications: notificationsOf(undefined, last.filesOfReferences, filesOfReferences) })
             : api.createSnapshot({ ...input, createPrograms: [program] });
-        return new GoProgram(api, request, new ProgramTexts(texts), buildInfo, seen, snapshot, snapshot.getProjects()[0].id);
+        return new GoProgram(api, request, new ProgramTexts(texts), buildInfo, filesOfReferences, seen, snapshot, snapshot.getProjects()[0].id);
     }
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: GoProgramOptions): GoProgram {
-        const { texts, edits, released = [], buildInfo, changed, created, any, lookups, seen } = changes;
+        const { texts, edits, released = [], buildInfo, filesOfReferences, changed, created, any, lookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const snapshot = base.update({
@@ -372,7 +377,7 @@ export class GoProgram {
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
             compareLookups: lookups,
-            fileNotifications: created?.length ? { created: created as string[] } : undefined,
+            fileNotifications: notificationsOf(created, this.filesOfReferences, filesOfReferences),
             ...options,
         });
         rpcTraceEvent("program.update", `texts=${texts?.size ?? 0} edits=${edits?.size ?? 0} ${snapshot === base ? "same" : "new"}`);
@@ -386,6 +391,7 @@ export class GoProgram {
         if (isSameRequest && !report) {
             this.texts.held = held;
             this.buildInfo = buildInfo;
+            this.filesOfReferences = filesOfReferences;
             this.seen = seen;
             if (snapshot !== base) {
                 this.open(snapshot);
@@ -393,7 +399,7 @@ export class GoProgram {
             }
             return this;
         }
-        const next = new GoProgram(this.api, request, new ProgramTexts(held), buildInfo, seen, snapshot, this.id);
+        const next = new GoProgram(this.api, request, new ProgramTexts(held), buildInfo, filesOfReferences, seen, snapshot, this.id);
         const { changedFiles = [], addedFiles = [], deletedFiles = [], keepsStructure, states } = report ?? {}, present = [...changedFiles, ...addedFiles];
         if (keepsStructure) next.keepStructure(this);
         else next.earlierNames = this.presentNames ?? this.earlierNames;
@@ -509,6 +515,21 @@ export class GoProgram {
         }
         return { names, nameSet, canonicalToHost, sortedNames: [...names].sort(), byRawPath: new Map() };
     }
+}
+
+/** Tells of the files that have come, and of those that the configs of the references have more or fewer of than `before`. */
+function notificationsOf(came: readonly string[] = [], before: FilesOfReferences, now: FilesOfReferences): TsgoSync.CreateSnapshotParams["fileNotifications"] {
+    const created = [...came], deleted: string[] = [];
+    if (now !== before) {
+        now.forEach((files, config) => {
+            const earlier = before.get(config);
+            if (!earlier || ts.arrayIsEqualTo(earlier, files)) return;
+            const had = new Set(earlier), has = new Set(files);
+            created.push(...files.filter(f => !had.has(f)));
+            deleted.push(...earlier.filter(f => !has.has(f)));
+        });
+    }
+    return created.length + deleted.length ? { created, deleted } : undefined;
 }
 
 /** What a request says of the files that are not the disk's; undefined when nothing. `given`: the build info of the request before. */

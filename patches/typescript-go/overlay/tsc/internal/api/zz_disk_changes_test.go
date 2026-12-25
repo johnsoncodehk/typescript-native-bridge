@@ -397,8 +397,8 @@ func TestAProgramMadeAnewAsksTheDiskOnce(t *testing.T) {
 }
 
 // The configs of project references go over from one program to the next. Before, one
-// that had been missing stayed so, and the files that one includes stayed those of the
-// first time: an import of a new file led to its source, and not to the output.
+// that had been missing stayed so. The client tells which files one includes now: without
+// that, an import of a new file leads to its source, and not to the output.
 func TestTheConfigsOfReferencesAreAsTheDiskHasThem(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{
@@ -411,10 +411,11 @@ func TestTheConfigsOfReferencesAreAsTheDiskHasThem(t *testing.T) {
 	assert.NilError(t, err)
 	has := func(file tspath.RootedFilePath) bool { return client.program(response).GetSourceFile(file) != nil }
 	assert.Assert(t, has("/lib/src/v.ts"))
-	write := func(files map[string]string, index string) {
+	write := func(files map[string]string, index string, included ...string) {
 		t.Helper()
 		client.write(files)
-		response, err = client.update(response, `{"compareLookups":true,"fileSystem":{"kind":"layer","files":{"/p/index.ts":`+strconv.Quote(index)+`}},"fileNotifications":{"changed":["/p/index.ts"]}}`)
+		created, _ := json.Marshal(append([]string{}, included...))
+		response, err = client.update(response, `{"compareLookups":true,"fileSystem":{"kind":"layer","files":{"/p/index.ts":`+strconv.Quote(index)+`}},"fileNotifications":{"changed":["/p/index.ts"],"created":`+string(created)+`}}`)
 		assert.NilError(t, err)
 	}
 	const index = `import { v } from "../lib/src/v"; export const text: string = v;`
@@ -422,7 +423,7 @@ func TestTheConfigsOfReferencesAreAsTheDiskHasThem(t *testing.T) {
 	assert.DeepEqual(t, client.semanticErrors(response), []string{"Output file '/lib/src/v.d.ts' has not been built from source file '/lib/src/v.ts'."})
 	write(map[string]string{"/lib/base.json": `{"compilerOptions":{"outDir":"./out"}}`}, index+`export const other = 2;`)
 	assert.Assert(t, has("/lib/out/v.d.ts") && !has("/lib/src/v.ts"))
-	write(map[string]string{"/lib/src/new.ts": `export const n = 1;`, "/lib/out/new.d.ts": `export declare const n: string;`}, index+`import { n } from "../lib/src/new"; export const other: string = n;`)
+	write(map[string]string{"/lib/src/new.ts": `export const n = 1;`, "/lib/out/new.d.ts": `export declare const n: string;`}, index+`import { n } from "../lib/src/new"; export const other: string = n;`, "/lib/src/new.ts")
 	assert.Assert(t, has("/lib/out/new.d.ts") && !has("/lib/src/new.ts"))
 	assert.DeepEqual(t, client.semanticErrors(response), []string{})
 }
