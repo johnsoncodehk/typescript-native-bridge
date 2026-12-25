@@ -1332,7 +1332,7 @@ index 0bb26dedff..7eac1a0d02 100644
          getDirectories: path => system.getDirectories(path),
          readDirectory: (path, extensions, exclude, include, depth) => system.readDirectory(path, extensions, exclude, include, depth),
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..d3e5772618 100644
+index 4bcedabb7e..88c30605cc 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -1449,7 +1449,7 @@ index 4bcedabb7e..d3e5772618 100644
          clearMap(sourceFilesCache, value => {
              if (value && value.fileWatcher) {
                  value.fileWatcher.close();
-@@ -706,6 +746,46 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -706,6 +746,47 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (needsUpdateInTypeRootWatch) {
              resolutionCache.updateTypeRootsWatch();
          }
@@ -1458,16 +1458,17 @@ index 4bcedabb7e..d3e5772618 100644
 +        // `tsc -w` watching no source file: register every program file up
 +        // front (stock watches each file getSourceFile returns) and release
 +        // the ones that left the program (stock's onReleaseOldSourceFile).
-+        const tnbFileNames = (builderProgram.getProgram() as Program & { getSourceFileNames?: () => readonly string[]; }).getSourceFileNames?.();
++        // As in stock also those of the other copies of a package, which the program does not list.
++        const tnbFilesByPath = (builderProgram.getProgram() as Program & { __tnbFilesByPath?: () => ReadonlyMap<string, string>; }).__tnbFilesByPath?.();
 +        tnbProgramFiles = undefined;
-+        if (tnbFileNames) {
++        if (tnbFilesByPath) {
 +            tnbProgramFiles = new Map();
 +            for (const { resolvedPath, fileName, version } of builderProgram.getProgram().getSourceFiles()) tnbProgramFiles.set(resolvedPath, { fileName, version });
 +            const live = new Set<Path>();
-+            for (const fileName of tnbFileNames) {
++            tnbFilesByPath.forEach(fileName => {
 +                live.add(toPath(fileName));
 +                tnbWatchSourceFile(fileName);
-+            }
++            });
 +            tnbSourceFileWatchers.forEach((watcher, path) => {
 +                if (live.has(path)) return;
 +                watcher.close();
@@ -1496,16 +1497,18 @@ index 4bcedabb7e..d3e5772618 100644
  
          if (missingFilePathsRequestedForRelease) {
              // These are the paths that program creater told us as not in use any more but were missing on the disk.
-@@ -798,6 +878,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -798,6 +879,10 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function nextSourceFileVersion(path: Path) {
 +        const tnbFile = tnbProgramFiles?.get(path);
 +        if (tnbFile) tnbFile.changed = true;
++        // isProgramUptoDate does not ask for the other copy of a package's file.
++        else if (tnbSourceFileWatchers.has(path)) tnbProgramFiles?.clear();
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +893,19 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +896,19 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
@@ -1525,7 +1528,7 @@ index 4bcedabb7e..d3e5772618 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1148,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1151,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -1539,7 +1542,7 @@ index 4bcedabb7e..d3e5772618 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1070,6 +1172,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1070,6 +1175,9 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          if (cachedDirectoryStructureHost) {
              cachedDirectoryStructureHost.addOrDeleteFile(fileName, path, eventKind);
          }
@@ -1549,7 +1552,7 @@ index 4bcedabb7e..d3e5772618 100644
      }
  
      function watchMissingFilePath(missingFilePath: Path, missingFileName: string) {
-@@ -1123,6 +1228,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1123,6 +1231,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
@@ -1565,7 +1568,7 @@ index 4bcedabb7e..d3e5772618 100644
  
                  if (
                      isIgnoredFileFromWildCardWatching({
-@@ -1239,6 +1353,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1239,6 +1356,8 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                              })
                          ) return;
  

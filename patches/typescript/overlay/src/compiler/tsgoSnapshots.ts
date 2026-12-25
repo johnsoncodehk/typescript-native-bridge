@@ -125,8 +125,8 @@ export interface TnbProgramInfo {
         automaticTypeDirectiveResolutions: any;
     };
     classifiableNames?: Set<string>;
-    /** Files of packages that are installed twice with the same version, by path. */
-    duplicatePackageFiles?: Map<string, DuplicatePackageFile>;
+    copies?: ReadonlyMap<string, DuplicatePackageFile>;
+    fileNames?: readonly string[];
     /** The names of all files by path, those of the copies too. */
     filesByPath?: ReadonlyMap<string, string>;
     /** By path. */
@@ -473,12 +473,24 @@ export class GoProgram {
         this.presentNames = this.texts.names = presentNames;
         this.earlierNames = earlierNames;
         this.info.missingFilePaths = info.missingFilePaths;
-        this.info.duplicatePackageFiles = info.duplicatePackageFiles;
+        this.info.copies = info.copies;
+        this.info.fileNames = info.fileNames;
         this.info.filesByPath = info.filesByPath;
     }
 
     get names(): TnbProgramNames {
         return this.presentNames ??= this.texts.names = this.readNames();
+    }
+    /** Files of packages that are installed twice with the same version, by path: the program has the first copy for each. */
+    get copies(): ReadonlyMap<string, DuplicatePackageFile> {
+        return this.info.copies ??= new Map(this.project.program.getDuplicatePackageFiles().map(({ fileName, target, index }): [string, DuplicatePackageFile] => {
+            const name = wireFileNameToHost(fileName);
+            return [canonicalSourceFilePath(name), { fileName: name, target: wireFileNameToHost(target), index }];
+        }));
+    }
+    /** The files that the program is made of: a copy with another text, or of another version, is no copy any more. */
+    get fileNames(): readonly string[] {
+        return this.info.fileNames ??= this.copies.size ? [...this.names.names, ...ts.arrayFrom(this.copies.values(), copy => copy.fileName)] : this.names.names;
     }
     private readNames(): TnbProgramNames {
         const names = this.project.program.getSourceFileNames().map(name => internNameString(wireFileNameToHost(name)));
