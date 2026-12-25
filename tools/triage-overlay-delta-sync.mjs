@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 /**
- * Overlay delta-sync witness: a tsserver `change` sequence must reach the
- * bridge as `{edits, baseVersion}` deltas once an overlay base exists, and
- * Go's overlay text after the sequence must equal the host text — proven by
+ * Edit witness: a tsserver `change` sequence must reach the bridge as edits of
+ * the text that the program has, once it has one of the editor, and
+ * Go's text after the sequence must equal the host text — proven by
  * resolving identifiers inserted mid-sequence. Covers multi-file,
  * interleaved edits, an astral (surrogate-pair) boundary before an edit, and
  * an open buffer emptied to "" (real content, not "no host content").
  *
- * Wire shape is asserted from the overlay.sync trace events (TNB_TRACE_RPC):
- * the first divergent sync is a full push (establishes the base), and the
- * sync after the second edit round must be delta-shaped with tiny payloads.
+ * The trace (TNB_TRACE_RPC) tells what was sent: the text of a file once, at its
+ * first edit, and from then on only edits.
  *
  * Then which file it is makes no difference: a file named like a default
  * library (`lib.ts`, `lib.d.ts`, `lib.test.ts`), one of an installed package, a
@@ -83,13 +82,13 @@ await withTsserver(
 			return r?.body?.displayString ?? `<unsuccessful:${r?.message}>`;
 		};
 
-		// Round 1 (full push — establishes the overlay base mirror/version).
+		// Round 1: the text of the file.
 		await edit(send, mainTs, mainV0.length, 0, 'const deltaBase = 1;\n');
 		const d1 = await qiAt(mainTs, 'deltaBase', 'round1');
 		if (!d1.includes('deltaBase') || !d1.includes('1')) fail(`round1 deltaBase: ${JSON.stringify(d1)}`);
-		else console.log(`ok round1 (full push): ${d1}`);
+		else console.log(`ok round1 (the text): ${d1}`);
 
-		// Round 2 (delta): append a marker, then replace an initializer.
+		// Round 2 (edits): append a marker, then replace an initializer.
 		await edit(send, mainTs, hostText.get(mainTs).length, 0, 'const deltaMarker = 42;\n');
 		const beforeAt = hostText.get(mainTs).indexOf('= 1;') + 2;
 		await edit(send, mainTs, beforeAt, 1, '100');
@@ -121,17 +120,12 @@ await withTsserver(
 	},
 );
 
-// ── Wire shape from the overlay.sync trace ─────────────────────────────────
-const events = fs.existsSync(traceFile)
-	? fs.readFileSync(traceFile, 'utf8').split('\n').filter(l => l.includes('overlay.sync')).map(l => l.slice(l.indexOf('overlay.sync')))
-	: [];
-if (events.length === 0) fail('no overlay.sync trace events (TNB_TRACE_RPC instrumentation missing?)');
-for (const e of events) console.log(`trace ${e}`);
-const sends = events;
-if (!sends.some(e => /deltaFiles=0/.test(e))) fail(`expected an initial full push (deltaFiles=0): ${JSON.stringify(sends)}`);
-if (!sends.some(e => /deltaFiles=[1-9]/.test(e))) fail(`no delta-shaped sync after the second edit round: ${JSON.stringify(sends)}`);
-const byteLines = sends.map(e => +(e.match(/bytes=(\d+)/)?.[1] ?? Infinity));
-if (byteLines.some(b => b > 4000)) fail(`delta payload too large (full-text leak?): ${JSON.stringify(byteLines)}`);
+// ── What was sent ───────────────────────────────────────────────────────────
+const events = fs.readFileSync(traceFile, 'utf8').split('\n').map(l => l.match(/program\.update texts=(\d+) edits=(\d+)/)).filter(Boolean).map(([, texts, edits]) => [+texts, +edits]).filter(([texts]) => texts);
+console.log(`texts and edits among them, by request: ${JSON.stringify(events)}`);
+const whole = events.reduce((sum, [texts, edits]) => sum + texts - edits, 0);
+if (whole !== 2) fail(`the text of a file is sent once: 2 files, ${whole} texts`);
+if (!events.some(([, edits]) => edits)) fail('no edit was sent');
 
 // ── Which file is edited ────────────────────────────────────────────────────
 const project = path.join(dir, 'names');

@@ -6,6 +6,10 @@
  * texts of its own host. `lib/_tsc.js` beside `lib/typescript.js` is such a
  * pair, in every process of `vue-tsc`.
  *
+ * A program of one copy stays as it was made when the other one makes the next
+ * program of the config over a changed file: it answers, and the places in its
+ * answers are those in its own text.
+ *
  * Before the adapter's account of the session had the session's scope, a copy
  * did not know that Go had the other's text already, and that its own program
  * was from before it: after the same edit in both hosts, the second copy, and
@@ -97,6 +101,25 @@ else {
 		b.edit(dep, 'export const d = 1;\n');
 		check('the second copy, edited back', b.errors(), '');
 		check('the first copy, still edited', a.errors(), 'TS2322');
+
+		const programOf = ts => {
+			const { fileNames, options } = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, root, undefined, config);
+			const program = ts.createProgram(fileNames, options);
+			return {
+				errors: () => program.getSemanticDiagnostics(program.getSourceFile(x)).map(d => `TS${d.code}`).join(),
+				declaration() {
+					const checker = program.getTypeChecker(), { name } = program.getSourceFile(x).statements[0].importClause.namedBindings.elements[0];
+					const [declaration] = checker.getAliasedSymbol(checker.getSymbolAtLocation(name)).declarations;
+					return declaration.getSourceFile().text.slice(declaration.getStart(), declaration.end);
+				},
+			};
+		};
+		const before = programOf(first);
+		fs.writeFileSync(dep, '// a line more\nexport const d = "";\n');
+		const after = programOf(second);
+		check('the program of the second copy, after a change on disk', `${after.errors()} ${after.declaration()}`, 'TS2322 d = ""');
+		check('the earlier program of the first copy', `${before.errors()} ${before.declaration()}`, ' d = 1');
+		fs.writeFileSync(dep, 'export const d = 1;\n');
 
 		const run = spawnSync(process.execPath, [import.meta.filename, root], { encoding: 'utf8' });
 		check('tsc beside a copy with unsaved text', `${run.stdout}exit ${run.status}`, 'editor: TS2322\nexit 0');

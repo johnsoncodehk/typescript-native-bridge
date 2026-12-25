@@ -32,7 +32,7 @@ import { createProgramFiles, tnbHostBound, tnbSoftBound, type TnbProgramFiles } 
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { askHostForText, readDiskText, readsDisk } from "./tsgoHostReads.js";
-import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, type HostText, noteFileSignal, sessionRecord, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
+import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, HostText, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -758,7 +758,7 @@ function askerOf(ctx: TnbProgramContext, versionsBefore: ReadonlyMap<string, str
     const isDeleted = (fileName: string, held: boolean, { fileExists }: any = lsHost) => held && !rootFiles.has(fileName) && fileExists?.call(lsHost, fileName) === false;
     const snapshotOf = (fileName: string): HostText | undefined => {
         const snapshot = lsHost.getScriptSnapshot(fileName);
-        return snapshot && { text: snapshot.getText(0, snapshot.getLength()), scriptKind: getHostScriptKind(lsHost, fileName) };
+        return snapshot && new HostText(snapshot, getHostScriptKind(lsHost, fileName));
     };
     if (lsHost.projectService) return askProject(ctx, snapshotOf, isDeleted);
     if (kind === "service") {
@@ -775,7 +775,7 @@ function askerOf(ctx: TnbProgramContext, versionsBefore: ReadonlyMap<string, str
         if (asked?.has(fileName) && !isChanged) return "unchanged";
         asked?.add(fileName);
         const answer = isDeleted(fileName, held) ? undefined : askHostForText(lsHost, fileName, languageVersion, isListed && !isChanged);
-        return typeof answer?.text === "string" ? { text: answer.text, scriptKind: answer.scriptKind ?? getHostScriptKind(lsHost, fileName) } : undefined;
+        return typeof answer?.text === "string" ? new HostText(answer.text, answer.scriptKind ?? getHostScriptKind(lsHost, fileName)) : undefined;
     };
 }
 /** The host's version of a file. It may answer none. */
@@ -806,6 +806,8 @@ function askProject({ lsHost, diskStates }: TnbProgramContext, snapshotOf: (file
 interface HostTexts {
     /** The ones that are not what the disk has. TypeScript 7 reads every other file itself. */
     readonly texts: ReadonlyMap<string, HostText>;
+    /** Those of them that are the text that TypeScript 7 has, with an edit. */
+    readonly edits: ReadonlyMap<string, TextEdit>;
     /** The files that TypeScript 7 has a text of the host for, and that are the disk's now. */
     readonly released: readonly string[];
     /** The other ones that the host does not say to be as they were. */
@@ -813,16 +815,20 @@ interface HostTexts {
 }
 /** Asks the host for the texts of files. `held` are the ones that TypeScript 7 has of it. */
 function textsOfHost(askHost: AskHost | undefined, files: Iterable<string>, held: ReadonlyMap<string, HostText>, changed: ReadonlySet<string>, isListed: boolean): HostTexts {
-    if (!askHost) return { texts: new Map(), released: [...held.keys()], onDisk: [] };
-    const texts = new Map<string, HostText>(), released: string[] = [], onDisk: string[] = [];
+    const texts = new Map<string, HostText>(), edits = new Map<string, TextEdit>();
+    if (!askHost) return { texts, edits, released: [...held.keys()], onDisk: [] };
+    const released: string[] = [], onDisk: string[] = [];
     for (const f of files) {
         if (isBundledLibPath(f)) continue;
         const before = held.get(f), answer = askHost(f, !!before, changed.has(f), isListed);
-        if (answer === "unchanged" || answer && answer.text === before?.text && answer.scriptKind === before.scriptKind) continue;
-        if (answer && answer.text !== readDiskText(f)) texts.set(f, answer);
+        if (answer === "unchanged") continue;
+        const edit = before && answer?.editSince(before);
+        if (edit ? !edit.length && !edit.newText : answer && answer.text === before?.text && answer.scriptKind === before.scriptKind) continue;
+        if (edit) edits.set(f, edit);
+        if (answer && (edit || answer.text !== readDiskText(f))) texts.set(f, answer);
         else (before ? released : onDisk).push(f);
     }
-    return { texts, released, onDisk };
+    return { texts, edits, released, onDisk };
 }
 
 /**
@@ -854,9 +860,10 @@ interface ProgramInput {
  * host is asked for the files that it lists. A text can import files that the one on disk does not, and the host can resolve an
  * import that TypeScript 7 did not: that is repeated until there is nothing new.
  */
-function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, released, onDisk }, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
+function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
     let go = base ? base.next(request, {
         texts,
+        edits,
         released,
         changed: any ? undefined : [...new Set([...changed, ...onDisk])].filter(f => !texts.has(f) && (!base.texts.held.has(f) || released.includes(f))),
         created,
@@ -2879,7 +2886,7 @@ function tnbComputeNamedDeclarations(sourceFile: any): Map<string, any[]> {
 /** The project to ask about a file: that of the program with the texts that the host has now. */
 function syncedProjectForQuery(program: any): TsgoSync.Project {
     program.__tnbSyncOverlay();
-    return getProgramContext(program)!.go.project;
+    return program.getTypeChecker().__tnbProject();
 }
 
 /** The bridge's language-service methods: scoped to a project's snapshot, asked about one file. */
@@ -4717,11 +4724,6 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         };
     }
 
-
-
-
-
-
     function getRpcExportsOfModule(moduleSymbol: any): any[] {
         if (!moduleSymbol) return [];
         ensureProject();
@@ -4729,12 +4731,6 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         if (!bridge || typeof bridge.id !== "number" || bridge.id === 0) return [];
         return rpc().getExportsOfModule(bridge) ?? [];
     }
-
-
-
-
-
-
 
     function startSnapshotGeneration(): void {
         gen = newSnapshotCaches();
@@ -5143,11 +5139,6 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
     };
 
     let checkerProxyRef: any, checkerRef: WeakRef<any>;
-
-
-
-
-
 
     function getSymbolFlagsImpl(symbol: any, excludeLocalMeanings?: boolean): number {
         if (!symbol) return 0;
@@ -6517,6 +6508,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
             ensureProject();
             return memoGet(gen.mergedSymbolCache, symbol, () => rpc().getMergedSymbol(symbol) ?? symbol);
         },
+        __tnbProject: () => project,
         __tnbPublicSymbols: publicSymbolsOf,
         __tnbHostDeclaration: (declaration: any) => remapDeclarationToHost(declaration, getHostBoundSf),
         getSymbolFlags(symbol: any, excludeLocalMeanings?: boolean): number {

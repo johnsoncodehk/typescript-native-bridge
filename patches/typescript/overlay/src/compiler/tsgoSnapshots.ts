@@ -17,10 +17,35 @@ import { wireFileNameToHost } from "./tsgoLibPaths.js";
 import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 import { rpcTraceEvent } from "./tsgoTransport.js";
 
+/** What the services call IScriptSnapshot. */
+interface ScriptText {
+    getText(start: number, end: number): string;
+    getLength(): number;
+    getChangeRange(earlier: any): ts.TextChangeRange | undefined;
+}
+
 /** A text that the host has for a file, where the disk has another one or none. */
-export interface HostText {
-    readonly text: string;
-    readonly scriptKind: ts.ScriptKind;
+export class HostText {
+    /** An editor's is a tree of lines, which one keystroke leaves as it is but for a branch. The text is made of it when somebody asks. */
+    constructor(private readonly given: string | ScriptText, readonly scriptKind: ts.ScriptKind) {}
+
+    private made: string | undefined;
+    get text(): string {
+        return this.made ??= typeof this.given === "string" ? this.given : this.given.getText(0, this.given.getLength());
+    }
+
+    /** What an edit has done to `earlier`; undefined where the host does not say. */
+    editSince(earlier: HostText): TextEdit | undefined {
+        if (this.scriptKind !== earlier.scriptKind || typeof this.given === "string" || typeof earlier.given === "string") return undefined;
+        const range = this.given.getChangeRange(earlier.given);
+        return range && { start: range.span.start, length: range.span.length, newText: this.given.getText(range.span.start, range.span.start + range.newLength) };
+    }
+}
+/** In place of a range of the text, in UTF-16 code units. */
+export interface TextEdit {
+    readonly start: number;
+    readonly length: number;
+    readonly newText: string;
 }
 
 /** What a program is made of, beside the texts of its files. */
@@ -36,6 +61,8 @@ export interface GoProgramRequest {
 export interface FileChanges {
     /** Texts of the host. */
     readonly texts?: ReadonlyMap<string, HostText>;
+    /** Those of them that are the program's own text with an edit. */
+    readonly edits?: ReadonlyMap<string, TextEdit>;
     /** Files that the host had a text for, and has none any more: they are read from disk. */
     readonly released?: readonly string[];
     /** Files that may have changed on disk. TypeScript 7 compares, and only one with another text is a change. */
@@ -271,20 +298,20 @@ export class GoProgram {
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: { prefetchDiagnostics?: boolean; warmAutoImports?: TsgoSync.CreateSnapshotParams["warmAutoImports"]; }): GoProgram {
-        const { texts, released = [], changed, created, any, seen } = changes;
+        const { texts, edits, released = [], changed, created, any, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const snapshot = base.update({
             ensurePrograms: true,
             reconfigurePrograms: isSameRequest ? undefined : [{ id: this.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...request.program }],
             extraFileExtensions: sameJson(request.extraFileExtensions, this.request.extraFileExtensions) ? undefined : request.extraFileExtensions ?? [],
-            fileSystem: texts?.size || released.length ? layerOf(texts ?? new Map(), released) : undefined,
+            fileSystem: texts?.size || released.length ? layerOf(texts ?? new Map(), edits, released) : undefined,
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
             fileNotifications: created?.length ? { created: created as string[] } : undefined,
             ...options,
         });
-        rpcTraceEvent("program.update", `texts=${texts?.size ?? 0} ${snapshot === base ? "same" : "new"}`);
+        rpcTraceEvent("program.update", `texts=${texts?.size ?? 0} edits=${edits?.size ?? 0} ${snapshot === base ? "same" : "new"}`);
         let { held } = this.texts;
         if (texts?.size || released.length) {
             const map = new Map([...held, ...texts ?? []]);
@@ -391,13 +418,15 @@ export class GoProgram {
     }
 }
 
-function layerOf(texts: ReadonlyMap<string, HostText>, releasedPaths?: readonly string[]): NonNullable<TsgoSync.CreateSnapshotParams["fileSystem"]> {
-    const files: Record<string, string> = {}, scriptKinds: Record<string, number> = {};
-    texts.forEach(({ text, scriptKind }, f) => {
-        files[f] = text;
-        scriptKinds[f] = scriptKind;
+function layerOf(texts: ReadonlyMap<string, HostText>, editsOfTexts?: ReadonlyMap<string, TextEdit>, releasedPaths?: readonly string[]): NonNullable<TsgoSync.CreateSnapshotParams["fileSystem"]> {
+    const files: Record<string, string> = {}, edits: Record<string, TextEdit> = {}, scriptKinds: Record<string, number> = {};
+    texts.forEach((text, f) => {
+        const edit = editsOfTexts?.get(f);
+        if (edit) edits[f] = edit;
+        else files[f] = text.text;
+        scriptKinds[f] = text.scriptKind;
     });
-    return { kind: "layer", files, scriptKinds: scriptKinds as any, releasedPaths: releasedPaths?.length ? releasedPaths as string[] : undefined };
+    return { kind: "layer", files, edits: editsOfTexts?.size ? edits : undefined, scriptKinds: scriptKinds as any, releasedPaths: releasedPaths?.length ? releasedPaths as string[] : undefined };
 }
 
 const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);

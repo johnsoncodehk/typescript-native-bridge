@@ -376,7 +376,7 @@ index 8b5cf492b4..0da8471186 100644
  
  type requestSymlink struct {
 diff --git a/tsc/internal/api/requestfilesystem/requestfilesystem.go b/tsc/internal/api/requestfilesystem/requestfilesystem.go
-index 6990c96e5f..470a022c64 100644
+index 6990c96e5f..939bd6c425 100644
 --- a/tsc/internal/api/requestfilesystem/requestfilesystem.go
 +++ b/tsc/internal/api/requestfilesystem/requestfilesystem.go
 @@ -6,6 +6,7 @@ import (
@@ -397,17 +397,31 @@ index 6990c96e5f..470a022c64 100644
  	// Directories maps directory names to complete listing results. Directory
  	// structure implied by Files is derived when a listing is omitted.
  	Directories map[string]RequestDirectoryEntries `json:"directories,omitempty"`
-@@ -58,6 +62,9 @@ type RequestFileSystem struct {
+@@ -58,6 +62,12 @@ type RequestFileSystem struct {
  	// RemovedPaths lists files or directory trees that must be treated as missing
  	// even when present in an underlying snapshot or host filesystem.
  	RemovedPaths []string `json:"removedPaths,omitempty"`
 +	// ReleasedPaths lists files that this layer has no text for any more: the
 +	// host filesystem answers for them again. Fork-added.
 +	ReleasedPaths []string `json:"releasedPaths,omitempty"`
++	// Edits gives files the text that they have in the updated snapshot from an
++	// earlier layer, with a range replaced: an editor sends each keystroke. Fork-added.
++	Edits map[string]RequestFileEdit `json:"edits,omitempty"`
  }
  
  // ReplacesFileSystem reports whether the request includes an explicit full replacement.
-@@ -195,6 +202,9 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
+@@ -103,6 +113,10 @@ func NewForUpdate(params *RequestFileSystem, base vfs.FS, currentDirectory tspat
+ 	if params == nil {
+ 		return base, nil
+ 	}
++	params, err := params.withEdits(base, currentDirectory)
++	if err != nil {
++		return nil, err
++	}
+ 	baseFileSystem := base
+ 	if params.Kind == KindFull {
+ 		if requestBase := getRequestFileSystem(base); requestBase != nil {
+@@ -195,6 +209,9 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
  		node.entry = &requestFile{fileName: absoluteFileName, content: content}
  		result.registerDirectory(absoluteFileName.Directory())
  	}
@@ -417,7 +431,7 @@ index 6990c96e5f..470a022c64 100644
  	seenDirectories := make(map[tspath.PathKey]struct{}, len(params.Directories))
  	var listedDirectories []tspath.RootedDirectoryPath
  	for directoryName, entries := range params.Directories {
-@@ -250,6 +260,12 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
+@@ -250,6 +267,12 @@ func newRequestFileSystemWorker(params *RequestFileSystem, base vfs.FS, currentD
  		node.fallback = requestFallbackMissing
  		node.fallbackPath = absolutePath
  	}
@@ -430,7 +444,7 @@ index 6990c96e5f..470a022c64 100644
  	result.paths = composeRequestPaths(nil, result.paths, requestFallbackAllowed, result.caseSensitivity)
  	return &result, nil
  }
-@@ -486,6 +502,9 @@ func (s requestFileSystem) GetFileByPath(fileName tspath.RootedFilePath, _ tspat
+@@ -486,6 +509,9 @@ func (s requestFileSystem) GetFileByPath(fileName tspath.RootedFilePath, _ tspat
  		return nil
  	}
  	if file, ok := lookup.info.(*requestFile); ok {

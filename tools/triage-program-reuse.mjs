@@ -390,6 +390,15 @@ const earlierPrograms = {
         const held = service().getProgram(), more = service({ extraRoot: true }).getProgram();
         return [[() => more, 'earlier'], [() => held, 'earlier'], [() => held, 'earlier']];
     },
+    // Nothing changes: files that were written just now have no time stamp to go by
+    'a watch program, then a service': ({ watch, service }) => {
+        const watching = watch(), held = watching.program(), other = service().getProgram();
+        return [[() => other, 'earlier'], [() => held, 'earlier'], [() => watching.program(), 'earlier']];
+    },
+    'createProgram, then a service, then createProgram': ({ program, service }) => {
+        const first = program(), other = service().getProgram(), last = program();
+        return [[() => other, 'earlier'], [() => first, 'earlier'], [() => last, 'earlier'], [() => other, 'earlier']];
+    },
     'a disposed service': ({ service, edit }) => {
         const ls = service(), earlier = ls.getProgram();
         ls.dispose();

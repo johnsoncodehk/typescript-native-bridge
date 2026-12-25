@@ -39,10 +39,10 @@ const call = (method, params) => {
 	return typeof r === 'string' ? JSON.parse(r) : r;
 };
 call('initialize', null);
-const snap = call('getCurrentLanguageServerSnapshot', { changes: { openProjects: [path.join(dir, 'tsconfig.json')] } });
+const snap = call('createSnapshot', { openProjects: [path.join(dir, 'tsconfig.json')] });
 const snapshot = snap.snapshot;
 const project = (snap.projects ?? [])[0]?.handle;
-if (snapshot == null || !project) { console.error('getCurrentLanguageServerSnapshot: no snapshot/project'); process.exit(1); }
+if (snapshot == null || !project) { console.error('createSnapshot: no snapshot/project'); process.exit(1); }
 
 const srcTs = path.join(dir, 'src.ts');
 const sym = call('getSymbolAtPosition', { snapshot, project, file: srcTs, position: srcText.indexOf('default') });

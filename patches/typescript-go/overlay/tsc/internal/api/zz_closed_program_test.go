@@ -95,10 +95,36 @@ func TestLayerReleasesAFile(t *testing.T) {
 	assert.Equal(t, client.textOf(changed, "/p/a.ts"), `export const a = 2;`)
 }
 
+// An editor sends a keystroke, and not the text of the file. The range is one of the
+// text that the updated snapshot has, whatever other snapshots of it are there.
+func TestAnEditIsOfTheTextOfTheUpdatedSnapshot(t *testing.T) {
+	t.Parallel()
+	client := newProgramInputClient(t, map[string]any{"/p/a.ts": `disk`})
+	update := func(base *CreateSnapshotResponse, fileSystem string) *CreateSnapshotResponse {
+		response, err := client.update(base, `{"fileSystem":{"kind":"layer","files":{},`+fileSystem+`}}`)
+		assert.NilError(t, err)
+		return response
+	}
+	first, err := client.create(`{"fileSystem":{"kind":"layer","files":{"/p/a.ts":"const face = \"😀\", x = 1;"}},"createPrograms":[{"rootFiles":["/p/a.ts"],"compilerOptions":{"noLib":true}}]}`)
+	assert.NilError(t, err)
+	second := update(first, `"edits":{"/p/a.ts":{"start":18,"length":1,"newText":"yy"}}`)
+	third := update(second, `"edits":{"/p/a.ts":{"start":25,"length":0,"newText":"0"}},"scriptKinds":{"/p/a.ts":3}`)
+	other := update(first, `"edits":{"/p/a.ts":{"start":22,"length":1,"newText":""}}`)
+	assert.Equal(t, client.textOf(first, "/p/a.ts"), `const face = "😀", x = 1;`)
+	assert.Equal(t, client.textOf(second, "/p/a.ts"), `const face = "😀", yy = 1;`)
+	assert.Equal(t, client.textOf(third, "/p/a.ts"), `const face = "😀", yy = 10;`)
+	assert.Equal(t, client.textOf(other, "/p/a.ts"), `const face = "😀", x = ;`)
+
+	released := update(third, `"releasedPaths":["/p/a.ts"]`)
+	_, err = client.update(released, `{"fileSystem":{"kind":"layer","files":{},"edits":{"/p/a.ts":{"start":0,"length":0,"newText":"x"}}}}`)
+	assert.ErrorContains(t, err, "no text that it is of")
+}
+
 // Before, the chains of the process shared one note of which time stamp of a
-// file had been looked at: the first chain that saw a write nobody told of took
-// it away from the others, which went on with the old text.
-func TestEveryChainLearnsOfAnUntoldWrite(t *testing.T) {
+// file had been looked at: the first chain that asked about a write took it away
+// from the others, which went on with the old text. And a chain has the text that
+// it read until its client says that the file may have changed.
+func TestEveryChainLearnsOfAWrite(t *testing.T) {
 	t.Parallel()
 	client := newProgramInputClient(t, map[string]any{
 		"/p/index.ts": `export const n = 1;`,
@@ -109,14 +135,16 @@ func TestEveryChainLearnsOfAnUntoldWrite(t *testing.T) {
 		assert.NilError(t, err)
 		return response
 	}
-	update := func(base *CreateSnapshotResponse) *CreateSnapshotResponse {
-		response, err := client.update(base, `{"fileNotifications":{"changed":["/p/other.ts"]}}`)
+	update := func(base *CreateSnapshotResponse, changes string) *CreateSnapshotResponse {
+		response, err := client.update(base, changes)
 		assert.NilError(t, err)
 		return response
 	}
-	first, second := update(create()), update(create())
+	first, second := create(), create()
 	assert.NilError(t, client.fs.WriteFile("/p/index.ts", `export const n = 2;`))
 	for _, chain := range []*CreateSnapshotResponse{first, second} {
-		assert.Equal(t, client.textOf(update(chain), "/p/index.ts"), `export const n = 2;`)
+		untold := update(chain, `{"fileNotifications":{"changed":["/p/other.ts"]}}`)
+		assert.Equal(t, client.textOf(untold, "/p/index.ts"), `export const n = 1;`)
+		assert.Equal(t, client.textOf(update(untold, `{"compareFiles":["/p/index.ts"]}`), "/p/index.ts"), `export const n = 2;`)
 	}
 }

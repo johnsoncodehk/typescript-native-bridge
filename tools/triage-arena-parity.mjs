@@ -75,10 +75,10 @@ const jsonCall = (method, params) => {
 	return typeof r === 'string' ? JSON.parse(r) : r;
 };
 const init = jsonCall('initialize', null);
-const snap = jsonCall('getCurrentLanguageServerSnapshot', { changes: { openProjects: [path.join(dir, 'tsconfig.json')] } });
+const snap = jsonCall('createSnapshot', { openProjects: [path.join(dir, 'tsconfig.json')] });
 const snapshot = snap.snapshot;
 const project = (snap.projects ?? [])[0]?.handle;
-if (snapshot == null || !project) { console.error('updateSnapshot: no snapshot/project', JSON.stringify(snap).slice(0, 400)); process.exit(1); }
+if (snapshot == null || !project) { console.error('createSnapshot: no snapshot/project', JSON.stringify(snap).slice(0, 400)); process.exit(1); }
 
 // ── Arena client (hand mirror of the wire contract; production decoding is
 // additionally covered by the volar/sim gates) ─────────────────────────────

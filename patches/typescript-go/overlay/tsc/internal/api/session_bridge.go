@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/api/encoder"
+	"github.com/microsoft/TypeScript/tsc/internal/api/requestfilesystem"
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
 	"github.com/microsoft/TypeScript/tsc/internal/bundled"
@@ -208,59 +209,13 @@ func (s *Session) applyOverlayEdits(path tspath.PathKey, fileName string, f Open
 	text := base
 	for _, e := range f.Edits {
 		var err error
-		text, err = spliceUTF16(text, e.Start, e.DeleteLength, e.InsertText)
+		text, err = requestfilesystem.SpliceUTF16(text, e.Start, e.DeleteLength, e.InsertText)
 		if err != nil {
 			return "", fmt.Errorf("%w: openFilesWithContent edit for %s out of range: %v", ErrClientError, fileName, err)
 		}
 	}
 	s.overlayVersions[path] = version + 1
 	return text, nil
-}
-
-// spliceUTF16 applies one edit in UTF-16 code units (stock ScriptInfo's
-// native domain) to a Go string. Byte offsets are resolved with a single
-// rune walk per boundary — astral characters count as two units.
-func spliceUTF16(text string, start, deleteLength int, insert string) (string, error) {
-	if start < 0 || deleteLength < 0 {
-		return "", fmt.Errorf("negative start/deleteLength (%d/%d)", start, deleteLength)
-	}
-	startByte, ok := utf16UnitOffsetToByteOffset(text, start)
-	if !ok {
-		return "", fmt.Errorf("start %d beyond text", start)
-	}
-	endByte, ok := utf16UnitOffsetToByteOffset(text[startByte:], deleteLength)
-	if !ok {
-		return "", fmt.Errorf("delete end %d beyond text", start+deleteLength)
-	}
-	var b strings.Builder
-	b.Grow(len(text) - endByte + len(insert))
-	b.WriteString(text[:startByte])
-	b.WriteString(insert)
-	b.WriteString(text[startByte+endByte:])
-	return b.String(), nil
-}
-
-// utf16UnitOffsetToByteOffset converts a UTF-16 code-unit offset to a byte
-// offset; ok=false when the text has fewer units.
-func utf16UnitOffsetToByteOffset(s string, units int) (int, bool) {
-	if units == 0 {
-		return 0, true
-	}
-	u := 0
-	for i, r := range s {
-		if u >= units {
-			return i, true
-		}
-		if r > 0xFFFF {
-			u += 2
-		} else {
-			u++
-		}
-	}
-	if u == units {
-		return len(s), true
-	}
-	return 0, false
 }
 
 // IsDiskStableDeclarationFileName reports whether fileName names a

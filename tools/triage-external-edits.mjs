@@ -79,10 +79,11 @@
  *               is one array that holds the SourceFile getSourceFile gives,
  *               also one that is parsed later, like stock's.
  *   - hosttext: a CompilerHost serving its own text for an on-disk file,
- *               nothing on disk moving — pins the accepted boundary
- *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
- *               stock-identical, a file read through the program one program
- *               late, an unread dependency never.
+ *               nothing on disk moving: every program checks that text, like
+ *               stock, with or without configFilePath, for a root, an imported
+ *               file and one that nobody reads. (Before, a file that was read
+ *               through the program was one program late, and one that nobody
+ *               read never came.)
  *   - shared:   two watch programs that have a file in common, of two configs
  *               and of one config with other options, and typescript-eslint
  *               with two projects. Each has to see every edit of the file:
@@ -1069,15 +1070,9 @@ function runWatchreuseCase() {
 }
 
 // ── Repro 8: a CompilerHost's own text for an on-disk file, no event ─────
-// Pins the accepted boundary (AGENTS.md, "A CompilerHost's text for an
-// on-disk file reaches tsgo through the program's own reads"): a host serves
-// text for a.ts or b.ts that disk does not have, nothing else moves. Stock
-// checks the host's text in every program. TNB: without configFilePath the
-// program is stock's JS program; a host with getScriptSnapshot is compared
-// on every creation, for the files that are only imported too — both stock-identical; a file the caller reads through
-// the program (b.ts, materialized by getSourceFile) reaches tsgo one program
-// late; a dependency nobody reads (a.ts) never does. A change to any row is
-// a change to the documented boundary: update AGENTS.md and the README too.
+// A host serves text for a.ts or b.ts that disk does not have, nothing else
+// moves. Stock checks the host's text in every program, the first one included
+// (ESLint lints a buffer that nobody has saved).
 
 const HOSTTEXT_DRIVER = `
 import { createRequire } from 'node:module';
@@ -1116,33 +1111,23 @@ console.log('stage host-2:', JSON.stringify(build()));
 console.log('stage host-3:', JSON.stringify(build()));
 `;
 
-// Per kind, TNB's stages where the boundary makes them differ from stock.
-const HOSTTEXT_PINNED = {
-	noconfig: null,
-	snapshot: null,
-	imported: null,
-	read: { disk: '[]', 'host-1': '[]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' },
-	dependency: { disk: '[]', 'host-1': '[]', 'host-2': '[]', 'host-3': '[]' },
-};
-
 function runHosttextCase() {
 	const driver = path.join(scratchRoot, 'hosttext-driver.mjs');
 	fs.writeFileSync(driver, HOSTTEXT_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
 	const expectedStock = { disk: '[]', 'host-1': '["b.ts:2322"]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' };
-	for (const [kind, pinned] of Object.entries(HOSTTEXT_PINNED)) {
+	for (const kind of ['noconfig', 'snapshot', 'imported', 'read', 'dependency']) {
 		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), kind], scratchRoot);
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), kind], scratchRoot);
 		const tnb = parse(outTnb), stock = parse(outStock);
 		if (JSON.stringify(stock) !== JSON.stringify(expectedStock)) {
 			return fail('hosttext', `${kind}: stock control diverged: ${JSON.stringify(stock)} (expected ${JSON.stringify(expectedStock)})\n${outStock}`);
 		}
-		const want = pinned ?? stock;
-		if (JSON.stringify(tnb) !== JSON.stringify(want)) {
-			return fail('hosttext', `${kind}: ${pinned ? 'the pinned boundary moved — update the AGENTS.md tradeoff and the README with it' : 'stage mismatch vs stock'}:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(want)}\n--- tnb output ---\n${outTnb}`);
+		if (JSON.stringify(tnb) !== JSON.stringify(stock)) {
+			return fail('hosttext', `${kind}: stage mismatch vs stock:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[hosttext] ok (host text without configFilePath or behind getScriptSnapshot, of a root or an imported file, stock-identical; a file read through the program one program late, an unread dependency never — as pinned)');
+	console.log('[hosttext] ok (the text of a host for a root, an imported file and one that nobody reads, in every program, stock-identical)');
 	return true;
 }
 
