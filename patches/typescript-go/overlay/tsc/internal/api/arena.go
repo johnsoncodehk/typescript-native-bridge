@@ -240,25 +240,6 @@ func (r arenaReq) symbolReference(off int) (SymbolReference, error) {
 	return ref, nil
 }
 
-// symbolReferences decodes a (ptr,count) array of symbolReferenceRecordSize
-// records at off.
-func (r arenaReq) symbolReferences(off int) ([]SymbolReference, error) {
-	count := r.u32(off + 4)
-	if count == 0 {
-		return nil, nil
-	}
-	p := int(r.u32(off))
-	refs := make([]SymbolReference, count)
-	for i := range refs {
-		ref, err := r.symbolReference(p + symbolReferenceRecordSize*i)
-		if err != nil {
-			return nil, err
-		}
-		refs[i] = ref
-	}
-	return refs, nil
-}
-
 // ── Response framing ─────────────────────────────────────────────────────
 
 // finish writes the response header and the newStrings block. payloadLen
@@ -806,14 +787,6 @@ func (a *arena) encodeDefinitionAndBoundSpanResponse(r *DefinitionAndBoundSpanRe
 
 const jsdocTagRecordSize = 8
 
-// ambientModuleRecordSize is the inner AmbientModuleResponse record
-// (moduleName strId, pad, inline light symbol).
-const ambientModuleRecordSize = 8 + lightSymbolRecordSize
-
-// ambientModulesRecordSize is the outer 8-byte AmbientModulesResponse record
-// ({modules ptr, modules count}); same three-way mirror as symbolRecordSize.
-const ambientModulesRecordSize = 8
-
 // encodeJSDocTag writes a JSDocTagInfo record ({name strId, text strId}, 8 bytes).
 func (a *arena) encodeJSDocTag(t *JSDocTagInfo) {
 	off := a.rec(jsdocTagRecordSize)
@@ -822,40 +795,11 @@ func (a *arena) encodeJSDocTag(t *JSDocTagInfo) {
 }
 
 // zeroSymbolRecord zeroes one symbolRecordSize slot (a nil element in a symbols run
-// reads back as JS null — getSymbolsDeclarations holes).
+// reads back as JS null).
 func (a *arena) zeroSymbolRecord(off int) {
 	for i := 0; i < symbolRecordSize; i += 4 {
 		a.u32(off+i, 0)
 	}
-}
-
-// lightSymbolRecordSize is the fixed stride of an inline light symbol.
-const lightSymbolRecordSize = 56
-
-// encodeLightSymbol writes a LightSymbolResponse record (lightSymbolRecordSize
-// bytes): id u64 @0, project handle u32 @8 (0 = file-owned), name str @12,
-// flags @16, checkFlags @20, parent id u64 @24, owner file descriptor str @32
-// (packSourceFileDescriptor; 0 = snapshot-owned), parent's owner file node id
-// str @36 (0 = snapshot-owned or none), snapshot u64 @40 (0 = file-owned),
-// owner kind u32 @48, pad @52.
-func (a *arena) encodeLightSymbol(off int, s *LightSymbolResponse) {
-	if s == nil {
-		for i := 0; i < lightSymbolRecordSize; i += 4 {
-			a.u32(off+i, 0)
-		}
-		return
-	}
-	a.u64(off+0, uint64(s.Reference.Id))
-	a.u32(off+8, arenaProjectHandle(s.Reference.Project))
-	a.u32(off+12, a.str(s.Name))
-	a.u32(off+16, s.Flags)
-	a.u32(off+20, s.CheckFlags)
-	a.u64(off+24, uint64(compactSymbolID(s.Parent)))
-	a.u32(off+32, a.str(packSourceFileDescriptor(s.Reference.File)))
-	a.u32(off+36, a.str(compactSymbolFile(s.Parent)))
-	a.u64(off+40, uint64(s.Reference.Snapshot))
-	a.u32(off+48, uint32(s.Reference.Kind))
-	a.u32(off+52, 0)
 }
 
 // packSourceFileDescriptor joins a file owner's descriptor into one string
@@ -895,30 +839,6 @@ func compactSymbolFile(ref *CompactSymbolReference) string {
 		return ""
 	}
 	return ref.File
-}
-
-// encodeAmbientModule writes an AmbientModuleResponse record
-// (ambientModuleRecordSize bytes: moduleName strId, pad, inline light symbol).
-func (a *arena) encodeAmbientModule(off int, m *AmbientModuleResponse) {
-	a.u32(off+0, a.str(m.ModuleName))
-	a.u32(off+4, 0)
-	a.encodeLightSymbol(off+8, m.ModuleSymbol)
-}
-
-// encodeAmbientModulesResponse writes an AmbientModulesResponse as a single
-// ambientModulesRecordSize record {modules ptr, modules count} with
-// ambientModuleRecordSize module records packed.
-func (a *arena) encodeAmbientModulesResponse(r *AmbientModulesResponse) {
-	off := a.rec(ambientModulesRecordSize)
-	a.u32(off+0, 0)
-	a.u32(off+4, uint32(len(r.Modules)))
-	if len(r.Modules) > 0 {
-		p := a.pack(ambientModuleRecordSize * len(r.Modules))
-		a.u32(off+0, uint32(p))
-		for i, m := range r.Modules {
-			a.encodeAmbientModule(p+ambientModuleRecordSize*i, m)
-		}
-	}
 }
 
 // expandedParamsRecordSize is the outer 8-byte {ptr,count} record of the
