@@ -2845,7 +2845,7 @@ index 4e97e2fdf7..94b9bc31ce 100644
  export type BatchableAPIMethod = Exclude<keyof APIMethodInfo, "batchRequests">;
  export type APIRequest = { [K in BatchableAPIMethod]: { method: K; params: APIMethodInfo[K]["params"]; }; }[BatchableAPIMethod];
 diff --git a/packages/typescript/src/api/sync/generatorSupport.ts b/packages/typescript/src/api/sync/generatorSupport.ts
-index d271ddf2b2..2a5cadc9b4 100644
+index d271ddf2b2..b6c830a1ab 100644
 --- a/packages/typescript/src/api/sync/generatorSupport.ts
 +++ b/packages/typescript/src/api/sync/generatorSupport.ts
 @@ -15,6 +15,32 @@ export function cacheGeneratorMethod<Sync extends (...args: any[]) => any, Gen e
@@ -2865,7 +2865,7 @@ index d271ddf2b2..2a5cadc9b4 100644
 +    const registry = (value as Owned | undefined)?.objectRegistry;
 +    if (registry !== undefined) {
 +        // The registry has methods of its own.
-+        if (registry !== ((owner as Owned).objectRegistry ?? owner)) throw new Error(`api: client error: snapshot ${registry.snapshotId} not found`);
++        if (registry !== ((owner as Owned).objectRegistry ?? owner)) throw new Error(`api: client error: the type or signature is of another program (snapshot ${registry.snapshotId}) than the one that is asked`);
 +    }
 +    else if (Array.isArray(value)) {
 +        for (const element of value) requireOwnObject(owner, element);

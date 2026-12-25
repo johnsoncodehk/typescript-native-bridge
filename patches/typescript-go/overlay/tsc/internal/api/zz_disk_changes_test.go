@@ -122,7 +122,7 @@ func TestWhatAProgramGetsBackIsReadAgain(t *testing.T) {
 	assert.Assert(t, !isStrict(first))
 
 	without := reconfigure(first, `export {};`, ``)
-	assert.Equal(t, client.textOf(without, "/p/near.ts"), "<none>")
+	assert.Equal(t, len(client.program(without).GetSourceFiles()), 1)
 	strict := strings.Replace(config, "false", "true", 1)
 	client.write(map[string]string{"/p/near.ts": `export const near = '';`, "/lib/base.json": strict})
 	again := reconfigure(without, `import { near } from './near'; export const text: string = near;`, reference)

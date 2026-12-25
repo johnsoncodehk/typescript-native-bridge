@@ -423,7 +423,7 @@ index 6990c96e5f..939bd6c425 100644
  	}
  	return nil
 diff --git a/tsc/internal/api/session.go b/tsc/internal/api/session.go
-index 04c8946d53..ddf8cc4a5f 100644
+index 04c8946d53..29513ae64a 100644
 --- a/tsc/internal/api/session.go
 +++ b/tsc/internal/api/session.go
 @@ -26,6 +26,7 @@ import (
@@ -574,6 +574,15 @@ index 04c8946d53..ddf8cc4a5f 100644
  		buildOrchestrators:        make(map[BuildOrchestratorID]*build.Orchestrator),
  		moduleResolvers:           make(map[ModuleResolverID]*moduleResolverRegistration),
  		programResolutionContexts: make(map[uint64]*programResolutionContext),
+@@ -708,7 +783,7 @@ func (s *Session) getSnapshotData(handle SnapshotID) (*snapshotData, error) {
+ 	sd, ok := s.snapshots[handle]
+ 	s.snapshotsMu.RUnlock()
+ 	if !ok {
+-		return nil, fmt.Errorf("%w: snapshot %d not found", ErrClientError, handle)
++		return nil, fmt.Errorf("%w: snapshot %d not found: another program has taken the place of the one that this type, symbol or signature is of", ErrClientError, handle)
+ 	}
+ 	return sd, nil
+ }
 @@ -735,12 +810,14 @@ func (s *Session) releaseSnapshot(handle SnapshotID) error {
  	sd.refCount--
  	if sd.refCount <= 0 {
