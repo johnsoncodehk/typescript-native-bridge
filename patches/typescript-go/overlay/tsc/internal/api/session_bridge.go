@@ -2904,6 +2904,10 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleResolveCompletionItem(ctx, parsed.(*ResolveCompletionItemParams))
 	case string(MethodGetImportFixes):
 		return s.handleGetImportFixes(ctx, parsed.(*GetImportFixesParams))
+	case string(MethodNavigateToNames):
+		return s.handleNavigateToNames(ctx, parsed.(*NavigateToNamesParams))
+	case string(MethodNavigateToItems):
+		return s.handleNavigateToItems(ctx, parsed.(*NavigateToItemsParams))
 	case string(MethodQuickinfo):
 		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
 	case string(MethodReferences):
