@@ -47,4 +47,6 @@ disk. Language services, `tsserver`, watch programs and programs without a confi
 
 - `resolveModuleNames` or `resolveModuleNameLiterals` that lead an import to another file than the usual resolution
   does. TypeScript 7 resolves imports itself and cannot ask your function.
+- `customTransformers` in `program.emit`, for a program that TypeScript 7 checks. It writes the output itself and
+  cannot run a transformer that is written in JavaScript, so the call throws.
 - Two different versions of TNB in one process. The second one fails with a message that names both.

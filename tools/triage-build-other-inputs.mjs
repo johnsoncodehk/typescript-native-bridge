@@ -11,6 +11,9 @@
  * A file whose time is newer and whose text is the same does not build the project again. The build
  * info has tsgo's hash of the text, so a hash of the host never matched it.
  *
+ * A deleted output folder is not written again while the build info is there; the project that needs it has an
+ * error in TypeScript 7.1.2 and none in TypeScript 6 (Ledger(ts7-deleted-output)).
+ *
  * Needs VOLAR_ROOT (vue-tsc). Exit: 0 = PASS, 1 = FAIL.
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -86,6 +89,31 @@ function project(name, files, compiler) {
 	return dir;
 }
 
+/** Exit code and errors of each build of `b`, which references `a`, after the output of `a` is deleted. */
+function deletedOutput() {
+	const options = { composite: true, rootDir: 'src', outDir: 'dist' };
+	const dir = project('a deleted output folder', {
+		'a/src/v.ts': right,
+		'a/tsconfig.json': config(options, { include: ['src'] }),
+		'b/src/i.ts': use('../../a/src/v'),
+		'b/tsconfig.json': config(options, { include: ['src'], references: [{ path: '../a' }] }),
+	});
+	const build = (...args) => {
+		const { status, stdout } = spawnSync(process.execPath, [tsc, '-b', 'b', '--pretty', 'false', ...args], { cwd: dir, encoding: 'utf8' });
+		return [status, ...errorsOf(stdout)];
+	};
+	const missing = [1, 'b/src/i.ts(1,19): error TS6305'];
+	check('a deleted output folder: first build', build(), [0]);
+	fs.rmSync(path.join(dir, 'a/dist'), { recursive: true });
+	check('a deleted output folder', build(), missing);
+	check('a deleted output folder: again', build(), missing);
+	check('a deleted output folder: --force', build('--force'), [0]);
+	check('a deleted output folder: after --force', build(), [0]);
+	fs.rmSync(path.join(dir, 'a/dist'), { recursive: true });
+	build('--clean');
+	check('a deleted output folder: after --clean', build(), [0]);
+}
+
 /** Exit code and errors of the build after the change, and how many projects it built. */
 async function secondBuild(name, files, change, want, compiler = [tsc], projects = 'app') {
 	const dir = project(name, files, compiler);
@@ -116,6 +144,8 @@ await secondBuild('the package.json of a package', packaged, { 'node_modules/p/p
 await secondBuild('vue-tsc: nothing changed', { ...vue, 'app/i.ts': use('../lib/C.vue') }, {}, [0, 'built 0'], vueTsc);
 await secondBuild('vue-tsc: a source file', { ...vue, 'app/i.ts': source['app/i.ts'] }, { 'lib/v.ts': wrong }, [1, type, 'built 1'], vueTsc);
 await secondBuild('vue-tsc: a component', { ...vue, 'app/i.ts': use('../lib/C.vue') }, { 'lib/C.vue': vue['lib/C.vue'].replace(right, wrong) }, [1, type, 'built 1'], vueTsc);
+
+deletedOutput();
 
 /** The errors and the rounds that each change brings in one `-b --watch`. */
 async function watch(name, files, changes, compiler = [tsc]) {
