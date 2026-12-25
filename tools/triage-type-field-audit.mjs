@@ -253,7 +253,7 @@ const AUDITED_FIELDS = new Set([
 // entry is the reason the bridge legitimately doesn't carry the field.
 const STOCK_INTERNAL_KEYS = new Map(Object.entries({
 	id: 'type identity is per-checker by construction',
-	checker: 'back-reference to the checker, not payload',
+	checker: 'back-reference to the checker, compared per site',
 	debugIntrinsicName: 'stock debug aid; intrinsicName (audited) carries the contract',
 	origin: 'union/intersection reduction bookkeeping',
 	mapper: 'instantiation bookkeeping; the instantiated shape is audited field-by-field',
@@ -694,6 +694,7 @@ function auditPair(s, b, pathLabel) {
 const stock = makeStock();
 const tnb = makeTnb();
 
+const audited = [];
 for (const spec of SITES) {
 	let sNode, bNode, sT, bT;
 	try {
@@ -711,6 +712,7 @@ for (const spec of SITES) {
 		continue;
 	}
 	auditPair(sT, bT, spec.label);
+	audited.push([spec.label, 'stock', stock.checker, sT], [spec.label, 'tnb', tnb.checker, bT]);
 
 	// Cross-check the fields that cross lazily by design instead of exempting
 	// them blind: constraint via getConstraint() (#23), type arguments via
@@ -772,6 +774,13 @@ for (const spec of SITES) {
 	const ss = stock.checker.typeToString(sT);
 	const bs = tnb.checker.typeToString(bT);
 	if (ss !== bs) notes.add(`${spec.label}: typeToString stock=${JSON.stringify(ss)} tnb=${JSON.stringify(bs)}`);
+}
+
+// Last, for asking a type for its signatures changes its flags.
+for (const [label, side, checker, type] of audited) {
+	for (const owner of [type, ...type.getCallSignatures()]) {
+		if (!('checker' in owner) || owner.checker !== checker) failures.push(`${label}: ${side} type or signature does not name its checker`);
+	}
 }
 
 // The types that a caller makes, and those that a JSDoc tag declares.
