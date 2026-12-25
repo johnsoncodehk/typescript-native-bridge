@@ -2910,7 +2910,7 @@ function installRemoteNodeTraversalHooks(s: any): void {
         // token's pos is the parent's (first-child convention), so it
         // must sit after jsDoc to keep child ends ascending for
         // getTokenAtPosition's binary search.
-        const kwKind = tnbLeadingOperatorKeywordKind(this);
+        const kwKind = tnbLeadingKeywordKind(this);
         if (kwKind !== undefined) {
             const token = tnbSynthesizeKeywordToken(this, kwKind);
             if (token) children.splice(jsDocCount, 0, token);
@@ -3045,8 +3045,8 @@ function installRemoteNodeTraversalHooks(s: any): void {
     proc.remoteNodeTraversalPatched = true;
 }
 
-/** Keyword kind of the leading operator token that stock exposes as a child but tsgo does not. */
-function tnbLeadingOperatorKeywordKind(node: any): number | undefined {
+/** Keyword kind of the leading token that stock exposes as a child but tsgo does not. */
+function tnbLeadingKeywordKind(node: any): number | undefined {
     switch (node.kind) {
         case SyntaxKind.TypeQuery:
             return SyntaxKind.TypeOfKeyword;
@@ -3057,6 +3057,9 @@ function tnbLeadingOperatorKeywordKind(node: any): number | undefined {
             const op = node.operator;
             return typeof op === "number" ? op : undefined;
         }
+        // The references of a module include the `export` of its `export =`: "Go to implementations" of the module's name asks for it.
+        case SyntaxKind.ExportAssignment:
+            return SyntaxKind.ExportKeyword;
     }
     return undefined;
 }
@@ -6424,6 +6427,9 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         },
         getTypeOnlyAliasDeclaration(symbol: any): any {
             if (!symbol) return undefined;
+            // As in TypeScript 6, a declaration that says `type` itself is the answer, whatever it resolves to. TypeScript 7 has none for a default import of an unknown module.
+            const own = symbol.flags & SymbolFlags.Alias ? symbol.declarations?.[0] : undefined;
+            if (own && ts.isTypeOnlyImportOrExportDeclaration(own)) return remapDeclarationToHost(own, getHostBoundSf);
             ensureProject();
             const handle = rpc().getTypeOnlyAliasDeclaration(symbol);
             if (!handle) return undefined;
