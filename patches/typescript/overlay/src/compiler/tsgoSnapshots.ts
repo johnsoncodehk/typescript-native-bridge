@@ -86,6 +86,8 @@ export interface FileChanges {
     /** Undefined where it is the disk's: TypeScript 7 reads that. */
     readonly buildInfo?: HostBuildInfo;
     readonly filesOfReferences: FilesOfReferences;
+    /** What the host says. */
+    fileExists(fileName: string): boolean;
     /** Files that may have changed on disk. TypeScript 7 compares, and only one with another text is a change. */
     readonly changed?: readonly string[];
     /** Paths that have come into being. */
@@ -367,7 +369,7 @@ export class GoProgram {
     }
 
     /** `last`: the program that gives way. */
-    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, filesOfReferences, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
+    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, filesOfReferences, fileExists, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
         const { program, extraFileExtensions = [] } = request;
         const released = last ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
         const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, last?.buildInfo), ...options };
@@ -376,14 +378,14 @@ export class GoProgram {
             return any ? { compareDisk: true } : { compareFiles: [...last.fileNames.filter(f => !isKeptForRun(f)), ...changed] };
         };
         const snapshot = last
-            ? last.snapshot!.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], ...compared(last), fileNotifications: notificationsOf(undefined, last.filesOfReferences, filesOfReferences) })
+            ? last.snapshot!.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], ...compared(last), fileNotifications: notificationsOf(undefined, last.filesOfReferences, filesOfReferences, fileExists) })
             : api.createSnapshot({ ...input, createPrograms: [program] });
         return new GoProgram(api, request, new ProgramTexts(texts), buildInfo, filesOfReferences, seen, snapshot, snapshot.getProjects()[0].id);
     }
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: GoProgramOptions): GoProgram {
-        const { texts, edits, released = [], buildInfo, filesOfReferences, changed, created, any, lookups, seen } = changes;
+        const { texts, edits, released = [], buildInfo, filesOfReferences, fileExists, changed, created, any, lookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const snapshot = base.update({
@@ -394,7 +396,7 @@ export class GoProgram {
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
             compareLookups: lookups,
-            fileNotifications: notificationsOf(created, this.filesOfReferences, filesOfReferences),
+            fileNotifications: notificationsOf(created, this.filesOfReferences, filesOfReferences, fileExists),
             ...options,
         });
         rpcTraceEvent("program.update", `texts=${texts?.size ?? 0} edits=${edits?.size ?? 0} ${snapshot === base ? "same" : "new"}`);
@@ -536,9 +538,9 @@ export class GoProgram {
 
 /**
  * Tells of the files that have come, and of those that the configs of the references have more or fewer of than `before`. A file
- * that a config leaves out now, and that is still there, is not gone: TypeScript 7 compares the config itself.
+ * that a config leaves out now, and that the host still has, is not gone: TypeScript 7 compares the config itself.
  */
-function notificationsOf(came: readonly string[] = [], before: FilesOfReferences, now: FilesOfReferences): TsgoSync.CreateSnapshotParams["fileNotifications"] {
+function notificationsOf(came: readonly string[] = [], before: FilesOfReferences, now: FilesOfReferences, fileExists: FileChanges["fileExists"]): TsgoSync.CreateSnapshotParams["fileNotifications"] {
     const created = [...came], deleted: string[] = [];
     if (now !== before) {
         now.forEach((files, config) => {
@@ -546,7 +548,7 @@ function notificationsOf(came: readonly string[] = [], before: FilesOfReferences
             if (!earlier || ts.arrayIsEqualTo(earlier, files)) return;
             const had = new Set(earlier), has = new Set(files);
             created.push(...files.filter(f => !had.has(f)));
-            deleted.push(...earlier.filter(f => !has.has(f) && !ts.sys.fileExists(f)));
+            deleted.push(...earlier.filter(f => !has.has(f) && !fileExists(f)));
         });
     }
     return created.length + deleted.length ? { created, deleted } : undefined;
