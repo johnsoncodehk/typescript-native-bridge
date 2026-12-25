@@ -8,8 +8,9 @@
  *
  * The change comes with a new root file, with a new import, or with an edit that has nothing to do
  * with it. Errors and files of each program are compared with those of stock TypeScript. Not in
- * here: a service of stock keeps the first text of a config, so another `outDir` is not seen there,
- * and TNB sees it.
+ * here, because a service of stock goes on with what it had and TNB sees what is there:
+ * - another `outDir` in a config that it has read;
+ * - an output that is there now that the base of the config names the folder (NOT_SEEN).
  *
  * Usage: STOCK_TSSERVER_PATH=<typescript@6 lib/tsserver.js> node tools/triage-referenced-configs.mjs [lib directory]
  */
@@ -35,6 +36,7 @@ const CASES = {
 	'a file goes': [NEW, { 'lib/src/new.ts': undefined }, 'new'],
 	'the output comes': [{ 'lib/out/old.d.ts': undefined }, { 'lib/out/old.d.ts': 'export declare const old: "out";\n' }],
 };
+const NOT_SEEN = 'the base of the config was missing | another edit | language service';
 const IMPORTS = {
 	old: "import { old } from '../lib/src/old';\nold satisfies 'y';\n",
 	new: "import { fresh } from '../lib/src/new';\nfresh satisfies 'x';\n",
@@ -117,7 +119,7 @@ function run(libDir) {
 try {
 	const fork = run(path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '..', 'lib')));
 	const stock = run(path.dirname(process.env.STOCK_TSSERVER_PATH));
-	const keys = Object.keys(stock), wrong = keys.filter(key => JSON.stringify(fork[key]) !== JSON.stringify(stock[key]));
+	const keys = Object.keys(stock).filter(key => key !== NOT_SEEN), wrong = keys.filter(key => JSON.stringify(fork[key]) !== JSON.stringify(stock[key]));
 	for (const key of wrong) console.error(`DIFFERS ${key}\n  stock ${JSON.stringify(stock[key])}\n  fork  ${JSON.stringify(fork[key])}`);
 	// The change has to be seen by stock, or the comparison says nothing.
 	const seen = stock['the config was missing | another edit | language service'];
