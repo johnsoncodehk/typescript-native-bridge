@@ -1041,7 +1041,7 @@ interface ProgramInput {
     /** What the host has for them. */
     readonly own: HostTexts;
     readonly round: HostRound;
-    /** The program of the project before, in `tsc -b` (GoProgram.givesWayTo). */
+    /** The program of the project before, in `tsc -b` (GoProgram.create). */
     readonly last: LastProject | undefined;
     readonly filesOfReferences: FilesOfReferences;
     /** The signals that the program before has not taken in. */
@@ -3572,7 +3572,7 @@ export function createTsgoProgram(
     const changes = fileSignalsSince(base ? base.seen : session.signals.last);
     const loadStart = profileEnabled ? Date.now() : 0;
     const run = host.tnbRun;
-    const last = kind === "build" && !base && build?.program.givesWayTo(configPath) ? { program: build.program, isInSameRun: !!run && run === build.run } : undefined;
+    const last = kind === "build" && !base && build?.program.isOpen ? { program: build.program, isInSameRun: !!run && run === build.run } : undefined;
     const asked = askForTexts(programCtx, askHost, base, askHost && base ? new Map([...rootFiles, ...[...base.filesByPath].filter(([path]) => !rootFiles.has(path))]) : new Map(rootFiles), changes.isChanged, last);
     programCtx.unfoundFiles = unfoundFilesOf(programCtx, earlier, base, asked.own);
     const go = programCtx.go = makeGoProgram(programCtx, askHost, base, {
@@ -3583,9 +3583,9 @@ export function createTsgoProgram(
         changes: { ...changes, any: changes.any || kind === "direct" || kind === "build" },
         // Build mode: tsgo checks the program in the background as soon as it is made. That overlaps with the JS builder's
         // work between this call and getDiagnosticsBatch, which then joins the running pass (Go-side singleflight). Never for
-        // interactive hosts: a full check per keystroke would be pure waste. Nor for a trace: it shows what the command does,
-        // and ends when that is done.
-        prefetchDiagnostics: kind === "build" && !options.generateTrace,
+        // interactive hosts: a full check per keystroke would be pure waste. Nor for a builder that goes on from an earlier one:
+        // it asks for the files that a change affects. Nor for a trace: it shows what the command does, and ends when that is done.
+        prefetchDiagnostics: kind === "build" && !host.tnbHasOldBuilder && !options.generateTrace,
     });
     if (profileEnabled) { _stats.projectsLoaded++; _stats.projectLoadMs += Date.now() - loadStart; }
     const imports = isToldOfImports(lsHost) ? go.importsSince(base && base === earlier?.go && isToldOfImports(earlier.lsHost) ? base : undefined) : [];
@@ -3926,26 +3926,20 @@ export function createTsgoProgram(
     const getPerFileDiagCache = (proj: TsgoSync.Project) => {
         if (!perFileDiagCache || perFileDiagCache.proj !== proj) {
             const none = (): SemanticDiagnostics => ({ byFile: new Map(), withoutFile: new Set() });
-            const { fromBuildInfo } = perFileDiagCache = { proj, syntactic: new Map(), checked: none(), fromBuildInfo: none() };
-            // Build mode: the builder asks for both kinds for every program
-            // file (buildinfo walk + emitFilesAndReportErrors) — ~2 RPCs per
-            // file whose Go-side results are already memoized after the
-            // prefetched whole-program pass, so the cost was almost entirely
-            // per-call bridge overhead. One batch RPC fills the memo up
-            // front; files the batch does not cover (host-virtual name
-            // mismatches) still fall through to the per-file RPC below.
-            // Never batch for interactive hosts: an editor asks for one open
-            // file, not the whole program.
-            if ((options as any).tscBuild) {
-                const entries = proj.program.getDiagnosticsBatch() ?? [];
-                for (const entry of entries) {
-                    const path = canonicalSourceFilePath(wireFileNameToHost(entry.fileName));
-                    perFileDiagCache.syntactic.set(path, mapTsgoDiagnostics(entry.syntactic, getDiagnosticSourceFile));
-                    fromBuildInfo.byFile.set(path, mapSemanticDiagnosticsOfFile(entry.semantic, fromBuildInfo.withoutFile));
-                }
-            }
+            perFileDiagCache = { proj, syntactic: new Map(), checked: none(), fromBuildInfo: none() };
         }
         return perFileDiagCache;
+    };
+    // A builder names the files that it asks for next. One by one tsgo would check one after another.
+    const checkFiles = (files: readonly SourceFile[]) => {
+        const proj = liveProject(), fromBuildInfo = programCtx.goesOnFromBuildInfo;
+        const { byFile, withoutFile } = getPerFileDiagCache(proj)[fromBuildInfo ? "fromBuildInfo" : "checked"];
+        const unknown = files.filter(file => !byFile.has(canonicalSourceFilePath(file.fileName)));
+        if (unknown.length < 2) return;
+        const isWhole = unknown.length === thinProgram.getSourceFiles().length;
+        proj.program.getDiagnosticsBatch(isWhole ? undefined : unknown.map(file => tsgoFileArg(file.fileName)!), { fromBuildInfo }).forEach(({ fileName, semantic }, i) => {
+            byFile.set(canonicalSourceFilePath(isWhole ? wireFileNameToHost(fileName) : unknown[i].fileName), mapSemanticDiagnosticsOfFile(semantic, withoutFile));
+        });
     };
     const getSyntacticDiagnosticsForFile = (proj: TsgoSync.Project, fileName: string): readonly any[] => {
         const cache = getPerFileDiagCache(proj), path = canonicalSourceFilePath(fileName);
@@ -4218,6 +4212,9 @@ export function createTsgoProgram(
             }
             return declarationDiagnosticsCache.result;
         },
+        // `tsc -b` alone, which has checked with several checkers from the start. Elsewhere one checker does the work of a builder: each other
+        // one makes the common types again.
+        tnbCheckFiles: kind === "build" ? checkFiles : undefined,
         // What a builder asks. tsgo's semantic diagnostics of a file contain the program's own in it.
         getBindAndCheckDiagnostics: (sourceFile: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
@@ -4489,7 +4486,8 @@ export function createTsgoProgram(
             // build-mode buildinfo rules on non-incremental projects. Those have
             // only that there are errors, and a check does not find the ones of
             // declaration files: the builder knows them.
-            const res = liveProject().program?.emitBuildInfo?.({ build: !!(options as any).tscBuild, notWritten: [...filesNotWritten], emitErrors: !!thinProgram.tnbHasEmitErrors?.() });
+            const errors = thinProgram.tnbErrorsOfFiles?.();
+            const res = liveProject().program?.emitBuildInfo?.({ build: !!(options as any).tscBuild, notWritten: [...filesNotWritten], emitErrors: errors?.emit, semanticErrors: errors?.semantic });
             const outputs = res?.outputFiles ?? [];
             const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {
