@@ -577,6 +577,15 @@ jobs:
           echo "CHECKER-QUERY-EXIT=$LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: tsserver ends with the editor
+        run: |
+          mkdir stock
+          npm pack typescript@6.0.3 --silent --pack-destination stock
+          tar -xzf stock/typescript-6.0.3.tgz -C stock
+          $env:STOCK_TSSERVER_PATH = "$PWD/stock/package/lib/tsserver.js"
+          node tools/triage-orphan-leak.mjs staging/lib/tsserver.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Host-overlay module resolves (Volar .vue shape)
         run: |
           @'

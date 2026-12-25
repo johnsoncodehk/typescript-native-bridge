@@ -1283,7 +1283,7 @@ index e51e9c79c8..f84945c31d 100644
  	for _, project := range newSnapshot.ProjectCollection.Projects() {
  		if project.Program != nil {
 diff --git a/tsc/internal/project/snapshotfs.go b/tsc/internal/project/snapshotfs.go
-index 6553749c90..2351babc51 100644
+index 6553749c90..5265b66c78 100644
 --- a/tsc/internal/project/snapshotfs.go
 +++ b/tsc/internal/project/snapshotfs.go
 @@ -15,7 +15,6 @@ import (
@@ -1344,6 +1344,15 @@ index 6553749c90..2351babc51 100644
  	if file == nil || file.IsOverlay() {
  		return file
  	}
+@@ -356,7 +377,7 @@ func (s *snapshotFSBuilder) GetAccessibleEntries(path tspath.RootedDirectoryPath
+ 	if !ok {
+ 		return lowerEntries
+ 	}
+-	return mergeCachedDirectoryEntries(lowerEntries, directory.Value(), func(key tspath.PathKey, childName string) bool {
++	return mergeCachedDirectoryEntries(lowerEntries, s.withoutDeleted(directory.Value()), func(key tspath.PathKey, childName string) bool {
+ 		if file, clean := s.cacheFiles.LoadClean(key); clean {
+ 			return file != nil || s.fs.FileExists(path.ResolveFile(childName))
+ 		}
 @@ -366,8 +387,8 @@ func (s *snapshotFSBuilder) GetAccessibleEntries(path tspath.RootedDirectoryPath
  }
  
