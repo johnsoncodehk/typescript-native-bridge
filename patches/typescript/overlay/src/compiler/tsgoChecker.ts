@@ -5854,13 +5854,17 @@ export function createTsgoProgram(
             // maps the per-call emitOnlyDtsFiles builder state.
             // DocumentIdentifier wire format is plain path string or { uri }, not { fileName }.
             const file = targetSourceFile?.fileName ? tsgoFileArg(targetSourceFile.fileName) : undefined;
+            // As in stock, an emit of the whole program ends with the build info. Without a builder stock writes one with
+            // the version only, which tells the next build nothing: only the solution builder, which looks for the file,
+            // gets one then. The builder that emits file by file skips it here, and asks for it when it is done.
+            const writesBuildInfo = !targetSourceFile && !skipBuildInfo && (!!options.tscBuild || !!thinProgram.getBuildInfo);
             const res = ownProject().program?.emitToHost?.({
                 file,
                 // tsgo has All before stock's three; a forced declaration emit is forceDtsEmit.
                 emitOnly: emitOnly === true ? EmitOnly.Dts + 1 : typeof emitOnly === "number" ? emitOnly + 1 : undefined,
                 forceDtsEmit: !!forceDtsEmit,
-                // A builder writes the build info afterwards; in build mode tsgo serializes it.
-                forBuildInfo: !!options.tscBuild && !!skipBuildInfo,
+                // In build mode tsgo serializes the build info that is written afterwards, here or by the builder.
+                forBuildInfo: !!options.tscBuild && (writesBuildInfo || !!skipBuildInfo),
                 force: !!host?.tnbForceBuild,
             });
             const outputs = res?.outputFiles ?? [];
@@ -5895,9 +5899,11 @@ export function createTsgoProgram(
                 // A builder says here that it did not write a declaration file with the same text.
                 if (!data.skippedDtsWrite) emittedFiles?.push(outFileName);
             }
+            const buildInfo = writesBuildInfo ? thinProgram.emitBuildInfo(writeFile) : undefined;
+            if (buildInfo?.emittedFiles) emittedFiles?.push(...buildInfo.emittedFiles);
             return {
-                emitSkipped: res?.emitSkipped ?? false,
-                diagnostics: [...mapTsgoDiagnostics(thinProgram, res?.diagnostics, getDiagnosticSourceFile), ...writeErrors],
+                emitSkipped: (res?.emitSkipped ?? false) || !!buildInfo?.emitSkipped,
+                diagnostics: [...mapTsgoDiagnostics(thinProgram, res?.diagnostics, getDiagnosticSourceFile), ...writeErrors, ...buildInfo?.diagnostics ?? []],
                 emittedFiles,
                 sourceMaps: [],
             };

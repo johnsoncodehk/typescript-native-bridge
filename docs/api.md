@@ -50,6 +50,9 @@ disk. Language services, `tsserver`, watch programs and programs without a confi
   The first one that comes after `tsc -b` checks and writes the whole project once more, and then leaves its own file,
   which `tsc -b` accepts. The answers are the same. You meet this when one step runs `tsc -b`, and another runs
   `tsc -p` or a plugin of a bundler that checks types with a builder program, on the same `.tsbuildinfo` file.
+- **`program.emit()` without a builder** writes no `.tsbuildinfo`, also with `incremental` or `composite`. TypeScript 6
+  writes one that has only its version in it, and then `tsc -b` calls the project up to date even when it has errors.
+  The builder programs above write the whole file. With `createAbstractBuilder` only a solution builder writes it.
 - **`sourceFile.imports`** (internal) has the imports that are written in the file. TypeScript 6 also puts those there
   that the compiler adds, such as `react/jsx-runtime`.
 - **`program.emit().sourceMaps`** (internal) is empty. The source maps are in the `.map` files that `emit` writes.
