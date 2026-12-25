@@ -2294,8 +2294,9 @@ function hostBinderSymbol(symbol: any, getHostSf: (fileName: string) => any | un
     // None for the local side of an exported interface or type.
     const kinds = symbol.flags & DECLARED_SYMBOL_KINDS;
     for (const decl of symbol.declarations ?? []) {
-        const hostDecl = remapDeclarationToHost(decl, getHostSf);
-        if (hostDecl === decl) continue;
+        // A module may have the file of a program already (hostDeclaration): of another one, or from when it had no tree.
+        const hostDecl = decl.kind === SyntaxKind.SourceFile ? getHostSf(decl.fileName) : remapDeclarationToHost(decl, getHostSf);
+        if (!hostDecl || hostDecl === decl && decl.kind !== SyntaxKind.SourceFile) continue;
         const declared = symbol.exportSymbolReference && hostDecl.localSymbol || hostDecl.symbol;
         for (const candidate of [declared, hostDecl.parent?.locals?.get(symbol.escapedName)]) {
             if (candidate && (kinds ? candidate.flags & kinds : !(candidate.flags & DECLARED_SYMBOL_KINDS))) return candidate;
@@ -2318,11 +2319,19 @@ function remapDeclarationToHost(decl: any, getHostSf: (fileName: string) => any 
     if (!hostSf || decl.kind === SyntaxKind.SourceFile) return hostSf ?? decl;
     return hostNodeWithSpan(hostSf, decl.getStart(), decl.getEnd(), decl.kind) ?? decl;
 }
+/**
+ * What a symbol or a signature of the client gives as its declaration. In a declaration file it is the node of the client's tree,
+ * the one that is also the child of its parent and the parent of its children. Other files have a tree of the host, and
+ * remapDeclarationToHost gives the node of that.
+ */
+function nodeOfDeclaration(handle: any): any {
+    return ts.isDeclarationFileName(handle.path) ? handle.resolve() : handle;
+}
 /** The client's Symbol reads its declarations through getters: the host's nodes become the symbol's own values. */
-function remapSymbolDeclarationsToHost(symbol: any, getHostSf: (fileName: string) => any | undefined): any {
+function remapSymbolDeclarationsToHost(symbol: any, hostDeclaration: (declaration: any) => any): any {
     const { valueDeclaration, declarations } = symbol;
-    const hostValue = remapDeclarationToHost(valueDeclaration, getHostSf);
-    const hosts = ts.sameMap(declarations, (decl: any) => remapDeclarationToHost(decl, getHostSf));
+    const hostValue = hostDeclaration(valueDeclaration);
+    const hosts = ts.sameMap(declarations, hostDeclaration);
     if (hostValue !== valueDeclaration) memoizedOwnValue(symbol, "valueDeclaration", hostValue);
     if (hosts !== declarations) memoizedOwnValue(symbol, "declarations", hosts);
     return symbol;
@@ -5049,6 +5058,7 @@ function installNodeHandleHooks(s: any): void {
     // this keeps NodeHandle.kind consistent so `ts.isXxx(handle)` type-guards
     // (which compare against fork kind values) fire correctly.
     s.setNodeHandleKindRemap(remapKind);
+    s.setDeclarationOf(nodeOfDeclaration);
     proc.nodeHandlePatched = true;
 }
 
@@ -5153,7 +5163,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
         fixupType(info.valueType);
         fixupType(info.keyType);
-        const stockInfo = { ...info, type: info.valueType, declaration: remapDeclarationToHost(info.declaration, getHostBoundSf) };
+        const stockInfo = { ...info, type: info.valueType, declaration: info.declaration && remapDeclarationToHost(nodeOfDeclaration(info.declaration), getHostBoundSf) };
         if (info.declaration) stockIndexInfoDeclarationHandles.set(stockInfo, info.declaration);
         return stockInfo;
     }
@@ -5595,6 +5605,11 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         gen.hostBoundSfMemo.set(fileName, sf);
         return sf;
     };
+    /** A module is declared by the file of the program, with or without its tree: the services read more of it than the client's file has. */
+    const hostDeclaration = (declaration: any): any =>
+        declaration?.kind === SyntaxKind.SourceFile
+            ? getHostBoundSf(declaration.fileName) ?? programCtx.thinProgram.getSourceFileByPath(canonicalSourceFilePath(declaration.fileName)) ?? declaration
+            : remapDeclarationToHost(declaration, getHostBoundSf);
     const refineNavSymbol = (sym: any) => {
         if (!sym || !isTsgoBridgeSymbol(sym)) return sym;
         if (!sym.storage.registry) sym[givenBy] = checkerRef;
@@ -5617,7 +5632,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         const host = hostBinderSymbol(sym, getHostBoundSf);
         // The way back is exact, and costs no request.
         if (host) gen.rpcSymbolCache.set(host, sym);
-        const refined = host ?? remapSymbolDeclarationsToHost(sym, getHostBoundSf);
+        const refined = host ?? remapSymbolDeclarationsToHost(sym, hostDeclaration);
         gen.refinedSymBySym.set(sym, refined);
         return refined;
     };
@@ -7013,7 +7028,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
         },
         __tnbProject: () => project,
         __tnbPublicSymbols: publicSymbolsOf,
-        __tnbHostDeclaration: (declaration: any) => remapDeclarationToHost(declaration, getHostBoundSf),
+        __tnbHostDeclaration: hostDeclaration,
         getSymbolFlags(symbol: any, excludeLocalMeanings?: boolean): number {
             return getSymbolFlagsImpl(symbol, excludeLocalMeanings);
         },
