@@ -33,7 +33,7 @@ import { createProgramFiles, LibraryFiles, tnbHostBound, tnbSoftBound, type TnbP
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { askHostForFile, isTextStillOnDisk, isUnreadOnDisk, readDiskText, readsDisk } from "./tsgoHostReads.js";
-import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
+import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -53,6 +53,11 @@ interface TnbProgramContext {
     readonly referencedProjects: ReferencedProject[] | undefined;
     /** The createProgram host's opt-in, read like stock's program.ts. */
     readonly useSourceOfProjectReferenceRedirect: boolean;
+    /**
+     * As in stock, a builder answers from the build info of an earlier run if its caller has read one, which `tsc -b`, `tsc -p`
+     * and the start of `--watch` do. A program without a builder and an editor never do.
+     */
+    readonly goesOnFromBuildInfo: boolean;
     /** The root files, resolved: every one that the host names. */
     readonly rootFiles: ReadonlySet<string>;
     extensions: ExtraExtensions;
@@ -335,9 +340,9 @@ export function isBuiltOnce(options: ts.CompilerOptions): boolean {
 }
 
 /** The file graph of the program for a builder, by path. */
-function builderMetaOf({ info, project }: GoProgram): Map<string, TnbBuilderMeta> {
+function builderMetaOf({ info, project }: GoProgram, fromBuildInfo: boolean): Map<string, TnbBuilderMeta> {
     if (info.builderMeta) return info.builderMeta;
-    const { paths, files } = project.program.getBuilderFileGraph();
+    const { paths, files } = project.program.getBuilderFileGraph({ fromBuildInfo });
     const referenced = paths.map(path => canonicalSourceFilePath(wireFileNameToHost(path)));
     return info.builderMeta = new Map(files.map(e => [canonicalSourceFilePath(wireFileNameToHost(e.fileName)), {
         version: e.version,
@@ -966,6 +971,17 @@ function askForTexts({ lsHost, rootFiles }: TnbProgramContext, askHost: AskHost 
     const own = textsOfHost(askHost, new Set([...files, ...open]), held, round);
     return { files, own: askHost ? { ...own, released: [...own.released, ...gone] } : own, round };
 }
+/**
+ * The build info that a program goes on from is the host's, like every text.
+ */
+function buildInfoOfHost({ goesOnFromBuildInfo, lsHost, options }: TnbProgramContext): HostBuildInfo | undefined {
+    if (!goesOnFromBuildInfo || readsDisk(lsHost.readFile)) return undefined;
+    const fileName = getTsBuildInfoEmitOutputFilePath(options);
+    if (!fileName) return undefined;
+    // Stock takes an empty one for none.
+    const text = lsHost.readFile(fileName) || undefined;
+    return text === (readDiskText(fileName) || undefined) ? undefined : { fileName, text };
+}
 interface ProgramInput {
     readonly request: GoProgramRequest;
     /** The files that the host was asked for. */
@@ -985,17 +1001,19 @@ interface ProgramInput {
  */
 function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, round, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
     const options = { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, base, texts) };
+    const buildInfo = buildInfoOfHost(ctx);
     let go = base ? base.next(request, {
         texts,
         edits,
         released,
+        buildInfo,
         changed: any ? undefined : [...new Set([...changed, ...onDisk])].filter(f => !texts.has(f) && (!base.texts.held.has(f) || released.includes(f))),
         created,
         any,
         // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
         lookups: ctx.kind === "service" && !ctx.lsHost.projectService,
         seen,
-    }, options) : GoProgram.create(_api, request, { texts, seen }, options, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
+    }, options) : GoProgram.create(_api, request, { texts, buildInfo, seen }, options, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
     for (let listed = base?.names.nameSet;;) {
         const { names, nameSet } = go.names;
         // The next program has the files of a new extension, and gets their texts at once.
@@ -1010,7 +1028,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
             return go;
         }
         // The new snapshot takes the place of one that checks the program already (prefetchDiagnostics).
-        go = go === base ? base.next(request, { ...late, seen }, { prefetchDiagnostics }) : go.replace(request, { ...late, seen }, { prefetchDiagnostics });
+        go = go === base ? base.next(request, { ...late, buildInfo, seen }, { prefetchDiagnostics }) : go.replace(request, { ...late, buildInfo, seen }, { prefetchDiagnostics });
     }
 }
 
@@ -1048,6 +1066,17 @@ let _tsgoVersion: string | undefined;
 export function tnbGetTsgoBuildInfoVersion(): string | undefined {
     ensureBridgeSession();
     return _tsgoVersion;
+}
+
+const _optionsWithBuildInfo = new WeakSet<ts.CompilerOptions>();
+/**
+ * A caller has read this build info for the program that it makes next with these options. One that TypeScript 7 wrote is no
+ * old program for a builder: TypeScript 7 itself goes on from it.
+ *
+ * @internal
+ */
+export function tnbBuildInfoWasRead(options: ts.CompilerOptions, { version }: { version: string; }): void {
+    if (version === tnbGetTsgoBuildInfoVersion()) _optionsWithBuildInfo.add(options);
 }
 
 /** The version of a file with this text, in a program and in a build info. It is tsgo's hash, not one of `host.createHash`. */
@@ -3373,6 +3402,8 @@ export function createTsgoProgram(
         projectReferences,
         referencedProjects: referencedProjects.length ? referencedProjects : undefined,
         useSourceOfProjectReferenceRedirect: !!host.useSourceOfProjectReferenceRedirect?.(),
+        // For the next program only: a later one with these options can be one that nothing was read for.
+        goesOnFromBuildInfo: _optionsWithBuildInfo.delete(options) || kind === "build",
         rootFiles,
         extensions,
         isReplaced: false,
@@ -3733,7 +3764,8 @@ export function createTsgoProgram(
     // Stock Program caches bind-and-check diagnostics per file for its
     // lifetime; the builder re-asks several times per file (buildinfo walk +
     // emitFilesAndReportErrors), so this converts repeat RPCs into hits.
-    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; semantic: Map<string, readonly any[]>; withoutFile: Set<string> } | undefined;
+    interface SemanticDiagnostics { byFile: Map<string, readonly any[]>; withoutFile: Set<string>; }
+    let perFileDiagCache: { proj: TsgoSync.Project; syntactic: Map<string, readonly any[]>; checked: SemanticDiagnostics; fromBuildInfo: SemanticDiagnostics; } | undefined;
     // Each of tsgo's checkers finds a missing global type for itself. A program
     // has that error (it is without a file) once, with the file asked first.
     const mapSemanticDiagnosticsOfFile = (diagnostics: any, withoutFile: Set<string>) =>
@@ -3741,7 +3773,8 @@ export function createTsgoProgram(
             .filter((d: any) => d.file || ts.tryAddToSet(withoutFile, `${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`));
     const getPerFileDiagCache = (proj: TsgoSync.Project) => {
         if (!perFileDiagCache || perFileDiagCache.proj !== proj) {
-            perFileDiagCache = { proj, syntactic: new Map(), semantic: new Map(), withoutFile: new Set() };
+            const none = (): SemanticDiagnostics => ({ byFile: new Map(), withoutFile: new Set() });
+            const { fromBuildInfo } = perFileDiagCache = { proj, syntactic: new Map(), checked: none(), fromBuildInfo: none() };
             // Build mode: the builder asks for both kinds for every program
             // file (buildinfo walk + emitFilesAndReportErrors) — ~2 RPCs per
             // file whose Go-side results are already memoized after the
@@ -3756,13 +3789,13 @@ export function createTsgoProgram(
                 for (const entry of entries) {
                     const hostFileName = wireFileNameToHost(entry.fileName);
                     const syntactic = mapTsgoDiagnostics(entry.syntactic, getDiagnosticSourceFile);
-                    const semantic = mapSemanticDiagnosticsOfFile(entry.semantic, perFileDiagCache.withoutFile);
+                    const semantic = mapSemanticDiagnosticsOfFile(entry.semantic, fromBuildInfo.withoutFile);
                     // Builder callers pass sourceFile.fileName, which may be
                     // the canonical (lowercased) path rather than tsgo's
                     // original-casing name — index under both.
                     for (const key of new Set([hostFileName, canonicalSourceFilePath(hostFileName)])) {
                         perFileDiagCache.syntactic.set(key, syntactic);
-                        perFileDiagCache.semantic.set(key, semantic);
+                        fromBuildInfo.byFile.set(key, semantic);
                     }
                 }
             }
@@ -3778,12 +3811,12 @@ export function createTsgoProgram(
         }
         return result;
     };
-    const getSemanticDiagnosticsForFile = (proj: TsgoSync.Project, fileName: string): readonly any[] => {
-        const cache = getPerFileDiagCache(proj);
-        let result = cache.semantic.get(fileName);
+    const getSemanticDiagnosticsForFile = (proj: TsgoSync.Project, fileName: string, fromBuildInfo: boolean): readonly any[] => {
+        const { byFile, withoutFile } = getPerFileDiagCache(proj)[fromBuildInfo ? "fromBuildInfo" : "checked"];
+        let result = byFile.get(fileName);
         if (!result) {
-            result = mapSemanticDiagnosticsOfFile(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName)), cache.withoutFile);
-            cache.semantic.set(fileName, result);
+            result = mapSemanticDiagnosticsOfFile(proj.program.getSemanticDiagnostics?.(tsgoFileArg(fileName), { fromBuildInfo }), withoutFile);
+            byFile.set(fileName, result);
         }
         return result;
     };
@@ -3796,7 +3829,7 @@ export function createTsgoProgram(
     // semantic pass). BuilderState.create consumes this via tnbBuilderFileMetas
     // instead of re-deriving the graph through per-import checker RPCs.
     // The graph costs a hash of every file and a walk over all imports.
-    const getBuilderFileMetas = () => isBuiltOnce(options) ? undefined : builderMetaOf(programCtx.go);
+    const getBuilderFileMetas = () => isBuiltOnce(options) ? undefined : builderMetaOf(programCtx.go, programCtx.goesOnFromBuildInfo);
     const goProgram = () => liveProject().program;
     const useSourceOfReferences = !!references.resolved && !options.disableSourceOfProjectReferenceRedirect && programCtx.useSourceOfProjectReferenceRedirect;
     // The program has the source of a referenced project under the name of its
@@ -3995,8 +4028,9 @@ export function createTsgoProgram(
         getSemanticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
             const proj = liveProject();
-            if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName);
-            return mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(), getDiagnosticSourceFile);
+            const fromBuildInfo = kind === "build";
+            if (sourceFile?.fileName) return getSemanticDiagnosticsForFile(proj, sourceFile.fileName, fromBuildInfo);
+            return mapTsgoDiagnostics(proj.program.getSemanticDiagnostics?.(undefined, { fromBuildInfo }), getDiagnosticSourceFile);
         },
         getSyntacticDiagnostics: (sourceFile?: any, cancellationToken?: CancellationToken) => {
             const proj = liveProject();
@@ -4040,10 +4074,10 @@ export function createTsgoProgram(
             }
             return declarationDiagnosticsCache.result;
         },
-        // tsgo's semantic diagnostics of a file contain the program's own in it.
+        // What a builder asks. tsgo's semantic diagnostics of a file contain the program's own in it.
         getBindAndCheckDiagnostics: (sourceFile: any, cancellationToken?: CancellationToken) => {
             cancellationToken?.throwIfCancellationRequested();
-            const semantic = getSemanticDiagnosticsForFile(liveProject(), sourceFile.fileName);
+            const semantic = getSemanticDiagnosticsForFile(liveProject(), sourceFile.fileName, programCtx.goesOnFromBuildInfo);
             const own = thinProgram.getProgramDiagnostics(sourceFile);
             return own.length ? semantic.filter(d => !own.some((o: any) => ts.compareDiagnostics(d, o) === ts.Comparison.EqualTo)) : semantic;
         },

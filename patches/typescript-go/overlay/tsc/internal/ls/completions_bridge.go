@@ -1,6 +1,7 @@
 package ls
 
 import (
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/ls/autoimport"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 )
@@ -78,4 +79,14 @@ func (l *LanguageService) stockModuleFileName(e *autoimport.Export) tspath.Roote
 		}
 	}
 	return fileName
+}
+
+// textBefore is the text up to the position. A client whose text is ahead of
+// this one asks behind the end: as in stock, no word and no dot ends there.
+// Ledger(tsgo-completion-behind-the-end) — README behavior table row.
+func textBefore(file *ast.SourceFile, position int) string {
+	if position > len(file.Text()) {
+		return ""
+	}
+	return file.Text()[:position]
 }

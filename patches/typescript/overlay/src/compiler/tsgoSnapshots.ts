@@ -69,6 +69,12 @@ export interface GoProgramRequest {
     readonly importedFiles: ReadonlyMap<string, string>;
 }
 
+/** The build info of a project, where the host has another one than the disk. `text` is undefined where it has none. */
+export interface HostBuildInfo {
+    readonly fileName: string;
+    readonly text: string | undefined;
+}
+
 /** What the caller knows of the files that the program before does not. */
 export interface FileChanges {
     /** Texts of the host. */
@@ -77,6 +83,8 @@ export interface FileChanges {
     readonly edits?: ReadonlyMap<string, TextEdit>;
     /** Files that the host had a text for, and has none any more: they are read from disk. */
     readonly released?: readonly string[];
+    /** Undefined where it is the disk's: TypeScript 7 reads that. */
+    readonly buildInfo?: HostBuildInfo;
     /** Files that may have changed on disk. TypeScript 7 compares, and only one with another text is a change. */
     readonly changed?: readonly string[];
     /** Paths that have come into being. */
@@ -307,6 +315,8 @@ export class GoProgram {
         private readonly api: TsgoSync.API,
         readonly request: GoProgramRequest,
         readonly texts: ProgramTexts,
+        /** The one that TypeScript 7 was given. */
+        private buildInfo: HostBuildInfo | undefined,
         /** The last signal that it has taken in (FileSignals). */
         public seen: number,
         snapshot: TsgoSync.Snapshot,
@@ -318,30 +328,30 @@ export class GoProgram {
     /**
      * `last`: the program of another project that nobody needs any more. The new one takes its place in the snapshot, so
      * TypeScript 7 keeps the configs and the files that both have. Not for one of the same project: that is another run of
-     * `tsc -b` in the process, which goes by the build info on disk, and TypeScript 7 would give it the same program with what
+     * `tsc -b` in the process, which goes by the build info that is there now, and TypeScript 7 would give it the same program with what
      * that has emitted.
      */
-    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
+    static create(api: TsgoSync.API, request: GoProgramRequest, { texts = new Map(), buildInfo, seen }: FileChanges, options?: GoProgramOptions, last?: GoProgram): GoProgram {
         const { program, extraFileExtensions = [] } = request;
         if (last?.request.program.options!.configFile!.fileName === program.options!.configFile!.fileName) last = undefined;
         const released = last?.snapshot ? [...last.texts.held.keys()].filter(f => !texts.has(f)) : [];
-        const input = { extraFileExtensions, fileSystem: texts.size || released.length ? layerOf(texts, /*editsOfTexts*/ undefined, released) : undefined, ...options };
+        const input = { extraFileExtensions, fileSystem: layerOf({ texts, released, buildInfo }, last?.snapshot && last.buildInfo), ...options };
         const snapshot = last?.snapshot
             ? last.snapshot.update({ ...input, reconfigurePrograms: [{ id: last.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...program }], compareDisk: true })
             : api.createSnapshot({ ...input, createPrograms: [program] });
-        return new GoProgram(api, request, new ProgramTexts(texts), seen, snapshot, snapshot.getProjects()[0].id);
+        return new GoProgram(api, request, new ProgramTexts(texts), buildInfo, seen, snapshot, snapshot.getProjects()[0].id);
     }
 
     /** This program after a change of what it is made of; this one itself when that changes nothing in it. */
     next(request: GoProgramRequest, changes: FileChanges, options?: GoProgramOptions): GoProgram {
-        const { texts, edits, released = [], changed, created, any, lookups, seen } = changes;
+        const { texts, edits, released = [], buildInfo, changed, created, any, lookups, seen } = changes;
         const isSameRequest = request === this.request || sameRequest(request, this.request);
         const base = this.present.snapshot;
         const snapshot = base.update({
             ensurePrograms: true,
             reconfigurePrograms: isSameRequest ? undefined : [{ id: this.id as TsgoSync.ReconfigureSnapshotProgramParams["id"], ...request.program }],
             extraFileExtensions: sameJson(request.extraFileExtensions, this.request.extraFileExtensions) ? undefined : request.extraFileExtensions ?? [],
-            fileSystem: texts?.size || released.length ? layerOf(texts ?? new Map(), edits, released) : undefined,
+            fileSystem: layerOf(changes, this.buildInfo),
             compareFiles: changed?.length ? changed : undefined,
             compareDisk: any,
             compareLookups: lookups,
@@ -358,6 +368,7 @@ export class GoProgram {
         const report = snapshot === base ? undefined : snapshot.changes?.changedProjects?.[this.id];
         if (isSameRequest && !report) {
             this.texts.held = held;
+            this.buildInfo = buildInfo;
             this.seen = seen;
             if (snapshot !== base) {
                 this.open(snapshot);
@@ -365,7 +376,7 @@ export class GoProgram {
             }
             return this;
         }
-        const next = new GoProgram(this.api, request, new ProgramTexts(held), seen, snapshot, this.id);
+        const next = new GoProgram(this.api, request, new ProgramTexts(held), buildInfo, seen, snapshot, this.id);
         next.earlierNames = this.presentNames;
         const { changedFiles = [], addedFiles = [], deletedFiles = [] } = report ?? {}, present = [...changedFiles, ...addedFiles];
         next.texts.follow(this.texts, new Set<string>([...present, ...deletedFiles]), present, path => next.names.canonicalToHost.get(path) ?? path);
@@ -455,15 +466,31 @@ export class GoProgram {
     }
 }
 
-function layerOf(texts: ReadonlyMap<string, HostText>, editsOfTexts?: ReadonlyMap<string, TextEdit>, releasedPaths?: readonly string[]): NonNullable<TsgoSync.CreateSnapshotParams["fileSystem"]> {
+/** What a request says of the files that are not the disk's; undefined when nothing. `given`: the build info of the request before. */
+function layerOf({ texts, edits: editsOfTexts, released = [], buildInfo }: Pick<FileChanges, "texts" | "edits" | "released" | "buildInfo">, given: HostBuildInfo | undefined): TsgoSync.CreateSnapshotParams["fileSystem"] {
+    const isGiven = buildInfo?.fileName === given?.fileName && buildInfo?.text === given?.text;
+    if (!texts?.size && !released.length && isGiven) return undefined;
     const files: Record<string, string> = {}, edits: Record<string, TextEdit> = {}, scriptKinds: Record<string, number> = {};
-    texts.forEach((text, f) => {
+    const releasedPaths = [...released], removedPaths: string[] = [];
+    if (!isGiven) {
+        if (given && given.fileName !== buildInfo?.fileName) releasedPaths.push(given.fileName);
+        if (buildInfo?.text !== undefined) files[buildInfo.fileName] = buildInfo.text;
+        else if (buildInfo) removedPaths.push(buildInfo.fileName);
+    }
+    texts?.forEach((text, f) => {
         const edit = editsOfTexts?.get(f);
         if (edit) edits[f] = edit;
         else files[f] = text.text;
         scriptKinds[f] = text.scriptKind;
     });
-    return { kind: "layer", files, edits: editsOfTexts?.size ? edits : undefined, scriptKinds: scriptKinds as any, releasedPaths: releasedPaths?.length ? releasedPaths as string[] : undefined };
+    return {
+        kind: "layer",
+        files,
+        edits: editsOfTexts?.size ? edits : undefined,
+        scriptKinds: scriptKinds as any,
+        releasedPaths: releasedPaths.length ? releasedPaths : undefined,
+        removedPaths: removedPaths.length ? removedPaths : undefined,
+    };
 }
 
 const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);

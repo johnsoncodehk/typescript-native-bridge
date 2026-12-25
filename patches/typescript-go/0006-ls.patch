@@ -788,6 +788,21 @@ index fc7cd71962..8bd5df704d 100644
  					})
  					continue outer
  				}
+diff --git a/tsc/internal/ls/change/tracker.go b/tsc/internal/ls/change/tracker.go
+index d797d2cc82..b0cce1a227 100644
+--- a/tsc/internal/ls/change/tracker.go
++++ b/tsc/internal/ls/change/tracker.go
+@@ -566,7 +566,9 @@ func (t *Tracker) InsertAtTopOfFile(sourceFile *ast.SourceFile, insert []*ast.St
+ 	if originalPos != 0 {
+ 		options.Prefix = t.newLine
+ 	}
+-	if len(sourceFile.Text()) == 0 || !stringutil.IsLineBreak(rune(sourceFile.Text()[pos])) {
++	// Ledger(tsgo-import-behind-a-directive) — README behavior table row.
++	// The position is the end of the text where the file has only a directive or a comment.
++	if pos >= len(sourceFile.Text()) || !stringutil.IsLineBreak(rune(sourceFile.Text()[pos])) {
+ 		options.Suffix = t.newLine
+ 	}
+ 	if blankLineBetween {
 diff --git a/tsc/internal/ls/codeactions_importfixes.go b/tsc/internal/ls/codeactions_importfixes.go
 index 490d760c73..847e39d3a7 100644
 --- a/tsc/internal/ls/codeactions_importfixes.go
@@ -809,7 +824,7 @@ index 490d760c73..847e39d3a7 100644
  			}
  		}
 diff --git a/tsc/internal/ls/completions.go b/tsc/internal/ls/completions.go
-index b038caf99a..b200e1eb00 100644
+index b038caf99a..ee9024d2ae 100644
 --- a/tsc/internal/ls/completions.go
 +++ b/tsc/internal/ls/completions.go
 @@ -110,7 +110,15 @@ func (l *LanguageService) GetCompletionsAtPosition(ctx context.Context, file *as
@@ -968,6 +983,24 @@ index b038caf99a..b200e1eb00 100644
  }
  
  type memberCompletionEntry struct {
+@@ -2913,7 +2937,7 @@ var wordSeparators = collections.NewSetFromItems(
+ // e.g. for "abc def.ghi|jkl", the word length is 3 and the word start is 'g'.
+ func getWordLengthAndStart(sourceFile *ast.SourceFile, position int) (wordLength int, wordStart rune) {
+ 	// !!! Port other case of vscode's `DEFAULT_WORD_REGEXP` that covers words that start like numbers, e.g. -123.456abcd.
+-	text := sourceFile.Text()[:position]
++	text := textBefore(sourceFile, position)
+ 	totalSize := 0
+ 	var firstRune rune
+ 	for r, size := utf8.DecodeLastRuneInString(text); size != 0; r, size = utf8.DecodeLastRuneInString(text[:len(text)-totalSize]) {
+@@ -3022,7 +3046,7 @@ func getFilterText(
+ 
+ // Ported from vscode's `provideCompletionItems`.
+ func getDotAccessor(file *ast.SourceFile, position int) string {
+-	text := file.Text()[:position]
++	text := textBefore(file, position)
+ 	totalSize := 0
+ 	if strings.HasSuffix(text, "?.") {
+ 		totalSize += 2
 @@ -3359,8 +3383,24 @@ func binaryExpressionMayBeOpenTag(binaryExpression *ast.BinaryExpression) bool {
  	return ast.NodeIsMissing(binaryExpression.Left)
  }
@@ -1386,6 +1419,21 @@ index 6ed90f4416..088d5a0c5f 100644
  		p.Write(sigNode, sourceFile, tempDpw, nil)
  		dpw.WriteFrom(tempDpw)
  	}
+diff --git a/tsc/internal/ls/jsdoc_snippet.go b/tsc/internal/ls/jsdoc_snippet.go
+index a436e085bf..ee1e819762 100644
+--- a/tsc/internal/ls/jsdoc_snippet.go
++++ b/tsc/internal/ls/jsdoc_snippet.go
+@@ -73,6 +73,10 @@ func (l *LanguageService) getJSDocSnippetCompletion(ctx context.Context, file *a
+ 
+ func isPotentiallyValidJSDocSnippetCompletionPosition(file *ast.SourceFile, position int) bool {
+ 	text := file.Text()
++	if position > len(text) {
++		// Ledger(tsgo-completion-behind-the-end) — README behavior table row.
++		return false
++	}
+ 	lineStart := format.GetLineStartPositionForPosition(position, file)
+ 	prefix := text[lineStart:position]
+ 	if !isJSDocSnippetPrefix(prefix) {
 diff --git a/tsc/internal/ls/signaturehelp.go b/tsc/internal/ls/signaturehelp.go
 index 0a2a8b0fd7..ff52a13e36 100644
 --- a/tsc/internal/ls/signaturehelp.go

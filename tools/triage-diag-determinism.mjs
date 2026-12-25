@@ -47,6 +47,13 @@
  * each of the four checkers made the types of all four folders (20,980 types;
  * stock with its one checker 5,296), and Element Plus took 25 % more CPU time.
  *
+ * Scenario "builder": a builder asks for the errors file by file, after it has
+ * asked what every file imports. One checker is enough for that, and it has to be
+ * the same one in each run. The question for the imports goes to all files at
+ * once, and it used to leave each file with the checker that happened to answer:
+ * the errors then came from one to four checkers, and each of them made the types
+ * of the folder (`tsc -p` of Vue's core took 8 % more CPU time).
+ *
  * Exit: 0 = PASS, 1 = FAIL.
  */
 import { spawnSync } from 'node:child_process';
@@ -151,4 +158,30 @@ runScenario('small2', []);
 		process.exit(1);
 	}
 	console.log(`PASS[neighbours]: ${types} types`);
+}
+
+for (const incremental of [true, false]) {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tnb-diag-determinism-builder-')), digit = '${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}';
+	fs.writeFileSync(path.join(dir, 'types.ts'), `type Key = \`k${digit}${digit}${digit}\`;\nexport type Any = { [K in Key]: { is: K } }[Key];\n`);
+	const others = Array.from({ length: 80 }, (_, i) => `other${i}`);
+	for (const name of others) fs.writeFileSync(path.join(dir, `${name}.ts`), `export type ${name} = 1;\n`);
+	for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(dir, `use${i}.ts`), `import type { Any } from './types';\n${others.map(name => `import type { ${name} } from './${name}';`).join('\n')}\nexport const value: Any = { is: 'k001' };\nexport type Others = ${others.join(' | ')};\n`);
+	fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2022', types: [], outDir: 'out' } }));
+	fs.writeFileSync(path.join(dir, 'ask.cjs'), `
+const ts = require(process.argv[2]);
+const { fileNames, options } = ts.getParsedCommandLineOfConfigFile('tsconfig.json', JSON.parse(process.argv[3]), { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} });
+const builder = ts.createSemanticDiagnosticsBuilderProgram(fileNames, options, ts.createIncrementalCompilerHost(options));
+let errors = 0;
+for (let next; next = builder.getSemanticDiagnosticsOfNextAffectedFile(); ) errors += next.result.length;
+console.log(errors + ' errors ' + builder.getProgram().getTypeCount() + ' types');
+`);
+	const options = JSON.stringify({ incremental });
+	const answers = Array.from({ length: 6 }, () => spawnSync(process.execPath, ['ask.cjs', path.join(repoRoot, 'lib', 'typescript.js'), options], { cwd: dir, encoding: 'utf8' }).stdout.split('\n').filter(line => line.includes(' errors ')).join());
+	const name = `builder, incremental: ${incremental}`, types = answers.map(answer => Number(/^0 errors (\d+) types$/.exec(answer)?.[1]));
+	// TypeScript 6 makes 2,342 types. A second checker that checks files adds 2,221, one that only resolves imports 85.
+	if (!types.every(count => count > 2000 && count < 3500)) {
+		console.error(`FAIL[${name}]: not the types of one checker: ${answers.join(' | ')}`);
+		process.exit(1);
+	}
+	console.log(`PASS[${name}]: ${answers.join(' | ')}`);
 }
