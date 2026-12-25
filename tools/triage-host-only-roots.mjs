@@ -162,7 +162,7 @@ if (process.argv[2] === '--child') {
 		step('it is written to the disk, main.ts is edited', main, `${right}export const saved = 1;\n`);
 	}
 
-	// Every file is on the disk: the host's resolution is asked for none of them, however often the program changes.
+	// Every file is on the disk: no question but the ones that stock asks for the imports of a file with a new text.
 	{
 		const p = project({ 'main.ts': FILES['a.ts'].files['main.ts'], 'a.ts': 'export const a = 1;\n' }, {});
 		p.versions = new Map();
@@ -192,15 +192,15 @@ function run(libDir) {
 }
 try {
 	const { asked, ...fork } = run(path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '..', 'lib')));
-	const { asked: _asked, ...stock } = run(path.dirname(process.env.STOCK_TSSERVER_PATH));
+	const { asked: askedByStock, ...stock } = run(path.dirname(process.env.STOCK_TSSERVER_PATH));
 	const keys = Object.keys(stock), wrong = keys.filter(key => JSON.stringify(fork[key]) !== JSON.stringify(stock[key]));
 	for (const key of wrong) console.error(`DIFFERS ${key}\n  stock ${JSON.stringify(stock[key])}\n  fork  ${JSON.stringify(fork[key])}`);
 	// Both answers have to be there, or the comparison says nothing.
 	const found = keys.filter(key => /^a\.ts \|/.test(key) && stock[key].errors.length === 1 && stock[key].errors[0] === 'main.ts TS2322').length;
 	if (!found || !stock['ts-loader | main.ts gets an error'].errors.includes('main.ts TS2322')) throw new Error('stock does not answer as it should');
-	if (asked !== 0) console.error(`FAIL: the host's resolution was asked ${asked} times in a project whose files are all on the disk`);
-	console.log(`VERDICT: ${wrong.length || asked !== 0 ? 'FAIL' : 'PASS'} (${keys.length} programs, ${wrong.length} differ)`);
-	process.exitCode = wrong.length || asked !== 0 ? 1 : 0;
+	if (asked !== askedByStock) console.error(`FAIL: the host's resolution was asked ${asked} times in a project whose files are all on the disk (stock: ${askedByStock})`);
+	console.log(`VERDICT: ${wrong.length || asked !== askedByStock ? 'FAIL' : 'PASS'} (${keys.length} programs, ${wrong.length} differ)`);
+	process.exitCode = wrong.length || asked !== askedByStock ? 1 : 0;
 } finally {
 	fs.rmSync(dir, { recursive: true, force: true });
 }

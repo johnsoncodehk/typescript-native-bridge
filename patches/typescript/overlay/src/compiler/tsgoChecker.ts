@@ -33,7 +33,7 @@ import { createProgramFiles, LibraryFiles, tnbHostBound, tnbSoftBound, type TnbP
 import { toFactoryNode } from "./tsgoNodeBuilder.js";
 import { tnbBridgeProcessState, type TnbBridgeProcessState } from "./tsgoProcessState.js";
 import { askHostForFile, type Given, givenOf, isTextStillOnDisk, isUnreadOnDisk, readDiskText, readsDisk } from "./tsgoHostReads.js";
-import { type DuplicatePackageFile, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
+import { type DuplicatePackageFile, type FileImports, fileSignalsSince, GoProgram, type GoProgramRequest, type HostBuildInfo, HostText, type NewFileSignals, noteEveryFileSignal, noteFileSignal, sessionRecord, type TextEdit, type TnbBuilderMeta, type TnbProgramNames } from "./tsgoSnapshots.js";
 import { BridgeClient, profileEnabled, rpcProfile, rpcTraceEnabled, rpcTraceEvent } from "./tsgoTransport.js";
 import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api.js";
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
@@ -2372,6 +2372,35 @@ function hostResolvesImportOf(host: any, fileName: string, options: any): boolea
     return resolved.some(r => !!r && resolveHostFileName(r.resolvedFileName, host) === fileName);
 }
 
+/** An import of each resolution mode, for the module names that a host is asked about. */
+let _importsByMode: Map<ts.ResolutionMode, ts.Node> | undefined;
+function importOfMode(mode: ts.ResolutionMode): ts.Node {
+    if (!_importsByMode) {
+        const { statements } = createSourceFile("/imports.ts", `import "a"; import type {} from "a" with { "resolution-mode": "require" }; import type {} from "a" with { "resolution-mode": "import" };`, ts.ScriptTarget.Latest, /*setParentNodes*/ true, ScriptKind.TS);
+        _importsByMode = new Map([[undefined, statements[0]], [ModuleKind.CommonJS, statements[1]], [ModuleKind.ESNext, statements[2]]]);
+    }
+    return _importsByMode.get(mode)!;
+}
+/**
+ * Asks the host's own module resolution about the imports of the files that are new or have another text, as 6.0.3 does while
+ * it makes a program. TypeScript 7 has its answers by now. But tools keep from these calls which file imports which:
+ * ts-loader (what to check and to watch after an edit), ts-node (which files are no root files), Angular's plugin for webpack.
+ *
+ * Not the hosts that `executeCommandLine` makes, which it marks with `tnbOfCommandLine`: what is told here is told to who has
+ * written the host, and there TypeScript has. vue-tsc changes the code of `tsc` to wrap them, and keeps nothing of the calls.
+ */
+function tellHostOfImports({ lsHost: host, options, go, files }: TnbProgramContext, program: any, imports: FileImports): void {
+    for (const { file, names, modes } of imports) {
+        const path = canonicalSourceFilePath(wireFileNameToHost(file)), fileName = go.names.canonicalToHost.get(path)!, sourceFile = files.fileOf(fileName);
+        // In the output of a referenced project an import counts as one in its source.
+        const output = sourceFile.isDeclarationFile && program.getRedirectFromOutput(path), from = output?.source ?? fileName;
+        const reference = (program.getRedirectFromSourceFile(fileName) || output)?.resolvedRef;
+        const literals = names.map((name, i) => ts.setParent(ts.factory.createStringLiteral(name), importOfMode((modes?.[i] || undefined) as ts.ResolutionMode)));
+        if (host.resolveModuleNameLiterals) host.resolveModuleNameLiterals(literals, from, reference, options, sourceFile, /*reusedNames*/ undefined);
+        else host.resolveModuleNames(names, from, /*reusedNames*/ undefined, reference, options, sourceFile);
+    }
+}
+const isToldOfImports = (host: any): boolean => !host.tnbOfCommandLine && !!moduleResolverOf(host);
 /**
  * The files that only the host has and that no import finds. TypeScript 7 finds a file by itself where it has a text for it; stock
  * goes by the host's module resolution, or by its `fileExists`. ts-loader names the script of App.vue as the root file App.vue.ts,
@@ -3544,6 +3573,7 @@ export function createTsgoProgram(
         prefetchDiagnostics: kind === "build" && !options.generateTrace,
     });
     if (profileEnabled) { _stats.projectsLoaded++; _stats.projectLoadMs += Date.now() - loadStart; }
+    const imports = isToldOfImports(lsHost) ? go.importsSince(base && base === earlier?.go && isToldOfImports(earlier.lsHost) ? base : undefined) : [];
     programCtx.createdWith = go.names;
     programCtx.hostServesOpenFiles ||= go.texts.held.size > 0;
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterGoProgram ms=${Date.now()-_tp0}`);
@@ -4696,6 +4726,8 @@ export function createTsgoProgram(
     for (const member of ["getSemanticDiagnostics", "getBindAndCheckDiagnostics"]) thinProgram[member] = timed("Check", thinProgram[member]);
     for (const member of ["emit", "emitBuildInfo"]) thinProgram[member] = timed("Emit", thinProgram[member]);
 
+    // The program is whole by now: what the host throws leaves nothing half made.
+    tellHostOfImports(programCtx, thinProgram, imports);
     return thinProgram;
 }
 

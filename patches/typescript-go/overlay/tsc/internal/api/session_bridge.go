@@ -1864,6 +1864,35 @@ func (s *Session) handleGetProgramResolutionInfo(ctx context.Context, params *Ge
 	return program.ResolutionsWire(), nil
 }
 
+// handleGetFileImports returns the module names that the files of the program
+// import, for a host that is told of them (compiler.Program.ImportsSince).
+func (s *Session) handleGetFileImports(ctx context.Context, params *GetFileImportsParams) ([]*compiler.FileImportsWire, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	proj, err := sd.getProject(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	if params.Since == nil {
+		return program.ImportsSince(nil, false), nil
+	}
+	before, err := s.getSnapshotData(*params.Since)
+	if err != nil {
+		return nil, err
+	}
+	earlier, err := before.getProject(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	return program.ImportsSince(earlier.GetProgram(), proj.SharesStructure(earlier)), nil
+}
+
 // handleGetUnresolvedImports returns the module names that no types were
 // found for, which the client's typings installer looks for. A module that is
 // declared in the program is none of them, as in stock.
@@ -2784,6 +2813,8 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleGetFileIncludeReasons(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetProgramResolutionInfo):
 		return s.handleGetProgramResolutionInfo(ctx, parsed.(*GetProgramInfoParams))
+	case string(MethodGetFileImports):
+		return s.handleGetFileImports(ctx, parsed.(*GetFileImportsParams))
 	case string(MethodGetUnresolvedImports):
 		return s.handleGetUnresolvedImports(ctx, parsed.(*GetProgramInfoParams))
 	case string(MethodGetClassifiableNames):

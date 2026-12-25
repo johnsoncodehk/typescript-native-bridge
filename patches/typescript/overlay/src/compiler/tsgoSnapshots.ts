@@ -306,6 +306,9 @@ export class ProgramTexts {
     }
 }
 
+/** Files with the names of the modules that they import. */
+export type FileImports = ReturnType<TsgoSync.Program["getFileImports"]>;
+
 /** What TypeScript 7 begins with when the program is there, before anybody asks. */
 type GoProgramOptions = Pick<TsgoSync.CreateSnapshotParams, "prefetchDiagnostics" | "warmAutoImports">;
 
@@ -410,6 +413,11 @@ export class GoProgram {
 
     get isOpen(): boolean {
         return !!this.snapshot;
+    }
+
+    /** What each file imports; with an open program before, only of the files that it does not have as they are here (Program.ImportsSince). */
+    importsSince(before: GoProgram | undefined): FileImports {
+        return before === this ? [] : this.project.program.getFileImports(before?.presentProject!.program);
     }
 
     /** TypeScript 7's project. A closed program is made again. */

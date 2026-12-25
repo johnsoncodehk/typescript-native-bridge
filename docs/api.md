@@ -68,7 +68,7 @@ its name (`program.getSourceFile`). If your tool walks over `program.getSourceFi
 ## Not supported
 
 - `resolveModuleNames` or `resolveModuleNameLiterals` that lead an import to another file than the usual resolution
-  does. TypeScript 7 resolves imports itself and cannot ask your function.
+  does. TypeScript 7 resolves imports itself and does not use the answer of your function.
 - `customTransformers` in `program.emit`, for a program that TypeScript 7 checks. It writes the output itself and
   cannot run a transformer that is written in JavaScript, so the call throws.
 - Two different versions of TNB in one process. The second one fails with a message that names both.
@@ -93,6 +93,13 @@ options, TypeScript 6 checks the program and uses all of them.
 - `createHash`, and a `version` that you set on a source file: a builder program does not use them, so another hash does
   not make it check a file again. To have every file checked again, create the builder program without the old one.
 
-A host with a module resolution of its own is asked about its root files that are not on the disk: whether
+A host with a `resolveModuleNames` or `resolveModuleNameLiterals` of its own is asked about imports as in TypeScript 6,
+so a tool can keep which file imports which. That is every file with imports when the first program is made, and later
+each file that is new, has another text, or has an import that leads to another file now. The names of a file come in the
+order of the alphabet, each once, and a literal among them has its text but no position. Only a host that you give to the
+API is asked. The hosts that the `tsc` command line makes for itself are not, also when you have changed its code so
+that they have such a function.
+
+Such a host is also asked about its root files that are not on the disk: whether
 `./<name of the file>`, imported in the same folder, leads there. The answer counts for imports in every folder, and is
 asked for again when another file changes.
