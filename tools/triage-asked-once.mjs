@@ -59,6 +59,8 @@ class Held {
 	constructor(public size: string | undefined, label = 'x') { if (size) this.size = size + label; }
 	static is(value: object, size: Held | string) { return #secret in value && size instanceof Held && typeof size.#secret === 'string' ? size.#secret : size; }
 }
+declare let __v: string | number;
+if (typeof __v === 'string') __v;
 export let shared: string | number = 1;
 if (typeof shared === 'string') shared.trim();
 export default function start(options: Options, size: string | number, __size: string | number, ...rest: string[]) {
@@ -150,6 +152,12 @@ const nodesOf = (ts, program, name, test) => {
 			if (symbol && !symbols.has(symbol)) symbols.set(symbol, `${symbol.name} (${show(n)})`);
 		}
 		for (const [symbol, name] of symbols) for (const place of places) asked.push([`${name} at ${show(place)}`, () => checker.getTypeOfSymbolAtLocation(symbol, place)]);
+		// A symbol that a type gives comes from Go, one of a declaration from the parser. They write `__v` in two ways.
+		const names = places.filter(n => ts.isIdentifier(n) || ts.isStringLiteral(n));
+		for (const n of places.filter(n => n.symbol && n.name)) {
+			const given = checker.getTypeAtLocation(n.name).getCallSignatures().flatMap(signature => signature.parameters.map(p => [p, `${p.name} of a signature of`]));
+			for (const [symbol, name] of [[n.symbol, 'declared by'], ...given]) for (const place of names) asked.push([`${name} ${show(n)} at ${show(place)}`, () => checker.getTypeOfSymbolAtLocation(symbol, place)]);
+		}
 		for (const call of nodesOf(ts, program, 'calls.ts', ts.isCallExpression)) {
 			for (let index = 0; index < 6; index++) asked.push([`argument ${index} of ${show(call)}`, () => checker.getContextualTypeForArgumentAtIndex(call, index)]);
 			const signature = () => checker.getResolvedSignature(call), symbol = checker.getSymbolAtLocation(call.expression);
