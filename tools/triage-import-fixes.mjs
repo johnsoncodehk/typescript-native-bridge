@@ -62,6 +62,7 @@ const declaredTwice = {
 	'src/decl.d.ts': 'declare module "virtual" { export const virt: 1; }\n',
 	'src/main.ts': 'virt;\nexport {};\n',
 };
+const manyPackages = Array.from({ length: 11 }, (_, i) => `p${i + 1}`);
 const exportEquals = { 'src/eq.ts': 'class Eq {}\nnamespace Eq { export const member = 1; }\nexport = Eq;\n', 'src/main.ts': 'new Eq();\nmember;\nexport {};\n' };
 const generated = { 'tsconfig.json': tsconfig(), 'src/a.ts': 'export const val = 1;\n', 'src/gen/a.ts': 'export const val = 1;\n', 'src/main.ts': 'val;\nexport {};\n' };
 
@@ -160,6 +161,16 @@ const cases = {
 			'src/other.ts': 'import { other } from "used";\nother;\n',
 			'src/main.ts': 'fromListed;\nfromUsed;\nexport {};\n',
 		},
+	},
+	// Stock looks into the packages that no file imports only if there are at most 10 of them.
+	'more than 10 packages': {
+		files: {
+			'tsconfig.json': tsconfig(),
+			'package.json': { name: 'app', dependencies: Object.fromEntries(manyPackages.map(name => [name, '1'])) },
+			...Object.assign({}, ...manyPackages.map(name => pkg(name, `export declare const from_${name}: 1;\n`))),
+			'src/main.ts': 'from_p1;\nexport {};\n',
+		},
+		known: { '1:1 from_p1': ['Add import from "p1"'], all: true },
 	},
 	'packages linked from the folder of the project': {
 		files: {
