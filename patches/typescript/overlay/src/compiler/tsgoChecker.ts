@@ -5986,8 +5986,10 @@ export function createTsgoProgram(
 
             // Go path (build mode and non-builder callers): tsgo serializes its
             // incremental snapshot; tscBuild mirrors the `tsc -b` CLI flag for
-            // build-mode buildinfo rules on non-incremental projects.
-            const res = liveProject().program?.emitBuildInfo?.({ build: !!(options as any).tscBuild, notWritten: [...filesNotWritten] });
+            // build-mode buildinfo rules on non-incremental projects. Those have
+            // only that there are errors, and a check does not find the ones of
+            // declaration files: the builder knows them.
+            const res = liveProject().program?.emitBuildInfo?.({ build: !!(options as any).tscBuild, notWritten: [...filesNotWritten], emitErrors: !!thinProgram.tnbHasEmitErrors?.() });
             const outputs = res?.outputFiles ?? [];
             const writeErrors: Diagnostic[] = [];
             for (const o of outputs) {

@@ -54,6 +54,13 @@ func (p *Program) SeedSemanticDiagnostics(diagnosticsPerFile map[*ast.SourceFile
 	}
 }
 
+// SetHasEmitDiagnostics records for the build info of a program that is not
+// incremental whether the emit of a file had errors. Emit records that itself; a
+// host that emitted file by file has to say it.
+func (p *Program) SetHasEmitDiagnostics(has bool) {
+	p.snapshot.hasEmitDiagnostics = has
+}
+
 // EmitForHost emits file for a host that asks file by file and writes the
 // outputs itself (the JS solution builder, whose own state starts empty in every
 // process). Like Emit it hands over what is pending of the file only, and no
