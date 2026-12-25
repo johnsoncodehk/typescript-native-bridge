@@ -15,7 +15,7 @@
  *
  * c.ts does it to its own line 9. TypeScript 6 reports that error, `tsc` of 7.1.2 does not, and we do as
  * 7.1.2. When c.ts fails here with a fourth error, TypeScript 7 reports it now: add it to `want`, and look
- * whether the row in the README can go.
+ * whether the row in docs/changes-to-typescript-7.md can go.
  *
  * Usage: node tools/triage-errors-while-printing.mjs
  */

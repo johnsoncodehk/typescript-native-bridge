@@ -1035,7 +1035,7 @@ function runWatchreuseCase() {
 // on every creation, for the files that are only imported too — both stock-identical; a file the caller reads through
 // the program (b.ts, materialized by getSourceFile) reaches tsgo one program
 // late; a dependency nobody reads (a.ts) never does. A change to any row is
-// a change to the documented boundary: update AGENTS.md and the README too.
+// a change to the documented boundary: update AGENTS.md and docs/api.md too.
 
 const HOSTTEXT_DRIVER = `
 import { createRequire } from 'node:module';
@@ -1097,7 +1097,7 @@ function runHosttextCase() {
 		}
 		const want = pinned ?? stock;
 		if (JSON.stringify(tnb) !== JSON.stringify(want)) {
-			return fail('hosttext', `${kind}: ${pinned ? 'the pinned boundary moved — update the AGENTS.md tradeoff and the README with it' : 'stage mismatch vs stock'}:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(want)}\n--- tnb output ---\n${outTnb}`);
+			return fail('hosttext', `${kind}: ${pinned ? 'the pinned boundary moved — update the AGENTS.md tradeoff and docs/api.md with it' : 'stage mismatch vs stock'}:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(want)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
 	console.log('[hosttext] ok (host text without configFilePath or behind getScriptSnapshot, of a root or an imported file, stock-identical; a file read through the program one program late, an unread dependency never — as pinned)');

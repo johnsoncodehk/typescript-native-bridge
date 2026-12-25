@@ -7,7 +7,7 @@
 // membership) is bridge-contract surface and stays stock-gated; sortText is
 // ordering/display behavior (pristine tsgo reference) — currently identical,
 // so it stays in the compare key. A difference that is TypeScript 7's own is a
-// KNOWN entry naming its README row; an entry that no longer shows fails.
+// KNOWN entry naming its key in docs/differences-from-typescript-6.md; an entry that no longer shows fails.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveVolarRoot } from './volar-root.mjs';
@@ -24,8 +24,8 @@ const projectRootTs = path.join(testWorkspacePath, 'tsconfigProject');
 
 const OUT = process.env.BASELINE_OUT || '';
 const COMPARE = process.env.COMPARE_BASELINE || '';
-// Expected differences, each with the README row (tools/check-readme-ledger.mjs
-// holds the two together) that states TypeScript 7's behavior.
+// Expected differences, each with its key in docs/differences-from-typescript-6.md
+// (tools/check-ledger.mjs holds the two together), which states TypeScript 7's behavior.
 const KNOWN = [
 	{
 		site: 'vue-script-global',
@@ -181,7 +181,7 @@ for (const site of sites) {
 		`\n=== ${site.id}: ${match ? 'MATCH' : 'DIFF'} tnb=${tnb.entries.length} stock=${stock.entries.length} `
 		+ `onlyTnb=${onlyTnb.length} onlyStock=${onlyStock.length} ===`,
 	);
-	for (const k of known) console.log(`  ${stale.includes(k) ? 'STALE — remove the KNOWN entry and its README row' : 'known'}: ${k.ledger} ${k.tnb.name}`);
+	for (const k of known) console.log(`  ${stale.includes(k) ? 'STALE — remove the KNOWN entry and its text in docs/differences-from-typescript-6.md' : 'known'}: ${k.ledger} ${k.tnb.name}`);
 	if (!match) {
 		for (const k of filteredTnb.slice(0, 15)) console.log(`  onlyTNB: ${k.replace(/\x1f/g, ' | ')}`);
 		for (const k of filteredStock.slice(0, 15)) console.log(`  onlySTOCK: ${k.replace(/\x1f/g, ' | ')}`);
