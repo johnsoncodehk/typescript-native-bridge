@@ -27,6 +27,8 @@ const GROUPS = [
 		'triage-project-reference-redirect',
 		'triage-f2qi-names',
 		'triage-xrefs-diag-variants',
+		'triage-wide-letters-services',
+		'triage-file-objects',
 	],
 	[
 		'triage-external-edits',
