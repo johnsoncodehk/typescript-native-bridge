@@ -342,7 +342,7 @@ index 03c21d2b6a..9711582ea8 100644
  	// Delete events expand through the snapshot's cached directory tree and create
  	// events that refresh wildcard roots and previously missing module resolutions.
 diff --git a/tsc/internal/api/requestfilesystem/pathtree.go b/tsc/internal/api/requestfilesystem/pathtree.go
-index 8b5cf492b4..a76e36b86a 100644
+index 8b5cf492b4..41c334faa6 100644
 --- a/tsc/internal/api/requestfilesystem/pathtree.go
 +++ b/tsc/internal/api/requestfilesystem/pathtree.go
 @@ -2,10 +2,14 @@ package requestfilesystem
@@ -354,9 +354,9 @@ index 8b5cf492b4..a76e36b86a 100644
  	"slices"
 +	"strings"
  	"time"
-+	"unique"
  
 +	"github.com/microsoft/TypeScript/tsc/internal/core"
++	"github.com/microsoft/TypeScript/tsc/internal/project"
  	"github.com/microsoft/TypeScript/tsc/internal/tspath"
  	"github.com/microsoft/TypeScript/tsc/internal/vfs"
  )
@@ -367,7 +367,7 @@ index 8b5cf492b4..a76e36b86a 100644
 +	// kind is the client's; Unknown leaves it to the name. Fork-added.
 +	kind core.ScriptKind
 +	// text keeps content's one copy in the process alive (project.SharedText). Fork-added.
-+	text unique.Handle[string]
++	text *project.HeldText
 +	// realpathOfHost: see RequestFileSystem.RealpathsOfHost. Fork-added.
 +	realpathOfHost bool
  }

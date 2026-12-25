@@ -801,7 +801,7 @@ index d9c002ac57..1a49056c5a 100644
  		c.updateRootFilesWatch(fileName, entry)
  		logger.Log("Finished loading config file")
 diff --git a/tsc/internal/project/overlayfs.go b/tsc/internal/project/overlayfs.go
-index e11d058fc5..852bd0ca3d 100644
+index e11d058fc5..d9a686a19b 100644
 --- a/tsc/internal/project/overlayfs.go
 +++ b/tsc/internal/project/overlayfs.go
 @@ -75,15 +75,23 @@ func (f *fileBase) ECMALineInfo() *sourcemap.ECMALineInfo {
@@ -812,18 +812,19 @@ index e11d058fc5..852bd0ca3d 100644
 +	// a request layer may give a kind the name does not tell.
 +	kind core.ScriptKind
 +	// text keeps content's one copy in the process alive (SharedText). Fork-added.
-+	text         *heldText
++	text         *HeldText
  	needsReload  bool
  	realpathPath tspath.PathKey
  }
  
  func newCachedFile(fileName tspath.RootedFilePath, content string) *cachedFile {
-+	text := &heldText{SharedText(content)}
++	text := SharedText(content)
  	return &cachedFile{
  		fileName: fileName,
 -		content:  content,
-+		content:  text.Value(),
- 		hash:     xxh3.HashString128(content),
+-		hash:     xxh3.HashString128(content),
++		content:  text.Text,
++		hash:     text.hash,
 +		kind:     core.GetScriptKindFromFileName(fileName),
 +		text:     text,
  	}

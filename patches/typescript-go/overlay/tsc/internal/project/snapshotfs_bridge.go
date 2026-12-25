@@ -5,12 +5,12 @@ package project
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unique"
 	"weak"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
@@ -37,13 +37,13 @@ type diskText struct {
 	readAt time.Time
 	hash   xxh3.Uint128
 	// text is there as long as a snapshot has it.
-	text weak.Pointer[heldText]
+	text weak.Pointer[HeldText]
 }
 
-// heldText is the text of a cached file, which its clones share. It keeps the one copy
-// in the process alive.
-type heldText struct {
-	unique.Handle[string]
+// HeldText is the process's one copy of a text. It is there as long as somebody holds it.
+type HeldText struct {
+	Text string
+	hash xxh3.Uint128
 }
 
 // isStill reports whether the disk has this text as long as it says info of the
@@ -84,7 +84,7 @@ func (d diskFS) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKe
 	known, _ := d.texts.known.Load(path)
 	held := known.text.Value()
 	if held != nil && hasTime && known.isStill(info) {
-		return &cachedFile{fileName: fileName, content: held.Value(), hash: known.hash, kind: core.GetScriptKindFromFileName(fileName), text: held}
+		return &cachedFile{fileName: fileName, content: held.Text, hash: held.hash, kind: core.GetScriptKindFromFileName(fileName), text: held}
 	}
 	content, ok := d.ReadFile(fileName)
 	if !ok {
@@ -424,9 +424,26 @@ func (f *cachedFile) load(source FileHandle) {
 // from each other share their cached files; those that do not, one chain per
 // program of the client, read the same libraries and dependencies each for
 // themselves, and the syntax tree they share keeps only the first copy.
-func SharedText(content string) unique.Handle[string] {
-	return unique.Make(content)
+func SharedText(content string) *HeldText {
+	text := &HeldText{Text: content, hash: xxh3.HashString128(content)}
+	entry := weak.Make(text)
+	for {
+		other, isThere := sharedTexts.LoadOrStore(text.hash, entry)
+		if !isThere {
+			runtime.AddCleanup(text, func(hash xxh3.Uint128) { sharedTexts.CompareAndDelete(hash, entry) }, text.hash)
+			return text
+		}
+		if held := other.(weak.Pointer[HeldText]).Value(); held != nil {
+			return held
+		}
+		// Nobody holds that one any more, and its cleanup has not run yet.
+		sharedTexts.CompareAndDelete(text.hash, other)
+	}
 }
+
+// sharedTexts has a weak.Pointer[HeldText] by the hash of the text. Not unique.Make,
+// which copies the text of each file that is read.
+var sharedTexts sync.Map
 
 // NewCachedFileHandleWithKind is NewCachedFileHandle for a text whose kind the
 // client gives: the TSX of a `.vue` file, a `.js` file it reads as TypeScript.

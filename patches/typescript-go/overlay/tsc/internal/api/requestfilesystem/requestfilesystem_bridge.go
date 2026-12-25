@@ -56,7 +56,7 @@ func (r *RequestFileSystem) withEdits(base vfs.FS, currentDirectory tspath.Roote
 // client that keeps the programs of its edits has each text once.
 func newRequestFile(fileName tspath.RootedFilePath, content string) *requestFile {
 	text := project.SharedText(content)
-	return &requestFile{fileName: fileName, content: text.Value(), text: text}
+	return &requestFile{fileName: fileName, content: text.Text, text: text}
 }
 
 // setScriptKinds gives the files of the request their kinds. A kind belongs to
