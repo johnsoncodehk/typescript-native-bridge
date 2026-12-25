@@ -24,10 +24,10 @@ index 3ac34d7d7e..f8437d7d6a 100644
  	// file may be nil due to symlink/realpath mismatch; see TestAutoImportBuilderFS
  	if file == nil {
 diff --git a/tsc/internal/ls/autoimport/export.go b/tsc/internal/ls/autoimport/export.go
-index 123e0d4c22..9129021669 100644
+index 123e0d4c22..f4df021995 100644
 --- a/tsc/internal/ls/autoimport/export.go
 +++ b/tsc/internal/ls/autoimport/export.go
-@@ -105,7 +105,11 @@ type Export struct {
+@@ -105,10 +105,17 @@ type Export struct {
  	Target                     ExportID
  	ScriptElementKindModifiers lsutil.ScriptElementKindModifier
  	ScriptElementKind          lsutil.ScriptElementKind
@@ -40,6 +40,12 @@ index 123e0d4c22..9129021669 100644
  
  	// The file where the export was found.
  	Path tspath.PathKey
++	// MergedWith is the same export found in another file. Only an Export that
++	// GetCompletions makes for its request has it, never one of the registry.
++	MergedWith *Export
+ 
+ 	PackageName string
+ }
 diff --git a/tsc/internal/ls/autoimport/extract.go b/tsc/internal/ls/autoimport/extract.go
 index a3377f2d9c..fef011e14c 100644
 --- a/tsc/internal/ls/autoimport/extract.go
@@ -714,7 +720,7 @@ index 73b4461913..fd4c9e3791 100644
  		return realpath(tspath.RootedFilePathFromPath(path)).AsPath()
  	}
 diff --git a/tsc/internal/ls/autoimport/view.go b/tsc/internal/ls/autoimport/view.go
-index fc7cd71962..132c27ab51 100644
+index fc7cd71962..8bd5df704d 100644
 --- a/tsc/internal/ls/autoimport/view.go
 +++ b/tsc/internal/ls/autoimport/view.go
 @@ -147,6 +147,7 @@ func (v *View) search(searchFn func(*RegistryBucket) []*Export) []*Export {
@@ -742,7 +748,7 @@ index fc7cd71962..132c27ab51 100644
  				results = append(results, e)
  			}
  
-@@ -212,19 +223,26 @@ outer:
+@@ -212,19 +223,27 @@ outer:
  		if existing, ok := grouped[key]; ok {
  			for i, ex := range existing {
  				if e.ExportID == ex.ExportID {
@@ -778,6 +784,7 @@ index fc7cd71962..132c27ab51 100644
 +						localName:                      e.localName,
 +						Target:                         e.Target,
 +						Path:                           e.Path,
++						MergedWith:                     ex,
  					})
  					continue outer
  				}
