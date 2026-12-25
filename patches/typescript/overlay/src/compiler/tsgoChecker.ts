@@ -635,20 +635,23 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     /** Nobody tells of what was written after Go had read or looked for something and before a watcher was there: files of the program, and whether there are other places. */
     let unwatchedFiles: string[] = [];
     let hasNewPlaces = false;
-    /** See getNamesLookedFor. */
-    let missingNames: Map<Path, Set<string>> | undefined;
+    /** What the last build and the auto-imports looked for and did not find. Undefined until something asks. */
+    let missingPaths: Set<Path> | undefined;
+    /** See getLinkTarget. An event for the link takes it away. */
+    const linkTargets = new Map<string, string | undefined>();
+    /** The packages that something was read or looked for in, by where their links lead, and by the directories above that. Undefined until something asks. */
+    let links: { at: Map<Path, string[]>; below: Map<Path, string[]>; } | undefined;
 
+    const addEvent = (directory: string, name: string) => ts.getOrUpdate(events, directory, () => new Set()).add(name);
     const onEvent = (fileOrDirectory: string) => {
-        const directory = ts.getDirectoryPath(fileOrDirectory), name = ts.getBaseFileName(fileOrDirectory);
-        const names = events.get(directory);
-        if (names) names.add(name);
-        else events.set(directory, new Set([name]));
+        addEvent(ts.getDirectoryPath(fileOrDirectory), ts.getBaseFileName(fileOrDirectory));
         host.scheduleInvalidateResolutionsOfFailedLookupLocations();
     };
     const hasEvents = () => !!events.size || !!unwatchedFiles.length || hasNewPlaces;
     const takeEvents = () => {
         if (!watched || !hasEvents()) return false;
         const told = events, files = unwatchedFiles, isEverywhere = hasNewPlaces, { program } = watched.go.project;
+        addNamesByLinks();
         events = new Map();
         unwatchedFiles = [];
         hasNewPlaces = false;
@@ -656,6 +659,11 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         const isTold = ts.memoizeOne((directory: string): boolean => {
             const parent = ts.getDirectoryPath(directory);
             return parent !== directory && (!!told.get(parent)?.has(ts.getBaseFileName(directory)) || isTold(parent));
+        });
+        linkTargets.forEach((_target, link) => {
+            if (!isTold(link)) return;
+            linkTargets.delete(link);
+            links = undefined;
         });
         const named: LookupEvents[] = [];
         told.forEach((names, directory) => {
@@ -676,47 +684,70 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         return isOutOfDate;
     };
 
-    /**
-     * The names by which something looks for a file that is not there. A file of a linked package has another one than its own:
-     * the program had it by its own name, and the import looks for it below the link.
-     */
-    const getNamesLookedFor = (path: Path): string[] => {
-        missingNames ??= getMissingNames();
-        const names: string[] = [];
-        for (let at = path;; at = ts.getDirectoryPath(at)) {
-            missingNames.get(at)?.forEach(name => names.push(name + path.slice(at.length)));
-            if (ts.getDirectoryPath(at) === at) return names;
+    /** Go knows a file of a linked package by the name that it was looked for: below the link. A watcher tells of it by its own name. */
+    const addNamesByLinks = () => {
+        if (!events.size) return;
+        const { at, below } = getLinks();
+        if (!at.size) return;
+        for (const [directory, names] of [...events]) {
+            for (const name of getNamesByLinks(directory)) names.forEach(n => addEvent(name, n));
+            for (const n of names) below.get(host.toPath(ts.combinePaths(directory, n)))?.forEach(link => addEvent(ts.getDirectoryPath(link), ts.getBaseFileName(link)));
         }
     };
-    const getMissingNames = () => {
-        const names = new Map<Path, Set<string>>(), targets = new Map<string, string | undefined>();
-        const add = (path: Path, name: string) => {
-            const known = names.get(path);
-            if (known) known.add(name);
-            else names.set(path, new Set([name]));
-        };
-        for (const { directory, missingFiles = [], missingDirectories = [] } of locations?.folders ?? []) {
-            for (const n of [...missingFiles, ...missingDirectories]) {
-                const name = ts.combinePaths(wireFileNameToHost(directory), n);
-                add(host.toPath(name), name);
+    const getNamesByLinks = (name: string): string[] => {
+        const names: string[] = [];
+        for (let above = name;; above = ts.getDirectoryPath(above)) {
+            getLinks().at.get(host.toPath(above))?.forEach(link => names.push(link + name.slice(above.length)));
+            if (ts.getDirectoryPath(above) === above) return names;
+        }
+    };
+    const getLinks = () => {
+        if (links) return links;
+        links = { at: new Map(), below: new Map() };
+        const packages = new Set<string>();
+        for (const { directory: wireDirectory, missingDirectories = [] } of locations?.folders ?? []) {
+            const directory = wireFileNameToHost(wireDirectory);
+            for (const name of [directory, ...missingDirectories.map(n => ts.combinePaths(directory, n))]) {
                 const link = ts.parseNodeModuleFromPath(name, /*isFolder*/ true);
-                if (link === undefined) continue;
-                if (!targets.has(link)) targets.set(link, getLinkTarget(link));
-                const target = targets.get(link);
-                if (target !== undefined) add(host.toPath(target + name.slice(link.length)), name);
+                if (link !== undefined) packages.add(link);
             }
         }
-        return names;
+        for (const link of packages) {
+            const target = getLinkTarget(link);
+            if (target === undefined) continue;
+            const path = host.toPath(target);
+            ts.getOrUpdate(links.at, path, () => []).push(link);
+            for (let above = path;; above = ts.getDirectoryPath(above)) {
+                ts.getOrUpdate(links.below, above, () => []).push(link);
+                if (ts.getDirectoryPath(above) === above) break;
+            }
+        }
+        return links;
     };
-    /** Where a link leads, also if nothing is there now. */
+    /** Where the directory of a package leads if it is a link, also if nothing is there now. */
     const getLinkTarget = (link: string): string | undefined => {
-        try {
-            const target = ts.getNormalizedAbsolutePath(nodeFs().readlinkSync(link), ts.getDirectoryPath(link)), directory = ts.getDirectoryPath(target);
-            return ts.combinePaths(host.realpath?.(directory) ?? directory, ts.getBaseFileName(target));
+        if (!linkTargets.has(link)) linkTargets.set(link, readLinkTarget(link));
+        return linkTargets.get(link);
+    };
+    const readLinkTarget = (link: string): string | undefined => {
+        if (!nodeFs().lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+        const target = ts.getNormalizedAbsolutePath(nodeFs().readlinkSync(link), ts.getDirectoryPath(link)), directory = ts.getDirectoryPath(target);
+        return ts.combinePaths(host.realpath?.(directory) ?? directory, ts.getBaseFileName(target));
+    };
+    /** Whether the last build or the auto-imports did not find something for want of this file, by any of its names. */
+    const isLookedFor = (fileName: string): boolean => {
+        if (!missingPaths) {
+            missingPaths = new Set();
+            for (const { directory, missingFiles = [], missingDirectories = [] } of locations?.folders ?? []) {
+                for (const n of [...missingFiles, ...missingDirectories]) missingPaths.add(host.toPath(ts.combinePaths(wireFileNameToHost(directory), n)));
+            }
         }
-        catch {
-            return undefined; // no link
-        }
+        return [fileName, ...getNamesByLinks(fileName)].some(name => {
+            for (let above = host.toPath(name);; above = ts.getDirectoryPath(above)) {
+                if (missingPaths!.has(above)) return true;
+                if (ts.getDirectoryPath(above) === above) return false;
+            }
+        });
     };
 
     const moveDirectoryWatchers = () => {
@@ -734,7 +765,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
     };
     const moveFileWatchers = () => {
         lostFiles.forEach((fileName, path) => {
-            if (programNames!.nameSet.has(fileName) || !getNamesLookedFor(path).length) lostFiles.delete(path);
+            if (programNames!.nameSet.has(fileName) || !isLookedFor(fileName)) lostFiles.delete(path);
         });
         const all = [programFiles, otherFiles, lostFiles];
         fileWatchers.forEach((watcher, path) => {
@@ -745,13 +776,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         for (const wanted of all) {
             wanted.forEach((fileName, path) => {
                 if (fileWatchers.has(path) || wanted === otherFiles && programNames!.nameSet.has(fileName) && host.watchesProgramFile(path)) return;
-                fileWatchers.set(
-                    path,
-                    host.watchAffectingFileLocation(fileName, () => {
-                        onEvent(fileName);
-                        getNamesLookedFor(path).forEach(onEvent);
-                    }),
-                );
+                fileWatchers.set(path, host.watchAffectingFileLocation(fileName, () => onEvent(fileName)));
                 if (wanted === otherFiles) unwatchedFiles.push(fileName);
             });
         }
@@ -770,7 +795,7 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
         if (now) {
             locations = now;
             hasNewPlaces = true;
-            missingNames = undefined;
+            missingPaths = links = undefined;
             otherFiles = new Map();
             lookupDirectories = new Map();
             unwatchedLookups = new Set();
@@ -804,8 +829,10 @@ export function createTnbLookupWatch(host: TnbLookupWatchHost): TnbLookupWatch {
                 const directory = wireFileNameToHost(wireDirectory);
                 if (listed) lookupDirectories.set(host.toPath(directory), { dir: directory, nonRecursive: true });
                 for (const n of readFiles) {
-                    const name = ts.combinePaths(directory, n);
+                    const name = ts.combinePaths(directory, n), link = ts.parseNodeModuleFromPath(name), target = link && getLinkTarget(link);
                     otherFiles.set(host.toPath(name), name);
+                    // As in stock, where it is too. In a `node_modules` the watcher of the packages hears of it.
+                    if (target && !ts.pathContainsNodeModules(target)) otherFiles.set(host.toPath(target + name.slice(link.length)), target + name.slice(link.length));
                 }
                 for (const n of missingFiles) watchFailedLookup(ts.combinePaths(directory, n));
                 for (const n of missingDirectories) watchFailedLookup(ts.combinePaths(directory, n));

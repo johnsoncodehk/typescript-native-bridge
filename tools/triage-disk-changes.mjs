@@ -271,6 +271,13 @@ const cases = {
 		editorOnly: true,
 		errors: { 1: '2307@1' },
 	},
+	// The import finds nothing in between: only the package.json was read then, by its name below the link.
+	'a linked package tells of a folder that is not built, and of its sources again': {
+		files: { ...files, 'a/src/main.ts': main('linked'), 'shared/package.json': JSON.stringify({ name: 'linked', version: '1.0.0', types: 'src/i.ts' }), 'shared/src/i.ts': 'export const v = 1;\n' },
+		prepare: at => fs.symlinkSync(at('shared'), at('node_modules/linked'), 'junction'),
+		change: ['dist/i.d.ts', 'src/i.ts'].map(types => write({ 'shared/package.json': JSON.stringify({ name: 'linked', version: '1.0.0', types }) })),
+		heard: true,
+	},
 	'reload: a package that changed without an event': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')), silent: true, reload: true },
 	'reload: a file outside of the projects that changed without an event': {
 		files: { ...files, 'a/src/main.ts': main('../../shared/x'), 'b/src/main.ts': main('../../shared/x'), 'shared/x.ts': 'export const v = 1;\n' },
