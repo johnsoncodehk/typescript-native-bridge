@@ -10,8 +10,8 @@
  * The name through a link (`node_modules/pkg/src/y.ts`) is another file, as in stock: a file that imports the package has the one
  * that the link leads to. With an edit in the tab that is not saved, it got the tab's text, and a rename was refused.
  *
- * Each case drives tsserver as an editor does: open, type, save, type again, a checkout, a package that comes, and a file that
- * gets another case. After each step the errors and the rename have to be stock's.
+ * Each case drives tsserver as an editor does: open, type, save, type again, a checkout, a package that comes, a tab that is
+ * closed without a save and opened again, and a file that gets another case. After each step the errors and the rename have to be stock's.
  *
  * Linux has two spellings for a folder here by a link beside it (`disk` for `Disk`), and tsserver is told that the
  * system does not tell the cases apart. Windows has them anyway, and nightly runs this there (test-bridge-win32).
@@ -163,6 +163,10 @@ async function run(lib, { layout, names, watch }) {
 		await tell('created', 'node_modules/@types/two', 'node_modules/@types/two/index.d.ts');
 		await type(tab, 'export const w: number = two;\n');
 		await look('a package has come');
+		await request('updateOpen', { closedFiles: [name(tab)] });
+		await look('closed without a save');
+		await open(tab);
+		await look('open again');
 		const other = tab.replace('y.ts', 'Y.ts');
 		fs.renameSync(onDisk(tab), onDisk(other));
 		if (!isWindows) fs.symlinkSync('Y.ts', onDisk(tab));

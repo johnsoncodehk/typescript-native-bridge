@@ -4155,6 +4155,11 @@ export function createTsgoProgram(
         getSourceFileNames,
         /** For tsserver: the names by path, also of the other copies of a package's file. The same map as long as the program has the same files. */
         __tnbFilesByPath: () => programCtx.go.filesByPath,
+        /** For tsserver: see Project.tnbTextFromDisk. */
+        __tnbTextFromDisk: (path: Path): string | undefined => {
+            const { filesByPath, texts } = programCtx.go;
+            return filesByPath.has(path) && !texts.held.has(path) ? texts.textOf(path) : undefined;
+        },
         getSourceFile: (fileName: string) => {
             // Mirror stock Program.getSourceFile: undefined for non-members so
             // hosts (Volar component-meta) can detect the miss and re-root the

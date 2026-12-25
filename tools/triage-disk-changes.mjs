@@ -279,6 +279,13 @@ const cases = {
 		},
 		stays: true,
 	},
+	'a file of the package is opened after it has changed without an event': {
+		change: (at, server) => {
+			fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string'));
+			server.send('open', { file: at('node_modules/dep/i.d.ts'), fileContent: v('string') });
+		},
+		silent: true,
+	},
 	'reload: a tab that nobody has edited, and its file changed': { files: tab, open: 'a/src/x.ts', change: write(newTab), silent: true, stays: true, reload: true },
 	'auto-imports: a file outside of the config that the project imports is changed': {
 		files: offering({ 'a/src/main.ts': `${main('../../shared/x')}uniq\n`, 'shared/x.ts': 'export const v = 1;\nexport const uniqOld = 1;\n' }),
