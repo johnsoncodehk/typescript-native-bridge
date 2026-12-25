@@ -3,6 +3,7 @@ package api
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ls/lsconv"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
@@ -214,4 +215,62 @@ func TestAutoImportsFollowWhatChangesWhileTheyArePrepared(t *testing.T) {
 	sd.autoImports.replace(prepared, importingFiles)
 	sd.autoImports.setPreparing(false)
 	c.offers("uniqB")
+}
+
+// An installer writes between the first completion and the watchers, for which it
+// tells where they have to be, and gives its files the time that they had when they
+// were published.
+func TestAutoImportsFollowWhatChangesBeforeTheClientWatches(t *testing.T) {
+	t.Parallel()
+	c := newAutoImportClient(t, map[string]any{
+		"/w/package.json":                         `{"dependencies":{"lone":"1","other":"1"}}`,
+		"/w/node_modules/lone/package.json":       `{"name":"lone","types":"index.d.ts"}`,
+		"/w/node_modules/lone/index.d.ts":         `export * from "./deep/file";`,
+		"/w/node_modules/lone/deep/file.d.ts":     `export declare const uniqA: number;`,
+		"/w/node_modules/lone/next.d.ts":          `export declare const uniqNext: number;`,
+		"/w/node_modules/other/package.json":      `{"name":"other","exports":{"./*":"./all/*.d.ts"}}`,
+		"/w/node_modules/other/all/one.d.ts":      `export declare const uniqOne: number;`,
+		"/w/node_modules/unlisted/package.json":   `{"name":"unlisted","types":"index.d.ts"}`,
+		"/w/node_modules/unlisted/index.d.ts":     `export declare const uniqUnlisted: number;`,
+		"/w/node_modules/.vite/deps/package.json": `{}`,
+	}, "/w/main.ts", "")
+	published := time.Date(1985, 10, 26, 8, 15, 0, 0, time.UTC)
+	install := func(files map[string]string) {
+		t.Helper()
+		c.write(files)
+		for name := range files {
+			for path := tspath.RootedPath(name); path != "/w" && path != "/"; path = path.Directory().AsPath() {
+				assert.NilError(t, c.fs.Chtimes(path, published, published))
+			}
+		}
+	}
+	// watch is what a client does once it has watchers.
+	watch := func() {
+		t.Helper()
+		c.locations()
+		if changed := c.changedLookups(c.response, nil); len(changed.Changed)+len(changed.Created) > 0 {
+			c.response = c.updateFrom(c.response, changed)
+		}
+	}
+	c.offers("uniqA", "uniqOne")
+	install(map[string]string{"/w/node_modules/unlisted/index.d.ts": `export declare const uniqOther: number;`, "/w/node_modules/.vite/deps/chunk.js": ``})
+	watch()
+	assert.DeepEqual(t, c.outdated(), []string{})
+
+	for _, step := range []struct {
+		files map[string]string
+		want  []string
+	}{
+		{map[string]string{"/w/node_modules/lone/deep/file.d.ts": `export declare const uniqB: number;`}, []string{"uniqB", "uniqOne"}},
+		{map[string]string{"/w/node_modules/lone/deep/file.ts": `export const uniqC = 1;`}, []string{"uniqC", "uniqOne"}},
+		{map[string]string{"/w/node_modules/lone/package.json": `{"name":"lone","types":"next.d.ts"}`}, []string{"uniqNext", "uniqOne"}},
+		{map[string]string{"/w/node_modules/other/all/two.d.ts": `export declare const uniqTwo: number;`}, []string{"uniqNext", "uniqOne", "uniqTwo"}},
+		{map[string]string{"/w/package.json": `{"dependencies":{"unlisted":"1"}}`}, []string{"uniqOther"}},
+	} {
+		// The client has no watchers at what is new, so it compares again.
+		c.data(c.response).autoImports.compared = 0
+		install(step.files)
+		watch()
+		c.offers(step.want...)
+	}
 }

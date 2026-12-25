@@ -7,14 +7,16 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/microsoft/TypeScript/tsc/internal/collections"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/module"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
+	"github.com/zeebo/xxh3"
 )
 
 // Asked is how a registry asked for a path.
@@ -36,6 +38,50 @@ const (
 	// what comes below one of these belongs to it
 	askedWhole = AskedMissingDirectory | AskedPackage
 )
+
+// Lookup is what a registry was made from: a question to the disk, and the answer.
+type Lookup struct {
+	Name  tspath.RootedPath
+	Asked Asked
+	// Answer is the hash of a file's text (AskedFile; zero if it was only asked
+	// whether the file is there), of the names in a directory (AskedNames,
+	// HashOfNames), or of where the directory of a package is (AskedPackage).
+	Answer xxh3.Uint128
+}
+
+// TextOf returns the hash of the text that a file has now. isLayer tells of a text
+// that a client gave, of which it tells by itself.
+type TextOf func(name tspath.RootedFilePath) (hash xxh3.Uint128, exists bool, isLayer bool)
+
+// hasOtherAnswer asks again.
+func (l Lookup) hasOtherAnswer(fs vfs.FS, textOf TextOf) bool {
+	switch l.Asked {
+	case AskedMissingFile:
+		return fs.FileExists(tspath.RootedFilePath(l.Name))
+	case AskedMissingDirectory:
+		return fs.DirectoryExists(tspath.RootedDirectoryPath(l.Name))
+	case AskedNames:
+		return HashOfNames(fs.GetAccessibleEntries(tspath.RootedDirectoryPath(l.Name))) != l.Answer
+	case AskedPackage:
+		return hashOfName(fs.Realpath(l.Name)) != l.Answer
+	}
+	if l.Answer == (xxh3.Uint128{}) {
+		return !fs.FileExists(tspath.RootedFilePath(l.Name))
+	}
+	hash, exists, isLayer := textOf(tspath.RootedFilePath(l.Name))
+	return !exists || !isLayer && hash != l.Answer
+}
+
+// HashOfNames is the answer for a directory whose names were taken.
+func HashOfNames(entries vfs.Entries) xxh3.Uint128 {
+	names := slices.Concat(entries.Files, entries.Directories)
+	slices.Sort(names)
+	return xxh3.HashString128(strings.Join(names, "\x00"))
+}
+
+func hashOfName(name tspath.RootedPath) xxh3.Uint128 {
+	return xxh3.HashString128(name.AsString())
+}
 
 // anyPackage is who reads for the packages that are only made again together with
 // all others. The other readers are the names of local packages: each is made again
@@ -67,9 +113,12 @@ func (o *Outdated) Clone() Outdated {
 // reads is what the buckets of node_modules were made from. A project bucket
 // follows its program instead (markFilesOfProgram). It is immutable.
 type reads struct {
-	// began is a time before the first of them.
-	began  time.Time
 	places map[tspath.PathKey]place
+	// lookups are what each reader asked, for OutdatedNow. No time tells what was
+	// written since: an installer gives its files any time.
+	lookups map[string][]Lookup
+	// packageJsons are the hashes of the texts in Registry.directories.
+	packageJsons map[tspath.PathKey]xxh3.Uint128
 	// links has where a package is whose directory in a node_modules is a link out of every node_modules.
 	links map[tspath.PathKey]tspath.RootedDirectoryPath
 	// version is another one when the names in places are.
@@ -97,7 +146,8 @@ type placesOf struct {
 	realpaths map[tspath.RootedDirectoryPath]tspath.RootedDirectoryPath
 }
 
-func (b *placesOf) add(reader string, name tspath.RootedPath, asked Asked) {
+func (b *placesOf) add(reader string, lookup Lookup) {
+	name, asked := lookup.Name, lookup.Asked
 	directory := tspath.RootedDirectoryPath(name)
 	if asked&(AskedMissingDirectory|AskedNames) == 0 {
 		directory = name.Directory()
@@ -106,6 +156,7 @@ func (b *placesOf) add(reader string, name tspath.RootedPath, asked Asked) {
 	if asked == AskedNames && (directory.BaseName() == "node_modules" || isScope(directory)) {
 		return // see hasOtherPackages
 	}
+	b.lookups[reader] = append(b.lookups[reader], lookup)
 	if root == "" || isScope(root) {
 		b.addPlace(reader, name, asked)
 		return
@@ -114,6 +165,7 @@ func (b *placesOf) add(reader string, name tspath.RootedPath, asked Asked) {
 	if !ok {
 		real = tspath.RootedDirectoryPathFromPath(b.builder.host.FS().Realpath(root.AsPath()))
 		b.realpaths[root] = real
+		b.lookups[anyPackage] = append(b.lookups[anyPackage], Lookup{Name: root.AsPath(), Asked: AskedPackage, Answer: hashOfName(real.AsPath())})
 	}
 	isPackageJson := asked == AskedFile && name == root.ResolveFile("package.json").AsPath()
 	isLinkOut := real != root && module.NodeModulePackageRootForDirectory(real) == ""
@@ -192,19 +244,26 @@ func (b *registryBuilder) nextReads(directories map[tspath.PathKey]*directory, n
 	base := b.base.reads
 	next := placesOf{
 		reads: &reads{
-			began:  b.began,
-			places: make(map[tspath.PathKey]place),
-			links:  make(map[tspath.PathKey]tspath.RootedDirectoryPath),
+			places:       make(map[tspath.PathKey]place),
+			links:        make(map[tspath.PathKey]tspath.RootedDirectoryPath),
+			lookups:      make(map[string][]Lookup),
+			packageJsons: make(map[tspath.PathKey]xxh3.Uint128, len(directories)),
 		},
 		builder:   b,
 		realpaths: make(map[tspath.RootedDirectoryPath]tspath.RootedDirectoryPath),
 	}
-	b.host.Asked(func(reader string, name tspath.RootedPath, asked Asked) {
-		if directories[next.pathKey(name).Parent()] != nil && reader == anyPackage && name.BaseName() == "package.json" {
-			return // see Outdated.Directories
+	b.host.Asked(func(reader string, lookup Lookup) {
+		if path := next.pathKey(lookup.Name).Parent(); directories[path] != nil && reader == anyPackage && lookup.Name.BaseName() == "package.json" {
+			next.packageJsons[path] = lookup.Answer // see Outdated.Directories
+			return
 		}
-		next.add(reader, name, asked)
+		next.add(reader, lookup)
 	})
+	for path, directory := range directories {
+		if base != nil && directory == b.base.directories[path] {
+			next.packageJsons[path] = base.packageJsons[path] // it was not read for this
+		}
+	}
 	if base == nil {
 		next.version = readsVersion.Add(1)
 		return next.reads
@@ -215,11 +274,16 @@ func (b *registryBuilder) nextReads(directories map[tspath.PathKey]*directory, n
 	}
 	if keeps && len(b.localPackages) == 0 && next.isPartOf(base) {
 		// An edit: only the directories above the importing files were looked at.
-		if maps.EqualFunc(directories, b.base.directories, (*directory).isWatchedLike) {
+		isWatchedLike := maps.EqualFunc(directories, b.base.directories, (*directory).isWatchedLike)
+		if isWatchedLike && maps.Equal(next.packageJsons, base.packageJsons) {
 			return base
 		}
+		packageJsons := next.packageJsons
 		*next.reads = *base
-		next.version = readsVersion.Add(1)
+		next.packageJsons = packageJsons
+		if !isWatchedLike {
+			next.version = readsVersion.Add(1)
+		}
 		return next.reads
 	}
 	if keeps {
@@ -227,7 +291,11 @@ func (b *registryBuilder) nextReads(directories map[tspath.PathKey]*directory, n
 		for _, name := range b.localPackages {
 			again.Add(name)
 		}
-		next.began = base.began
+		for reader, lookups := range base.lookups {
+			if !again.Has(reader) {
+				next.lookups[reader] = withLookups(lookups, next.lookups[reader])
+			}
+		}
 		for path, real := range base.links {
 			if _, ok := next.links[path]; !ok {
 				next.links[path] = real
@@ -251,6 +319,29 @@ func (b *registryBuilder) nextReads(directories map[tspath.PathKey]*directory, n
 		next.version = readsVersion.Add(1)
 	}
 	return next.reads
+}
+
+// withLookups adds to what a reader that is kept has asked before. The answers that
+// it was made from count, also where there is another one now.
+func withLookups(before []Lookup, now []Lookup) []Lookup {
+	if len(now) == 0 {
+		return before
+	}
+	type question struct {
+		name  tspath.RootedPath
+		asked Asked
+	}
+	known := make(map[question]struct{}, len(before))
+	for _, lookup := range before {
+		known[question{lookup.Name, lookup.Asked}] = struct{}{}
+	}
+	all := slices.Clip(before)
+	for _, lookup := range now {
+		if _, ok := known[question{lookup.Name, lookup.Asked}]; !ok {
+			all = append(all, lookup)
+		}
+	}
+	return all
 }
 
 func (d *directory) isWatchedLike(other *directory) bool {
@@ -361,55 +452,42 @@ func (r *Registry) hasOtherPackages(fs vfs.FS, directory tspath.RootedDirectoryP
 	return false
 }
 
-// OutdatedNow adds to outdated what the disk has otherwise than when it was read,
-// for a host that was told only now where to look (Watched). A package that an
-// installer has replaced since is a new directory, whatever time its files have.
-func (r *Registry) OutdatedNow(fs vfs.FS, outdated *Outdated) {
+// OutdatedNow adds to outdated what the disk answers otherwise than when the
+// registry was made, for a host that was told only now where to look (Watched).
+func (r *Registry) OutdatedNow(fs vfs.FS, textOf TextOf, outdated *Outdated) {
 	if r == nil || r.reads == nil {
 		return
 	}
-	isNewer := func(path tspath.RootedPath) bool {
-		info := fs.Stat(path)
-		return info == nil || !info.ModTime().IsZero() && !info.ModTime().Before(r.reads.began)
-	}
-	for _, at := range r.reads.places {
-		isOther := false
-		switch {
-		case at.asked&AskedMissingFile != 0:
-			isOther = fs.FileExists(tspath.RootedFilePath(at.name))
-		case at.asked&AskedMissingDirectory != 0:
-			isOther = fs.DirectoryExists(tspath.RootedDirectoryPath(at.name))
-		case at.real != "" && fs.Realpath(at.name) != at.real:
-			isOther = true
-		case at.asked&AskedPackageJson != 0:
-			isOther = isNewer(at.name) || isNewer(tspath.RootedDirectoryPath(at.name).ResolveFile("package.json").AsPath())
-		case at.asked != 0:
-			isOther = isNewer(at.name)
-		}
-		if isOther {
-			for _, reader := range at.readers {
-				outdated.Readers.Add(reader)
-			}
+	var mu sync.Mutex
+	wg := core.NewWorkGroup(0)
+	for reader, lookups := range r.reads.lookups {
+		var isOther atomic.Bool
+		for chunk := range slices.Chunk(lookups, 64) {
+			wg.Queue(func() {
+				for _, lookup := range chunk {
+					if isOther.Load() {
+						return
+					}
+					if lookup.hasOtherAnswer(fs, textOf) && !isOther.Swap(true) {
+						mu.Lock()
+						outdated.Readers.Add(reader)
+						mu.Unlock()
+					}
+				}
+			})
 		}
 	}
+	wg.RunAndWait()
 	for path, directory := range r.directories {
-		if name := directory.name.ResolveFile("package.json"); fs.FileExists(name) != directory.packageJson.Exists() || directory.packageJson.Exists() && isNewer(name.AsPath()) ||
-			fs.DirectoryExists(directory.name.ResolveDirectory("node_modules")) != directory.hasNodeModules {
+		packageJson := Lookup{Name: directory.name.ResolveFile("package.json").AsPath(), Asked: AskedMissingFile}
+		if directory.packageJson.Exists() {
+			packageJson.Asked, packageJson.Answer = AskedFile, r.reads.packageJsons[path]
+		}
+		nodeModules := directory.name.ResolveDirectory("node_modules")
+		if packageJson.hasOtherAnswer(fs, textOf) || fs.DirectoryExists(nodeModules) != directory.hasNodeModules {
 			outdated.Directories.Add(path)
 		}
-		bucket := r.nodeModules[path]
-		if bucket == nil || outdated.Readers.Has(anyPackage) {
-			continue
-		}
-		// The files of a package are not places of their own.
-		for _, files := range bucket.PackageFiles {
-			for _, fileName := range files {
-				if module.NodeModulePackageRootForDirectory(fileName.Directory()) != "" && isNewer(fileName.AsPath()) {
-					outdated.Readers.Add(anyPackage)
-				}
-			}
-		}
-		if r.hasOtherPackages(fs, directory.name.ResolveDirectory("node_modules"), path.AppendCanonicalComponent("node_modules")) {
+		if !outdated.Readers.Has(anyPackage) && r.hasOtherPackages(fs, nodeModules, path.AppendCanonicalComponent("node_modules")) {
 			outdated.Readers.Add(anyPackage)
 		}
 	}

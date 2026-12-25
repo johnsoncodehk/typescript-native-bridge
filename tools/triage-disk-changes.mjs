@@ -68,6 +68,11 @@ const write = files => at => {
 		fs.writeFileSync(at(name), text);
 	}
 };
+/** As a package manager does: the files have the time that they were published with, whatever was there. */
+const install = files => at => {
+	write(files)(at);
+	for (const name of Object.keys(files)) for (const written of [name, path.dirname(name)]) fs.utimesSync(at(written), 499162500, 499162500);
+};
 const remove = name => at => fs.rmSync(at(name), { recursive: true });
 /** A package of the workspace, by a link. */
 const tools = { 'tools/package.json': JSON.stringify({ name: 'tools', version: '1.0.0', types: 'src/i.ts' }), 'tools/tsconfig.json': config({ noEmit: true }), 'tools/src/i.ts': 'export * from "./util";\n', 'tools/src/util.ts': 'export const uniqUtil = 1;\n' };
@@ -80,7 +85,7 @@ const referenced = (options, more) => at => fs.writeFileSync(at('a/tsconfig.json
 /** b imports what a builds, which is not there: the config of a says that `out/x.js` is of `src/x.ts`. */
 const built = { ...references, 'a/tsconfig.json': config({ composite: true, outDir: 'out', rootDir: 'src' }), 'b/src/main.ts': main('../../a/out/x') };
 
-/** `unsaved`: the texts of open tabs; `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers; `deep`: the projects are deep on the disk, since close to its root stock watches less; `offers`: the auto-imports in a, before and after each step, where stock misses some. */
+/** `unsaved`: the texts of open tabs; `change`: what happens on disk, in steps, of which the editor tells unless `silent`; `early`: what happens right after the first completion, before the editor has its watchers; `edit`: the text of the projects' files after that; `reload`: then "Reload Projects"; `open`: a file that is open beside the projects' own; `heard`: tsserver's own watchers tell of it; `stays`: the answers stay as they are; `editorOnly`: stock misses it with its own watchers; `deep`: the projects are deep on the disk, since close to its root stock watches less; `offers`: the auto-imports in a, before and after each step, where stock misses some. */
 const cases = {
 	'only the types change': { change: at => fs.writeFileSync(at('node_modules/dep/i.d.ts'), v('string')) },
 	'the types and the version change': {
@@ -171,6 +176,15 @@ const cases = {
 		change: [write({ 'a/package.json': JSON.stringify({ dependencies: { dep: '1', lone: '1' } }) }), write(lone('1.0.0', 'uniqOld')), write(lone('2.0.0', 'uniqNew'))],
 		offers: [[], [], ['uniqOld<lone'], ['uniqNew<lone']],
 		editorOnly: true,
+	},
+	// With the size and the time of the files before, in the same files.
+	'auto-imports: a package that nothing imports is updated right after the first completion': {
+		files: offering(),
+		prepare: install(lone('1.0.0', 'uniqOld')),
+		early: install(lone('2.0.0', 'uniqNew')),
+		change: () => {},
+		offers: [['uniqOld<lone'], ['uniqNew<lone']],
+		heard: true,
 	},
 	'auto-imports: the package.json of a package that nothing imports tells of another file': {
 		files: offering({ ...lone('1.0.0', 'uniqOld'), 'node_modules/lone/j.d.ts': 'export declare const uniqNew: 1;\n' }),
@@ -355,7 +369,7 @@ function start(tsserverPath, cwd, editor) {
 }
 
 const asked = ['a/src/main.ts', 'b/src/main.ts'];
-async function run(tsserverPath, editor, { files: own = files, prepare, unsaved = {}, change, silent, reload, open, heard, deep, offers, edit = {} }) {
+async function run(tsserverPath, editor, { files: own = files, prepare, unsaved = {}, change, silent, reload, open, heard, deep, offers, early, edit = {} }) {
 	const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'disk-changes-'));
 	const at = file => path.join(root, deep ? 'some/folders/deep' : '', file);
 	let server;
@@ -374,12 +388,13 @@ async function run(tsserverPath, editor, { files: own = files, prepare, unsaved 
 			server.send('open', { file: at(name) });
 			server.send('change', { file: at(name), line: 1, offset: 1, endLine: 2, endOffset: 1, insertString: text });
 		}
-		const ask = async () => {
+		const ask = async afterCompletion => {
 			const answers = [], offered = [];
 			// First, so that nothing but the completion itself has to take in what was told just before.
 			if (offers) {
 				const { body, message } = await server.request('completionInfo', { file: files[0], line: 3, offset: 5 });
 				offered.push(body?.entries.filter(e => e.source && e.name.startsWith('uniq')).map(e => `${e.name}<${e.source.replace(root, '').replace('../..', '')}`).sort().join(' ') ?? message);
+				afterCompletion?.(at);
 			}
 			for (const file of files) {
 				const { success, body, message } = await server.request('semanticDiagnosticsSync', { file });
@@ -387,7 +402,7 @@ async function run(tsserverPath, editor, { files: own = files, prepare, unsaved 
 			}
 			return [...answers, ...offered];
 		};
-		const seen = [await ask()];
+		const seen = [await ask(early)];
 		for (const step of [change].flat()) {
 			const before = contents(root);
 			step(at, server);
