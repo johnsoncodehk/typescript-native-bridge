@@ -472,10 +472,18 @@ index c17cc4ef9c..4ed0106a5d 100644
      return {
          options,
 diff --git a/src/compiler/executeCommandLine.ts b/src/compiler/executeCommandLine.ts
-index a43020c735..1d78eb7713 100644
+index a43020c735..1a0375b21e 100644
 --- a/src/compiler/executeCommandLine.ts
 +++ b/src/compiler/executeCommandLine.ts
-@@ -34,7 +34,6 @@ import {
+@@ -8,6 +8,7 @@ import {
+     combinePaths,
+     CommandLineOption,
+     compareStringsCaseInsensitive,
++    CompilerHost,
+     CompilerOptions,
+     contains,
+     convertToOptionsWithAbsolutePaths,
+@@ -34,7 +35,6 @@ import {
      DiagnosticMessage,
      DiagnosticReporter,
      Diagnostics,
@@ -483,7 +491,7 @@ index a43020c735..1d78eb7713 100644
      EmitAndSemanticDiagnosticsBuilderProgram,
      emitFilesAndReportErrorsAndGetExitStatus,
      ExitStatus,
-@@ -72,14 +71,14 @@ import {
+@@ -72,14 +72,14 @@ import {
      SolutionBuilderHostBase,
      SourceFile,
      startsWith,
@@ -500,7 +508,7 @@ index a43020c735..1d78eb7713 100644
      tscBuildOption,
      validateLocaleAndSetLanguage,
      version,
-@@ -895,7 +894,6 @@ function performBuild(
+@@ -895,7 +895,6 @@ function performBuild(
      const builder = createSolutionBuilder(buildHost, projects, buildOptions);
      const exitStatus = buildOptions.clean ? builder.clean() : builder.build();
      reportSolutionBuilderTimes(builder, solutionPerformance);
@@ -508,7 +516,43 @@ index a43020c735..1d78eb7713 100644
      return sys.exit(exitStatus);
  }
  
-@@ -1149,7 +1147,7 @@ function enableStatisticsAndTracing(system: System, compilerOptions: CompilerOpt
+@@ -918,6 +917,7 @@ function performCompilation(
+     const getCanonicalFileName = createGetCanonicalFileName(host.useCaseSensitiveFileNames());
+     changeCompilerHostLikeToUseCache(host, fileName => toPath(fileName, currentDirectory, getCanonicalFileName));
+     enableStatisticsAndTracing(sys, options, /*isBuildMode*/ false);
++    tnbIsOfCommandLine(host);
+ 
+     const programOptions: CreateProgramOptions = {
+         rootNames: fileNames,
+@@ -948,6 +948,7 @@ function performIncrementalCompilation(
+     enableStatisticsAndTracing(sys, options, /*isBuildMode*/ false);
+     const host = createIncrementalCompilerHost(options, sys);
+     host.jsDocParsingMode = defaultJSDocParsingMode;
++    tnbIsOfCommandLine(host);
+     const exitStatus = ts_performIncrementalCompilation({
+         host,
+         system: sys,
+@@ -978,6 +979,11 @@ function updateSolutionBuilderHost(
+     };
+ }
+ 
++/** The command line has made this host, no caller of the API (tellHostOfImports). A property, so that a copy of the host has it too. */
++function tnbIsOfCommandLine(host: CompilerHost): void {
++    (host as any).tnbOfCommandLine = true;
++}
++
+ function updateCreateProgram<T extends BuilderProgram>(sys: System, host: { createProgram: CreateProgram<T>; }, isBuildMode: boolean) {
+     const compileUsingBuilder = host.createProgram;
+     host.createProgram = (rootNames, options, host, oldProgram, configFileParsingDiagnostics, projectReferences) => {
+@@ -985,6 +991,7 @@ function updateCreateProgram<T extends BuilderProgram>(sys: System, host: { crea
+         if (options !== undefined) {
+             enableStatisticsAndTracing(sys, options, isBuildMode);
+         }
++        if (host) tnbIsOfCommandLine(host);
+         return compileUsingBuilder(rootNames, options, host, oldProgram, configFileParsingDiagnostics, projectReferences);
+     };
+ }
+@@ -1149,7 +1156,7 @@ function enableStatisticsAndTracing(system: System, compilerOptions: CompilerOpt
      }
  
      if (canTrace(system, compilerOptions)) {
@@ -517,7 +561,7 @@ index a43020c735..1d78eb7713 100644
      }
  }
  
-@@ -1161,7 +1159,7 @@ function reportStatistics(sys: System, program: Program, solutionPerformance: So
+@@ -1161,7 +1168,7 @@ function reportStatistics(sys: System, program: Program, solutionPerformance: So
      const compilerOptions = program.getCompilerOptions();
  
      if (canTrace(sys, compilerOptions)) {

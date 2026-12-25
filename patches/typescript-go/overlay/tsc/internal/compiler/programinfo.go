@@ -320,6 +320,58 @@ type ResolutionsWire struct {
 	AutomaticTypeDirectiveResolutions []*TypeRefResolutionWire      `json:"automaticTypeDirectiveResolutions" nonnil:"true"`
 }
 
+// FileImportsWire is a file with the names of the modules that it imports.
+type FileImportsWire struct {
+	File  string   `json:"file"`
+	Names []string `json:"names" nonnil:"true"`
+	// Modes are the resolution modes of Names. None when no name has one.
+	Modes []int32 `json:"modes,omitempty"`
+}
+
+// ImportsSince returns the imports of each file that earlier does not have, or
+// has with another text, or with an import that leads elsewhere. Without
+// earlier, it is every file with imports. sharesStructure says that both
+// programs have the same files, and that no import leads elsewhere.
+func (p *Program) ImportsSince(earlier *Program, sharesStructure bool) []*FileImportsWire {
+	files := []*FileImportsWire{}
+	for _, file := range p.files {
+		path := file.PathKey()
+		resolutions := p.resolvedModules[path]
+		if len(resolutions) == 0 {
+			continue
+		}
+		if earlier != nil && earlier.filesByPath[path] == file && (sharesStructure || maps.EqualFunc(earlier.resolvedModules[path], resolutions, leadToSameFile)) {
+			continue
+		}
+		entry := &FileImportsWire{File: string(path), Names: make([]string, 0, len(resolutions))}
+		keys := slices.SortedFunc(maps.Keys(resolutions), func(a, b module.ModeAwareCacheKey) int {
+			if c := strings.Compare(a.Name, b.Name); c != 0 {
+				return c
+			}
+			return int(a.Mode - b.Mode)
+		})
+		hasModes := false
+		for _, key := range keys {
+			entry.Names = append(entry.Names, key.Name)
+			hasModes = hasModes || key.Mode != core.ResolutionModeNone
+		}
+		if hasModes {
+			for _, key := range keys {
+				entry.Modes = append(entry.Modes, int32(key.Mode))
+			}
+		}
+		files = append(files, entry)
+	}
+	return files
+}
+
+func leadToSameFile(a, b *module.ResolvedModule) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ResolvedFileName == b.ResolvedFileName
+}
+
 func moduleResolutionWire(name string, mode core.ResolutionMode, r *module.ResolvedModule) *ModuleResolutionWire {
 	w := &ModuleResolutionWire{ModuleName: name, Mode: int32(mode)}
 	if r == nil {

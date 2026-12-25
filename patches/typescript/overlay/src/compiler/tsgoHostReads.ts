@@ -42,23 +42,37 @@ function stampOf(fileName: string): string | undefined {
     const stat = (require("fs") as typeof import("fs")).statSync(fileName, { throwIfNoEntry: false });
     return stat && `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
 }
-/** By what a host gave for a file (a file object, a snapshot): its text is the one that the disk had with this stamp. */
-const _diskStamps = new WeakMap<object, string>();
+/**
+ * Stands for what a host gave for a file: a file object, or a snapshot. A program knows by it whether the next answer is the
+ * same one, and does not keep the answer: a file object has its whole tree, which TypeScript 7 does not use. It is no WeakRef,
+ * since that keeps a file until the job ends, and a command is one job.
+ */
+export interface Given {
+    /** Its text is the one that the disk had with this stamp. */
+    diskStamp?: string;
+    /** The file object, for a host that is told when a program does not have it any more. Such a host keeps it until then. */
+    file?: SourceFile;
+}
+const _given = new WeakMap<object, Given>();
+export function givenOf(answer: object): Given {
+    let given = _given.get(answer);
+    if (!given) _given.set(answer, given = {});
+    return given;
+}
 /** Whether the text of what a host gave, which never changes, is the one on disk now. It is compared once for each state of the disk. */
-export function isTextOnDisk(given: object, fileName: string, textOf: () => string): boolean {
+export function isTextOnDisk(given: Given, fileName: string, textOf: () => string): boolean {
     const stamp = stampOf(fileName);
     if (stamp === undefined) return false;
-    if (_diskStamps.get(given) === stamp) return true;
+    if (given.diskStamp === stamp) return true;
     const read = _lastRead;
     _lastRead = undefined;
     if (textOf() !== (read?.fileName === fileName && read.stamp === stamp ? read.text : readDiskText(fileName))) return false;
-    _diskStamps.set(given, stamp);
+    given.diskStamp = stamp;
     return true;
 }
 /** The same, where it is known without a look at the text. */
-export function isTextStillOnDisk(given: object, fileName: string): boolean {
-    const stamp = _diskStamps.get(given);
-    return stamp !== undefined && stamp === stampOf(fileName);
+export function isTextStillOnDisk({ diskStamp }: Given, fileName: string): boolean {
+    return diskStamp !== undefined && diskStamp === stampOf(fileName);
 }
 /** Whether what a host reads with is TypeScript's own down to the system. */
 export function readsDisk(reader: Reader | undefined): boolean {

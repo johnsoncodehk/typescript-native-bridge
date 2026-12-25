@@ -13,7 +13,7 @@ import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api
 import * as ts from "./_namespaces/ts.js";
 import { canonicalSourceFilePath, tnbGetTextVersion } from "./tsgoChecker.js";
 import type { TnbProgramFiles } from "./tsgoFiles.js";
-import { isTextOnDisk } from "./tsgoHostReads.js";
+import { type Given, givenOf, isTextOnDisk } from "./tsgoHostReads.js";
 import { wireFileNameToHost } from "./tsgoLibPaths.js";
 import { tnbBridgeProcessState } from "./tsgoProcessState.js";
 import { rpcTraceEvent } from "./tsgoTransport.js";
@@ -28,7 +28,7 @@ interface ScriptText {
 /** A text that the host has for a file, where the disk has another one or none. */
 export class HostText {
     /** An editor's is a tree of lines, which one keystroke leaves as it is but for a branch. The text is made of it when somebody asks. */
-    constructor(private readonly given: string | ScriptText, readonly scriptKind: ts.ScriptKind, private readonly source: object = given as ScriptText) {}
+    constructor(private readonly given: string | ScriptText, readonly scriptKind: ts.ScriptKind, private readonly source: Given = givenOf(given as ScriptText)) {}
 
     private made: string | undefined;
     get text(): string {
@@ -306,6 +306,9 @@ export class ProgramTexts {
     }
 }
 
+/** Files with the names of the modules that they import. */
+export type FileImports = ReturnType<TsgoSync.Program["getFileImports"]>;
+
 /** What TypeScript 7 begins with when the program is there, before anybody asks. */
 type GoProgramOptions = Pick<TsgoSync.CreateSnapshotParams, "prefetchDiagnostics" | "warmAutoImports">;
 
@@ -323,7 +326,7 @@ export class GoProgram {
     /** The files of the last of those. */
     files: WeakRef<TnbProgramFiles> | undefined;
     /** What the host has given for the files (HostRound). */
-    given: ReadonlyMap<string, unknown> = new Map();
+    given: ReadonlyMap<string, Given | string> = new Map();
 
     private constructor(
         private readonly api: TsgoSync.API,
@@ -410,6 +413,11 @@ export class GoProgram {
 
     get isOpen(): boolean {
         return !!this.snapshot;
+    }
+
+    /** What each file imports; with an open program before, only of the files that it does not have as they are here (Program.ImportsSince). */
+    importsSince(before: GoProgram | undefined): FileImports {
+        return before === this ? [] : this.project.program.getFileImports(before?.presentProject!.program);
     }
 
     /** TypeScript 7's project. A closed program is made again. */

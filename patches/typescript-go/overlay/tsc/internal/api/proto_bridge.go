@@ -76,6 +76,15 @@ type GetProgramInfoParams struct {
 	Project  project.Handle `json:"project"`
 }
 
+// GetFileImportsParams are parameters for the getFileImports method. Since is
+// the snapshot of the program before, which has the same handle; without it,
+// the answer has every file.
+type GetFileImportsParams struct {
+	Snapshot SnapshotID     `json:"snapshot"`
+	Project  project.Handle `json:"project"`
+	Since    *SnapshotID    `json:"since,omitempty"`
+}
+
 // WarmAutoImportsParams names a file that the user opens or edits. Its auto-imports
 // are prepared in the background once the snapshot is not replaced for a while,
 // for the completion that may follow, with the preferences that it will ask with.
@@ -672,6 +681,7 @@ const (
 	MethodGetChangedLookups                                   Method = "getChangedLookups"
 	MethodGetFileIncludeReasons                               Method = "getFileIncludeReasons"
 	MethodGetProgramResolutionInfo                            Method = "getProgramResolutionInfo"
+	MethodGetFileImports                                      Method = "getFileImports"
 	MethodGetUnresolvedImports                                Method = "getUnresolvedImports"
 	MethodGetClassifiableNames                                Method = "getClassifiableNames"
 	MethodGetUsesUriStyleNodeCoreModules                      Method = "getUsesUriStyleNodeCoreModules"
@@ -784,6 +794,7 @@ func init() {
 		MethodGetChangedLookups:                                   unmarshallerFor[GetChangedLookupsParams],
 		MethodGetFileIncludeReasons:                               unmarshallerFor[GetProgramInfoParams],
 		MethodGetProgramResolutionInfo:                            unmarshallerFor[GetProgramInfoParams],
+		MethodGetFileImports:                                      unmarshallerFor[GetFileImportsParams],
 		MethodGetUnresolvedImports:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetClassifiableNames:                                unmarshallerFor[GetProgramInfoParams],
 		MethodGetUsesUriStyleNodeCoreModules:                      unmarshallerFor[GetProgramInfoParams],
