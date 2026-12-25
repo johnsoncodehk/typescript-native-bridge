@@ -48,8 +48,6 @@ export type TnbBridgeProcessState = {
     signatureProtoPatched?: boolean;
     /** RemoteNode.prototype getChildren for LS token walks (findAllReferences/rename). */
     remoteNodeTraversalPatched?: boolean;
-    /** SignalExit bypass listeners installed exactly once per process. */
-    signalExitBypassInstalled?: boolean;
 };
 
 export function tnbBridgeProcessState(): TnbBridgeProcessState {
