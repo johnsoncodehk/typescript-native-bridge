@@ -123,6 +123,9 @@ class ProgramFileOwner implements FileOwner {
     knownVersionOf(fileName: string): string | undefined {
         return this.texts.knownVersionOf(fileName);
     }
+    parsedFileOf(fileName: string): unknown {
+        return this.texts.parsedFileOf(fileName);
+    }
     impliedNodeFormatOf(fileName: string): ts.ResolutionMode {
         // TypeScript 7 has a format for every file. In TypeScript 6 a file has one where a package.json is looked for, or by its extension.
         const resolution = ts.getEmitModuleResolutionKind(this.options), hasFormat = ts.ModuleResolutionKind.Node16 <= resolution && resolution <= ts.ModuleResolutionKind.NodeNext
@@ -623,7 +626,9 @@ export class LibraryFiles {
                 if (isRemote(library)) return;
                 this.isReading = true;
                 try {
-                    this.api.createSourceFileFromFile(library.fileName);
+                    // A program that has it has parsed it.
+                    if (program()?.table.owner.parsedFileOf(library.fileName) === library) this.api.retainSourceFile(library);
+                    else this.api.createSourceFileFromFile(library.fileName);
                 }
                 finally {
                     this.isReading = false;
