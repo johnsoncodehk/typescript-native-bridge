@@ -21,9 +21,10 @@ type RequestFileEdit struct {
 	NewText string `json:"newText"`
 }
 
-// withEdits returns the layer with the texts that its edits make, of those that the
-// updated snapshot has from the client.
-func (r *RequestFileSystem) withEdits(base vfs.FS, currentDirectory tspath.RootedDirectoryPath) (*RequestFileSystem, error) {
+// WithEdits returns the layer with the texts that its edits make, of those that the
+// updated snapshot has from the client, in base. An empty edit is also for a text that
+// the snapshot has read from disk, in contents: it is the layer's from then on.
+func (r *RequestFileSystem) WithEdits(base vfs.FS, contents vfs.FS, currentDirectory tspath.RootedDirectoryPath) (*RequestFileSystem, error) {
 	if len(r.Edits) == 0 {
 		return r, nil
 	}
@@ -31,23 +32,29 @@ func (r *RequestFileSystem) withEdits(base vfs.FS, currentDirectory tspath.Roote
 	result.Files = make(map[string]string, len(r.Files)+len(r.Edits))
 	maps.Copy(result.Files, r.Files)
 	previous := getRequestFileSystem(base)
+	textOf := func(fileName tspath.RootedFilePath, edit RequestFileEdit) (string, bool) {
+		if previous != nil {
+			if node, _ := previous.paths.lookup(previous.caseSensitivity.PathKey(fileName.AsPath())); node != nil {
+				if file, ok := node.entry.(*requestFile); ok {
+					return file.content, true
+				}
+			}
+		}
+		if edit != (RequestFileEdit{}) {
+			return "", false
+		}
+		return contents.ReadFile(fileName)
+	}
 	for fileName, edit := range r.Edits {
-		if previous == nil {
-			return nil, fmt.Errorf("request filesystem has an edit for %q, but no text that it is of", fileName)
-		}
-		node, _ := previous.paths.lookup(previous.caseSensitivity.PathKey(tspath.ToRootedFilePath(fileName, currentDirectory).AsPath()))
-		if node == nil {
-			return nil, fmt.Errorf("request filesystem has an edit for %q, but no text that it is of", fileName)
-		}
-		file, ok := node.entry.(*requestFile)
+		text, ok := textOf(tspath.ToRootedFilePath(fileName, currentDirectory), edit)
 		if !ok {
 			return nil, fmt.Errorf("request filesystem has an edit for %q, but no text that it is of", fileName)
 		}
-		text, err := spliceUTF16(file.content, edit.Start, edit.Length, edit.NewText)
+		edited, err := spliceUTF16(text, edit.Start, edit.Length, edit.NewText)
 		if err != nil {
 			return nil, fmt.Errorf("request filesystem edit of %q: %w", fileName, err)
 		}
-		result.Files[fileName] = text
+		result.Files[fileName] = edited
 	}
 	return &result, nil
 }
@@ -114,6 +121,9 @@ func (s requestFileSystem) hasRealpathOfHost(lookup requestPathLookup) bool {
 func spliceUTF16(text string, start, deleteLength int, insert string) (string, error) {
 	if start < 0 || deleteLength < 0 {
 		return "", fmt.Errorf("negative start/deleteLength (%d/%d)", start, deleteLength)
+	}
+	if deleteLength == 0 && insert == "" {
+		return text, nil
 	}
 	startByte, ok := utf16UnitOffsetToByteOffset(text, start)
 	if !ok {

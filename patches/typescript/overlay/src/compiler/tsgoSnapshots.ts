@@ -47,6 +47,10 @@ export class HostText {
         return this.made ??= typeof this.given === "string" ? this.given : this.given.getText(0, this.given.getLength());
     }
 
+    get version(): string | undefined {
+        return typeof this.given === "string" ? undefined : givenOf(this.given).version;
+    }
+
     /** Whether TypeScript 7 can read it: the file on disk has this text now, and gives the next one too. */
     isOfDisk(): boolean {
         return this.source !== "editor" && isTextOnDisk(this.source, this.fileName, () => this.text);
@@ -270,6 +274,14 @@ export class ProgramTexts {
         return text === undefined ? undefined : tnbGetTextVersion(text);
     }
 
+    /** The same, for somebody who asks for one file only: every project has to answer when an editor opens a file. */
+    versionOfOne(path: Path): string | undefined {
+        const state = this.movedStates.get(path) ?? this.states.get(path) ?? this.fetchStates([path])?.[0];
+        if (!state?.version) return this.versionOf(path);
+        this.movedStates.set(path, state);
+        return state.version;
+    }
+
     /** Undefined where nobody asks this program for the states of its files, or did before it was closed. */
     knownVersionOf(path: Path): string | undefined {
         return this.stateOf(path)?.version;
@@ -472,6 +484,11 @@ export class GoProgram {
     /** What each file imports; with an open program before, only of the files that it does not have as they are here (Program.ImportsSince). */
     importsSince(before: GoProgram | undefined): FileImports {
         return before === this ? [] : this.project.program.getFileImports(before?.presentProject!.program);
+    }
+
+    /** The version of the text that TypeScript 7 has read from disk; undefined where it has the host's, and for a file that is not in the program. */
+    versionFromDisk(path: Path): string | undefined {
+        return this.filesByPath.has(path) && !this.texts.held.has(path) ? this.texts.versionOfOne(path) : undefined;
     }
 
     /** TypeScript 7's project. A closed program is made again. */

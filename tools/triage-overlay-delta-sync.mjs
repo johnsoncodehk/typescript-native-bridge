@@ -131,6 +131,40 @@ const whole = events.reduce((sum, [texts, edits]) => sum + texts - edits, 0);
 if (whole) fail(`only edits are sent after the program was made: ${whole} whole texts`);
 if (!events.some(([, edits]) => edits)) fail('no edit was sent');
 
+// ── A file that is opened as it was read ────────────────────────────────────
+const shared = path.join(dir, 'opened', 'shared.d.ts'), mains = ['a', 'b', 'c'].map(name => path.join(dir, 'opened', name, 'main.ts'));
+fs.mkdirSync(path.dirname(shared));
+fs.writeFileSync(shared, 'export declare const v: number;\n');
+for (const main of mains) {
+	fs.mkdirSync(path.dirname(main));
+	fs.writeFileSync(path.join(path.dirname(main), 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "noEmit": true, "types": [] } }');
+	fs.writeFileSync(main, 'import { v } from "../shared";\nexport const x: number = v;\n');
+}
+fs.rmSync(traceFile);
+await withTsserver(
+	{ tsserverPath: tnbPath, args: ['--disableAutomaticTypingAcquisition', '--suppressDiagnosticEvents'], env: tnbHarnessEnv({ TNB_TRACE_RPC: '1', TNB_TRACE_RPC_FILE: traceFile }), deadlineMs: 5 * 60 * 1000 },
+	async ({ send }) => {
+		const open = file => send('updateOpen', { changedFiles: [], closedFiles: [], openFiles: [{ file, fileContent: fs.readFileSync(file, 'utf8') }] }, CMD);
+		const ask = async what => {
+			for (const file of mains) {
+				const hover = await send('quickinfo', { file, line: 1, offset: 10 }, CMD), r = await send('semanticDiagnosticsSync', { file }, CMD);
+				const got = `${hover?.body?.displayString.split('\n')[0]} ${r?.success ? r.body.map(d => d.code).join() : r?.message}`, expected = what === 'typed in' ? '(alias) const v: string 2322' : '(alias) const v: number ';
+				if (got !== expected) fail(`a file of three projects, ${what}: ${JSON.stringify(got)} in ${path.basename(path.dirname(file))}, expected ${JSON.stringify(expected)}`);
+			}
+		};
+		for (const file of mains) await open(file);
+		await ask('closed');
+		const from = fs.readFileSync(traceFile, 'utf8').length;
+		await open(shared);
+		await ask('opened');
+		const trace = fs.readFileSync(traceFile, 'utf8').slice(from), sent = [...trace.matchAll(/program\.update texts=(\d+) edits=(\d+)/g)].map(([, texts, edits]) => `${texts}-${edits}`).join(' '), read = trace.split('\n').filter(l => / ENTER .*getFileTexts/.test(l)).length;
+		if (sent !== '1-1 1-1 1-1' || read !== 1) fail(`a file of three projects is opened as it was read: texts and edits ${sent}, and its text was read ${read} times`);
+		else console.log('ok a file of three projects is opened as it was read: no text is sent, and one is read');
+		await send('change', { file: shared, line: 1, offset: 25, endLine: 1, endOffset: 31, insertString: 'string' }, CMD);
+		await ask('typed in');
+	},
+);
+
 // ── Which file is edited ────────────────────────────────────────────────────
 const project = path.join(dir, 'names');
 const before = 'export declare const v: number;\nexport declare function hello(): void;\n';
