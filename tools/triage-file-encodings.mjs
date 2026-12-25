@@ -12,7 +12,7 @@
  *   rename    a rename from another file, its edits applied to the text: the
  *             whole text is the one with the new name in it
  *   output    what `tsc` writes for such a literal is what stock writes, byte
- *             for byte
+ *             for byte but for an empty `sourceRoot`
  *
  * Usage: STOCK_TSSERVER_PATH=... VOLAR_ROOT=... node tools/triage-file-encodings.mjs
  * Exit: 0 = PASS.
@@ -115,13 +115,15 @@ await withTsserver({ tsserverPath: path.join(lib, 'tsserver.js'), args: ['--disa
 write('output/tsconfig.json', JSON.stringify({ compilerOptions: { ...options, rootDir: 'src', declaration: true, declarationMap: true, sourceMap: true, inlineSources: true, incremental: true }, include: ['src'] }));
 const all = Object.values(comments);
 write('output/src/main.ts', ...all.flatMap((bytes, i) => [`/** `, bytes, ` */ export const s${i} = "`, bytes, `"; export const n${i} = s${i}.length;\n`]));
+// Stock writes the empty default of `sourceRoot` into a source map, TypeScript 7 leaves it out: in every file.
+const noSourceRoot = '"sourceRoot":"",';
 const outputs = [stockLib, lib].map((dir, i) => {
 	const out = path.join(root, 'output', `out${i}`);
 	const run = () => spawnSync(process.execPath, [path.join(dir, 'tsc.js'), '-p', path.join(root, 'output'), '--outDir', out, '--tsBuildInfoFile', path.join(out, 'info'), '--listEmittedFiles', '--pretty', 'false'], { encoding: 'utf8', env: tnbHarnessEnv() }).stdout;
 	const [first, second] = [run(), run()];
 	check(`output, ${dir}: files written by the first run`, first.match(/^TSFILE/gm)?.length, 5);
 	check(`output, ${dir}: files written by the second run`, second.match(/^TSFILE/gm)?.length, undefined);
-	return Object.fromEntries(['main.js', 'main.js.map', 'main.d.ts', 'main.d.ts.map'].map(name => [name, fs.readFileSync(path.join(out, name), 'latin1')]));
+	return Object.fromEntries(['main.js', 'main.js.map', 'main.d.ts', 'main.d.ts.map'].map(name => [name, fs.readFileSync(path.join(out, name), 'latin1').replace(noSourceRoot, '')]));
 });
 for (const name in outputs[0]) if (check(`output, ${name}`, outputs[1][name], outputs[0][name])) console.log(`ok output, ${name}`);
 
