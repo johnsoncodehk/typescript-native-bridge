@@ -1685,11 +1685,12 @@ type fileTable struct {
 
 // closeSnapshot releases a snapshot and keeps its file table.
 func (s *Session) closeSnapshot(handle SnapshotID) error {
-	s.snapshotsMu.Lock()
-	if sd := s.snapshots[handle]; sd != nil {
-		s.fileTables[handle] = fileTable{files: sd.snapshot.Files(), fileSystem: sd.fileSystem}
+	if sd, err := s.getSnapshotData(handle); err == nil {
+		table := fileTable{files: sd.snapshot.Files().Closed(), fileSystem: sd.fileSystem}
+		s.snapshotsMu.Lock()
+		s.fileTables[handle] = table
+		s.snapshotsMu.Unlock()
 	}
-	s.snapshotsMu.Unlock()
 	return s.releaseSnapshot(handle)
 }
 

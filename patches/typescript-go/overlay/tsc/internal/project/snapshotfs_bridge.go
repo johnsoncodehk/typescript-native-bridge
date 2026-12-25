@@ -19,6 +19,7 @@ import (
 	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
 	"github.com/microsoft/TypeScript/tsc/internal/tspath"
 	"github.com/microsoft/TypeScript/tsc/internal/vfs"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/cachedvfs"
 	"github.com/zeebo/xxh3"
 )
 
@@ -197,6 +198,42 @@ const diskCompareChunk = 64
 // disk, without the answers that it keeps.
 func (s *SnapshotFS) uncached() LayeredFileSystem {
 	return s.fs.(*cachedLayeredFileSystem).layered
+}
+
+// closedFileSystem has the answers that a snapshot got to its lookups.
+type closedFileSystem struct {
+	*cachedvfs.Answered
+	layered LayeredFileSystem
+}
+
+func (fs *closedFileSystem) GetFile(fileName tspath.RootedFilePath) FileHandle {
+	return fs.layered.GetFile(fileName)
+}
+
+func (fs *closedFileSystem) GetFileByPath(fileName tspath.RootedFilePath, path tspath.PathKey) FileHandle {
+	return fs.layered.GetFileByPath(fileName, path)
+}
+
+func (fs *closedFileSystem) Overlays() map[tspath.PathKey]*Overlay {
+	return fs.layered.Overlays()
+}
+
+// Closed is what is left of the files when the snapshot is gone: the texts, and the
+// answers to its lookups. It holds none of the programs.
+func (s *SnapshotFS) Closed() *SnapshotFS {
+	fs := s.fs.(*cachedLayeredFileSystem)
+	closed := &SnapshotFS{
+		caseSensitivity:            s.caseSensitivity,
+		fs:                         &closedFileSystem{Answered: fs.Answered(), layered: fs.layered},
+		cacheFiles:                 s.cacheFiles,
+		cacheDirectories:           s.cacheDirectories,
+		nodeModulesRealpathAliases: s.nodeModulesRealpathAliases,
+	}
+	s.readFiles.Range(func(path tspath.PathKey, file memoizedCachedFile) bool {
+		closed.readFiles.Store(path, file)
+		return true
+	})
+	return closed
 }
 
 // lookupRecord is what the lookups of a program build leave for LookupLocations
