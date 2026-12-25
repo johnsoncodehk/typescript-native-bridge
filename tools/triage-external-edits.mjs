@@ -83,7 +83,13 @@
  *               (AGENTS.md): no configFilePath and a getScriptSnapshot host
  *               stock-identical, a file read through the program one program
  *               late, an unread dependency never.
- * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tsslookup|tscwatch|stablecache|createprogram|service|latefile|watchreuse|hosttext...]
+ *   - shared:   two watch programs that have a file in common, of two configs
+ *               and of one config with other options, and typescript-eslint
+ *               with two projects. Each has to see every edit of the file:
+ *               before, a watch program asked whether the session had the new
+ *               text, and the one that was asked second heard that nothing
+ *               had changed.
+ * Usage: node tools/triage-external-edits.mjs [estree|tsserver|tsslookup|tscwatch|stablecache|createprogram|service|latefile|watchreuse|hosttext|shared...]
  * Exit: 0 = PASS, 1 = FAIL. Network required on first run (stock pack).
  *
  * v5 classification: bridge-contract surface — stock's own watch/session
@@ -183,12 +189,13 @@ function ensureEstree() {
 	execSync('npm install --no-audit --no-fund @typescript-eslint/typescript-estree@8.70.1', { cwd: estreeDir, stdio: 'ignore' });
 }
 
-function runEstree() {
+/** What a driver that loads typescript-eslint prints with each of the two. */
+function runWithEstree(text) {
 	ensureEstree();
 	// Driver must live inside the fixture: ESM resolves the bare
 	// @typescript-eslint import relative to the driver file, not cwd.
 	const driver = path.join(estreeDir, '.tnb-49-driver.mjs');
-	fs.writeFileSync(driver, ESTREE_DRIVER);
+	fs.writeFileSync(driver, text);
 	const tsLink = path.join(estreeDir, 'node_modules', 'typescript');
 	const linkTo = (target) => { fs.rmSync(tsLink, { force: true, recursive: true }); fs.symlinkSync(target, tsLink); };
 	let outTnb, outStock;
@@ -202,6 +209,11 @@ function runEstree() {
 		linkTo(tnbPackageRoot);
 		fs.rmSync(driver, { force: true });
 	}
+	return { outTnb, outStock };
+}
+
+function runEstree() {
+	const { outTnb, outStock } = runWithEstree(ESTREE_DRIVER);
 	const tnb = estreePhases(outTnb), stock = estreePhases(outStock);
 	const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 	if (!(stock.cold?.length === 0 && eq(stock.buffer, [2322]) && stock.diskAgain?.length === 0 && eq(stock.edited, [2322]) && eq(stock.unsaved, [2322]))) {
@@ -1134,6 +1146,124 @@ function runHosttextCase() {
 	return true;
 }
 
+// ── One file, two programs ───────────────────────────────────────────────
+
+const SHARED_FIXTURE = `
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createRequire } from 'node:module';
+const root = ${JSON.stringify(path.join(scratchRoot, 'shared'))};
+const texts = ['"two"', 'true', '[3]'].map(value => 'export const s = ' + value + ';\\n');
+let projects = 0;
+/** Two configs beside each other, whose files import the same one; \`include\`: that lists it too. */
+function project(include) {
+	const dir = path.join(root, String(projects++)), shared = path.join(dir, 'shared', 's.ts');
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.mkdirSync(path.dirname(shared), { recursive: true });
+	fs.writeFileSync(shared, 'export const s = 1;\\n');
+	for (const name of ['A', 'B']) {
+		fs.mkdirSync(path.join(dir, name));
+		fs.writeFileSync(path.join(dir, name, 'index.ts'), 'import { s } from "../shared/s";\\nexport const own = s;\\nexport const wrong: number = s;\\nexport const loose: string = null;\\n');
+		fs.writeFileSync(path.join(dir, name, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [], lib: ['es5'], module: 'esnext', moduleResolution: 'bundler' }, include: ['*.ts', ...include] }));
+	}
+	return { dir, shared };
+}
+/** Writes the file, and waits: a time stamp says nothing about a file that was written just now. */
+async function write(file, text) {
+	fs.writeFileSync(file, text);
+	await new Promise(resolve => setTimeout(resolve, 120));
+}
+`;
+
+const SHARED_WATCH_DRIVER = `${SHARED_FIXTURE}
+const ts = createRequire(import.meta.url)(process.argv[2]);
+const callbacks = new Map();
+const watching = (map, name, callback) => {
+	map.set(name, [...map.get(name) ?? [], callback]);
+	return { close: () => map.set(name, map.get(name).filter(other => other !== callback)) };
+};
+function watch(config, options) {
+	const host = ts.createWatchCompilerHost(config, options, ts.sys, ts.createSemanticDiagnosticsBuilderProgram, () => {}, () => {});
+	host.watchFile = (name, callback) => watching(callbacks, path.normalize(name), callback);
+	host.watchDirectory = () => ({ close() {} });
+	host.setTimeout = host.clearTimeout = undefined;
+	const program = ts.createWatchProgram(host);
+	return {
+		close: () => program.close(),
+		look(shared) {
+			const present = program.getProgram().getProgram();
+			return present.getSourceFile(shared).text.slice(17, -2) + ' ' + ts.getPreEmitDiagnostics(present).map(d => d.code).join();
+		},
+	};
+}
+async function run(name, open) {
+	const { dir, shared } = project([]);
+	const programs = open(dir), seen = [];
+	const look = () => seen.push(programs.map(program => program.look(shared)).join(' / '));
+	look();
+	for (const text of texts) {
+		await write(shared, text);
+		for (const callback of callbacks.get(path.normalize(shared)) ?? []) callback(shared, ts.FileWatcherEventKind.Changed);
+		look();
+	}
+	programs.forEach(program => program.close());
+	console.log(name + ': ' + seen.join(', '));
+}
+const configOf = (dir, name) => path.join(dir, name, 'tsconfig.json');
+await run('A then B', dir => ['A', 'B'].map(name => watch(configOf(dir, name), {})));
+await run('B then A', dir => ['B', 'A'].map(name => watch(configOf(dir, name), {})));
+await run('one config, other options', dir => [{}, { strict: false }, {}].map(options => watch(configOf(dir, 'A'), options)));
+`;
+
+const SHARED_ESTREE_DRIVER = `${SHARED_FIXTURE}
+import { parseAndGenerateServices } from '@typescript-eslint/typescript-estree';
+for (const saved of [false, true]) {
+	const { dir, shared } = project(['../shared/*.ts']);
+	const typeIn = (filePath, code) => {
+		const { ast, services } = parseAndGenerateServices(code, { filePath, tsconfigRootDir: dir, project: ['./A/tsconfig.json', './B/tsconfig.json'], disallowAutomaticSingleRunInference: true, loc: true, range: true });
+		const { id } = ast.body.find(statement => statement.declaration).declaration.declarations[0];
+		return services.program.getTypeChecker().typeToString(services.getTypeAtLocation(id));
+	};
+	const typeOf = name => typeIn(path.join(dir, name, 'index.ts'), fs.readFileSync(path.join(dir, name, 'index.ts'), 'utf8'));
+	const seen = [[typeOf('A'), typeOf('B')].join(' / ')];
+	for (const text of texts) {
+		if (saved) await write(shared, text);
+		seen.push([typeIn(shared, text), typeOf('A'), typeOf('B'), typeOf('A')].join(' / '));
+	}
+	console.log((saved ? 'typescript-eslint, saved: ' : 'typescript-eslint, typed: ') + seen.join(', '));
+}
+`;
+
+const SHARED_STOCK = {
+	'A then B': '1 2322 / 1 2322, "two" 2322,2322 / "two" 2322,2322, true 2322,2322 / true 2322,2322, [3] 2322,2322 / [3] 2322,2322',
+	'B then A': '1 2322 / 1 2322, "two" 2322,2322 / "two" 2322,2322, true 2322,2322 / true 2322,2322, [3] 2322,2322 / [3] 2322,2322',
+	'one config, other options': '1 2322 / 1  / 1 2322, "two" 2322,2322 / "two" 2322 / "two" 2322,2322, true 2322,2322 / true 2322 / true 2322,2322, [3] 2322,2322 / [3] 2322 / [3] 2322,2322',
+};
+
+function runSharedCase() {
+	const driver = path.join(scratchRoot, 'shared-driver.mjs');
+	fs.writeFileSync(driver, SHARED_WATCH_DRIVER);
+	const outcomes = [[
+		runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js')], scratchRoot),
+		runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js')], scratchRoot),
+	]];
+	const eslint = runWithEstree(SHARED_ESTREE_DRIVER);
+	outcomes.push([eslint.outTnb, eslint.outStock]);
+	let ok = true, rows = 0;
+	for (const [outTnb, outStock] of outcomes) {
+		const parse = out => new Map(out.split('\n').map(line => line.match(/^([^:]+): (.*)$/)).filter(Boolean).map(([, name, seen]) => [name, seen]));
+		const tnb = parse(outTnb), stock = parse(outStock);
+		if (!stock.size) return fail('shared', `stock said nothing:\n${outStock}`);
+		for (const [name, seen] of stock) {
+			rows++;
+			if (name in SHARED_STOCK && SHARED_STOCK[name] !== seen) return fail('shared', `${name}: stock control diverged: ${seen}\n${outStock}`);
+			if (tnb.get(name) !== seen) ok = fail('shared', `${name}:\n  tnb:   ${tnb.get(name) ?? outTnb}\n  stock: ${seen}`);
+		}
+	}
+	if (ok) console.log(`[shared] ok (${rows} rows: two watch programs of two configs and of one, typescript-eslint with two projects: each sees three edits of a file they share, stock-identical)`);
+	return ok;
+}
+
 // ── driver ───────────────────────────────────────────────────────────────
 
 function fail(name, msg) {
@@ -1143,7 +1273,7 @@ function fail(name, msg) {
 
 ensureStock();
 const wanted = process.argv.slice(2);
-const CASES = { estree: runEstree, tsserver: runTsserver, tsslookup: runTsslookupCase, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, service: runServiceCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase };
+const CASES = { estree: runEstree, tsserver: runTsserver, tsslookup: runTsslookupCase, tscwatch: runTscwatchCase, stablecache: runStablecacheCase, createprogram: runCreateprogramCase, service: runServiceCase, latefile: runLatefileCase, watchreuse: runWatchreuseCase, hosttext: runHosttextCase, shared: runSharedCase };
 const names = wanted.length ? wanted : Object.keys(CASES);
 let ok = true;
 for (const name of names) {

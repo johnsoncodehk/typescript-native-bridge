@@ -828,32 +828,6 @@ function diskStamp(st: import("fs").Stats): string {
     return `${st.mtimeMs}:${st.size}:${st.ino}`;
 }
 
-/**
- * Whether Go's program for `configFilePath` holds `text` for a file. A watch
- * program asks this for a file its host signalled changed: stock compares the
- * host text's hash with the program's version, which for the thin program is
- * Go's content hash, so a signal carrying the program's own text would
- * otherwise rebuild the program — typescript-estree fires one for every file
- * it first lints, an editor's no-op save or a `touch` fires one with only the
- * mtime moved. Answered without Go while the bridge knows Go's text: the
- * synced overlay when one rides the file, otherwise disk while the file's
- * stamp shows that nobody wrote it since Go read it. Past that — a moved stamp,
- * a file written shortly before the read — Go's own copy of this one file
- * decides.
- */
-export function tnbSessionHoldsText(configFilePath: string, fileName: string, text: string): boolean {
-    const f = resolveHostFileName(fileName);
-    const { project, texts } = programRecord(configFilePath);
-    const overlay = texts.content.get(f);
-    if (overlay !== undefined) return overlay === text;
-    const stamp = texts.diskStamps.get(f);
-    if (stamp && stampShowsWrites(stamp)) {
-        const st = nodeFs().statSync(f, { throwIfNoEntry: false });
-        if (st && diskStamp(st) === stamp.stamp) return readDiskText(f) === text;
-    }
-    return project?.program.getSourceFile(toTsgoFileName(f))?.text === text;
-}
-
 /** What a host gives the lookup watch of its thin programs (createTnbLookupWatch). @internal */
 export interface TnbLookupWatchHost {
     /** The resolution cache's rootDirForResolution: stock watches the lookups under it from the root down. */
@@ -1383,7 +1357,7 @@ export function tnbGetTsgoBuildInfoVersion(): string | undefined {
     return _tsgoVersion;
 }
 
-/** The version that a build info has for a file with this text. It is tsgo's hash, not one of `host.createHash`. */
+/** The version of a file with this text, in a program and in a build info. It is tsgo's hash, not one of `host.createHash`. */
 export function tnbGetTextVersion(text: string): string {
     ensureBridgeSession();
     return _client!.apiRequest("getTextVersion", { text });

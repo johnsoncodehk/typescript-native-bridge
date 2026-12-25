@@ -1085,7 +1085,7 @@ index 0bb26dedff..c752cceb90 100644
          Debug.assert(isReferenceFileLocation(referenceLocation) || reason.kind === FileIncludeKind.Import, "Only synthetic references are imports");
          switch (reason.kind) {
 diff --git a/src/compiler/watchPublic.ts b/src/compiler/watchPublic.ts
-index 4bcedabb7e..7a09de53d1 100644
+index 4bcedabb7e..d045e20225 100644
 --- a/src/compiler/watchPublic.ts
 +++ b/src/compiler/watchPublic.ts
 @@ -20,6 +20,7 @@ import {
@@ -1109,9 +1109,9 @@ index 4bcedabb7e..7a09de53d1 100644
      sys,
      System,
 +    TnbLookupWatch,
++    tnbGetTextVersion,
 +    tnbNoteExternalFileChange,
 +    tnbOwnModuleResolver,
-+    tnbSessionHoldsText,
      toPath,
      toPath as ts_toPath,
      updateErrorForNoInputFiles,
@@ -1223,18 +1223,19 @@ index 4bcedabb7e..7a09de53d1 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (hostSourceFile !== undefined) {
              if (isFileMissingOnHost(hostSourceFile)) {
-@@ -811,6 +881,18 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -811,6 +881,19 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
      }
  
      function getSourceVersion(path: Path, readFileWithCache: (file: string) => string | undefined): string | undefined {
 +        if (tnbProgramFiles) {
 +            // The thin program's version is Go's content hash, not the host
 +            // text hash stock compares: a marked file is unchanged when its
-+            // text is still the one Go holds for this config's program.
++            // text is still the one of this program. What Go was told since says
++            // nothing: another program may have asked first.
 +            const file = tnbProgramFiles.get(path);
 +            if (file?.changed) {
 +                const text = readFileWithCache(file.fileName);
-+                if (text === undefined || !tnbSessionHoldsText(compilerOptions!.configFilePath!, file.fileName, text)) return undefined;
++                if (text === undefined || tnbGetTextVersion(text) !== file.version) return undefined;
 +                file.changed = undefined;
 +            }
 +            return file?.version;
@@ -1242,7 +1243,7 @@ index 4bcedabb7e..7a09de53d1 100644
          const hostSourceFile = sourceFilesCache.get(path);
          if (!hostSourceFile) return undefined;
          if (hostSourceFile.version) return hostSourceFile.version;
-@@ -1053,6 +1135,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1053,6 +1136,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
          return watchFile(file, (fileName, eventKind) => callback(fileName, eventKind, path), pollingInterval, options, watchType);
      }
  
@@ -1256,7 +1257,7 @@ index 4bcedabb7e..7a09de53d1 100644
      function onSourceFileChange(fileName: string, eventKind: FileWatcherEventKind, path: Path) {
          updateCachedSystemWithFile(fileName, path, eventKind);
  
-@@ -1061,6 +1150,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1061,6 +1151,13 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
              resolutionCache.invalidateResolutionOfFile(path);
          }
          nextSourceFileVersion(path);
@@ -1270,7 +1271,7 @@ index 4bcedabb7e..7a09de53d1 100644
  
          // Update the program
          scheduleProgramUpdate();
-@@ -1123,6 +1219,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
+@@ -1123,6 +1220,15 @@ export function createWatchProgram<T extends BuilderProgram>(host: WatchCompiler
                      cachedDirectoryStructureHost.addOrDeleteFileOrDirectory(fileOrDirectory, fileOrDirectoryPath);
                  }
                  nextSourceFileVersion(fileOrDirectoryPath);
