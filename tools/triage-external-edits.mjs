@@ -1104,6 +1104,33 @@ const build = () => {
 	const diags = kind === 'read' ? p.getSemanticDiagnostics(p.getSourceFile(b)) : ts.getPreEmitDiagnostics(p);
 	return diags.map(d => path.basename(d.file?.fileName ?? '') + ':' + d.code).sort();
 };
+const none = () => ({ close() {} });
+let changed;
+const watching = () => {
+	const system = { ...ts.sys, watchDirectory: none, setTimeout: undefined, clearTimeout: undefined, watchFile: (f, callback) => { if (path.resolve(f) === target) changed = callback; return none(); } };
+	const host = ts.createWatchCompilerHost(path.join(dir, 'tsconfig.json'), {}, system, ts.createAbstractBuilder, () => {}, () => {});
+	const { readFile } = host;
+	host.readFile = (f, ...rest) => path.resolve(f) === target && text !== undefined ? text : readFile(f, ...rest);
+	host.afterProgramCreate = () => {};
+	const watch = ts.createWatchProgram(host);
+	return () => {
+		const p = watch.getProgram().getProgram();
+		return p.getSourceFiles().flatMap(f => p.getSemanticDiagnostics(f)).map(d => path.basename(d.file.fileName) + ':' + d.code);
+	};
+};
+if (kind === 'watch') {
+	// typescript-eslint in an editor: nobody has saved the buffer, and no program was there before.
+	text = bad;
+	const errors = watching();
+	console.log('stage first:', JSON.stringify(errors()));
+	text = undefined;
+	changed(target, ts.FileWatcherEventKind.Changed);
+	console.log('stage disk:', JSON.stringify(errors()));
+	text = bad;
+	changed(target, ts.FileWatcherEventKind.Changed);
+	console.log('stage again:', JSON.stringify(errors()));
+	process.exit();
+}
 console.log('stage disk:', JSON.stringify(build()));
 text = bad;
 console.log('stage host-1:', JSON.stringify(build()));
@@ -1115,8 +1142,9 @@ function runHosttextCase() {
 	const driver = path.join(scratchRoot, 'hosttext-driver.mjs');
 	fs.writeFileSync(driver, HOSTTEXT_DRIVER);
 	const parse = (out) => Object.fromEntries([...out.matchAll(/stage ([\w-]+): (\[[^\]]*\])/g)].map(m => [m[1], m[2]]));
-	const expectedStock = { disk: '[]', 'host-1': '["b.ts:2322"]', 'host-2': '["b.ts:2322"]', 'host-3': '["b.ts:2322"]' };
-	for (const kind of ['noconfig', 'snapshot', 'imported', 'read', 'dependency']) {
+	for (const kind of ['noconfig', 'snapshot', 'imported', 'read', 'dependency', 'watch']) {
+		const error = '["b.ts:2322"]';
+		const expectedStock = kind === 'watch' ? { first: error, disk: '[]', again: error } : { disk: '[]', 'host-1': error, 'host-2': error, 'host-3': error };
 		const outTnb = runNode(driver, [path.join(repoRoot, 'lib', 'typescript.js'), kind], scratchRoot);
 		const outStock = runNode(driver, [path.join(stockPkg, 'lib', 'typescript.js'), kind], scratchRoot);
 		const tnb = parse(outTnb), stock = parse(outStock);
@@ -1127,7 +1155,7 @@ function runHosttextCase() {
 			return fail('hosttext', `${kind}: stage mismatch vs stock:\n  tnb:  ${JSON.stringify(tnb)}\n  want: ${JSON.stringify(stock)}\n--- tnb output ---\n${outTnb}`);
 		}
 	}
-	console.log('[hosttext] ok (the text of a host for a root, an imported file and one that nobody reads, in every program, stock-identical)');
+	console.log('[hosttext] ok (the text of a host for a root, an imported file and one that nobody reads, in every program, and in the first one of a watch, stock-identical)');
 	return true;
 }
 

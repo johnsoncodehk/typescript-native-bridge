@@ -108,6 +108,10 @@ if (libDir) {
 	edited[`${dir}/main.ts`] = 'export {};\n';
 	edited[`${dir}/App.vue`] = 'export default 2;\n';
 	seen.push(answer(() => service.getProgram(), dir));
+	// The host still names main.ts only, whatever is written in the config.
+	fs.appendFileSync(`${dir}/tsconfig.json`, '\n');
+	edited[`${dir}/App.vue`] = 'export default 3;\n';
+	seen.push(answer(() => service.getProgram(), dir));
 	answers['edits in a language service'] = JSON.stringify(seen);
 
 	// What a second program of the same config costs, and one that has no such file.
