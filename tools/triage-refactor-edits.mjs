@@ -21,7 +21,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FILES = {
-	'tsconfig.json': '{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","target":"es2022","lib":["es2015"],"types":[],"noUnusedLocals":true},"include":["*.ts"]}',
+	'tsconfig.json': '{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","target":"es2022","lib":["es2015"],"types":[],"noUnusedLocals":true,"paths":{"@far/*":["./aliased/*"]}},"include":["*.ts"]}',
+	'package.json': '{"name":"me","dependencies":{"pkg":"1.0.0"},"imports":{"#hidden":"./internal/hidden.ts"}}',
 	'm1.ts': `export function make1(a: number) { return a; }
 export interface T1 { a: number }
 export default class Def { d = 1; }
@@ -64,12 +65,16 @@ export interface Taken { t: 1 }
 	'node_modules/pkg/package.json': '{"name":"pkg","version":"1.0.0","types":"index.d.ts"}',
 	'node_modules/pkg/index.d.ts': 'export { InPackage } from "./inner";\n',
 	'node_modules/pkg/inner.d.ts': 'export interface InPackage { k: 1 }\n',
+	'aliased/one.ts': 'export interface ByAlias { a: 1 }\n',
+	'internal/hidden.ts': 'export interface Hidden { h: 1 }\n',
 	'contract.ts': `import type Def from './m1';
 import type { T1, T2 } from './m1';
 import type { Gen, Kind, Space, Taken, value } from './kinds';
 import type { Amb } from 'ambient';
 import type { InPackage } from 'pkg';
 import type { Part } from './equals';
+import type { ByAlias } from '@far/one';
+import type { Hidden } from '#hidden';
 export interface Contract {
 	one: T1;
 	either: T1 | T2 | undefined;
@@ -83,6 +88,8 @@ export interface Contract {
 	ambient: Amb;
 	inPackage: InPackage;
 	part: Part;
+	byAlias: ByAlias;
+	hidden: Hidden;
 	taken: Taken;
 }
 export declare const all: Contract;
