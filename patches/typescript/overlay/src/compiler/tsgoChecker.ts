@@ -4304,6 +4304,15 @@ export function createTsgoProgram(
                 })),
             }));
         },
+        getImplementationsTsgo: (fileName: string, position: number, cancellationToken: CancellationToken) => {
+            const proj = syncedProjectForQuery(thinProgram);
+            let found = proj.request("implementations", { file: toTsgoFileName(fileName), position });
+            while (!found) {
+                cancellationToken.throwIfCancellationRequested();
+                found = proj.request("implementations", {});
+            }
+            return found.implementations?.map((r: any) => ({ ...lsNavDocumentSpanToStock(r), kind: r.kind, displayParts: r.displayParts ?? [] }));
+        },
         getDefinitionAndBoundSpanTsgo: (fileName: string, position: number) => {
             const proj = syncedProjectForQuery(thinProgram);
             const r = proj.request("definitionAndBoundSpan", {

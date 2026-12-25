@@ -752,6 +752,7 @@ const (
 	MethodGetImportFixes                                      Method = "getImportFixes"
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
+	MethodImplementations                                     Method = "implementations"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
 	MethodSignatureHelp                                       Method = "signatureHelp"
 	MethodGetRenameInfo                                       Method = "getRenameInfo"
@@ -862,6 +863,7 @@ func init() {
 		MethodGetImportFixes:                                      unmarshallerFor[GetImportFixesParams],
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
+		MethodImplementations:                                     unmarshallerFor[ImplementationsParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
 		MethodSignatureHelp:                                       unmarshallerFor[SignatureHelpParams],
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
