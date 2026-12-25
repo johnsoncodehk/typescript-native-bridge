@@ -3024,6 +3024,7 @@ func (s *Session) toAPIProgramHost(options *CreateProgramOptions) (*project.APIP
 	host := &project.APIProgramHost{
 		ImportedExtensions: options.ImportedExtensions,
 		RootExtensions:     options.RootExtensions,
+		UnfoundFiles:       core.Map(options.UnfoundFiles, s.toFileName),
 		TypingsLocation:    tspath.RootedDirectoryPath(options.TypingsLocation),
 		References:         references,
 	}

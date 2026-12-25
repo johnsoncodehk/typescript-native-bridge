@@ -1,5 +1,5 @@
 diff --git a/tsc/internal/api/proto.go b/tsc/internal/api/proto.go
-index 25439d5be1..678bdecb53 100644
+index 25439d5be1..d01f4cfeea 100644
 --- a/tsc/internal/api/proto.go
 +++ b/tsc/internal/api/proto.go
 @@ -313,6 +313,10 @@ type InitializeResponse struct {
@@ -59,7 +59,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  type CreateSnapshotProgramParams struct {
-@@ -529,6 +563,18 @@ type CreateProgramOptions struct {
+@@ -529,6 +563,19 @@ type CreateProgramOptions struct {
  	ProjectReferences            []*core.ProjectReference `json:"projectReferences,omitempty"`
  	ConfigFileParsingDiagnostics []*DiagnosticResponse    `json:"configFileParsingDiagnostics,omitempty"`
  	ModuleResolver               ModuleResolverID         `json:"moduleResolver,omitempty"`
@@ -67,10 +67,11 @@ index 25439d5be1..678bdecb53 100644
 +	// from. Errors about options and the reasons of root files name places in
 +	// its text; it decides neither the options nor the root files.
 +	ConfigFile *ProgramConfigFile `json:"configFile,omitempty"`
-+	// ImportedExtensions, RootExtensions and TypingsLocation: see project.APIProgramHost.
-+	ImportedExtensions []string `json:"importedExtensions,omitempty"`
-+	RootExtensions     []string `json:"rootExtensions,omitempty"`
-+	TypingsLocation    string   `json:"typingsLocation,omitempty"`
++	// ImportedExtensions, RootExtensions, UnfoundFiles and TypingsLocation: see project.APIProgramHost.
++	ImportedExtensions []string             `json:"importedExtensions,omitempty"`
++	RootExtensions     []string             `json:"rootExtensions,omitempty"`
++	UnfoundFiles       []DocumentIdentifier `json:"unfoundFiles,omitempty"`
++	TypingsLocation    string               `json:"typingsLocation,omitempty"`
 +	// ReferencedProjects are those of the projects that this one references, directly or
 +	// through another one, whose options in the client's host are not what their configs
 +	// say: `tsc -b` puts its flags over each.
@@ -78,7 +79,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  type (
-@@ -617,6 +663,14 @@ type ProjectFileChanges struct {
+@@ -617,6 +664,14 @@ type ProjectFileChanges struct {
  	ChangedFiles []tspath.PathKey `json:"changedFiles,omitempty"`
  	// DeletedFiles lists source file paths removed from the project's program.
  	DeletedFiles []tspath.PathKey `json:"deletedFiles,omitempty"`
@@ -93,7 +94,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  // SnapshotChanges describes what changed between a response base and a new
-@@ -1024,6 +1078,9 @@ type BatchResponse struct {
+@@ -1024,6 +1079,9 @@ type BatchResponse struct {
  // ReleaseParams are the parameters for the release method.
  type ReleaseParams struct {
  	Snapshot SnapshotID `json:"snapshot"`
@@ -103,7 +104,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  type ReleaseSourceFileParams struct {
-@@ -1149,6 +1206,8 @@ type ProjectResponse struct {
+@@ -1149,6 +1207,8 @@ type ProjectResponse struct {
  	CurrentDirectory  tspath.RootedDirectoryPath `json:"currentDirectory"`
  	Dirty             bool                       `json:"dirty"`
  	ParsedCommandLine *ConfigFileResponse        `json:"parsedCommandLine" nonnil:"true"`
@@ -112,7 +113,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  func NewConfigFileResponse(parsedCommandLine *tsoptions.ParsedCommandLine) *ConfigFileResponse {
-@@ -1188,13 +1247,18 @@ func NewProjectResponse(p *project.Project) *ProjectResponse {
+@@ -1188,13 +1248,18 @@ func NewProjectResponse(p *project.Project) *ProjectResponse {
  		value := p.ConfigFileName()
  		configFileName = &value
  	}
@@ -137,7 +138,7 @@ index 25439d5be1..678bdecb53 100644
  	}
  }
  
-@@ -1245,6 +1309,11 @@ type SymbolResponse struct {
+@@ -1245,6 +1310,11 @@ type SymbolResponse struct {
  	ValueDeclaration NodeHandle              `json:"valueDeclaration,omitempty"`
  	Parent           *CompactSymbolReference `json:"parent,omitempty"`
  	ExportSymbol     *CompactSymbolReference `json:"exportSymbol,omitempty"`
@@ -149,7 +150,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  type SymbolOwnerKind uint32
-@@ -1391,6 +1460,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1391,6 +1461,17 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		if flags&checker.TypeFlagsLiteral != 0 {
  			resp.Value = literalValueToJSON(lit.Value())
  		}
@@ -167,7 +168,7 @@ index 25439d5be1..678bdecb53 100644
  		if lit.FreshType() != nil {
  			resp.FreshType = TypeHandle(lit.FreshType())
  		}
-@@ -1401,10 +1481,20 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1401,10 +1482,20 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  		resp.ObjectFlags = uint32(t.ObjectFlags())
  		resp.IsTupleType = checker.IsTupleType(t)
  		objectFlags := t.ObjectFlags()
@@ -190,7 +191,7 @@ index 25439d5be1..678bdecb53 100644
  				resp.ElementFlags = tuple.ElementFlags()
  				fixedLen := tuple.FixedLength()
  				resp.FixedLength = &fixedLen
-@@ -1420,9 +1510,6 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
+@@ -1420,9 +1511,6 @@ func newTypeResponse(t *checker.Type, id TypeID) *TypeResponse {
  			resp.TypeParameters = typeHandles(iface.TypeParameters())
  			resp.OuterTypeParameters = typeHandles(iface.OuterTypeParameters())
  			resp.LocalTypeParameters = typeHandles(iface.LocalTypeParameters())
@@ -200,7 +201,7 @@ index 25439d5be1..678bdecb53 100644
  		}
  	case flags&checker.TypeFlagsUniqueESSymbol != 0:
  		resp.EscapedName = ast.EscapeAllInternalSymbolNames(t.AsUniqueESSymbolType().Name())
-@@ -1683,9 +1770,10 @@ type GetSignaturePropertyParams struct {
+@@ -1683,9 +1771,10 @@ type GetSignaturePropertyParams struct {
  
  // GetContextualTypeParams returns the contextual type for a node.
  type GetContextualTypeParams struct {
@@ -214,7 +215,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  type GetContextualTypeForArgumentParams struct {
-@@ -1747,6 +1835,15 @@ type GetCompletionsAtPositionParams struct {
+@@ -1747,6 +1836,15 @@ type GetCompletionsAtPositionParams struct {
  	Position         uint32             `json:"position"`
  	TriggerCharacter *string            `json:"triggerCharacter,omitempty"`
  	IncludeSymbol    bool               `json:"includeSymbol,omitempty"`
@@ -230,7 +231,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  // FormatNodeForInsertionParams are the parameters for the formatNodeForInsertion method.
-@@ -1766,20 +1863,43 @@ type CompletionEntryLabelDetailsResponse struct {
+@@ -1766,20 +1864,43 @@ type CompletionEntryLabelDetailsResponse struct {
  
  // CompletionEntryResponse represents a single completion item.
  type CompletionEntryResponse struct {
@@ -284,7 +285,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  // GetIntrinsicTypeParams is used for intrinsic type getters (anyType, stringType, etc.).
-@@ -2201,6 +2321,9 @@ type GetDiagnosticsParams struct {
+@@ -2201,6 +2322,9 @@ type GetDiagnosticsParams struct {
  	Snapshot SnapshotID           `json:"snapshot"`
  	Project  project.Handle       `json:"project"`
  	Files    []DocumentIdentifier `json:"files,omitempty"`
@@ -294,7 +295,7 @@ index 25439d5be1..678bdecb53 100644
  }
  
  // GetProjectDiagnosticsParams are parameters for project-wide diagnostic methods.
-@@ -2372,7 +2495,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
+@@ -2372,7 +2496,10 @@ func unmarshalPayload(method string, payload json.Value) (any, error) {
  
  func unmarshallerFor[T any](data []byte) (any, error) {
  	var v T
