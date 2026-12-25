@@ -1337,9 +1337,6 @@ func (s *Session) handleEmitToHost(ctx context.Context, params *EmitToHostParams
 
 	emit := program.Emit
 	if params.ForBuildInfo {
-		if sourceFile == nil {
-			return nil, fmt.Errorf("%w: an emit for the build info names its file", ErrClientError)
-		}
 		if incrementalProgram := sd.getIncrementalProgram(program); incrementalProgram != nil {
 			emit = func(ctx context.Context, options compiler.EmitOptions) *compiler.EmitResult {
 				return incrementalProgram.EmitForHost(ctx, sourceFile, options, params.Force)

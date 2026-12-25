@@ -572,8 +572,9 @@ type EmitToHostParams struct {
 	// Forced declaration emit is ForceDtsEmit.
 	EmitOnly     *int `json:"emitOnly,omitempty"`
 	ForceDtsEmit bool `json:"forceDtsEmit,omitempty"`
-	// ForBuildInfo is set by the solution builder, which emits file by file and
-	// then asks for the build info: that has to say what was emitted.
+	// ForBuildInfo is set by the solution builder, which emits file by file or
+	// the program, and then asks for the build info: that has to say what was
+	// emitted.
 	ForBuildInfo bool `json:"forBuildInfo,omitempty"`
 	// Force (with ForBuildInfo) emits a file of which nothing is pending too:
 	// `tsc -b --force`.
