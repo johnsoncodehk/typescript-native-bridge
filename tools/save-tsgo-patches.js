@@ -26,6 +26,7 @@ const PATCHES = [
 	["0006-ls.patch", ["tsc/internal/ls/"]],
 	["0007-native-preview-client.patch", ["packages/typescript/"]],
 	["0008-gen-proto.patch", ["tools/gen-proto/"]],
+	["0009-file-text.patch", ["tsc/internal/vfs/internal/internal.go"]],
 ];
 
 const owns = (spec, rel) => spec.endsWith("/") ? rel.startsWith(spec) : rel === spec;
