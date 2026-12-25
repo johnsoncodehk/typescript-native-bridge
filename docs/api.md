@@ -50,6 +50,20 @@ its name (`program.getSourceFile`). If your tool walks over `program.getSourceFi
 `program.getSourceFiles()` lists a `lib.*.d.ts` as one object, and `program.getSourceFile()` gives another one, which
 takes its place in the list from then on. In TypeScript 6 they are the same.
 
+## Small differences
+
+- **Build information.** `tsc -b` writes the `.tsbuildinfo` file of TypeScript 7. `tsc -p` and the builder programs of
+  the API (`createIncrementalProgram`, `createWatchProgram`) write that of TypeScript 6, and cannot read the other.
+  The first one that comes after `tsc -b` checks and writes the whole project once more, and then leaves its own file,
+  which `tsc -b` accepts. The answers are the same. You meet this when one step runs `tsc -b`, and another runs
+  `tsc -p` or a plugin of a bundler that checks types with a builder program, on the same `.tsbuildinfo` file.
+- **`sourceFile.imports`** (internal) has the imports that are written in the file. TypeScript 6 also puts those there
+  that the compiler adds, such as `react/jsx-runtime`.
+- **`program.emit().sourceMaps`** (internal) is empty. The source maps are in the `.map` files that `emit` writes.
+- **Completions with `includeSymbol`**: an auto-import has no `symbol`. Its `data` names the file and the export.
+- **Half of a surrogate pair**, such as in the type `"\ud83d"`: `type.value` and the name of such a property have
+  U+FFFD in its place, as in the API of TypeScript 7. Asking for a property with such a name does not find it.
+
 ## Not supported
 
 - `resolveModuleNames` or `resolveModuleNameLiterals` that lead an import to another file than the usual resolution

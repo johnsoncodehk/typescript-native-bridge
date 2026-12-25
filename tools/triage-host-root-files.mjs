@@ -141,6 +141,7 @@ function questions(ts, dir) {
 				hover: ts.displayPartsToString(service.getQuickInfoAtPosition(main, edited[main].indexOf('main'))?.displayParts),
 				definition: service.getDefinitionAtPosition(main, edited[main].lastIndexOf('part'))?.map(({ fileName, textSpan }) => [fileName, textSpan]),
 				references: service.findReferences(part, FILES['part.ts'].indexOf('part'))?.flatMap(({ references }) => references.map(({ fileName, textSpan }) => [fileName, textSpan])),
+				referencesOfKeyword: String(service.findReferences(part, FILES['part.ts'].indexOf('export'))),
 				completion: service.getCompletionsAtPosition(main, edited[main].length - 1, undefined)?.entries.filter(({ name }) => name === 'part').length,
 			});
 			return seen;
