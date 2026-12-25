@@ -124,6 +124,9 @@ func TestSnapshotsShareTheTextsOfTheDisk(t *testing.T) {
 	path := host.caseSensitivity.PathKey(fileName.AsPath())
 	counting.reads, counting.looks = 0, 0
 	assert.Assert(t, builder.FileExists(fileName, path))
+	// The next snapshot goes on with the files that this one has read, and hears of no change of the others.
+	_, isFile := builder.cacheFiles.Load(path)
+	assert.Assert(t, !isFile)
 	assert.Equal(t, builder.GetFileByPath(fileName, path).Content(), one)
 	assert.Equal(t, counting.reads, 0)
 	assert.Equal(t, counting.looks, 1)
