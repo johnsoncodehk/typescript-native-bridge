@@ -247,6 +247,10 @@ class ProgramFiles implements TnbProgramFiles {
     close(): void {
         this.isClosed = true;
         for (const file of this.leave()) if (file[tnbParsed]) giveUpTree(file);
+        // `tsc -b` is one job, and what a WeakRef leads to stays until the job ends.
+        this.libraries.clear();
+        this.given.clear();
+        this.view = undefined;
     }
     private leave(): SharedLightStub[] {
         _unreachablePrograms.unregister(this);
@@ -556,6 +560,8 @@ const treeFields: (string | symbol)[] = Object.keys({
 for (const field of treeFields) {
     Object.defineProperty(SharedLightStub.prototype, field, {
         get(this: SharedLightStub) {
+            // The builder asks the first library of every program for this one, and none has the comment.
+            if (field === "checkJsDirective" && isHostLibFile(this.fileName)) return undefined;
             return this.__tnbFull()[field]; // the same object, when it has taken its tree
         },
         set(this: SharedLightStub, value: any) {
