@@ -28,6 +28,14 @@ func (p *ParsedCommandLine) ExtraFileExtensions() []FileExtensionInfo {
 	return p.extraFileExtensions
 }
 
+// Text is the text that the extended config was parsed from.
+func (e *ExtendedConfigCacheEntry) Text() (string, bool) {
+	if e.extendedResult == nil {
+		return "", false
+	}
+	return e.extendedResult.SourceFile.Text(), true
+}
+
 // SupportedExtraExtensions is every extension beyond the built-in script ones
 // that a program over this command line can have a file of: its content
 // mappers' and its host's, whether from a root file or from an import.
