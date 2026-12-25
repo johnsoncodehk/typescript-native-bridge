@@ -39,8 +39,21 @@ import type * as TsgoSync from "../../../vendor/native-preview/dist/api/sync/api
 import type { APIMethodInfo as TsgoApiMethodInfo } from "../../../vendor/native-preview/dist/api/proto.generated.js";
 import { getTnbPackageRoot, bundledLibPathToHostPath, isBundledLibPath, isHostLibFile, resolveHostFileName, toHostFileName, toTsgoFileName, wireFileNameToHost } from "./tsgoLibPaths.js";
 
-/** Who a program is made for. Each goes on with programs of its own kind only. */
-type ProgramKind = "service" | "watch" | "build" | "direct";
+/**
+ * Who a program is made for: a project of tsserver, any other host of a language service, or no language service. Each goes on with
+ * programs of its own kind only.
+ */
+type ProgramKind = "project" | "service" | "watch" | "build" | "direct";
+/** tsserver's projects, as each says of itself (tnbRegisterProject). */
+const _projects = new WeakSet<object>();
+/**
+ * @internal tsserver has made this project. What a host has says nothing about who it is: typescript-auto-import-cache, in the language
+ * servers of Svelte and Astro, gives a host a `projectService` of its own that has no open files, and a plugin makes a host out of a
+ * project.
+ */
+export function tnbRegisterProject(project: object): void {
+    _projects.add(project);
+}
 /** What a program of the host is in TypeScript 7, and what decides on its files. */
 interface TnbProgramContext {
     readonly kind: ProgramKind;
@@ -919,7 +932,7 @@ function askerOf(ctx: TnbProgramContext, oldProgram: Program | undefined): AskHo
     const { kind, lsHost, rootFiles } = ctx;
     // Whatever text a host still has of a file that it neither names nor finds: the file is deleted.
     const isDeleted = (fileName: string, held: boolean, { fileExists }: any = lsHost) => held && !rootFiles.has(fileName) && fileExists?.call(lsHost, fileName) === false;
-    if (lsHost.projectService) return askProject(ctx, isDeleted);
+    if (kind === "project") return askProject(ctx, isDeleted);
     if (kind === "service") {
         return (fileName, held, round) => {
             // An extension of a plugin: its text can depend on more than the file.
@@ -981,9 +994,10 @@ function askProject({ lsHost, rootFiles }: TnbProgramContext, isDeleted: (fileNa
  * or not: the auto-imports come from files that it does not have. The text of a plugin's file is another one in each project, and
  * belongs to the program.
  */
-function openFilesOf({ projectService }: any): readonly string[] {
+function openFilesOf({ kind, lsHost: { projectService } }: TnbProgramContext): readonly string[] {
     const files: string[] = [];
-    projectService?.openFiles.forEach((_root: string, path: string) => {
+    if (kind !== "project") return files;
+    projectService.openFiles.forEach((_root: string, path: string) => {
         const { fileName, isDynamic } = projectService.getScriptInfoForPath(path);
         if (!isDynamic && (ts.hasTSFileExtension(fileName) || ts.hasJSFileExtension(fileName))) files.push(fileName);
     });
@@ -1022,8 +1036,8 @@ function textsOfHost(askHost: AskHost | undefined, files: Iterable<string>, held
  * What the host has now for `files`, for those of the program before that TypeScript 7 has its text of, and for the open files.
  * Any other text of a file that left the program goes.
  */
-function askForTexts({ lsHost, rootFiles }: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, files: Set<string>, isChanged: (fileName: string) => boolean): Pick<ProgramInput, "files" | "own" | "round"> {
-    const held = base?.texts.held ?? new Map<string, HostText>(), gone: string[] = [], open = new Set(openFilesOf(lsHost));
+function askForTexts(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, files: Set<string>, isChanged: (fileName: string) => boolean): Pick<ProgramInput, "files" | "own" | "round"> {
+    const { rootFiles } = ctx, held = base?.texts.held ?? new Map<string, HostText>(), gone: string[] = [], open = new Set(openFilesOf(ctx));
     for (const f of held.keys()) {
         if (rootFiles.has(f) || isNameOf(base!.names, f)) files.add(f);
         else if (!open.has(f)) gone.push(f);
@@ -1061,7 +1075,7 @@ interface ProgramInput {
  * import that TypeScript 7 did not: that is repeated until there is nothing new.
  */
 function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, base: GoProgram | undefined, { request, files, own: { texts, edits, released, onDisk }, round, changes: { changed, created, any, last: seen }, prefetchDiagnostics }: ProgramInput): GoProgram {
-    const options = { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx.lsHost, base, texts) };
+    const options = { prefetchDiagnostics, warmAutoImports: autoImportsToPrepare(ctx, base, texts) };
     const buildInfo = buildInfoOfHost(ctx);
     let go = base ? base.next(request, {
         texts,
@@ -1072,7 +1086,7 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
         created,
         any,
         // Stock looks again for a new program: at each package.json, and for the imports of the files that changed.
-        lookups: ctx.kind === "service" && !ctx.lsHost.projectService,
+        lookups: ctx.kind === "service",
         seen,
     }, options) : GoProgram.create(_api, request, { texts, buildInfo, seen }, options, ctx.kind === "build" ? sessionRecord().build?.program : undefined);
     for (let listed = base?.names.nameSet;;) {
@@ -1098,8 +1112,8 @@ function makeGoProgram(ctx: TnbProgramContext, askHost: AskHost | undefined, bas
  * edit of one of its files (`edited`), and with the first program of a project (`base` is undefined) for the file that was opened
  * last. An editor opens the files of its last session at once, and not each of their projects needs them.
  */
-function autoImportsToPrepare({ projectService }: any, base: GoProgram | undefined, edited: ReadonlyMap<string, HostText>): TsgoSync.CreateSnapshotParams["warmAutoImports"] {
-    if (!projectService) return undefined;
+function autoImportsToPrepare({ kind, lsHost: { projectService } }: TnbProgramContext, base: GoProgram | undefined, edited: ReadonlyMap<string, HostText>): TsgoSync.CreateSnapshotParams["warmAutoImports"] {
+    if (kind !== "project") return undefined;
     const file: string | undefined = base ? ts.find([...edited.keys()], f => isNameOf(base.names, f)) : projectService.getScriptInfoForPath([...projectService.openFiles.keys()].pop())?.fileName;
     if (!file) return undefined;
     return { file: file as TsgoSync.RootedFilePath, userPreferences: toTsgoUserPreferences(projectService.getPreferences(file), /*formatOptions*/ undefined) };
@@ -1216,7 +1230,7 @@ export function tnbIncludeTakes(fileName: string, options: ts.CompilerOptions, h
  * that it is attached to the project, says nothing.
  */
 export function tnbOpenRootFiles(host: any): string[] {
-    if (host.projectKind !== 1 /* ProjectKind.Configured */) return [];
+    if (!_projects.has(host) || host.projectKind !== 1 /* ProjectKind.Configured */) return [];
     const { projectService } = host, roots = host.getRootFilesMap() as Map<string, unknown>, names: string[] = [];
     projectService.openFiles.forEach((_root: string, path: string) => {
         if (roots.has(path)) return;
@@ -3483,12 +3497,12 @@ export function createTsgoProgram(
     ensureBridgeSession();
     if (_tp0) rpcTraceEvent("thinProgram.t", `afterEnsureBridge ms=${Date.now()-_tp0}`);
 
-    const lsHost = host.languageServiceHost ?? host, isTsserver = !!lsHost.projectService;
-    const kind = lsHost !== host ? "service" : options.tscBuild ? "build" : host.tnbWatchSourceFile ? "watch" : "direct";
+    const lsHost = host.languageServiceHost ?? host;
+    const kind = _projects.has(lsHost) ? "project" : lsHost !== host ? "service" : options.tscBuild ? "build" : host.tnbWatchSourceFile ? "watch" : "direct";
     const session = sessionRecord(), { build } = session, configPath = canonicalSourceFilePath(configFilePath);
     const previous = oldProgram && getProgramContext(oldProgram);
     /** The program that this one takes the place of. */
-    const earlier = previous?.kind === kind && previous.configFilePath === configFilePath && (kind !== "service" || previous.lsHost === lsHost) ? previous : undefined;
+    const earlier = previous?.kind === kind && previous.configFilePath === configFilePath && (lsHost === host || previous.lsHost === lsHost) ? previous : undefined;
     /** What this one is made of as an update. Not for another run of `tsc -b` in the process: it goes by the build info on disk. */
     let base = earlier?.go;
     if (!base?.isOpen) base = kind === "direct" ? session.directPrograms.get(configPath)?.deref() : undefined;
@@ -3520,7 +3534,7 @@ export function createTsgoProgram(
         extensions,
         unfoundFiles: [],
         isReplaced: false,
-        hostServesOpenFiles: isTsserver,
+        hostServesOpenFiles: kind === "project",
         // These follow.
         go: undefined!,
         createdWith: undefined!,
@@ -3558,7 +3572,7 @@ export function createTsgoProgram(
         host: lsHost,
         previous: kind === "build" ? build?.files : earlier?.files ?? base?.files?.deref(),
     });
-    if (kind !== "service" && previous) releaseFiles(host, previous.options, givenBefore, go);
+    if (lsHost === host && previous) releaseFiles(host, previous.options, givenBefore, go);
     if (go === base) go.isShared = true;
     else base?.close(go);
     go.files = new WeakRef(files);
@@ -3823,7 +3837,7 @@ export function createTsgoProgram(
 
     // A language service's program is made again when its host has another version of a file; tsserver's takes the edit in.
     // sourceFile.version is the hash of the text everywhere.
-    const hostMovedOn = () => !isTsserver && (kind !== "service" || !!ts.forEachEntry(go.given, (version, f) => hostVersionOf(lsHost, f) !== version));
+    const hostMovedOn = () => kind !== "project" && (kind !== "service" || !!ts.forEachEntry(go.given, (version, f) => hostVersionOf(lsHost, f) !== version));
     // Raw-path → host-name memo: skips repeated resolveHostFileName
     // normalization (path.normalize/resolve) on the builder's hot path. Only
     // absolute paths are memoized — resolveHostFileName is host-dependent for
@@ -4037,7 +4051,7 @@ export function createTsgoProgram(
          * again for them, as in stock.
          */
         __tnbSyncOverlay: (): void => {
-            if (!isTsserver || programCtx.isReplaced || _checkerQueryDepth > 0) return;
+            if (kind !== "project" || programCtx.isReplaced || _checkerQueryDepth > 0) return;
             const { go } = programCtx, { names } = go, changes = fileSignalsSince(go.seen);
             const candidates = new Set(extraFilesOf(names));
             const add = (fileName: string) => {
@@ -5032,7 +5046,7 @@ function createTsgoChecker(programCtx: TnbProgramContext): any {
     });
     let gen = newSnapshotCaches();
     // tsserver's programs answer getAmbientModules from the checker, the ones of a builder from the light list.
-    const isProjectServiceProgram = !!lsHost.projectService;
+    const isProjectServiceProgram = programCtx.kind === "project";
     /** Client IndexInfo → stock's: `type` beside `valueType`, and the declaration is a node. */
     function toStockIndexInfo(info: TsgoSync.IndexInfo): any {
         fixupType(info.valueType);
