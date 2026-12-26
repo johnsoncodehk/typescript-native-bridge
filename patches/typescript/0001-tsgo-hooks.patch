@@ -2628,6 +2628,100 @@ index a2ed0feb79..d9f4fe4d1f 100644
              // Need to search in the file even if it's not in the search-file set, because it might export the symbol.
              getReferencesInSourceFile(exportingFile, state.createSearch(declaration, symbol, ImportExport.Import), state, state.includesSourceFile(exportingFile));
          }
+diff --git a/src/services/getEditsForFileRename.ts b/src/services/getEditsForFileRename.ts
+index cffc15aeea..37fc72f8df 100644
+--- a/src/services/getEditsForFileRename.ts
++++ b/src/services/getEditsForFileRename.ts
+@@ -34,6 +34,7 @@ import {
+     ModuleResolutionHost,
+     moduleSpecifiers,
+     normalizePath,
++    Path,
+     pathIsRelative,
+     Program,
+     PropertyAssignment,
+@@ -43,7 +44,6 @@ import {
+     SourceFileLike,
+     SourceMapper,
+     StringLiteralLike,
+-    Symbol,
+     textChanges,
+     TextRange,
+     tryRemoveDirectoryPrefix,
+@@ -66,7 +66,7 @@ export function getEditsForFileRename(
+     const newToOld = getPathUpdater(newFileOrDirPath, oldFileOrDirPath, getCanonicalFileName, sourceMapper);
+     return textChanges.ChangeTracker.with({ host, formatContext, preferences }, changeTracker => {
+         updateTsconfigFiles(program, changeTracker, oldToNew, oldFileOrDirPath, newFileOrDirPath, host.getCurrentDirectory(), useCaseSensitiveFileNames);
+-        updateImports(program, changeTracker, oldToNew, newToOld, host, getCanonicalFileName);
++        updateImports(program, changeTracker, oldToNew, newToOld, host, getCanonicalFileName, oldFileOrDirPath);
+     });
+ }
+ 
+@@ -181,9 +181,16 @@ function updateImports(
+     newToOld: PathUpdater,
+     host: LanguageServiceHost,
+     getCanonicalFileName: GetCanonicalFileName,
++    oldFileOrDirPath: string,
+ ): void {
+     const allFiles = program.getSourceFiles();
++    // TNB: TypeScript 7 knows which imports can change and where they lead. Here every file would be parsed for its imports.
++    const isMoved = (fileName: string) => oldToNew(fileName) !== undefined || newToOld(fileName) !== undefined;
++    const renamedImports = (program as any).getRenamedImportsTsgo?.(mapDefined(allFiles, ({ fileName }) => isMoved(fileName) ? fileName : undefined), oldFileOrDirPath) as Map<Path, Map<number, string | undefined>> | undefined;
+     for (const sourceFile of allFiles) {
++        const imports = renamedImports?.get(sourceFile.path);
++        if (renamedImports && !imports) continue;
++
+         const newFromOld = oldToNew(sourceFile.fileName);
+         const newImportFromPath = newFromOld ?? sourceFile.fileName;
+         const newImportFromDirectory = getDirectoryPath(newImportFromPath);
+@@ -200,7 +207,9 @@ function updateImports(
+             const newAbsolute = oldToNew(oldAbsolute);
+             return newAbsolute === undefined ? undefined : ensurePathIsNonModuleName(getRelativePathFromDirectory(newImportFromDirectory, newAbsolute, getCanonicalFileName));
+         }, importLiteral => {
+-            const importedModuleSymbol = program.getTypeChecker().getSymbolAtLocation(importLiteral);
++            if (imports && !imports.has(importLiteral.end)) return undefined;
++
++            const importedModuleSymbol = imports ? undefined : program.getTypeChecker().getSymbolAtLocation(importLiteral);
+             // No need to update if it's an ambient module^M
+             if (importedModuleSymbol?.declarations && importedModuleSymbol.declarations.some(d => isAmbientModule(d))) return undefined;
+ 
+@@ -208,7 +217,8 @@ function updateImports(
+                 // If we're at the new location (file was already renamed), need to redo module resolution starting from the old location.
+                 // TODO:GH#18217
+                 ? getSourceFileToImportFromResolved(importLiteral, resolveModuleName(importLiteral.text, oldImportFromPath, program.getCompilerOptions(), host as ModuleResolutionHost), oldToNew, allFiles)
+-                : getSourceFileToImport(importedModuleSymbol, importLiteral, sourceFile, program, host, oldToNew);
++                // `find` should succeed because we checked for ambient modules before.
++                : getSourceFileToImport(imports ? imports.get(importLiteral.end) : importedModuleSymbol && find(importedModuleSymbol.declarations, isSourceFile)!.fileName, importLiteral, sourceFile, program, host, oldToNew);
+ 
+             // Need an update if the imported file moved, or the importing file moved and was using a relative path.
+             return toImport !== undefined && (toImport.updated || (importingSourceFileMoved && pathIsRelative(importLiteral.text)))
+@@ -231,23 +241,21 @@ interface ToImport {
+     readonly updated: boolean;
+ }
+ function getSourceFileToImport(
+-    importedModuleSymbol: Symbol | undefined,
++    oldFileName: string | undefined,
+     importLiteral: StringLiteralLike,
+     importingSourceFile: SourceFile,
+     program: Program,
+     host: LanguageServiceHost,
+     oldToNew: PathUpdater,
+ ): ToImport | undefined {
+-    if (importedModuleSymbol) {
+-        // `find` should succeed because we checked for ambient modules before calling this function.
+-        const oldFileName = find(importedModuleSymbol.declarations, isSourceFile)!.fileName;
++    if (oldFileName !== undefined) {
+         const newFileName = oldToNew(oldFileName);
+         return newFileName === undefined ? { newFileName: oldFileName, updated: false } : { newFileName, updated: true };
+     }
+     else {
+         const mode = program.getModeForUsageLocation(importingSourceFile, importLiteral);
+         const resolved = host.resolveModuleNameLiterals || !host.resolveModuleNames ?
+-            program.getResolvedModuleFromModuleSpecifier(importLiteral, importingSourceFile) :
++            ((program as any).resolveImportAgain ?? program.getResolvedModuleFromModuleSpecifier)(importLiteral, importingSourceFile) :
+             host.getResolvedModuleWithFailedLookupLocationsFromCache && host.getResolvedModuleWithFailedLookupLocationsFromCache(importLiteral.text, importingSourceFile.fileName, mode);
+         return getSourceFileToImportFromResolved(importLiteral, resolved, oldToNew, program.getSourceFiles());
+     }
 diff --git a/src/services/importTracker.ts b/src/services/importTracker.ts
 index 316d3874fb..13d454f1e0 100644
 --- a/src/services/importTracker.ts
@@ -2660,6 +2754,63 @@ index 316d3874fb..13d454f1e0 100644
          if (!importedSymbol) return undefined;
  
          // Search on the local symbol in the exporting module, not the exported symbol.
+diff --git a/src/services/navigateTo.ts b/src/services/navigateTo.ts
+index 5de7e91911..8afd1761ff 100644
+--- a/src/services/navigateTo.ts
++++ b/src/services/navigateTo.ts
+@@ -21,6 +21,7 @@ import {
+     isPropertyNameLiteral,
+     NavigateToItem,
+     Node,
++    PatternMatch,
+     PatternMatcher,
+     PatternMatchKind,
+     Program,
+@@ -65,6 +66,44 @@ export function getNavigateToItems(sourceFiles: readonly SourceFile[], checker:
+     return (maxResultCount === undefined ? rawItems : rawItems.slice(0, maxResultCount)).map(createNavigateToItem);
+ }
+ 
++/**
++ * TNB: the declarations are TypeScript 7's, as here every file would be parsed for them. It says which names there are, and then
++ * where the first ones of those that match are declared.
++ *
++ * @internal
++ */
++export function getNavigateToItemsTsgo(
++    { namesFor, itemsOf }: { namesFor(pattern: string): readonly string[]; itemsOf(names: readonly string[][], limit: number): Omit<NavigateToItem, "matchKind" | "isCaseSensitive">[]; },
++    cancellationToken: CancellationToken,
++    searchValue: string,
++    maxResultCount: number = Number.MAX_SAFE_INTEGER,
++): NavigateToItem[] {
++    const patternMatcher = createPatternMatcher(searchValue);
++    // `a.b` matches nothing above either: getContainers goes on to the file, which has no name.
++    if (!patternMatcher || patternMatcher.patternContainsDots) return emptyArray;
++    const matches = new Map<string, PatternMatch>();
++    for (const name of namesFor(searchValue)) {
++        const match = patternMatcher.getMatchForLastSegmentOfPattern(name);
++        if (match) matches.set(name, match);
++    }
++    const compare = (a: string, b: string) => compareValues(matches.get(a)!.kind, matches.get(b)!.kind) || compareStringsCaseSensitiveUI(a, b);
++    // The items of names that are equal for this order are in the order of their files.
++    const names: string[][] = [];
++    for (const name of [...matches.keys()].sort(compare)) {
++        if (names.length && !compare(names[names.length - 1][0], name)) names[names.length - 1].push(name);
++        else names.push([name]);
++    }
++    const items: NavigateToItem[] = [];
++    for (let i = 0; i < names.length && items.length < maxResultCount; i += maxResultCount) {
++        cancellationToken.throwIfCancellationRequested();
++        for (const item of itemsOf(names.slice(i, i + maxResultCount), maxResultCount - items.length)) {
++            const { kind, isCaseSensitive } = matches.get(item.name)!;
++            items.push({ ...item, matchKind: PatternMatchKind[kind] as keyof typeof PatternMatchKind, isCaseSensitive });
++        }
++    }
++    return items;
++}
++
+ /**
+  * Exclude 'node_modules/' files and standard library files if 'excludeLibFiles' is true.
+  * If we're in current file only mode, we don't exclude the current file, even if it is a library file.
 diff --git a/src/services/refactors/moveToFile.ts b/src/services/refactors/moveToFile.ts
 index 603f049a0d..aa14636b47 100644
 --- a/src/services/refactors/moveToFile.ts
@@ -2686,7 +2837,7 @@ index 603f049a0d..aa14636b47 100644
              forEachImportInStatement(statement, importNode => {
                  if (checker.getSymbolAtLocation(moduleSpecifierFromImport(importNode)) !== oldFile.symbol) return;
 diff --git a/src/services/services.ts b/src/services/services.ts
-index 9885093ed6..aa0c94466c 100644
+index 9885093ed6..28fff2b7c1 100644
 --- a/src/services/services.ts
 +++ b/src/services/services.ts
 @@ -29,12 +29,14 @@ import {
@@ -2887,7 +3038,7 @@ index 9885093ed6..aa0c94466c 100644
          const sourceFile = getValidSourceFile(fileName);
          const node = getAdjustedRenameLocation(getTouchingPropertyName(sourceFile, position));
          if (!Rename.nodeIsEligibleForRename(node)) return undefined;
-@@ -2469,7 +2524,8 @@ export function createLanguageService(
+@@ -2469,17 +2524,20 @@ export function createLanguageService(
      }
  
      function findReferences(fileName: string, position: number): ReferencedSymbol[] | undefined {
@@ -2897,7 +3048,21 @@ index 9885093ed6..aa0c94466c 100644
          return FindAllReferences.findReferencedSymbols(program, cancellationToken, program.getSourceFiles(), getValidSourceFile(fileName), position);
      }
  
-@@ -2497,7 +2553,8 @@ export function createLanguageService(
+     function getFileReferences(fileName: string): ReferenceEntry[] {
+-        synchronizeHostData();
++        const references = synchronizeTsgoProgram()?.getFileReferencesTsgo(fileName);
++        if (references) return references;
+         return FindAllReferences.Core.getReferencesForFileName(fileName, program, program.getSourceFiles()).map(FindAllReferences.toReferenceEntry);
+     }
+ 
+     function getNavigateToItems(searchValue: string, maxResultCount?: number, fileName?: string, excludeDtsFiles = false, excludeLibFiles = false): NavigateToItem[] {
+-        synchronizeHostData();
++        const tsgoProgram = synchronizeTsgoProgram();
++        if (tsgoProgram) return NavigateTo.getNavigateToItemsTsgo(tsgoProgram.navigateToTsgo(fileName && getValidSourceFile(fileName).fileName, excludeDtsFiles, excludeLibFiles), cancellationToken, searchValue, maxResultCount);
+         const sourceFiles = fileName ? [getValidSourceFile(fileName)] : program.getSourceFiles();
+         return NavigateTo.getNavigateToItems(sourceFiles, program.getTypeChecker(), cancellationToken, searchValue, maxResultCount, excludeDtsFiles, excludeLibFiles, program);
+     }
+@@ -2497,7 +2555,8 @@ export function createLanguageService(
       * This is a semantic operation.
       */
      function getSignatureHelpItems(fileName: string, position: number, { triggerReason }: SignatureHelpItemsOptions = emptyOptions): SignatureHelpItems | undefined {
@@ -2907,7 +3072,7 @@ index 9885093ed6..aa0c94466c 100644
  
          const sourceFile = getValidSourceFile(fileName);
  
-@@ -3255,7 +3312,8 @@ export function createLanguageService(
+@@ -3255,7 +3314,8 @@ export function createLanguageService(
      }
  
      function getRenameInfo(fileName: string, position: number, preferences: UserPreferences | RenameInfoOptions | undefined): RenameInfo {
