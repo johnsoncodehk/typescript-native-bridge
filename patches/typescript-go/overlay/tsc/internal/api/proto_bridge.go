@@ -761,6 +761,7 @@ const (
 	MethodFileReferences                                      Method = "fileReferences"
 	MethodRenamedImports                                      Method = "renamedImports"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
+	MethodIncomingCalls                                       Method = "incomingCalls"
 	MethodSignatureHelp                                       Method = "signatureHelp"
 	MethodGetRenameInfo                                       Method = "getRenameInfo"
 	MethodGetEditsForRename                                   Method = "getEditsForRename"
@@ -876,6 +877,7 @@ func init() {
 		MethodFileReferences:                                      unmarshallerFor[FileReferencesParams],
 		MethodRenamedImports:                                      unmarshallerFor[RenamedImportsParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
+		MethodIncomingCalls:                                       unmarshallerFor[IncomingCallsParams],
 		MethodSignatureHelp:                                       unmarshallerFor[SignatureHelpParams],
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
 		MethodGetEditsForRename:                                   unmarshallerFor[EditsForRenameParams],

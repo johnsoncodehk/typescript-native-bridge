@@ -728,6 +728,67 @@ func compareDigitRuns(a, b string) int {
 
 // ── SignatureHelp (issue #12 batch 2) ─────────────────────────────────────
 
+// IncomingCallsParams are the parameters for the incomingCalls method. The name is that of a declaration.
+type IncomingCallsParams struct {
+	Snapshot SnapshotID         `json:"snapshot"`
+	Project  project.Handle     `json:"project"`
+	File     DocumentIdentifier `json:"file"`
+	Position uint32             `json:"position"`
+	End      uint32             `json:"end"`
+}
+
+// IncomingCallResponse mirrors Strada's CallHierarchyIncomingCall.
+type IncomingCallResponse struct {
+	From      CallHierarchyItemResponse `json:"from"`
+	FromSpans []TextSpanWire            `json:"fromSpans"`
+}
+
+// CallHierarchyItemResponse mirrors Strada's CallHierarchyItem.
+type CallHierarchyItemResponse struct {
+	File          string       `json:"file"`
+	Kind          string       `json:"kind"`
+	KindModifiers string       `json:"kindModifiers"`
+	Name          string       `json:"name"`
+	ContainerName string       `json:"containerName,omitzero"`
+	Span          TextSpanWire `json:"span"`
+	SelectionSpan TextSpanWire `json:"selectionSpan"`
+}
+
+func (s *Session) handleIncomingCalls(ctx context.Context, params *IncomingCallsParams) ([]*IncomingCallResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	sourceFile, internalPos, err := fileAndPosition(program, params.File, params.Position)
+	if err != nil {
+		return nil, err
+	}
+	name := core.NewTextRange(internalPos, sourceFile.GetPositionMap().UTF16ToUTF8(int(params.End)))
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
+	if err != nil {
+		return nil, err
+	}
+	conv := lsNavContext{program}
+	return core.Map(langSvc.IncomingCallsForAPI(ctx, sourceFile, name), func(call *ls.IncomingCallPayload) *IncomingCallResponse {
+		from := call.From
+		span := func(r core.TextRange) TextSpanWire {
+			start, length := conv.span(from.File.FileName(), r)
+			return TextSpanWire{start, length}
+		}
+		return &IncomingCallResponse{
+			From: CallHierarchyItemResponse{
+				File: string(from.File.FileName()), Kind: from.Kind, KindModifiers: from.KindModifiers, Name: from.Name, ContainerName: from.ContainerName,
+				Span: span(from.Span), SelectionSpan: span(from.SelectionSpan),
+			},
+			FromSpans: core.Map(call.FromSpans, span),
+		}
+	}), nil
+}
+
 // SignatureHelpParams are the parameters for the signatureHelp method.
 type SignatureHelpParams struct {
 	Snapshot      SnapshotID         `json:"snapshot"`
