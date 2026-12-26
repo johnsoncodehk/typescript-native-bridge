@@ -2912,6 +2912,10 @@ func (s *Session) handleBridgeRequest(ctx context.Context, method string, parsed
 		return s.handleQuickinfo(ctx, parsed.(*QuickinfoParams))
 	case string(MethodReferences):
 		return s.handleReferences(ctx, parsed.(*ReferencesParams))
+	case string(MethodFileReferences):
+		return s.handleFileReferences(ctx, parsed.(*FileReferencesParams))
+	case string(MethodRenamedImports):
+		return s.handleRenamedImports(ctx, parsed.(*RenamedImportsParams))
 	case string(MethodImplementations):
 		return s.handleImplementations(ctx, parsed.(*ImplementationsParams))
 	case string(MethodDefinitionAndBoundSpan):

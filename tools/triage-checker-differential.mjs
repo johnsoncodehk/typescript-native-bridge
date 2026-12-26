@@ -1611,6 +1611,8 @@ const COVERAGE = new Map([
 	['quickinfo', 'exempt: IDE hover path — arena-parity + IDE sims'],
 	['references', 'exempt: IDE path'],
 	['implementations', 'exempt: IDE path — triage-implementations'],
+	['fileReferences', 'exempt: IDE path — triage-file-rename'],
+	['renamedImports', 'exempt: IDE path — triage-file-rename'],
 	['definitionAndBoundSpan', 'exempt: IDE path'],
 	['getRootSymbols', 'exempt: services helper'],
 	['getExportsAndPropertiesOfModule', 'exempt: services helper (tsserver export maps)'],

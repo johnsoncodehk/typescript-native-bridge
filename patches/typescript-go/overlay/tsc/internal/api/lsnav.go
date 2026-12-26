@@ -127,6 +127,39 @@ type ReferencedSymbolResponse struct {
 	References []*ReferenceEntryResponse `json:"references"`
 }
 
+// FileReferencesParams are the parameters for the fileReferences method.
+type FileReferencesParams struct {
+	Snapshot SnapshotID         `json:"snapshot"`
+	Project  project.Handle     `json:"project"`
+	File     DocumentIdentifier `json:"file"`
+}
+
+// FileReferencesResponse has the references to a module.
+type FileReferencesResponse struct {
+	References []*ReferenceEntryResponse `json:"references" nonnil:"true"`
+}
+
+// RenamedImportsParams are the parameters for the renamedImports method: the files of the program that move, and the old
+// path of the file or folder that gets another name.
+type RenamedImportsParams struct {
+	Snapshot SnapshotID           `json:"snapshot"`
+	Project  project.Handle       `json:"project"`
+	Moved    []DocumentIdentifier `json:"moved"`
+	OldPath  DocumentIdentifier   `json:"oldPath"`
+}
+
+// RenamedImportsResponse is a file to look at (ls.RenamedImportsForAPI).
+type RenamedImportsResponse struct {
+	File    string                   `json:"file"`
+	Imports []*RenamedImportResponse `json:"imports" nonnil:"true"`
+}
+
+// RenamedImportResponse is the import whose specifier ends there, and the file that it leads to.
+type RenamedImportResponse struct {
+	End    uint32 `json:"end"`
+	Target string `json:"target,omitzero"`
+}
+
 // ImplementationsParams are the parameters for the implementations method. Without File it goes on with the last search.
 type ImplementationsParams struct {
 	Snapshot SnapshotID          `json:"snapshot"`
@@ -191,6 +224,15 @@ func displayParts(parts []ls.DisplayPart) []DisplayPartResponse {
 		out[i] = DisplayPartResponse{Text: p.Text, Kind: p.Kind}
 	}
 	return out
+}
+
+func (c lsNavContext) referenceEntry(entry *ls.ReferenceEntryPayload) *ReferenceEntryResponse {
+	return &ReferenceEntryResponse{
+		DocumentSpanResponse: c.documentSpan(entry.DocumentSpanPayload),
+		IsWriteAccess:        entry.IsWriteAccess,
+		IsDefinition:         entry.IsDefinition,
+		IsInString:           entry.IsInString,
+	}
 }
 
 func (c lsNavContext) definitionInfo(d *ls.DefinitionInfoPayload) *DefinitionInfoResponse {
@@ -301,15 +343,64 @@ func (s *Session) handleReferences(ctx context.Context, params *ReferencesParams
 			References: make([]*ReferenceEntryResponse, 0, len(sym.References)),
 		}
 		for _, entry := range sym.References {
-			span := conv.documentSpan(entry.DocumentSpanPayload)
-			payload.References = append(payload.References, &ReferenceEntryResponse{
-				DocumentSpanResponse: span,
-				IsWriteAccess:        entry.IsWriteAccess,
-				IsDefinition:         entry.IsDefinition,
-				IsInString:           entry.IsInString,
-			})
+			payload.References = append(payload.References, conv.referenceEntry(entry))
 		}
 		out = append(out, payload)
+	}
+	return out, nil
+}
+
+// handleFileReferences answers null for a file that is no module.
+// @gen-proto-nullable
+func (s *Session) handleFileReferences(ctx context.Context, params *FileReferencesParams) (*FileReferencesResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	file := program.GetSourceFile(params.File.ToFileName(program.BaseDirectory()))
+	if file == nil {
+		return nil, nil
+	}
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
+	if err != nil {
+		return nil, err
+	}
+	references, isModule := langSvc.FileReferencesForAPI(ctx, file)
+	if !isModule {
+		return nil, nil
+	}
+	return &FileReferencesResponse{core.Map(references, lsNavContext{program}.referenceEntry)}, nil
+}
+
+func (s *Session) handleRenamedImports(ctx context.Context, params *RenamedImportsParams) ([]*RenamedImportsResponse, error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return nil, err
+	}
+	langSvc, err := s.setupLanguageService(sd.snapshot, program, params.Project, "")
+	if err != nil {
+		return nil, err
+	}
+	directory := program.BaseDirectory()
+	moved := core.Map(params.Moved, func(file DocumentIdentifier) tspath.RootedFilePath { return file.ToFileName(directory) })
+	out := []*RenamedImportsResponse{}
+	for file, imports := range langSvc.RenamedImportsForAPI(ctx, moved, params.OldPath.ToFileName(directory).AsPath()) {
+		positions := file.GetPositionMap()
+		out = append(out, &RenamedImportsResponse{string(file.FileName()), core.Map(imports, func(i ls.RenamedImport) *RenamedImportResponse {
+			response := &RenamedImportResponse{End: uint32(positions.UTF8ToUTF16(i.Specifier.End()))}
+			if i.Target != nil {
+				response.Target = string(i.Target.FileName())
+			}
+			return response
+		})})
 	}
 	return out, nil
 }
