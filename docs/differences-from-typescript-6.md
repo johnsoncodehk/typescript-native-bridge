@@ -83,7 +83,8 @@ And it does not offer:
   example a declaration file of a package, or a source file outside of `include`. TypeScript 6 says that the
   project is up to date, even when it has errors now. This needs `incremental` or `composite`; without them only a
   changed `package.json` of a package counts. `tsc -b --watch` does it at once, also when a package is deleted or
-  installed again.
+  installed again. Files that keep an older time when they are copied over those of a package (`cp -p`, `tar`) are
+  not noticed, as in TypeScript 6: use `tsc -b --force` then. npm, pnpm and Yarn do not do this.
 <!-- Ledger: ts7-deleted-output -->
 - **`tsc -b` after you delete an output folder.** If you delete `a/dist` but not `a/tsconfig.tsbuildinfo`,
   `tsc -b b` takes `a` for up to date and reports TS6305 in `b`. Running it again does not help: use
