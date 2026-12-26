@@ -60,13 +60,21 @@ func getNormalizedSymbolModifiersText(typeChecker *checker.Checker, symbol *ast.
 	return getNodeModifiersText(typeChecker, declaration, excludeFlags)
 }
 
+// GetNodeModifiersText mirrors Strada's getNodeModifiers.
+func GetNodeModifiersText(typeChecker *checker.Checker, node *ast.Node) string {
+	return strings.Join(getNodeModifiersText(typeChecker, node, ast.ModifierFlagsNone), ",")
+}
+
 func getNodeModifiersText(typeChecker *checker.Checker, node *ast.Node, excludeFlags ast.ModifierFlags) []string {
 	var out []string
 	var flags ast.ModifierFlags
 	if ast.IsDeclaration(node) {
 		flags = ast.GetCombinedModifierFlags(node)
-		if isDeprecatedDeclaration(typeChecker, node) {
-			flags |= ast.ModifierFlagsDeprecated
+		// An expression with a name has the comment of the variable or property that it is the value of.
+		for host := node; host != nil && flags&ast.ModifierFlagsDeprecated == 0; host = ast.GetNextJSDocCommentLocation(host) {
+			if isDeprecatedDeclaration(typeChecker, host) {
+				flags |= ast.ModifierFlagsDeprecated
+			}
 		}
 		flags &^= excludeFlags
 	}

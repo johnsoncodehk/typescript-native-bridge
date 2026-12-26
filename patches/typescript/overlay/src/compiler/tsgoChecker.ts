@@ -3452,6 +3452,14 @@ function lsNavDocumentSpanToStock(s: any): any {
         ...(s.contextStart !== undefined ? { contextSpan: { start: s.contextStart, length: s.contextLength } } : {}),
     };
 }
+function lsNavReferenceEntryToStock(e: any): any {
+    return {
+        ...lsNavDocumentSpanToStock(e),
+        isWriteAccess: e.isWriteAccess,
+        ...(e.isDefinition !== undefined ? { isDefinition: e.isDefinition } : {}),
+        ...(e.isInString !== undefined ? { isInString: e.isInString } : {}),
+    };
+}
 
 function lsNavDefinitionToStock(d: any): any {
     if (d == null) return d;
@@ -4398,13 +4406,27 @@ export function createTsgoProgram(
             if (!symbols?.length) return undefined;
             return symbols.map((s: any) => ({
                 definition: lsNavDefinitionToStock(s.definition),
-                references: s.references.map((e: any) => ({
-                    ...lsNavDocumentSpanToStock(e),
-                    isWriteAccess: e.isWriteAccess,
-                    ...(e.isDefinition !== undefined ? { isDefinition: e.isDefinition } : {}),
-                    ...(e.isInString !== undefined ? { isInString: e.isInString } : {}),
-                })),
+                references: s.references.map(lsNavReferenceEntryToStock),
             }));
+        },
+        /** Undefined for a file that is no module. */
+        getFileReferencesTsgo: (fileName: string) => syncedProjectForQuery(thinProgram).request("fileReferences", { file: toTsgoFileName(fileName) })?.references.map(lsNavReferenceEntryToStock),
+        /**
+         * Where the new name of a file or folder can change an import: by the path of a file, and the end of the specifier in it,
+         * the file of the module that the import leads to. `moved` are the files that have another name then, or have it already.
+         */
+        getRenamedImportsTsgo: (moved: readonly string[], oldPath: string): Map<Path, Map<number, string | undefined>> => {
+            const files = syncedProjectForQuery(thinProgram).request("renamedImports", { moved: moved.map(toTsgoFileName), oldPath: toTsgoFileName(oldPath) });
+            return new Map(files.map((f: any) => [canonicalSourceFilePath(wireFileNameToHost(f.file)), new Map(f.imports.map((i: any) => [i.end, i.target && wireFileNameToHost(i.target)]))]));
+        },
+        /**
+         * An import with the places where it was looked for, which TypeScript 7 does not tell. The host is not asked: the resolver
+         * of the server takes the imports of a whole file, and forgets those that it is not asked for.
+         */
+        resolveImportAgain: (specifier: ts.StringLiteralLike, file: SourceFile): ts.ResolvedModuleWithFailedLookupLocations => {
+            const mode = thinProgram.getModeForUsageLocation(file, specifier), reference = thinProgram.getRedirectFromSourceFile(file.fileName)?.resolvedRef;
+            const { failedLookupLocations } = resolveModuleName(specifier.text, file.fileName, options, programCtx.lsHost, /*cache*/ undefined, reference, mode);
+            return { resolvedModule: thinProgram.getResolvedModule(file, specifier.text, mode)?.resolvedModule, failedLookupLocations };
         },
         getImplementationsTsgo: (fileName: string, position: number, cancellationToken: CancellationToken) => {
             const proj = syncedProjectForQuery(thinProgram);
@@ -4414,6 +4436,15 @@ export function createTsgoProgram(
                 found = proj.request("implementations", {});
             }
             return found.implementations?.map((r: any) => ({ ...lsNavDocumentSpanToStock(r), kind: r.kind, displayParts: r.displayParts ?? [] }));
+        },
+        /** The names of declarations that can match a text, and the declarations of some of these names. */
+        navigateToTsgo: (fileName: string | undefined, excludeDeclarationFiles: boolean, excludeLibraryFiles: boolean) => {
+            const proj = syncedProjectForQuery(thinProgram), scope = { ...(fileName !== undefined ? { file: toTsgoFileName(fileName) } : {}), excludeDeclarationFiles, excludeLibraryFiles };
+            return {
+                namesFor: (pattern: string): readonly string[] => proj.request("navigateToNames", { ...scope, pattern }),
+                itemsOf: (names: readonly string[][], limit: number) =>
+                    proj.request("navigateToItems", { ...scope, names, limit }).map(({ fileName, start, length, ...item }: any) => ({ ...item, fileName: wireFileNameToHost(fileName), textSpan: { start, length } })),
+            };
         },
         getDefinitionAndBoundSpanTsgo: (fileName: string, position: number) => {
             const proj = syncedProjectForQuery(thinProgram);
@@ -4427,6 +4458,11 @@ export function createTsgoProgram(
                 textSpan: { start: r.start, length: r.length },
             };
         },
+        getIncomingCallsTsgo: (fileName: string, position: number, end: number) =>
+            syncedProjectForQuery(thinProgram).request("incomingCalls", { file: toTsgoFileName(fileName), position, end }).map(({ from, fromSpans }: any) => {
+                const file = wireFileNameToHost(from.file);
+                return { from: { ...from, file, ...(from.name === from.file ? { name: file } : {}) }, fromSpans };
+            }),
         // builder.ts getBuildInfo root serialization hook (no per-file
         // SourceFile materialization / fileIncludeReasons bookkeeping needed).
         tnbIsRootFile: (path: any) => isRootFilePath(path),

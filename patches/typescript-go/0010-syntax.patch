@@ -1,3 +1,16 @@
+diff --git a/tsc/internal/ast/ast.go b/tsc/internal/ast/ast.go
+index a3600a65a6..2cf9f522eb 100644
+--- a/tsc/internal/ast/ast.go
++++ b/tsc/internal/ast/ast.go
+@@ -2451,6 +2451,8 @@ type SourceFile struct {
+ 	nameTableOnce    sync.Once
+ 	nameTable        map[string]int
+ 
++	namedDeclarations []NamedDeclarations // under declarationMapMu (nameddeclarations.go)
++
+ 	// Fields for UTF-8 to UTF-16 position mapping
+ 
+ 	positionMapOnce sync.Once
 diff --git a/tsc/internal/ast/precedence.go b/tsc/internal/ast/precedence.go
 index 78b434eb14..49fe204f1c 100644
 --- a/tsc/internal/ast/precedence.go

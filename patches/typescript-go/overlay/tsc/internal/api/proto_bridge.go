@@ -753,10 +753,15 @@ const (
 	MethodCollectVisitedTypeParameters                        Method = "collectVisitedTypeParameters"
 	MethodResolveCompletionItem                               Method = "resolveCompletionItem"
 	MethodGetImportFixes                                      Method = "getImportFixes"
+	MethodNavigateToNames                                     Method = "navigateToNames"
+	MethodNavigateToItems                                     Method = "navigateToItems"
 	MethodQuickinfo                                           Method = "quickinfo"
 	MethodReferences                                          Method = "references"
 	MethodImplementations                                     Method = "implementations"
+	MethodFileReferences                                      Method = "fileReferences"
+	MethodRenamedImports                                      Method = "renamedImports"
 	MethodDefinitionAndBoundSpan                              Method = "definitionAndBoundSpan"
+	MethodIncomingCalls                                       Method = "incomingCalls"
 	MethodSignatureHelp                                       Method = "signatureHelp"
 	MethodGetRenameInfo                                       Method = "getRenameInfo"
 	MethodGetEditsForRename                                   Method = "getEditsForRename"
@@ -864,10 +869,15 @@ func init() {
 		MethodCollectVisitedTypeParameters:                        unmarshallerFor[CheckerTypeParams],
 		MethodResolveCompletionItem:                               unmarshallerFor[ResolveCompletionItemParams],
 		MethodGetImportFixes:                                      unmarshallerFor[GetImportFixesParams],
+		MethodNavigateToNames:                                     unmarshallerFor[NavigateToNamesParams],
+		MethodNavigateToItems:                                     unmarshallerFor[NavigateToItemsParams],
 		MethodQuickinfo:                                           unmarshallerFor[QuickinfoParams],
 		MethodReferences:                                          unmarshallerFor[ReferencesParams],
 		MethodImplementations:                                     unmarshallerFor[ImplementationsParams],
+		MethodFileReferences:                                      unmarshallerFor[FileReferencesParams],
+		MethodRenamedImports:                                      unmarshallerFor[RenamedImportsParams],
 		MethodDefinitionAndBoundSpan:                              unmarshallerFor[DefinitionAndBoundSpanParams],
+		MethodIncomingCalls:                                       unmarshallerFor[IncomingCallsParams],
 		MethodSignatureHelp:                                       unmarshallerFor[SignatureHelpParams],
 		MethodGetRenameInfo:                                       unmarshallerFor[RenameInfoParams],
 		MethodGetEditsForRename:                                   unmarshallerFor[EditsForRenameParams],
