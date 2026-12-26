@@ -4437,6 +4437,15 @@ export function createTsgoProgram(
             }
             return found.implementations?.map((r: any) => ({ ...lsNavDocumentSpanToStock(r), kind: r.kind, displayParts: r.displayParts ?? [] }));
         },
+        /** The names of declarations that can match a text, and the declarations of some of these names. */
+        navigateToTsgo: (fileName: string | undefined, excludeDeclarationFiles: boolean, excludeLibraryFiles: boolean) => {
+            const proj = syncedProjectForQuery(thinProgram), scope = { ...(fileName !== undefined ? { file: toTsgoFileName(fileName) } : {}), excludeDeclarationFiles, excludeLibraryFiles };
+            return {
+                namesFor: (pattern: string): readonly string[] => proj.request("navigateToNames", { ...scope, pattern }),
+                itemsOf: (names: readonly string[][], limit: number) =>
+                    proj.request("navigateToItems", { ...scope, names, limit }).map(({ fileName, start, length, ...item }: any) => ({ ...item, fileName: wireFileNameToHost(fileName), textSpan: { start, length } })),
+            };
+        },
         getDefinitionAndBoundSpanTsgo: (fileName: string, position: number) => {
             const proj = syncedProjectForQuery(thinProgram);
             const r = proj.request("definitionAndBoundSpan", {
