@@ -1614,6 +1614,7 @@ const COVERAGE = new Map([
 	['fileReferences', 'exempt: IDE path — triage-file-rename'],
 	['renamedImports', 'exempt: IDE path — triage-file-rename'],
 	['definitionAndBoundSpan', 'exempt: IDE path'],
+	['incomingCalls', 'exempt: IDE path — triage-incoming-calls'],
 	['getRootSymbols', 'exempt: services helper'],
 	['getExportsAndPropertiesOfModule', 'exempt: services helper (tsserver export maps)'],
 	['getExportsOfSymbol', 'exempt: services helper'],

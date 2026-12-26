@@ -2225,6 +2225,23 @@ index 8635d543cd..5db40ab6ca 100644
          this.markContainingProjectsAsDirty();
      }
  
+diff --git a/src/services/callHierarchy.ts b/src/services/callHierarchy.ts
+index 77a3b4698e..754ce64ec2 100644
+--- a/src/services/callHierarchy.ts
++++ b/src/services/callHierarchy.ts
+@@ -479,6 +479,12 @@ export function getIncomingCalls(program: Program, declaration: CallHierarchyDec
+         return [];
+     }
+     const location = getCallHierarchyDeclarationReferenceNode(declaration);
++    // TNB: the search and the callers are TypeScript 7's. Here every file with a call would be parsed, after a search in all of them.
++    const incomingCallsOf = (program as any).getIncomingCallsTsgo as ((fileName: string, position: number, end: number) => CallHierarchyIncomingCall[]) | undefined;
++    if (incomingCallsOf) {
++        cancellationToken.throwIfCancellationRequested();
++        return incomingCallsOf(location.getSourceFile().fileName, location.getStart(), location.getEnd());
++    }
+     const calls = filter(FindAllReferences.findReferenceOrRenameEntries(program, cancellationToken, program.getSourceFiles(), location, /*position*/ 0, { use: FindAllReferences.FindReferencesUse.References }, convertEntryToCallSite), isDefined);
+     return calls ? group(calls, getCallSiteGroupKey, entries => convertCallSiteGroupToIncomingCall(program, entries)) : [];
+ }
 diff --git a/src/services/codefixes/fixUnusedIdentifier.ts b/src/services/codefixes/fixUnusedIdentifier.ts
 index 9d6c3be78c..847975b2e6 100644
 --- a/src/services/codefixes/fixUnusedIdentifier.ts
