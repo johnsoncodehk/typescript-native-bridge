@@ -1606,6 +1606,8 @@ const COVERAGE = new Map([
 	['isArrayType', 'relation-battery'],
 	['getTypeOfSymbol', 'exempt: host-fast services path'],
 	['getSymbolAtPosition', 'exempt: position API — IDE sims'],
+	['navigateToNames', 'exempt: IDE path — triage-navigate-to'],
+	['navigateToItems', 'exempt: IDE path — triage-navigate-to'],
 	['quickinfo', 'exempt: IDE hover path — arena-parity + IDE sims'],
 	['references', 'exempt: IDE path'],
 	['implementations', 'exempt: IDE path — triage-implementations'],

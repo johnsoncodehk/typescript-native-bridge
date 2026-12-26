@@ -833,6 +833,76 @@ func (s *Session) handleSignatureHelp(ctx context.Context, params *SignatureHelp
 
 // ── Rename (issue #12 batch 2) ────────────────────────────────────────────
 
+// NavigateToScopeParams say what "Go to symbol" searches: one file, or the program without what is excluded.
+type NavigateToScopeParams struct {
+	Snapshot                SnapshotID          `json:"snapshot"`
+	Project                 project.Handle      `json:"project"`
+	File                    *DocumentIdentifier `json:"file,omitempty"`
+	ExcludeDeclarationFiles bool                `json:"excludeDeclarationFiles,omitempty"`
+	ExcludeLibraryFiles     bool                `json:"excludeLibraryFiles,omitempty"`
+}
+
+// NavigateToNamesParams are the parameters for the navigateToNames method.
+type NavigateToNamesParams struct {
+	NavigateToScopeParams
+	Pattern string `json:"pattern"`
+}
+
+// NavigateToItemsParams are the parameters for the navigateToItems method. Names are in groups of those that stand together.
+type NavigateToItemsParams struct {
+	NavigateToScopeParams
+	Names [][]string `json:"names"`
+	Limit int        `json:"limit"`
+}
+
+// NavigateToItemResponse mirrors Strada's NavigateToItem without how well it matches.
+type NavigateToItemResponse struct {
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	KindModifiers string `json:"kindModifiers"`
+	FileName      string `json:"fileName"`
+	Start         uint32 `json:"start"`
+	Length        uint32 `json:"length"`
+	ContainerName string `json:"containerName"`
+	ContainerKind string `json:"containerKind"`
+}
+
+func (s *Session) navigateToScope(params *NavigateToScopeParams) (scope ls.NavigateToScope, err error) {
+	sd, err := s.getSnapshotData(params.Snapshot)
+	if err != nil {
+		return scope, err
+	}
+	program, err := sd.getProgram(params.Project)
+	if err != nil {
+		return scope, err
+	}
+	scope = ls.NavigateToScope{Program: program, ExcludeDeclarationFiles: params.ExcludeDeclarationFiles, ExcludeLibraryFiles: params.ExcludeLibraryFiles}
+	if params.File != nil {
+		scope.File, _, err = fileAndPosition(program, *params.File, 0)
+	}
+	return scope, err
+}
+
+func (s *Session) handleNavigateToNames(ctx context.Context, params *NavigateToNamesParams) ([]string, error) {
+	scope, err := s.navigateToScope(&params.NavigateToScopeParams)
+	if err != nil {
+		return nil, err
+	}
+	return scope.Names(params.Pattern), nil
+}
+
+func (s *Session) handleNavigateToItems(ctx context.Context, params *NavigateToItemsParams) ([]*NavigateToItemResponse, error) {
+	scope, err := s.navigateToScope(&params.NavigateToScopeParams)
+	if err != nil {
+		return nil, err
+	}
+	conv := lsNavContext{scope.Program}
+	return core.Map(scope.Items(ctx, params.Names, params.Limit), func(item *ls.NavigateToItemPayload) *NavigateToItemResponse {
+		start, length := conv.span(item.File.FileName(), item.TextSpan)
+		return &NavigateToItemResponse{item.Name, item.Kind, item.KindModifiers, string(item.File.FileName()), start, length, item.ContainerName, item.ContainerKind}
+	}), nil
+}
+
 // RenameInfoParams are the parameters for the getRenameInfo method.
 type RenameInfoParams struct {
 	Snapshot                            SnapshotID         `json:"snapshot"`
