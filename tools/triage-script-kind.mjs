@@ -12,6 +12,9 @@
  * One file of each language, from disk and edited, with a host that has no
  * `getScriptKind`, one that answers Unknown and one that answers by the name:
  * the language, the diagnostics, the outline and the exports are stock's.
+ * The last host also has a file whose name tells no language, and calls it
+ * JavaScript. TypeScript 7 read the text of that one from disk, where it is the
+ * same, and took it for TypeScript: no error in it was reported.
  *
  * Usage: node tools/triage-script-kind.mjs
  * Env:   STOCK_TSSERVER_PATH  stock tsserver.js (default /tmp/stock-ts-p3/...)
@@ -53,6 +56,9 @@ export let s = 1;
 `,
 	'h.json': `{ "a": 1, "b": { "c": [1, 2] } }
 `,
+	'i.box': `/** @type {string} */
+export let s = 1;
+`,
 };
 
 if (process.argv[2] === '--child') {
@@ -62,7 +68,7 @@ if (process.argv[2] === '--child') {
 	const hosts = {
 		'no getScriptKind': {},
 		'Unknown': { getScriptKind: () => ts.ScriptKind.Unknown },
-		'by the name': { getScriptKind: f => ts.getScriptKindFromFileName(f) },
+		'by the name': { getScriptKind: f => f.endsWith('.box') ? ts.ScriptKind.JS : ts.getScriptKindFromFileName(f) },
 	};
 	const outline = item => item.text + (item.childItems?.length ? `(${item.childItems.map(outline).join(' ')})` : '');
 	const answers = {};
@@ -72,9 +78,9 @@ if (process.argv[2] === '--child') {
 		const service = ts.createLanguageService({
 			...ts.sys,
 			useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
-			getCompilationSettings: () => options,
+			getCompilationSettings: () => ({ ...options, allowNonTsExtensions: true }),
 			getCurrentDirectory: () => dir,
-			getScriptFileNames: () => fileNames,
+			getScriptFileNames: () => [...fileNames, path.join(dir, 'i.box')],
 			getScriptVersion: f => edited.has(f) ? '1' : '0',
 			getScriptSnapshot: f => read(f) === undefined ? undefined : ts.ScriptSnapshot.fromString(read(f)),
 			getDefaultLibFileName: ts.getDefaultLibFilePath,
