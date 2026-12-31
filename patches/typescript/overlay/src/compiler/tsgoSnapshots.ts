@@ -51,9 +51,12 @@ export class HostText {
         return typeof this.given === "string" ? undefined : givenOf(this.given).version;
     }
 
-    /** Whether TypeScript 7 can read it: the file on disk has this text now, and gives the next one too. */
+    /**
+     * Whether TypeScript 7 can read it: the file on disk has this text now, and gives the next one too. It takes the language of a
+     * file that it reads from the name, so one that the host says is another (a component in JavaScript) is told.
+     */
     isOfDisk(): boolean {
-        return this.source !== "editor" && isTextOnDisk(this.source, this.fileName, () => this.text);
+        return this.source !== "editor" && this.scriptKind === ts.ensureScriptKind(this.fileName, /*scriptKind*/ undefined) && isTextOnDisk(this.source, this.fileName, () => this.text);
     }
 
     /** What an edit has done to `earlier`; undefined where the host does not say. */

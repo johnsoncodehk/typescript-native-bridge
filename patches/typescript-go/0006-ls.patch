@@ -82,6 +82,21 @@ index a3377f2d9c..fef011e14c 100644
  	}
  
  	if symbol.Name() == ast.InternalSymbolNameDefault || symbol.Name() == ast.InternalSymbolNameExportEquals {
+diff --git a/tsc/internal/ls/autoimport/fix.go b/tsc/internal/ls/autoimport/fix.go
+index d54e95b4af..d66b783756 100644
+--- a/tsc/internal/ls/autoimport/fix.go
++++ b/tsc/internal/ls/autoimport/fix.go
+@@ -576,7 +576,9 @@ func (v *View) GetFixes(export *Export, forJSX bool, isValidTypeOnlyUseSite bool, usagePosition *lsproto.Position) []*Fix {
+ 	}
+ 
+ 	// Check if we need a JSDoc import type fix (for JS files with type-only imports)
+-	isJs := v.importingFile.FileName().HasJSFileExtension()
++	// Ledger(tsgo-autoimport-mapped-javascript)
++	// The name of a mapped file does not tell its language.
++	isJs := ast.IsSourceFileJS(v.importingFile)
+ 	importedSymbolHasValueMeaning := export.Flags&ast.SymbolFlagsValue != 0 || export.IsUnresolvedAlias()
+ 	if !importedSymbolHasValueMeaning && isJs && usagePosition != nil {
+ 		// For pure types in JS files, use JSDoc import type syntax
 diff --git a/tsc/internal/ls/autoimport/registry.go b/tsc/internal/ls/autoimport/registry.go
 index ec92e50b18..3e2f5e0e0b 100644
 --- a/tsc/internal/ls/autoimport/registry.go

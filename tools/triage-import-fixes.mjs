@@ -375,12 +375,12 @@ async function answers(tsserverPath) {
 const requestLog = path.join(root, 'requests.log');
 const requests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, 'utf8').match(/ ENTER /g)?.length ?? 0 : 0;
 
-// [time, requests to TypeScript 7] of the fix for each error of main.ts, and of moving its function to a new file
-function cost(ts, dir) {
+function createService(ts, dir, host, options) {
 	const config = ts.getParsedCommandLineOfConfigFile(path.join(dir, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n')); } });
 	const { fileExists, readFile, readDirectory, directoryExists, getDirectories } = ts.sys;
+	const compilerOptions = { ...config.options, ...options };
 	const snapshots = new Map();
-	const service = ts.createLanguageService({
+	return ts.createLanguageService({
 		getScriptFileNames: () => config.fileNames,
 		getScriptVersion: () => '1',
 		getScriptSnapshot: f => {
@@ -388,10 +388,16 @@ function cost(ts, dir) {
 			return snapshots.get(f);
 		},
 		getCurrentDirectory: () => dir,
-		getCompilationSettings: () => config.options,
+		getCompilationSettings: () => compilerOptions,
 		getDefaultLibFileName: ts.getDefaultLibFilePath,
 		fileExists, readFile, readDirectory, directoryExists, getDirectories,
+		...host,
 	});
+}
+
+// [time, requests to TypeScript 7] of the fix for each error of main.ts, and of moving its function to a new file
+function cost(ts, dir) {
+	const service = createService(ts, dir);
 	const file = path.join(dir, 'src/main.ts');
 	const measure = ask => {
 		const before = requests();
@@ -411,6 +417,18 @@ function cost(ts, dir) {
 	const changed = moved?.edits.map(edit => path.basename(edit.fileName)).join();
 	if (changed !== 'main.ts,user.ts,moves.ts') throw new Error(`moving a function changes ${changed} in the project of 1500 modules`);
 	return { fixes, move };
+}
+
+// The fix for the type that a comment names in a file that a tool maps to JavaScript, as Vue does a component without `lang`.
+function fixInMappedFile(ts, dir) {
+	const file = path.join(dir, 'src/main.box');
+	const service = createService(ts, dir, {
+		getScriptFileNames: () => [file, path.join(dir, 'src/size.ts')],
+		getScriptKind: fileName => fileName.endsWith('.box') ? ts.ScriptKind.JS : ts.ScriptKind.Unknown,
+	}, { allowNonTsExtensions: true });
+	return service.getSemanticDiagnostics(file).flatMap(({ start, length, code }) =>
+		service.getCodeFixesAtPosition(file, start, start + length, [code], ts.getDefaultFormatCodeSettings('\n'), {}).filter(fix => fix.fixName === 'import').map(fix => fix.description)
+	).join();
 }
 
 let failures = 0;
@@ -436,12 +454,19 @@ try {
 	console.log(`${names.length} projects, ${places} answers`);
 
 	if (!only.length) {
+		const ts = require(path.join(repoRoot, 'lib', 'typescript.js'));
+		const mapped = path.join(root, 'mapped');
+		write(mapped, { 'tsconfig.json': tsconfig({ allowJs: true, checkJs: true }), 'src/size.ts': 'export type Size = 1 | 2;\n', 'src/main.box': '/** @type {Size} */\nexport const size = 1;\n' });
+		// no comparison with stock: it goes by the name of the file, and writes an `import` that JavaScript cannot have
+		const fix = fixInMappedFile(ts, mapped), wanted = `Change 'Size' to 'import("./size").Size'`;
+		if (fix !== wanted) fail(`a file that is mapped to JavaScript: ${fix}, expected ${wanted}`);
+
 		const dir = path.join(root, 'cost');
 		const files = { 'tsconfig.json': tsconfig(), 'src/main.ts': 'import { I7, v7 } from "./f7";\nv777;\nv3;\nv4;\nexport function moves(a: I7) { return [a, v7]; }\n', 'src/user.ts': 'import { moves } from "./main";\nmoves;\n' };
 		for (let i = 0; i < 1500; i++) files[`src/f${i}.ts`] = `export const v${i} = ${i};\nexport interface I${i} { a: 1 }\nexport default function d${i}() {}\n`;
 		write(dir, files);
 		Object.assign(process.env, { TNB_TRACE_RPC: '1', TNB_TRACE_RPC_FILE: requestLog });
-		const { fixes: [first, ...later], move } = cost(require(path.join(repoRoot, 'lib', 'typescript.js')), dir);
+		const { fixes: [first, ...later], move } = cost(ts, dir);
 		const { fixes: [stockFirst, ...stockLater], move: stockMove } = cost(require(path.join(path.dirname(stockTsserver), 'typescript.js')), dir);
 		const show = list => list.map(([time]) => time).join(', ');
 		console.log(`1500 modules, the first fix: ${first[0]}, stock ${stockFirst[0]}; the next ones: ${show(later)}, stock ${show(stockLater)}; requests to TypeScript 7: ${[first, ...later].map(([, requests]) => requests).join(', ')}`);
